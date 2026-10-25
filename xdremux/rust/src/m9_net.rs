@@ -265,48 +265,68 @@ pub fn conv2d_clamped(x: &Tensor3D, layer: &ConvLayer, use_threads: bool) -> Ten
     let pad_h = kh / 2;
     let pad_w = kw / 2;
 
-    // Build im2col matrix `col` of shape `[cin * kh * kw, H * W]` row-by-row.
-    let mut col = vec![0.0f32; k_dim * hw];
-    for ic in 0..cin {
-        let src_ch = &x.data[ic * hw..(ic + 1) * hw];
-        for ky in 0..kh {
-            for kx in 0..kw {
-                let k_idx = (ic * kh + ky) * kw + kx;
-                let dst_row = &mut col[k_idx * hw..(k_idx + 1) * hw];
-                for oh in 0..h {
-                    let ih = (oh + ky) as isize - pad_h as isize;
-                    if ih < 0 || ih >= h as isize {
-                        continue;
-                    }
-                    let ih = ih as usize;
-                    let dst_line = &mut dst_row[oh * w..(oh + 1) * w];
-                    let src_line = &src_ch[ih * w..(ih + 1) * w];
-                    let ow_start = pad_w.saturating_sub(kx);
-                    let ow_end = (w + pad_w).saturating_sub(kx).min(w);
-                    if ow_start < ow_end {
-                        let iw_start = ow_start + kx - pad_w;
-                        let len = ow_end - ow_start;
-                        dst_line[ow_start..ow_end]
-                            .copy_from_slice(&src_line[iw_start..iw_start + len]);
+    // For large feature maps (e.g. ColorFix 544x544), process in row chunks
+    // to keep im2col memory footprint tiny (< 25MB instead of 1.36 GB).
+    let row_chunk = if hw > 65_536 { 16 } else { h };
+    let mut col = vec![0.0f32; k_dim * row_chunk * w];
+    let mut out = vec![0.0f32; cout * hw];
+
+    for oh_start in (0..h).step_by(row_chunk) {
+        let oh_end = (oh_start + row_chunk).min(h);
+        let cur_rows = oh_end - oh_start;
+        let cur_n = cur_rows * w;
+
+        for ic in 0..cin {
+            let src_ch = &x.data[ic * hw..(ic + 1) * hw];
+            for ky in 0..kh {
+                for kx in 0..kw {
+                    let k_idx = (ic * kh + ky) * kw + kx;
+                    let dst_row = &mut col[k_idx * cur_n..(k_idx + 1) * cur_n];
+                    for (r_idx, oh) in (oh_start..oh_end).enumerate() {
+                        let ih = (oh + ky) as isize - pad_h as isize;
+                        if ih < 0 || ih >= h as isize {
+                            dst_row[r_idx * w..(r_idx + 1) * w].fill(0.0);
+                            continue;
+                        }
+                        let ih = ih as usize;
+                        let dst_line = &mut dst_row[r_idx * w..(r_idx + 1) * w];
+                        let src_line = &src_ch[ih * w..(ih + 1) * w];
+                        let ow_start = pad_w.saturating_sub(kx);
+                        let ow_end = (w + pad_w).saturating_sub(kx).min(w);
+                        dst_line[..ow_start].fill(0.0);
+                        dst_line[ow_end..].fill(0.0);
+                        if ow_start < ow_end {
+                            let iw_start = ow_start + kx - pad_w;
+                            let len = ow_end - ow_start;
+                            dst_line[ow_start..ow_end]
+                                .copy_from_slice(&src_line[iw_start..iw_start + len]);
+                        }
                     }
                 }
             }
         }
+
+        let mut chunk_out = vec![0.0f32; cout * cur_n];
+        sgemm_clamped(
+            cout,
+            k_dim,
+            cur_n,
+            &layer.weights,
+            &col[..k_dim * cur_n],
+            &layer.bias,
+            lo,
+            hi,
+            &mut chunk_out,
+            use_threads,
+        );
+
+        for co in 0..cout {
+            let dst_slice = &mut out[co * hw + oh_start * w..co * hw + oh_end * w];
+            let src_slice = &chunk_out[co * cur_n..(co + 1) * cur_n];
+            dst_slice.copy_from_slice(src_slice);
+        }
     }
 
-    let mut out = vec![0.0f32; cout * hw];
-    sgemm_clamped(
-        cout,
-        k_dim,
-        hw,
-        &layer.weights,
-        &col,
-        &layer.bias,
-        lo,
-        hi,
-        &mut out,
-        use_threads,
-    );
     Tensor3D {
         c: cout,
         h,
@@ -1106,6 +1126,9 @@ pub fn run_styletrans(
 
     let total_tiles = tile_coords.len();
     let mut tile_outputs: Vec<Vec<u8>> = vec![Vec::new(); total_tiles];
+
+    // Immediately notify UI that ColorFix (Stage 13) has begun!
+    crate::progress::set_progress(13, 0, total_tiles as u32);
 
     // ColorFixNet: Try Qualcomm QNN HTP NPU hardware acceleration first
     let npu_cf_ok = if crate::qnn_htp::is_available() {

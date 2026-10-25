@@ -123,7 +123,7 @@ mod android_impl {
             qp.scale_offset.offset = -128;
 
             let v1 = QnnTensorV1 {
-                id: 1,
+                id: 0,
                 name,
                 tensor_type,
                 data_format: QNN_TENSOR_DATA_FORMAT_FLAT_BUFFER,
@@ -422,11 +422,11 @@ mod android_impl {
     unsafe impl Sync for QnnContextGraph {}
 
     impl QnnContextGraph {
-        fn load(binary: &[u8]) -> Result<Self, String> {
+        fn load(model_tag: &str, binary: &[u8]) -> Result<Self, String> {
             let driver = get_driver().ok_or_else(|| "QNN HTP driver unavailable".to_string())?;
             let mut ctx_handle: QnnHandle = ptr::null_mut();
 
-            let err = unsafe {
+            let mut err = unsafe {
                 (driver.fn_context_create_from_binary)(
                     driver.backend_handle,
                     driver.device_handle,
@@ -437,14 +437,40 @@ mod android_impl {
                     ptr::null_mut(),
                 )
             };
+            if (err != QNN_SUCCESS || ctx_handle.is_null()) && !driver.device_handle.is_null() {
+                record_diag(&format!("ℹ Retry context create with device=NULL for {model_tag} (prev code={err})"));
+                err = unsafe {
+                    (driver.fn_context_create_from_binary)(
+                        driver.backend_handle,
+                        ptr::null_mut(),
+                        ptr::null(),
+                        binary.as_ptr() as *const c_void,
+                        binary.len() as u64,
+                        &mut ctx_handle,
+                        ptr::null_mut(),
+                    )
+                };
+            }
             if err != QNN_SUCCESS || ctx_handle.is_null() {
+                record_diag(&format!("✗ QnnContext_createFromBinary failed for {model_tag}: code={err} (len={})", binary.len()));
                 return Err(format!("QnnContext_createFromBinary failed code={err}"));
             }
+            record_diag(&format!("✓ QnnContext_createFromBinary ok for {model_tag}: ctx={:?}", ctx_handle));
 
             let mut graph_handle: QnnHandle = ptr::null_mut();
-            let graph_name = CString::new("model").map_err(|e| e.to_string())?;
-            let g_err = unsafe { (driver.fn_graph_retrieve)(ctx_handle, graph_name.as_ptr(), &mut graph_handle) };
-            if g_err != QNN_SUCCESS || graph_handle.is_null() {
+            let mut g_err = 0;
+            for name in ["model", "main_graph", "styletrans", "colorfix", ""] {
+                if let Ok(cname) = CString::new(name) {
+                    g_err = unsafe { (driver.fn_graph_retrieve)(ctx_handle, cname.as_ptr(), &mut graph_handle) };
+                    if g_err == QNN_SUCCESS && !graph_handle.is_null() {
+                        record_diag(&format!("✓ QnnGraph_retrieve ok for {model_tag} '{name}': graph={:?}", graph_handle));
+                        break;
+                    }
+                }
+            }
+
+            if graph_handle.is_null() {
+                record_diag(&format!("✗ QnnGraph_retrieve failed for {model_tag}: last_code={g_err}"));
                 unsafe { (driver.fn_context_free)(ctx_handle, ptr::null_mut()) };
                 return Err(format!("QnnGraph_retrieve failed code={g_err}"));
             }
@@ -477,13 +503,13 @@ mod android_impl {
 
         match model {
             "low" => LOW_GRAPH
-                .get_or_init(|| decompress(STYLETRANS_LOW_ZST).and_then(|bin| QnnContextGraph::load(&bin).ok()))
+                .get_or_init(|| decompress(STYLETRANS_LOW_ZST).and_then(|bin| QnnContextGraph::load("styletrans_low", &bin).ok()))
                 .as_ref(),
             "high" => HIGH_GRAPH
-                .get_or_init(|| decompress(STYLETRANS_HIGH_ZST).and_then(|bin| QnnContextGraph::load(&bin).ok()))
+                .get_or_init(|| decompress(STYLETRANS_HIGH_ZST).and_then(|bin| QnnContextGraph::load("styletrans_high", &bin).ok()))
                 .as_ref(),
             "colorfix" => COLORFIX_GRAPH
-                .get_or_init(|| decompress(STYLETRANS_COLORFIX_ZST).and_then(|bin| QnnContextGraph::load(&bin).ok()))
+                .get_or_init(|| decompress(STYLETRANS_COLORFIX_ZST).and_then(|bin| QnnContextGraph::load("colorfix", &bin).ok()))
                 .as_ref(),
             _ => None,
         }
@@ -524,6 +550,7 @@ mod android_impl {
             output_buf.len() as u32,
         );
 
+        let start = std::time::Instant::now();
         let err = unsafe {
             (driver.fn_graph_execute)(
                 graph.graph_handle,
@@ -535,10 +562,13 @@ mod android_impl {
                 ptr::null_mut(),
             )
         };
+        let duration = start.elapsed();
 
         if err != QNN_SUCCESS {
+            record_diag(&format!("✗ StyleTrans QnnGraph_execute failed: code={err}"));
             return Err(format!("StyleTrans QnnGraph_execute failed with code {err}"));
         }
+        record_diag(&format!("✓ StyleTrans QnnGraph_execute completed in {:?}", duration));
 
         Ok(output_buf)
     }
@@ -577,6 +607,8 @@ mod android_impl {
             output_buf.len() as u32,
         );
 
+        static TILE_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let start = std::time::Instant::now();
         let err = unsafe {
             (driver.fn_graph_execute)(
                 graph.graph_handle,
@@ -588,9 +620,15 @@ mod android_impl {
                 ptr::null_mut(),
             )
         };
+        let duration = start.elapsed();
+        let count = TILE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         if err != QNN_SUCCESS {
+            record_diag(&format!("✗ ColorFix QnnGraph_execute failed on tile {count}: code={err}"));
             return Err(format!("ColorFix QnnGraph_execute failed with code {err}"));
+        }
+        if count == 0 {
+            record_diag(&format!("✓ ColorFix tile 0 QnnGraph_execute completed in {:?}", duration));
         }
 
         Ok(output_buf)
@@ -598,7 +636,14 @@ mod android_impl {
 
     pub fn get_diagnostics() -> String {
         // Trigger check so get_driver runs
-        let _ = is_available();
+        let avail = is_available();
+
+        // Model context binary loading self-test (will populate DIAG_LOG)
+        let (low_ok, cf_ok) = if avail {
+            (get_graph("low").is_some(), get_graph("colorfix").is_some())
+        } else {
+            (false, false)
+        };
 
         let mut lines = Vec::new();
         lines.push("=== Qualcomm NPU Diagnostics ===".to_string());
@@ -687,6 +732,10 @@ mod android_impl {
                 lines.extend(d.clone());
             }
         }
+
+        lines.push("--- Model Context Self-Test ---".to_string());
+        lines.push(format!("StyleTrans (low) context graph: {}", if low_ok { "✓ READY" } else { "✗ FAILED" }));
+        lines.push(format!("ColorFix context graph: {}", if cf_ok { "✓ READY" } else { "✗ FAILED" }));
 
         lines.push(format!("Final Status: is_available = {}", is_available()));
         lines.join("\n")
