@@ -23,6 +23,7 @@ class ConversionRequest {
   final AppleWatermarkPolicy appleWatermarkPolicy;
   final int progressHandle;
   final int m9Mode;
+  final double m9Intensity;
 
   const ConversionRequest({
     required this.id,
@@ -39,6 +40,7 @@ class ConversionRequest {
     this.appleWatermarkPolicy = AppleWatermarkPolicy.preserve,
     this.progressHandle = 0,
     this.m9Mode = 0,
+    this.m9Intensity = 1.0,
   });
 }
 
@@ -181,6 +183,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               applePhotographicStyles: effectiveStyles,
               applePortrait: request.applePortrait,
               m9Mode: request.m9Mode,
+              m9Intensity: request.m9Intensity,
             )
           : XdRemuxFFI.convert(
               request.inputPath,
@@ -191,6 +194,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               applePhotographicStyles: effectiveStyles,
               applePortrait: request.applePortrait,
               m9Mode: request.m9Mode,
+              m9Intensity: request.m9Intensity,
             );
       try {
         return BackendConversionResult(

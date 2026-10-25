@@ -1914,6 +1914,7 @@ class _HomePageState extends State<HomePage> {
           applePortrait: runConfig.applePortrait,
           applePhotographicStyles3: runConfig.applePhotographicStyles3,
           m9Mode: runConfig.m9MomentMode.rustValue,
+          m9Intensity: runConfig.m9Intensity,
           progressHandle: item.progressHandle,
         ),
       )).toMap();
@@ -2032,6 +2033,7 @@ class _HomePageState extends State<HomePage> {
               ? OppoCameraTailMode.off.rustValue
               : runConfig.oppoCameraTail.rustValue,
           m9Mode: runConfig.m9MomentMode.rustValue,
+          m9Intensity: runConfig.m9Intensity,
           strictTmap: runConfig.strictTmap,
           progressHandle: handle,
         ),
@@ -3669,7 +3671,7 @@ class _HomePageState extends State<HomePage> {
             Expanded(
               child: Text(
                 t(
-                  '${_queue.length} 个文件 · 输出：${_config.outputMode.appTitle} · $summary',
+                  '${_queue.length} 个文件 · 输出：${_config.outputMode.appTitle}${_config.m9MomentMode != M9MomentMode.off ? " · M9 (${(_config.m9Intensity * 100).round()}%)" : ""} · $summary',
                   '${_queue.length} files · Output: ${_config.outputMode.appTitle} · $summary',
                 ),
                 maxLines: 2,
@@ -4198,6 +4200,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.hardwareEncode = _cfg.hardwareEncode;
     widget.config.motionPhotoDefaultMode = _cfg.motionPhotoDefaultMode;
     widget.config.m9MomentMode = _cfg.m9MomentMode;
+    widget.config.m9Intensity = _cfg.m9Intensity;
     widget.onChanged();
     setState(() {});
   }
@@ -4221,6 +4224,24 @@ class _SettingsSheetState extends State<_SettingsSheet> {
       }
     });
     _emit();
+  }
+
+  Widget _buildIntensityChip(ThemeData theme, String label, double value) {
+    final selected = (_cfg.m9Intensity - value).abs() < 0.02;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      selectedColor: const Color(0xFFD32F2F).withAlpha(35),
+      labelStyle: TextStyle(
+        fontSize: 12,
+        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+        color: selected ? const Color(0xFFD32F2F) : null,
+      ),
+      onSelected: (_) {
+        setState(() => _cfg.m9Intensity = value);
+        _emit();
+      },
+    );
   }
 
   Future<void> _chooseDirectory() async {
@@ -4506,6 +4527,59 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
+                      if (_cfg.m9MomentMode != M9MomentMode.off) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            const Icon(Icons.tune, size: 18, color: Color(0xFFD32F2F)),
+                            const SizedBox(width: 8),
+                            Text(
+                              _t('M9 影调应用强度', 'M9 Style Intensity'),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const Spacer(),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFD32F2F).withAlpha(25),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: const Color(0xFFD32F2F).withAlpha(80),
+                                ),
+                              ),
+                              child: Text(
+                                '${(_cfg.m9Intensity * 100).round()}%',
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: const Color(0xFFD32F2F),
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Slider(
+                          value: _cfg.m9Intensity,
+                          min: 0.1,
+                          max: 1.0,
+                          divisions: 18,
+                          label: '${(_cfg.m9Intensity * 100).round()}%',
+                          activeColor: const Color(0xFFD32F2F),
+                          onChanged: (val) {
+                            setState(() => _cfg.m9Intensity = val);
+                            _emit();
+                          },
+                        ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            _buildIntensityChip(theme, _t('50% 胶片淡雅', '50% Subtle'), 0.5),
+                            _buildIntensityChip(theme, _t('75% 自然微浓', '75% Natural'), 0.75),
+                            _buildIntensityChip(theme, _t('100% 满血复刻', '100% Full'), 1.0),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Builder(
                         builder: (context) {

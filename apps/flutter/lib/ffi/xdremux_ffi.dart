@@ -460,6 +460,26 @@ class XdRemuxFFI {
     }
   }();
 
+  static final void Function(double)? _setM9Intensity = () {
+    try {
+      return _lib.lookupFunction<
+          ffi.Void Function(ffi.Float),
+          void Function(double)>('xdremux_set_m9_intensity');
+    } catch (_) {
+      return null;
+    }
+  }();
+
+  static final double Function()? _getM9Intensity = () {
+    try {
+      return _lib.lookupFunction<
+          ffi.Float Function(),
+          double Function()>('xdremux_get_m9_intensity');
+    } catch (_) {
+      return null;
+    }
+  }();
+
   static final bool Function()? _isNpuAvailable = () {
     try {
       return _lib.lookupFunction<
@@ -477,6 +497,14 @@ class XdRemuxFFI {
 
   /// Get the active Leica Moment M9 offline rendering mode (`0..2`).
   static int getM9Mode() => _getM9Mode?.call() ?? 0;
+
+  /// Set the Leica Moment M9 effect intensity (`0.0 .. 1.0`, default `1.0`).
+  static void setM9Intensity(double intensity) {
+    _setM9Intensity?.call(intensity.clamp(0.0, 1.0));
+  }
+
+  /// Get the active Leica Moment M9 effect intensity (`0.0 .. 1.0`).
+  static double getM9Intensity() => _getM9Intensity?.call() ?? 1.0;
 
   /// Query whether Qualcomm QNN HTP (Hexagon Tensor Processor) NPU hardware acceleration is available.
   static bool isNpuAvailable() => _isNpuAvailable?.call() ?? false;
@@ -584,6 +612,7 @@ class XdRemuxFFI {
     bool applePhotographicStyles = false,
     bool applePortrait = false,
     int m9Mode = 0,
+    double m9Intensity = 1.0,
   }) {
     final input = inputPath.toNativeUtf8();
     final output = outputPath.toNativeUtf8();
@@ -594,6 +623,7 @@ class XdRemuxFFI {
     cfg.ref.applePhotographicStyles = applePhotographicStyles ? 1 : 0;
     cfg.ref.applePortrait = applePortrait ? 1 : 0;
     setM9Mode(m9Mode);
+    setM9Intensity(m9Intensity);
     try {
       return _convert(input, output, cfg);
     } finally {
@@ -617,6 +647,7 @@ class XdRemuxFFI {
     bool applePhotographicStyles = false,
     bool applePortrait = false,
     int m9Mode = 0,
+    double m9Intensity = 1.0,
   }) {
     final input = inputPath.toNativeUtf8();
     final output = outputPath.toNativeUtf8();
@@ -627,6 +658,7 @@ class XdRemuxFFI {
     cfg.ref.applePhotographicStyles = applePhotographicStyles ? 1 : 0;
     cfg.ref.applePortrait = applePortrait ? 1 : 0;
     setM9Mode(m9Mode);
+    setM9Intensity(m9Intensity);
     try {
       return _convertWithProgress(input, output, cfg, progressHandle);
     } finally {
@@ -1084,6 +1116,7 @@ class XdRemuxFFI {
     bool strictTmap = false,
     int progressHandle = 0,
     int m9Mode = 0,
+    double m9Intensity = 1.0,
   }) {
     final path = inputPath.toNativeUtf8();
     final cfg = calloc<ConvertConfig>();
@@ -1092,6 +1125,7 @@ class XdRemuxFFI {
     cfg.ref.strictTmap = strictTmap ? 1 : 0;
     try {
       setM9Mode(m9Mode);
+      setM9Intensity(m9Intensity);
       return _prepareTiles(path, cfg, progressHandle);
     } finally {
       calloc.free(path);

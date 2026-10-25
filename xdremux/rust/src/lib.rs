@@ -1276,6 +1276,18 @@ pub extern "C" fn xdremux_get_m9_mode() -> u8 {
     m9_moment::current_m9_mode() as u8
 }
 
+/// Set the Leica Moment M9 effect intensity (0.0 .. 1.0, default 1.0).
+#[no_mangle]
+pub extern "C" fn xdremux_set_m9_intensity(intensity: f32) {
+    m9_moment::set_m9_intensity(intensity);
+}
+
+/// Read the active Leica Moment M9 effect intensity (0.0 .. 1.0).
+#[no_mangle]
+pub extern "C" fn xdremux_get_m9_intensity() -> f32 {
+    m9_moment::current_m9_intensity()
+}
+
 /// Query whether Qualcomm QNN HTP (Hexagon Tensor Processor) NPU hardware acceleration is available.
 #[no_mangle]
 pub extern "C" fn xdremux_is_npu_available() -> bool {
@@ -1480,8 +1492,9 @@ fn xdremux_convert_impl(
         portrait::BaseOrigin::OppoPrimary
     };
     let m9_mode = m9_moment::current_m9_mode();
+    let m9_intensity = m9_moment::current_m9_intensity();
     let extracted = if m9_mode != m9_moment::M9Mode::Off {
-        match m9_moment::synthesize_m9_source(&source, input, m9_mode) {
+        match m9_moment::synthesize_m9_source(&source, input, m9_mode, m9_intensity) {
             Ok((synth, extracted)) => {
                 source = synth;
                 extracted
@@ -2049,8 +2062,9 @@ pub extern "C" fn xdremux_prepare_tiles(
     let result = (|| -> Result<(PreparedOutput, Vec<u8>), String> {
         let source = std::fs::read(input).map_err(|e| format!("cannot read input: {e}"))?;
         let m9_mode = m9_moment::current_m9_mode();
+        let m9_intensity = m9_moment::current_m9_intensity();
         let (source, extracted) = if m9_mode != m9_moment::M9Mode::Off {
-            m9_moment::synthesize_m9_source(&source, input, m9_mode)?
+            m9_moment::synthesize_m9_source(&source, input, m9_mode, m9_intensity)?
         } else if source.starts_with(&[0xFF, 0xD8]) {
             let mut info = uhdr_jpeg::parse(&source)?
                 .ok_or_else(|| "JPEG lacks an Ultra HDR gain map".to_string())?;

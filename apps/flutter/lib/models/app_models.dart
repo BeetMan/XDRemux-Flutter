@@ -528,6 +528,9 @@ class ConversionConfig {
   /// Xiaomi 17 Ultra "Leica Moment M9" (徕卡一瞬 · M9) mode.
   M9MomentMode m9MomentMode;
 
+  /// Leica Moment M9 effect intensity (`0.0 .. 1.0`, default `1.0` = 100%).
+  double m9Intensity;
+
   ConversionConfig({
     this.language = AppLanguage.chinese,
     this.family = Family.auto,
@@ -548,6 +551,7 @@ class ConversionConfig {
     this.hardwareEncode = false,
     this.motionPhotoDefaultMode = MotionPhotoMode.livePhotoPair,
     this.m9MomentMode = M9MomentMode.off,
+    this.m9Intensity = 1.0,
   });
 
   /// Persist to SharedPreferences.
@@ -571,6 +575,7 @@ class ConversionConfig {
     'hardwareEncode': hardwareEncode,
     'motionPhotoDefaultMode': motionPhotoDefaultMode.name,
     'm9MomentMode': m9MomentMode.name,
+    'm9Intensity': m9Intensity,
   };
 
   factory ConversionConfig.fromJson(Map<String, dynamic> json) {
@@ -613,6 +618,7 @@ class ConversionConfig {
         (e) => e.name == json['m9MomentMode'],
         orElse: () => M9MomentMode.off,
       ),
+      m9Intensity: (json['m9Intensity'] as num?)?.toDouble() ?? 1.0,
       motionPhotoDefaultMode: MotionPhotoMode.values.firstWhere(
         (e) => e.name == json['motionPhotoDefaultMode'],
         orElse: () => MotionPhotoMode.livePhotoPair,
@@ -640,6 +646,7 @@ class ConversionConfig {
     hardwareEncode: hardwareEncode,
     motionPhotoDefaultMode: motionPhotoDefaultMode,
     m9MomentMode: m9MomentMode,
+    m9Intensity: m9Intensity,
   );
 
   /// Compute output path for a given input file.

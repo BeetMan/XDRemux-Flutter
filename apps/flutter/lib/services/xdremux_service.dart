@@ -565,6 +565,7 @@ class XdRemuxService {
   static const _keyHardwareEncode = 'hardwareEncode';
   static const _keyMotionPhotoDefaultMode = 'motionPhotoDefaultMode';
   static const _keyM9MomentMode = 'm9MomentMode';
+  static const _keyM9Intensity = 'm9Intensity';
 
   static Future<ConversionConfig> loadConfig() async {
     final prefs = await SharedPreferences.getInstance();
@@ -605,6 +606,7 @@ class XdRemuxService {
         (e) => e.name == prefs.getString(_keyM9MomentMode),
         orElse: () => M9MomentMode.off,
       ),
+      m9Intensity: prefs.getDouble(_keyM9Intensity) ?? 1.0,
       motionPhotoDefaultMode: MotionPhotoMode.values.firstWhere(
         (e) => e.name == prefs.getString(_keyMotionPhotoDefaultMode),
         orElse: () => MotionPhotoMode.livePhotoPair,
@@ -640,6 +642,7 @@ class XdRemuxService {
     );
     await prefs.setBool(_keyHardwareEncode, config.hardwareEncode);
     await prefs.setString(_keyM9MomentMode, config.m9MomentMode.name);
+    await prefs.setDouble(_keyM9Intensity, config.m9Intensity);
     await prefs.setString(
       _keyMotionPhotoDefaultMode,
       config.motionPhotoDefaultMode.name,

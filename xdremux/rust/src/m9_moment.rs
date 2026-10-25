@@ -45,6 +45,24 @@ const LEICA_SNAPSHOT_ZST: &[u8] =
 /// - `2` = Full Neural (`B2Y` + `StyleTransNet` + `ColorFixNet` + `LeicaFilter snapshot.bin` + 17U GainMap)
 static M9_MODE_GLOBAL: AtomicU8 = AtomicU8::new(0);
 
+/// Global Leica Moment M9 effect intensity percentage (0..100, default 100).
+static M9_INTENSITY_GLOBAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+pub fn set_m9_intensity(intensity: f32) {
+    let pct = (intensity.clamp(0.0, 1.0) * 100.0).round() as u32;
+    M9_INTENSITY_GLOBAL.store(pct, Ordering::SeqCst);
+}
+
+pub fn current_m9_intensity() -> f32 {
+    let atomic_val = M9_INTENSITY_GLOBAL.load(Ordering::SeqCst);
+    if let Ok(env_val) = std::env::var("XDREMUX_M9_INTENSITY") {
+        if let Ok(f) = env_val.trim().parse::<f32>() {
+            return f.clamp(0.0, 1.0);
+        }
+    }
+    (atomic_val as f32) / 100.0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum M9Mode {
@@ -2027,6 +2045,7 @@ pub fn synthesize_m9_source(
     source: &[u8],
     input_path: &str,
     mode: M9Mode,
+    intensity: f32,
 ) -> Result<(Vec<u8>, ExtractedLhdr), String> {
     let (mut rgb_u8, mut w, mut h, oriented) = sdr_source::decode_to_rgb(source)?;
 
@@ -2109,8 +2128,24 @@ pub fn synthesize_m9_source(
         style_trans_on,
     )?;
 
+    // Blend between original input image and M9 render according to `intensity`
+    let final_srgb_f32 = if intensity >= 0.999 {
+        filtered_rgb
+    } else if intensity <= 0.001 {
+        rgb_u8.iter().map(|&v| v as f32 / 255.0).collect()
+    } else {
+        let alpha = intensity.clamp(0.0, 1.0);
+        let mut blended = vec![0.0f32; filtered_rgb.len()];
+        for i in 0..blended.len() {
+            let orig = rgb_u8[i] as f32 / 255.0;
+            let m9 = filtered_rgb[i];
+            blended[i] = ((1.0 - alpha) * orig + alpha * m9).clamp(0.0, 1.0);
+        }
+        blended
+    };
+
     // Convert M9 sRGB output to Display P3 (matching Xiaomi 17U `uhdr.py::srgb_to_p3`)
-    let m9_p3_u8 = srgb_to_p3_pixels(&filtered_rgb);
+    let m9_p3_u8 = srgb_to_p3_pixels(&final_srgb_f32);
 
     // 5. Stage 15: Xiaomi 17U Single-Frame Ultra HDR GainMap Synthesis (`gainmap.py`)
     crate::progress::set_progress(15, 1, 1);
@@ -2124,7 +2159,21 @@ pub fn synthesize_m9_source(
         &cam2srgb,
         camera,
     )?;
-    let gm_jpeg = encode_gray_jpeg(&gm.pixels, gm.width, gm.height, 95);
+
+    // Scale Gain Map boost proportionally if intensity < 1.0
+    let (scaled_gm_pixels, effective_max_boost) = if intensity >= 0.999 {
+        (gm.pixels, gm.max_boost)
+    } else {
+        let alpha = intensity.clamp(0.0, 1.0);
+        let mut p = gm.pixels;
+        for b in &mut p {
+            *b = (*b as f32 * alpha).round().clamp(0.0, 255.0) as u8;
+        }
+        let boost = 1.0 + (gm.max_boost - 1.0) * alpha;
+        (p, boost)
+    };
+
+    let gm_jpeg = encode_gray_jpeg(&scaled_gm_pixels, gm.width, gm.height, 95);
 
     // Normalize EXIF orientation to 1 (pixels are already in presentation orientation)
     let fallback_dt = std::fs::metadata(input_path)
@@ -2146,7 +2195,7 @@ pub fn synthesize_m9_source(
     let extracted = ExtractedLhdr {
         mode: "uhdr".into(),
         meta_bytes: Vec::new(),
-        meta_floats: m9_gainmap_meta_floats(gm.max_boost),
+        meta_floats: m9_gainmap_meta_floats(effective_max_boost),
         gainmap_use_base_color_space: true,
         mask_data: None,
         gainmap_data: Some(gm_jpeg),
@@ -2202,15 +2251,22 @@ mod tests {
         let jpeg = encode_gray_jpeg(&orig, w, h, 92);
 
         let (container_fast, ext_fast) =
-            synthesize_m9_source(&jpeg, "synthetic_test.jpg", M9Mode::FastLut)
+            synthesize_m9_source(&jpeg, "synthetic_test.jpg", M9Mode::FastLut, 1.0)
                 .expect("FastLut should succeed");
         assert!(!container_fast.is_empty());
         assert_eq!(ext_fast.mode, "uhdr");
         assert!(ext_fast.gainmap_data.is_some());
         assert!(ext_fast.meta_floats[4] >= 1.0);
 
+        let (container_half, ext_half) =
+            synthesize_m9_source(&jpeg, "synthetic_test.jpg", M9Mode::FastLut, 0.5)
+                .expect("FastLut 50% should succeed");
+        assert!(!container_half.is_empty());
+        assert_eq!(ext_half.mode, "uhdr");
+        assert!(ext_half.gainmap_data.is_some());
+
         let (container_neural, ext_neural) =
-            synthesize_m9_source(&jpeg, "synthetic_test.jpg", M9Mode::FullNeural)
+            synthesize_m9_source(&jpeg, "synthetic_test.jpg", M9Mode::FullNeural, 1.0)
                 .expect("FullNeural should succeed");
         assert!(!container_neural.is_empty());
         assert_eq!(ext_neural.mode, "uhdr");
