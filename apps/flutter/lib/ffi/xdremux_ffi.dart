@@ -481,6 +481,23 @@ class XdRemuxFFI {
   /// Query whether Qualcomm QNN HTP (Hexagon Tensor Processor) NPU hardware acceleration is available.
   static bool isNpuAvailable() => _isNpuAvailable?.call() ?? false;
 
+  /// Retrieve detailed diagnostic report for Qualcomm QNN HTP NPU hardware acceleration.
+  static String npuDiagnostics() {
+    try {
+      final read = _lib.lookupFunction<ffi.Pointer<Utf8> Function(),
+          ffi.Pointer<Utf8> Function()>('xdremux_npu_diagnostics');
+      final result = read();
+      if (result == ffi.nullptr) return 'Empty diagnostics report';
+      try {
+        return result.toDartString();
+      } finally {
+        _freeString(result);
+      }
+    } catch (e) {
+      return 'Failed to query NPU diagnostics: $e';
+    }
+  }
+
   /// Returns the Rust core version string (e.g. "0.1.1").
   static Map<String, dynamic> codecCapabilities() {
     final read = _lib.lookupFunction<ffi.Pointer<Utf8> Function(),

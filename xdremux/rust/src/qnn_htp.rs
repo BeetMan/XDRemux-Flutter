@@ -35,14 +35,16 @@ pub fn is_available() -> bool {
 #[cfg(target_os = "android")]
 mod android_impl {
     use super::*;
-    use std::ffi::{c_char, c_void, CString};
+    use std::ffi::{c_char, c_void, CStr, CString};
     use std::io::Cursor;
     use std::ptr;
+    use std::sync::Mutex;
 
     extern "C" {
         fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn dlclose(handle: *mut c_void) -> i32;
+        fn dlerror() -> *const c_char;
         fn setenv(name: *const c_char, val: *const c_char, overwrite: i32) -> i32;
     }
 
@@ -220,6 +222,108 @@ mod android_impl {
         }
     }
 
+    type FnLoaderDlopen = unsafe extern "C" fn(*const c_char, i32, *const c_void) -> *mut c_void;
+
+    static LOADER_DLOPEN: OnceLock<Option<FnLoaderDlopen>> = OnceLock::new();
+
+    fn get_loader_dlopen() -> Option<FnLoaderDlopen> {
+        *LOADER_DLOPEN.get_or_init(|| unsafe {
+            let sym = dlsym(ptr::null_mut(), b"__loader_dlopen\0".as_ptr() as *const c_char);
+            if !sym.is_null() {
+                return Some(std::mem::transmute(sym));
+            }
+            let libdl = dlopen(b"libdl.so\0".as_ptr() as *const c_char, RTLD_NOW | RTLD_LOCAL);
+            if !libdl.is_null() {
+                let sym = dlsym(libdl, b"__loader_dlopen\0".as_ptr() as *const c_char);
+                if !sym.is_null() {
+                    return Some(std::mem::transmute(sym));
+                }
+            }
+            None
+        })
+    }
+
+    unsafe fn robust_dlopen(path: &str) -> Result<*mut c_void, String> {
+        let c_path = match CString::new(path) {
+            Ok(c) => c,
+            Err(e) => return Err(e.to_string()),
+        };
+
+        let _ = dlerror();
+
+        // 1. Try __loader_dlopen with caller spoofing (system namespace)
+        if let Some(loader_fn) = get_loader_dlopen() {
+            let handle = loader_fn(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL, loader_fn as *const c_void);
+            if !handle.is_null() {
+                return Ok(handle);
+            }
+        }
+
+        // 2. Fallback to standard dlopen
+        let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+        if !handle.is_null() {
+            return Ok(handle);
+        }
+
+        let err_ptr = dlerror();
+        let err_msg = if !err_ptr.is_null() {
+            CStr::from_ptr(err_ptr).to_string_lossy().to_string()
+        } else {
+            "dlopen returned null with no dlerror message".to_string()
+        };
+        Err(err_msg)
+    }
+
+    fn find_candidate_libraries() -> Vec<String> {
+        let mut candidates = vec![
+            "libQnnHtp.so".to_string(),
+            "/vendor/lib64/libQnnHtp.so".to_string(),
+            "/vendor/lib64/libQnnHtpV79.so".to_string(),
+            "/vendor/lib64/libQnnHtpV75.so".to_string(),
+            "/vendor/lib64/libQnnHtpV73.so".to_string(),
+            "/odm/lib64/libQnnHtp.so".to_string(),
+            "/odm/lib64/libQnnHtpV79.so".to_string(),
+            "/odm/lib64/libQnnHtpV75.so".to_string(),
+            "/system_ext/lib64/libQnnHtp.so".to_string(),
+            "/system/vendor/lib64/libQnnHtp.so".to_string(),
+            "/odm/lib64/camera/plugins/libQnnHtp.so".to_string(),
+            "/vendor/lib64/camera/libQnnHtp.so".to_string(),
+            "/vendor/lib64/camera/plugins/libQnnHtp.so".to_string(),
+        ];
+
+        let search_dirs = [
+            "/vendor/lib64",
+            "/odm/lib64",
+            "/system_ext/lib64",
+            "/vendor/lib64/camera",
+            "/odm/lib64/camera",
+        ];
+
+        for dir in search_dirs {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if (name.starts_with("libQnnHtp") || name.starts_with("libqnn_htp")) && name.ends_with(".so") {
+                        let full = format!("{dir}/{name}");
+                        if !candidates.contains(&full) {
+                            candidates.push(full);
+                        }
+                    }
+                }
+            }
+        }
+
+        candidates
+    }
+
+    static DIAG_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn record_diag(msg: &str) {
+        if let Ok(mut g) = DIAG_LOG.lock() {
+            g.push(msg.to_string());
+        }
+    }
+
     static DRIVER: OnceLock<Option<QnnDriver>> = OnceLock::new();
 
     fn get_driver() -> Option<&'static QnnDriver> {
@@ -228,31 +332,39 @@ mod android_impl {
                 // Ensure FastRPC can find Qualcomm HTP skel in vendor DSP directories
                 let adsp_paths = CString::new("/vendor/lib64;/vendor/dsp/cdsp;/system/vendor/lib64;/odm/lib64").ok()?;
                 unsafe {
-                    setenv(b"ADSP_LIBRARY_PATH\0".as_ptr() as *const c_char, adsp_paths.as_ptr(), 0);
+                    setenv(b"ADSP_LIBRARY_PATH\0".as_ptr() as *const c_char, adsp_paths.as_ptr(), 1);
                 }
 
-                let candidates = [
-                    "libQnnHtp.so\0",
-                    "/vendor/lib64/libQnnHtp.so\0",
-                    "/system/vendor/lib64/libQnnHtp.so\0",
-                    "/odm/lib64/libQnnHtp.so\0",
-                ];
-
+                let candidates = find_candidate_libraries();
                 let mut lib_handle = ptr::null_mut();
-                for &path in &candidates {
-                    lib_handle = unsafe { dlopen(path.as_ptr() as *const c_char, RTLD_NOW | RTLD_LOCAL) };
-                    if !lib_handle.is_null() {
-                        break;
+
+                for path in &candidates {
+                    let exists = std::path::Path::new(path).exists();
+                    match unsafe { robust_dlopen(path) } {
+                        Ok(h) => {
+                            record_diag(&format!("✓ dlopen OK: {path} (exists={exists})"));
+                            lib_handle = h;
+                            break;
+                        }
+                        Err(e) => {
+                            if exists {
+                                record_diag(&format!("✗ dlopen failed for {path}: {e}"));
+                            }
+                        }
                     }
                 }
 
                 if lib_handle.is_null() {
+                    record_diag("✗ No candidate libQnnHtp.so could be loaded");
                     return None;
                 }
 
                 unsafe {
                     let get_providers_sym = dlsym(lib_handle, b"QnnInterface_getProviders\0".as_ptr() as *const c_char);
                     if get_providers_sym.is_null() {
+                        let err = dlerror();
+                        let msg = if !err.is_null() { CStr::from_ptr(err).to_string_lossy().to_string() } else { "symbol not found".to_string() };
+                        record_diag(&format!("✗ dlsym QnnInterface_getProviders failed: {msg}"));
                         dlclose(lib_handle);
                         return None;
                     }
@@ -260,13 +372,22 @@ mod android_impl {
                     let get_providers: FnGetProviders = std::mem::transmute(get_providers_sym);
                     let mut providers_ptr: *const *const QnnInterface = ptr::null();
                     let mut num_providers: u32 = 0;
-                    if get_providers(&mut providers_ptr, &mut num_providers) != 0 || num_providers == 0 || providers_ptr.is_null() {
+                    let rc = get_providers(&mut providers_ptr, &mut num_providers);
+                    if rc != 0 || num_providers == 0 || providers_ptr.is_null() {
+                        record_diag(&format!("✗ QnnInterface_getProviders returned rc={rc}, count={num_providers}"));
                         dlclose(lib_handle);
                         return None;
                     }
 
                     let interface = *providers_ptr;
                     let table = (*interface).fn_table;
+                    let backend_id = (*interface).backend_id;
+                    let prov_name = if !(*interface).provider_name.is_null() {
+                        CStr::from_ptr((*interface).provider_name).to_string_lossy().to_string()
+                    } else {
+                        "unknown".to_string()
+                    };
+                    record_diag(&format!("✓ QNN Provider: id={backend_id}, name={prov_name}"));
 
                     let fn_backend_create: FnBackendCreate = std::mem::transmute(table[1]);
                     let fn_backend_free: FnBackendFree = std::mem::transmute(table[8]);
@@ -278,13 +399,17 @@ mod android_impl {
                     let fn_device_free: FnDeviceFree = std::mem::transmute(table[43]);
 
                     let mut backend_handle: QnnHandle = ptr::null_mut();
-                    if fn_backend_create(ptr::null_mut(), ptr::null(), &mut backend_handle) != QNN_SUCCESS {
+                    let b_err = fn_backend_create(ptr::null_mut(), ptr::null(), &mut backend_handle);
+                    if b_err != QNN_SUCCESS || backend_handle.is_null() {
+                        record_diag(&format!("✗ QnnBackend_create failed: code={b_err}"));
                         dlclose(lib_handle);
                         return None;
                     }
+                    record_diag("✓ QnnBackend_create succeeded");
 
                     let mut device_handle: QnnHandle = ptr::null_mut();
-                    let _ = fn_device_create(ptr::null_mut(), ptr::null(), &mut device_handle);
+                    let d_err = fn_device_create(ptr::null_mut(), ptr::null(), &mut device_handle);
+                    record_diag(&format!("ℹ QnnDevice_create: code={d_err}"));
 
                     Some(QnnDriver {
                         _lib_handle: lib_handle,
@@ -488,12 +613,102 @@ mod android_impl {
 
         Ok(output_buf)
     }
+
+    pub fn get_diagnostics() -> String {
+        // Trigger check so get_driver runs
+        let _ = is_available();
+
+        let mut lines = Vec::new();
+        lines.push("=== Qualcomm NPU Diagnostics ===".to_string());
+
+        // Read system properties via /system/bin/getprop
+        for prop in [
+            "ro.soc.model",
+            "ro.board.platform",
+            "ro.hardware",
+            "ro.product.model",
+            "ro.product.brand",
+            "ro.product.manufacturer",
+            "ro.build.version.release",
+            "ro.build.version.sdk",
+        ] {
+            if let Ok(output) = std::process::Command::new("getprop").arg(prop).output() {
+                let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !val.is_empty() {
+                    lines.push(format!("{prop} = {val}"));
+                }
+            }
+        }
+
+        // Check DSP device nodes
+        lines.push("--- Device Nodes ---".to_string());
+        for node in [
+            "/dev/fastrpc-cdsp",
+            "/dev/fastrpc-cdsp-secure",
+            "/dev/adsprpc-smd",
+            "/dev/ion",
+            "/dev/dma_heap/system",
+        ] {
+            let p = std::path::Path::new(node);
+            let exists = p.exists();
+            let readable = std::fs::File::open(node).is_ok();
+            lines.push(format!("{node}: exists={exists}, readable={readable}"));
+        }
+
+        // Check candidate libraries on disk
+        lines.push("--- Discovered Libraries ---".to_string());
+        let mut any_found = false;
+        for path in find_candidate_libraries() {
+            let p = std::path::Path::new(&path);
+            if p.exists() {
+                let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+                lines.push(format!("Found: {path} ({size} bytes)"));
+                any_found = true;
+            }
+        }
+        if !any_found {
+            lines.push("No libQnnHtp*.so candidates found on disk".to_string());
+        }
+
+        // Check DSP skeleton files
+        lines.push("--- DSP Skel Files ---".to_string());
+        for skel in [
+            "/vendor/dsp/cdsp/libQnnHtpV79Skel.so",
+            "/vendor/lib64/libQnnHtpV79Skel.so",
+            "/odm/lib64/libQnnHtpV79Skel.so",
+            "/vendor/dsp/cdsp/libQnnHtpV75Skel.so",
+            "/vendor/dsp/cdsp/libQnnHtpV73Skel.so",
+            "/vendor/dsp/cdsp/libQnnHtpV69Skel.so",
+        ] {
+            let p = std::path::Path::new(skel);
+            if p.exists() {
+                let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+                lines.push(format!("Skel: {skel} ({size} bytes)"));
+            }
+        }
+
+        // Include init log
+        lines.push("--- Driver Init Logs ---".to_string());
+        if let Ok(d) = DIAG_LOG.lock() {
+            if d.is_empty() {
+                lines.push("No driver init logs recorded yet".to_string());
+            } else {
+                lines.extend(d.clone());
+            }
+        }
+
+        lines.push(format!("Final Status: is_available = {}", is_available()));
+        lines.join("\n")
+    }
 }
 
 #[cfg(not(target_os = "android"))]
 mod non_android_impl {
     pub fn check_available() -> bool {
         false
+    }
+    pub fn get_diagnostics() -> String {
+        "Qualcomm QNN HTP is only available on Snapdragon Android devices (SM8750 / SM8650).".to_string()
     }
     pub fn run_styletrans_npu(_: &[u8], _: bool) -> Result<Vec<u8>, String> {
         Err("Qualcomm QNN HTP is only available on Snapdragon Android devices".to_string())
@@ -511,6 +726,18 @@ fn check_qnn_available() -> bool {
     #[cfg(not(target_os = "android"))]
     {
         non_android_impl::check_available()
+    }
+}
+
+/// Retrieve detailed diagnostic report string for NPU acceleration.
+pub fn get_diagnostics() -> String {
+    #[cfg(target_os = "android")]
+    {
+        android_impl::get_diagnostics()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        non_android_impl::get_diagnostics()
     }
 }
 

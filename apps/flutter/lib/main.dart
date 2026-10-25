@@ -4510,47 +4510,93 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       Builder(
                         builder: (context) {
                           final npuReady = XdRemuxFFI.isNpuAvailable();
-                          return Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: npuReady
-                                  ? Colors.green.shade50
-                                  : theme.colorScheme.surfaceContainerHighest.withAlpha(120),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: npuReady
-                                    ? Colors.green.shade300
-                                    : theme.colorScheme.outlineVariant.withAlpha(80),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  npuReady ? Icons.bolt : Icons.memory,
-                                  color: npuReady ? Colors.green.shade700 : theme.colorScheme.outline,
-                                  size: 18,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    npuReady
-                                        ? _t(
-                                            '高通骁龙 8 至尊版 NPU 硬件加速已就绪 (Hexagon HTP V79)，全神经推理 < 0.1 秒！',
-                                            'Qualcomm Snapdragon 8 Elite NPU ready (Hexagon HTP V79), < 0.1s inference!',
-                                          )
-                                        : _t(
-                                            'CPU 纯算软解引擎 (Qualcomm HTP NPU 未激活或非 8 Elite 架构，全神经模式将使用多核 SIMD 运行)',
-                                            'CPU software engine (Qualcomm HTP NPU not detected, FullNeural runs via multi-core SIMD)',
-                                          ),
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: npuReady
-                                          ? Colors.green.shade900
-                                          : theme.colorScheme.onSurfaceVariant,
-                                      fontWeight: npuReady ? FontWeight.w600 : FontWeight.normal,
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () {
+                              final diag = XdRemuxFFI.npuDiagnostics();
+                              showDialog(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: Row(
+                                    children: [
+                                      Icon(
+                                        npuReady ? Icons.bolt : Icons.analytics_outlined,
+                                        color: npuReady ? Colors.green : Colors.blue,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(_t('高通 NPU 硬件诊断报告', 'Qualcomm NPU Diagnostics')),
+                                    ],
+                                  ),
+                                  content: SizedBox(
+                                    width: double.maxFinite,
+                                    child: SingleChildScrollView(
+                                      child: SelectableText(
+                                        diag,
+                                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                                      ),
                                     ),
                                   ),
+                                  actions: [
+                                    TextButton.icon(
+                                      icon: const Icon(Icons.copy, size: 16),
+                                      label: Text(_t('复制诊断信息', 'Copy Diagnostics')),
+                                      onPressed: () {
+                                        Clipboard.setData(ClipboardData(text: diag));
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text(_t('诊断信息已复制到剪贴板', 'Diagnostics copied to clipboard'))),
+                                        );
+                                      },
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(ctx),
+                                      child: Text(_t('确定', 'OK')),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: npuReady
+                                    ? Colors.green.shade50
+                                    : theme.colorScheme.surfaceContainerHighest.withAlpha(120),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: npuReady
+                                      ? Colors.green.shade300
+                                      : theme.colorScheme.outlineVariant.withAlpha(80),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    npuReady ? Icons.bolt : Icons.memory,
+                                    color: npuReady ? Colors.green.shade700 : theme.colorScheme.outline,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      npuReady
+                                          ? _t(
+                                              '高通骁龙 8 至尊版 NPU 硬件加速已就绪 (Hexagon HTP V79)，全神经推理 < 0.1 秒！\n(点击查看诊断报告)',
+                                              'Qualcomm Snapdragon 8 Elite NPU ready (Hexagon HTP V79), < 0.1s inference!\n(Tap for diagnostics report)',
+                                            )
+                                          : _t(
+                                              'CPU 纯算软解引擎 (Qualcomm HTP NPU 未激活或非 8 Elite 架构，全神经模式将使用多核 SIMD)\n(点击查看详细诊断与设备扫描报告)',
+                                              'CPU software engine (Qualcomm HTP NPU not detected, FullNeural runs via multi-core SIMD)\n(Tap for diagnostics report)',
+                                            ),
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: npuReady
+                                            ? Colors.green.shade900
+                                            : theme.colorScheme.onSurfaceVariant,
+                                        fontWeight: npuReady ? FontWeight.w600 : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           );
                         },

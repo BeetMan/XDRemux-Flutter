@@ -1281,6 +1281,14 @@ pub extern "C" fn xdremux_is_npu_available() -> bool {
     qnn_htp::is_available()
 }
 
+/// Retrieve detailed diagnostic report for Qualcomm QNN HTP NPU hardware acceleration.
+/// Returns a freshly allocated C string that MUST be freed with `xdremux_free_string`.
+#[no_mangle]
+pub extern "C" fn xdremux_npu_diagnostics() -> *mut c_char {
+    let diag = qnn_htp::get_diagnostics();
+    CString::new(diag).unwrap_or_default().into_raw()
+}
+
 #[no_mangle]
 pub extern "C" fn xdremux_convert(
     input_path: *const c_char,
