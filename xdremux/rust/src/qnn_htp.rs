@@ -50,6 +50,7 @@ mod android_impl {
 
     const RTLD_NOW: i32 = 2;
     const RTLD_LOCAL: i32 = 0;
+    const RTLD_GLOBAL: i32 = 0x100;
 
     type QnnHandle = *mut c_void;
     type QnnErrorHandle = u64;
@@ -218,60 +219,23 @@ mod android_impl {
                 if !self.backend_handle.is_null() {
                     (self.fn_backend_free)(self.backend_handle);
                 }
-            }
-        }
-    }
-
-    type FnLoaderDlopen = unsafe extern "C" fn(*const c_char, i32, *const c_void) -> *mut c_void;
-
-    static LOADER_DLOPEN: OnceLock<Option<FnLoaderDlopen>> = OnceLock::new();
-
-    fn get_loader_dlopen() -> Option<FnLoaderDlopen> {
-        *LOADER_DLOPEN.get_or_init(|| unsafe {
-            let sym = dlsym(ptr::null_mut(), b"__loader_dlopen\0".as_ptr() as *const c_char);
-            if !sym.is_null() {
-                return Some(std::mem::transmute(sym));
-            }
-            let libdl = dlopen(b"libdl.so\0".as_ptr() as *const c_char, RTLD_NOW | RTLD_LOCAL);
-            if !libdl.is_null() {
-                let sym = dlsym(libdl, b"__loader_dlopen\0".as_ptr() as *const c_char);
-                if !sym.is_null() {
-                    return Some(std::mem::transmute(sym));
+                if !self._lib_handle.is_null() {
+                    robust_dlclose(self._lib_handle);
                 }
             }
-            None
-        })
+        }
     }
 
-    unsafe fn robust_dlopen(path: &str) -> Result<*mut c_void, String> {
-        let c_path = match CString::new(path) {
-            Ok(c) => c,
-            Err(e) => return Err(e.to_string()),
-        };
+    unsafe fn robust_dlopen(path: &str, flags: i32) -> Result<*mut c_void, String> {
+        crate::linker_bypass::bypass_dlopen(path, flags)
+    }
 
-        let _ = dlerror();
+    unsafe fn robust_dlsym(handle: *mut c_void, symbol: &str) -> Result<*mut c_void, String> {
+        crate::linker_bypass::bypass_dlsym(handle, symbol)
+    }
 
-        // 1. Try __loader_dlopen with caller spoofing (system namespace)
-        if let Some(loader_fn) = get_loader_dlopen() {
-            let handle = loader_fn(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL, loader_fn as *const c_void);
-            if !handle.is_null() {
-                return Ok(handle);
-            }
-        }
-
-        // 2. Fallback to standard dlopen
-        let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
-        if !handle.is_null() {
-            return Ok(handle);
-        }
-
-        let err_ptr = dlerror();
-        let err_msg = if !err_ptr.is_null() {
-            CStr::from_ptr(err_ptr).to_string_lossy().to_string()
-        } else {
-            "dlopen returned null with no dlerror message".to_string()
-        };
-        Err(err_msg)
+    unsafe fn robust_dlclose(handle: *mut c_void) -> i32 {
+        crate::linker_bypass::bypass_dlclose(handle)
     }
 
     fn find_candidate_libraries() -> Vec<String> {
@@ -330,9 +294,27 @@ mod android_impl {
         DRIVER
             .get_or_init(|| {
                 // Ensure FastRPC can find Qualcomm HTP skel in vendor DSP directories
-                let adsp_paths = CString::new("/vendor/lib64;/vendor/dsp/cdsp;/system/vendor/lib64;/odm/lib64").ok()?;
+                let adsp_paths = CString::new("/vendor/lib64;/vendor/dsp/cdsp;/odm/lib64;/odm/dsp/cdsp;/system/vendor/lib64;/vendor/lib/rfsa/adsp;/dsp").ok()?;
                 unsafe {
                     setenv(b"ADSP_LIBRARY_PATH\0".as_ptr() as *const c_char, adsp_paths.as_ptr(), 1);
+                }
+
+                // Preload companion stubs if present (e.g. libQnnHtpV79Stub.so for Snapdragon 8 Elite)
+                let preload_candidates = [
+                    "/odm/lib64/libQnnHtpV79Stub.so",
+                    "/vendor/lib64/libQnnHtpV79Stub.so",
+                    "/odm/lib64/libQnnHtpPrepare.so",
+                    "/vendor/lib64/libQnnHtpPrepare.so",
+                    "/odm/lib64/libQnnHtpNetRunExtensions.so",
+                    "/vendor/lib64/libQnnHtpNetRunExtensions.so",
+                ];
+                for preload in preload_candidates {
+                    if std::path::Path::new(preload).exists() {
+                        match unsafe { robust_dlopen(preload, RTLD_NOW | RTLD_GLOBAL) } {
+                            Ok(_) => record_diag(&format!("✓ Preloaded stub: {preload}")),
+                            Err(e) => record_diag(&format!("ℹ Preload stub {preload}: {e}")),
+                        }
+                    }
                 }
 
                 let candidates = find_candidate_libraries();
@@ -340,7 +322,7 @@ mod android_impl {
 
                 for path in &candidates {
                     let exists = std::path::Path::new(path).exists();
-                    match unsafe { robust_dlopen(path) } {
+                    match unsafe { robust_dlopen(path, RTLD_NOW | RTLD_LOCAL) } {
                         Ok(h) => {
                             record_diag(&format!("✓ dlopen OK: {path} (exists={exists})"));
                             lib_handle = h;
@@ -360,14 +342,14 @@ mod android_impl {
                 }
 
                 unsafe {
-                    let get_providers_sym = dlsym(lib_handle, b"QnnInterface_getProviders\0".as_ptr() as *const c_char);
-                    if get_providers_sym.is_null() {
-                        let err = dlerror();
-                        let msg = if !err.is_null() { CStr::from_ptr(err).to_string_lossy().to_string() } else { "symbol not found".to_string() };
-                        record_diag(&format!("✗ dlsym QnnInterface_getProviders failed: {msg}"));
-                        dlclose(lib_handle);
-                        return None;
-                    }
+                    let get_providers_sym = match robust_dlsym(lib_handle, "QnnInterface_getProviders") {
+                        Ok(sym) => sym,
+                        Err(e) => {
+                            record_diag(&format!("✗ dlsym QnnInterface_getProviders failed: {e}"));
+                            robust_dlclose(lib_handle);
+                            return None;
+                        }
+                    };
 
                     let get_providers: FnGetProviders = std::mem::transmute(get_providers_sym);
                     let mut providers_ptr: *const *const QnnInterface = ptr::null();
@@ -375,7 +357,7 @@ mod android_impl {
                     let rc = get_providers(&mut providers_ptr, &mut num_providers);
                     if rc != 0 || num_providers == 0 || providers_ptr.is_null() {
                         record_diag(&format!("✗ QnnInterface_getProviders returned rc={rc}, count={num_providers}"));
-                        dlclose(lib_handle);
+                        robust_dlclose(lib_handle);
                         return None;
                     }
 
@@ -685,6 +667,15 @@ mod android_impl {
                 let size = p.metadata().map(|m| m.len()).unwrap_or(0);
                 lines.push(format!("Skel: {skel} ({size} bytes)"));
             }
+        }
+
+        // Include linker bypass logs
+        lines.push("--- Linker Namespace Bypass Logs ---".to_string());
+        let bypass_logs = crate::linker_bypass::get_bypass_logs();
+        if bypass_logs.is_empty() {
+            lines.push("No linker bypass logs recorded".to_string());
+        } else {
+            lines.extend(bypass_logs);
         }
 
         // Include init log

@@ -29,6 +29,7 @@ mod jpeg_gainmap_metadata;
 pub mod linear_thumbnail;
 pub mod m9_moment;
 pub mod m9_net;
+pub mod linker_bypass;
 pub mod qnn_htp;
 pub mod progress;
 pub mod preview;
