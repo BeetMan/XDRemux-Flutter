@@ -923,7 +923,56 @@ class QueueItem {
       2 => t('解码JPEG…', 'Decoding JPEG…'),
       3 => t('编码 HEVC ${p.current}/${p.total}', 'Encoding HEVC ${p.current}/${p.total}'),
       4 => t('组装输出…', 'Assembling output…'),
+      10 => t('M9 场景还原与 AE 测光…', 'M9 AE metering…'),
+      11 => t('M9 B2Y 减法美学调色…', 'M9 B2Y tone curve…'),
+      12 => t('M9 神经影调推断 (${p.current}/${p.total})…', 'M9 StyleTrans neural (${p.current}/${p.total})…'),
+      13 => t('M9 边缘纹理超分 (${p.current}/${p.total})…', 'M9 ColorFix super-res (${p.current}/${p.total})…'),
+      14 => t('M9 徕卡 17³ 滤镜与胶片颗粒…', 'M9 Leica 3D LUT & grain…'),
+      15 => t('M9 合成 17U 增益图…', 'M9 Ultra HDR GainMap synthesis…'),
+      16 => t('M9 组装写入输出…', 'M9 Assembling output…'),
       _ => '',
+    };
+  }
+
+  /// Whether this item is currently running or processed by the Leica Moment M9 offline engine.
+  bool get isM9Active => (progress?.stage != null && progress!.stage >= 10);
+
+  /// Monotonic completion fraction in [0.0, 1.0] across all pipeline stages.
+  double get fractionalProgress {
+    final p = progress;
+    if (p == null || p.stage == 0) return 0.0;
+    final subRatio = p.total > 0 ? (p.current / p.total).clamp(0.0, 1.0) : 0.0;
+    if (p.stage >= 10) {
+      // Leica Moment M9 offline rendering pipeline:
+      // Stage 10: 场景还原与 17U AE 测光 (0% ~ 4%)
+      // Stage 11: B2Y 减法美学调色 (4% ~ 8%)
+      // Stage 12: 神经影调推断 StyleTransNet (8% ~ 54%)
+      // Stage 13: 边缘纹理超分修复 ColorFixNet (54% ~ 90%)
+      // Stage 14: 徕卡 17³ 滤镜与胶片颗粒 (90% ~ 94%)
+      // Stage 15: 合成 17U Ultra HDR 增益图 (94% ~ 97%)
+      // Stage 16: 组装写入输出 (97% ~ 100%)
+      return switch (p.stage) {
+        10 => 0.01 + 0.03 * subRatio,
+        11 => 0.04 + 0.04 * subRatio,
+        12 => 0.08 + 0.46 * subRatio,
+        13 => 0.54 + 0.36 * subRatio,
+        14 => 0.90 + 0.04 * subRatio,
+        15 => 0.94 + 0.03 * subRatio,
+        16 => 0.97 + 0.03 * subRatio,
+        _ => subRatio,
+      };
+    }
+    // Standard HDR Remux pipeline:
+    // Stage 1: 解析元数据 (0% ~ 10%)
+    // Stage 2: 解码JPEG (10% ~ 25%)
+    // Stage 3: 编码 HEVC (25% ~ 90%)
+    // Stage 4: 组装输出 (90% ~ 100%)
+    return switch (p.stage) {
+      1 => 0.02 + 0.08 * subRatio,
+      2 => 0.10 + 0.15 * subRatio,
+      3 => 0.25 + 0.65 * subRatio,
+      4 => 0.90 + 0.10 * subRatio,
+      _ => subRatio,
     };
   }
 

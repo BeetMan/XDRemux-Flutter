@@ -460,6 +460,16 @@ class XdRemuxFFI {
     }
   }();
 
+  static final bool Function()? _isNpuAvailable = () {
+    try {
+      return _lib.lookupFunction<
+          ffi.Bool Function(),
+          bool Function()>('xdremux_is_npu_available');
+    } catch (_) {
+      return null;
+    }
+  }();
+
   /// Set the Leica Moment M9 offline rendering mode (`0 = Off`, `1 = FastLut`, `2 = FullNeural`).
   static void setM9Mode(int mode) {
     _setM9Mode?.call(mode.clamp(0, 2));
@@ -467,6 +477,9 @@ class XdRemuxFFI {
 
   /// Get the active Leica Moment M9 offline rendering mode (`0..2`).
   static int getM9Mode() => _getM9Mode?.call() ?? 0;
+
+  /// Query whether Qualcomm QNN HTP (Hexagon Tensor Processor) NPU hardware acceleration is available.
+  static bool isNpuAvailable() => _isNpuAvailable?.call() ?? false;
 
   /// Returns the Rust core version string (e.g. "0.1.1").
   static Map<String, dynamic> codecCapabilities() {

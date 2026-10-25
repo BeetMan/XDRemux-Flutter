@@ -29,6 +29,7 @@ mod jpeg_gainmap_metadata;
 pub mod linear_thumbnail;
 pub mod m9_moment;
 pub mod m9_net;
+pub mod qnn_htp;
 pub mod progress;
 pub mod preview;
 pub mod sdr_source;
@@ -1272,6 +1273,12 @@ pub extern "C" fn xdremux_set_m9_mode(mode: u8) {
 #[no_mangle]
 pub extern "C" fn xdremux_get_m9_mode() -> u8 {
     m9_moment::current_m9_mode() as u8
+}
+
+/// Query whether Qualcomm QNN HTP (Hexagon Tensor Processor) NPU hardware acceleration is available.
+#[no_mangle]
+pub extern "C" fn xdremux_is_npu_available() -> bool {
+    qnn_htp::is_available()
 }
 
 #[no_mangle]

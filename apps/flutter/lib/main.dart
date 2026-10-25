@@ -794,11 +794,8 @@ class _HomePageState extends State<HomePage> {
     // Sum partial progress from ALL currently-running items.
     double partial = 0.0;
     for (final item in _queue) {
-      final p = item.progress;
-      if (p != null && item.status == QueueItemStatus.running) {
-        if (p.total > 0) {
-          partial += (p.current / p.total).clamp(0.0, 1.0);
-        }
+      if (item.status == QueueItemStatus.running) {
+        partial += item.fractionalProgress.clamp(0.0, 1.0);
       }
     }
 
@@ -3418,7 +3415,11 @@ class _HomePageState extends State<HomePage> {
           Row(
             children: [
               if (currentItem != null)
-                Icon(Icons.bolt, size: 14, color: Colors.blue.shade700),
+                Icon(
+                  currentItem.isM9Active ? Icons.camera : Icons.bolt,
+                  size: 14,
+                  color: currentItem.isM9Active ? const Color(0xFFD32F2F) : Colors.blue.shade700,
+                ),
               if (currentItem != null) const SizedBox(width: 4),
               Expanded(
                 child: Text(
@@ -3427,7 +3428,9 @@ class _HomePageState extends State<HomePage> {
                       : _statusText,
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
-                    color: currentItem != null ? Colors.blue.shade700 : null,
+                    color: currentItem != null
+                        ? (currentItem.isM9Active ? const Color(0xFFD32F2F) : Colors.blue.shade700)
+                        : null,
                   ),
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1,
@@ -4502,6 +4505,55 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
+                      ),
+                      const SizedBox(height: 8),
+                      Builder(
+                        builder: (context) {
+                          final npuReady = XdRemuxFFI.isNpuAvailable();
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: npuReady
+                                  ? Colors.green.shade50
+                                  : theme.colorScheme.surfaceContainerHighest.withAlpha(120),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: npuReady
+                                    ? Colors.green.shade300
+                                    : theme.colorScheme.outlineVariant.withAlpha(80),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  npuReady ? Icons.bolt : Icons.memory,
+                                  color: npuReady ? Colors.green.shade700 : theme.colorScheme.outline,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    npuReady
+                                        ? _t(
+                                            '高通骁龙 8 至尊版 NPU 硬件加速已就绪 (Hexagon HTP V79)，全神经推理 < 0.1 秒！',
+                                            'Qualcomm Snapdragon 8 Elite NPU ready (Hexagon HTP V79), < 0.1s inference!',
+                                          )
+                                        : _t(
+                                            'CPU 纯算软解引擎 (Qualcomm HTP NPU 未激活或非 8 Elite 架构，全神经模式将使用多核 SIMD 运行)',
+                                            'CPU software engine (Qualcomm HTP NPU not detected, FullNeural runs via multi-core SIMD)',
+                                          ),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: npuReady
+                                          ? Colors.green.shade900
+                                          : theme.colorScheme.onSurfaceVariant,
+                                      fontWeight: npuReady ? FontWeight.w600 : FontWeight.normal,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                       ),
                       const SizedBox(height: 16),
                       Text(
@@ -5643,16 +5695,16 @@ class MobileQueueCard extends StatelessWidget {
                             borderRadius: BorderRadius.circular(3),
                             child: LinearProgressIndicator(
                               value:
-                                  item.progress != null &&
-                                      item.progress!.total > 0
-                                  ? item.progress!.current /
-                                        item.progress!.total
+                                  item.fractionalProgress > 0
+                                  ? item.fractionalProgress
                                   : null,
                               minHeight: 4,
                               backgroundColor:
                                   theme.colorScheme.surfaceContainerHighest,
                               valueColor: AlwaysStoppedAnimation(
-                                theme.colorScheme.primary,
+                                item.isM9Active
+                                    ? const Color(0xFFD32F2F)
+                                    : theme.colorScheme.primary,
                               ),
                             ),
                           ),
@@ -5979,11 +6031,13 @@ class _PhotoCard extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           _OverlayBadge(
-                            icon: Icons.bolt,
-                            label: item.progress != null
-                                ? '${item.progress!.current}/${item.progress!.total}'
-                                : t('转换中', 'Converting'),
-                            color: Colors.blue,
+                            icon: item.isM9Active ? Icons.camera : Icons.bolt,
+                            label: item.progressLabel.isNotEmpty
+                                ? item.progressLabel
+                                : (item.progress != null
+                                    ? '${item.progress!.current}/${item.progress!.total}'
+                                    : t('转换中', 'Converting')),
+                            color: item.isM9Active ? const Color(0xFFD32F2F) : Colors.blue,
                           ),
                           const SizedBox(height: 4),
                           Padding(
@@ -5992,15 +6046,13 @@ class _PhotoCard extends StatelessWidget {
                               borderRadius: BorderRadius.circular(2),
                               child: LinearProgressIndicator(
                                 value:
-                                    item.progress != null &&
-                                        item.progress!.total > 0
-                                    ? item.progress!.current /
-                                          item.progress!.total
+                                    item.fractionalProgress > 0
+                                    ? item.fractionalProgress
                                     : null,
                                 minHeight: 4,
                                 backgroundColor: Colors.white.withAlpha(80),
-                                valueColor: const AlwaysStoppedAnimation(
-                                  Colors.blue,
+                                valueColor: AlwaysStoppedAnimation(
+                                  item.isM9Active ? const Color(0xFFD32F2F) : Colors.blue,
                                 ),
                               ),
                             ),

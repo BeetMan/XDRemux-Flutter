@@ -2061,11 +2061,13 @@ pub fn synthesize_m9_source(
     let height = h as usize;
     let (lux_index, cct, camera, zoom) = extract_shooting_conditions(input_path);
 
-    // 1. Reconstruct linear white-balanced RGB (`lin_wb`)
+    // 1. Stage 10: Reconstruct linear white-balanced RGB (`lin_wb`) & 17U AE metering
+    crate::progress::set_progress(10, 1, 1);
     let lin_wb = reconstruct_scene_linear(&rgb_u8, width, height, source, lux_index, cct);
     let cam2srgb: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-    // 2. Stage 1: B2Y ForRGB (M9 AE re-metering + TMC202 + CC15 + TDL13 + Gamma152 + CV122)
+    // 2. Stage 11: B2Y ForRGB (M9 AE re-metering + TMC202 + CC15 + TDL13 + Gamma152 + CV122)
+    crate::progress::set_progress(11, 1, 1);
     let ae = ae_meter(&lin_wb, width, height, lux_index, camera)?;
     let mut img_rgb = run_b2y_for_rgb(
         &lin_wb,
@@ -2078,7 +2080,7 @@ pub fn synthesize_m9_source(
         camera,
     )?;
 
-    // 3. Stage 2: StyleTransNet + ColorFixNet (when FullNeural mode is selected)
+    // 3. Stage 12 & 13: StyleTransNet + ColorFixNet (when FullNeural mode is selected)
     let style_trans_on = if mode == M9Mode::FullNeural {
         match m9_net::run_styletrans(&img_rgb, width, height, lux_index as f32, cct as f32) {
             Ok(styled) => {
@@ -2094,7 +2096,8 @@ pub fn synthesize_m9_source(
         false
     };
 
-    // 4. Stage 3: LeicaFilter (17^3 3D LUT trilinear lookup + CvStyleEffect vignette & grain)
+    // 4. Stage 14: LeicaFilter (17^3 3D LUT trilinear lookup + CvStyleEffect vignette & grain)
+    crate::progress::set_progress(14, 1, 1);
     let filtered_rgb = apply_leica_filter(
         &img_rgb,
         width,
@@ -2109,7 +2112,8 @@ pub fn synthesize_m9_source(
     // Convert M9 sRGB output to Display P3 (matching Xiaomi 17U `uhdr.py::srgb_to_p3`)
     let m9_p3_u8 = srgb_to_p3_pixels(&filtered_rgb);
 
-    // 5. Stage 4: Xiaomi 17U Single-Frame Ultra HDR GainMap Synthesis (`gainmap.py`)
+    // 5. Stage 15: Xiaomi 17U Single-Frame Ultra HDR GainMap Synthesis (`gainmap.py`)
+    crate::progress::set_progress(15, 1, 1);
     let gm = synthesize_m9_gainmap(
         &lin_wb,
         width,
@@ -2136,6 +2140,8 @@ pub fn synthesize_m9_source(
         None => sdr_source::minimal_exif_tiff(fallback_dt.as_deref().unwrap_or("1970:01:01 00:00:00")),
     });
 
+    // 6. Stage 16: Package source container
+    crate::progress::set_progress(16, 1, 1);
     let container = uhdr_jpeg::synthesize_source_container_from_rgb(&m9_p3_u8, w, h, exif_tiff, true)?;
     let extracted = ExtractedLhdr {
         mode: "uhdr".into(),
