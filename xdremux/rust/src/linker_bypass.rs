@@ -1,24 +1,26 @@
 //! Android Linker Namespace Bypass via dynamic /proc/self/maps and ELF parsing.
 //!
 //! On modern Android (7.0+ through Android 17 / API 37), untrusted applications are
-//! placed in an isolated classloader namespace (`clns-X`), which denies `dlopen()` on
-//! vendor and ODM libraries (`/odm/lib64`, `/vendor/lib64`), throwing:
+//! placed in an isolated classloader namespace (`clns-X`), which denies standard `dlopen()`
+//! on vendor and ODM libraries (`/odm/lib64`, `/vendor/lib64`), throwing:
 //! `library "..." is not accessible for the namespace "clns-X"`.
 //!
-//! However, the dynamic linker (`linker64`) implements `__loader_dlopen` and `__loader_dlsym`,
-//! which evaluate access permissions based on `caller_addr`.
-//! When `caller_addr` belongs to a trusted system library (such as `/system/lib64/libc.so`,
-//! e.g. the address of `malloc` or `setenv`), the linker associates the call with the
-//! system/default namespace, which has unrestricted read and load access to `/odm/lib64`
-//! and `/vendor/lib64`.
+//! In Android's Project Treble architecture:
+//! - Vendor and ODM hardware acceleration libraries belong to the `sphal` (Same-Process HAL) namespace.
+//! - The `(default)` / system namespace is restricted to `/system` and `/apex` partitions and cannot
+//!   load `/odm/lib64` libraries.
+//! - Therefore, passing a `libc.so` caller address fails with:
+//!   `library "/odm/lib64/..." needed or dlopened by "...libc.so" is not accessible for the namespace "(default)"`.
 //!
-//! Because Bionic filters `__loader_*` symbols from public `dlsym()`, this module
-//! dynamically locates `linker64` via `/proc/self/maps` and parses its ELF dynamic symbol table
-//! (`.dynsym`) to retrieve the exact runtime addresses of:
-//! - `__loader_dlopen`
-//! - `__loader_dlsym`
-//! - `__loader_dlclose`
-//! - `__loader_dlerror`
+//! To successfully load `/odm/lib64/libQnnHtp.so` and its Qualcomm V79 companion stubs,
+//! this module implements two complementary mechanisms:
+//! 1. **Explicit Namespace Loading (`__loader_android_dlopen_ext`)**:
+//!    Retrieves the exported `"sphal"` namespace handle via `__loader_android_get_exported_namespace("sphal")`
+//!    and loads the library directly into `sphal` using `ANDROID_DLEXT_USE_NAMESPACE` (0x200).
+//! 2. **Vendor Caller Address Spoofing (`__loader_dlopen`)**:
+//!    Scans `/proc/self/maps` for mapped vendor modules (such as `/vendor/lib64/egl/libGLESv2_adreno.so` or
+//!    other SP-HAL modules). When `caller_addr` resides in a `/vendor/` library, the linker associates
+//!    the call with the `sphal` namespace, allowing unrestricted access to `/odm/lib64/`.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -28,6 +30,27 @@ pub type FnLoaderDlopen = unsafe extern "C" fn(*const c_char, i32, *const c_void
 pub type FnLoaderDlsym = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_void) -> *mut c_void;
 pub type FnLoaderDlclose = unsafe extern "C" fn(*mut c_void) -> i32;
 pub type FnLoaderDlerror = unsafe extern "C" fn() -> *const c_char;
+pub type FnLoaderGetExportedNamespace = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+
+pub const ANDROID_DLEXT_USE_NAMESPACE: u64 = 0x200;
+
+#[repr(C)]
+pub struct AndroidDlExtInfo {
+    pub flags: u64,
+    pub reserved_addr: *mut c_void,
+    pub reserved_size: usize,
+    pub relro_fd: i32,
+    pub library_fd: i32,
+    pub library_fd_offset: i64,
+    pub library_namespace: *mut c_void,
+}
+
+pub type FnLoaderDlopenExt = unsafe extern "C" fn(
+    *const c_char,
+    i32,
+    *const AndroidDlExtInfo,
+    *const c_void,
+) -> *mut c_void;
 
 #[derive(Clone, Copy)]
 pub struct LinkerSymbols {
@@ -35,12 +58,14 @@ pub struct LinkerSymbols {
     pub dlsym: Option<FnLoaderDlsym>,
     pub dlclose: Option<FnLoaderDlclose>,
     pub dlerror: Option<FnLoaderDlerror>,
+    pub get_exported_namespace: Option<FnLoaderGetExportedNamespace>,
+    pub dlopen_ext: Option<FnLoaderDlopenExt>,
 }
 
 static LINKER_SYMBOLS: OnceLock<Option<LinkerSymbols>> = OnceLock::new();
 static BYPASS_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn log_bypass(msg: &str) {
+pub fn log_bypass(msg: &str) {
     if let Ok(mut g) = BYPASS_LOG.lock() {
         g.push(msg.to_string());
     }
@@ -71,6 +96,48 @@ pub fn get_system_caller_addr() -> *const c_void {
     #[cfg(not(target_os = "android"))]
     {
         std::ptr::null()
+    }
+}
+
+/// Scan `/proc/self/maps` to find any mapped module under `/vendor/` or `/odm/`
+/// that belongs to the `sphal` namespace.
+pub fn find_vendor_caller_addr() -> Option<(*const c_void, String)> {
+    let content = std::fs::read_to_string("/proc/self/maps").ok()?;
+    for line in content.lines() {
+        if (line.contains("/vendor/lib64/") || line.contains("/odm/lib64/"))
+            && !line.contains("libQnnHtp")
+        {
+            let mut parts = line.split_whitespace();
+            let range = parts.next()?;
+            let perms = parts.next()?;
+            let offset = parts.next()?;
+            let _dev = parts.next()?;
+            let _inode = parts.next()?;
+            let path = parts.next()?;
+
+            // Look for executable segments first, or ELF header (offset 0)
+            if perms.contains('x') || offset == "00000000" || offset == "0" {
+                let start_str = range.split('-').next()?;
+                if let Ok(addr) = usize::from_str_radix(start_str, 16) {
+                    return Some((addr as *const c_void, path.to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ensure the `sphal` namespace is active by loading a public vendor HAL library (e.g. libEGL.so).
+pub fn warmup_sphal_namespace() {
+    #[cfg(target_os = "android")]
+    {
+        extern "C" {
+            fn dlopen(filename: *const c_char, flags: i32) -> *mut c_void;
+        }
+        unsafe {
+            // libEGL is in /system/etc/public.libraries.txt and automatically triggers the vendor EGL/GLES driver in sphal
+            let _ = dlopen(b"libEGL.so\0".as_ptr() as *const c_char, 2 /* RTLD_NOW */);
+        }
     }
 }
 
@@ -110,7 +177,7 @@ fn resolve_linker_symbols() -> Option<LinkerSymbols> {
             }
         };
 
-        let dlopen_addr = match sym_map.get("__loader_dlopen") {
+        let dlopen_addr = match sym_map.get("__loader_dlopen").or_else(|| sym_map.get("dlopen")) {
             Some(&a) => {
                 log_bypass(&format!("✓ Located __loader_dlopen at 0x{:x}", a));
                 a
@@ -121,15 +188,29 @@ fn resolve_linker_symbols() -> Option<LinkerSymbols> {
             }
         };
 
-        let dlsym_addr = sym_map.get("__loader_dlsym").copied();
+        let dlsym_addr = sym_map.get("__loader_dlsym").or_else(|| sym_map.get("dlsym")).copied();
         if let Some(a) = dlsym_addr {
             log_bypass(&format!("✓ Located __loader_dlsym at 0x{:x}", a));
         }
-        let dlclose_addr = sym_map.get("__loader_dlclose").copied();
-        let dlerror_addr = sym_map.get("__loader_dlerror").copied();
 
-        let caller = get_system_caller_addr();
-        log_bypass(&format!("ℹ Using system caller address from libc: {:p}", caller));
+        let dlclose_addr = sym_map.get("__loader_dlclose").or_else(|| sym_map.get("dlclose")).copied();
+        let dlerror_addr = sym_map.get("__loader_dlerror").or_else(|| sym_map.get("dlerror")).copied();
+
+        let get_exported_ns = sym_map
+            .get("__loader_android_get_exported_namespace")
+            .or_else(|| sym_map.get("android_get_exported_namespace"))
+            .copied();
+        if let Some(a) = get_exported_ns {
+            log_bypass(&format!("✓ Located __loader_android_get_exported_namespace at 0x{:x}", a));
+        }
+
+        let dlopen_ext = sym_map
+            .get("__loader_android_dlopen_ext")
+            .or_else(|| sym_map.get("android_dlopen_ext"))
+            .copied();
+        if let Some(a) = dlopen_ext {
+            log_bypass(&format!("✓ Located __loader_android_dlopen_ext at 0x{:x}", a));
+        }
 
         unsafe {
             Some(LinkerSymbols {
@@ -137,6 +218,8 @@ fn resolve_linker_symbols() -> Option<LinkerSymbols> {
                 dlsym: dlsym_addr.map(|a| std::mem::transmute(a)),
                 dlclose: dlclose_addr.map(|a| std::mem::transmute(a)),
                 dlerror: dlerror_addr.map(|a| std::mem::transmute(a)),
+                get_exported_namespace: get_exported_ns.map(|a| std::mem::transmute(a)),
+                dlopen_ext: dlopen_ext.map(|a| std::mem::transmute(a)),
             })
         }
     }
@@ -236,7 +319,12 @@ pub fn find_symbols_in_elf_bytes(bytes: &[u8], base_addr: usize) -> Option<HashM
                                 end += 1;
                             }
                             if let Ok(name) = std::str::from_utf8(&strtab[st_name..end]) {
-                                if name.starts_with("__loader_") || name == "malloc" || name == "dlopen" {
+                                if name.starts_with("__loader_")
+                                    || name.starts_with("android_")
+                                    || name == "malloc"
+                                    || name == "dlopen"
+                                    || name == "dlsym"
+                                {
                                     results.insert(name.to_string(), base_addr + st_value);
                                 }
                             }
@@ -270,10 +358,8 @@ pub fn find_symbols_in_elf_bytes(bytes: &[u8], base_addr: usize) -> Option<HashM
                 let p_filesz = u64::from_le_bytes(ph[32..40].try_into().ok()?) as usize;
 
                 if p_type == 1 {
-                    // PT_LOAD
                     load_segments.push((p_vaddr, p_offset, p_filesz));
                 } else if p_type == 2 {
-                    // PT_DYNAMIC
                     dynamic_vaddr = p_vaddr;
                     dynamic_filesz = p_filesz;
                 }
@@ -322,7 +408,7 @@ pub fn find_symbols_in_elf_bytes(bytes: &[u8], base_addr: usize) -> Option<HashM
                         }
                     }
                     if num_syms == 0 {
-                        num_syms = 4096; // fallback upper bound
+                        num_syms = 4096;
                     }
 
                     let str_limit = if strtab_size > 0 { str_off + strtab_size } else { bytes.len() };
@@ -344,7 +430,12 @@ pub fn find_symbols_in_elf_bytes(bytes: &[u8], base_addr: usize) -> Option<HashM
                                 end += 1;
                             }
                             if let Ok(name) = std::str::from_utf8(&strtab[st_name..end]) {
-                                if name.starts_with("__loader_") || name == "malloc" || name == "dlopen" {
+                                if name.starts_with("__loader_")
+                                    || name.starts_with("android_")
+                                    || name == "malloc"
+                                    || name == "dlopen"
+                                    || name == "dlsym"
+                                {
                                     results.insert(name.to_string(), base_addr + st_value);
                                 }
                             }
@@ -369,7 +460,6 @@ unsafe fn find_symbols_in_memory(base_addr: usize) -> Option<HashMap<String, usi
     if ehdr_ptr.is_null() {
         return None;
     }
-    // Verify ELF magic
     if std::slice::from_raw_parts(ehdr_ptr, 4) != b"\x7fELF" {
         return None;
     }
@@ -389,7 +479,6 @@ unsafe fn find_symbols_in_memory(base_addr: usize) -> Option<HashMap<String, usi
         let ph_ptr = ehdr_ptr.add(e_phoff + i * e_phentsize);
         let p_type = std::ptr::read_unaligned(ph_ptr as *const u32);
         if p_type == 2 {
-            // PT_DYNAMIC
             dynamic_vaddr = std::ptr::read_unaligned(ph_ptr.add(16) as *const u64) as usize;
             dynamic_memsz = std::ptr::read_unaligned(ph_ptr.add(40) as *const u64) as usize;
             break;
@@ -455,7 +544,12 @@ unsafe fn find_symbols_in_memory(base_addr: usize) -> Option<HashMap<String, usi
                 end += 1;
             }
             if let Ok(name) = std::str::from_utf8(&strtab_bytes[st_name..end]) {
-                if name.starts_with("__loader_") || name == "malloc" || name == "dlopen" {
+                if name.starts_with("__loader_")
+                    || name.starts_with("android_")
+                    || name == "malloc"
+                    || name == "dlopen"
+                    || name == "dlsym"
+                {
                     results.insert(name.to_string(), base_addr + st_value);
                 }
             }
@@ -473,10 +567,74 @@ unsafe fn find_symbols_in_memory(base_addr: usize) -> Option<HashMap<String, usi
 pub unsafe fn bypass_dlopen(path: &str, flags: i32) -> Result<*mut c_void, String> {
     let c_path = CString::new(path).map_err(|e| e.to_string())?;
 
+    // Warm up sphal namespace if not already initialized
+    warmup_sphal_namespace();
+
+    let vendor_caller = find_vendor_caller_addr();
+    if let Some((addr, ref p)) = vendor_caller {
+        log_bypass(&format!("ℹ Found vendor module in maps: {} (addr: {:p})", p, addr));
+    } else {
+        log_bypass("ℹ No vendor module currently mapped in /proc/self/maps");
+    }
+
     if let Some(syms) = get_linker_symbols() {
-        let caller_addr = get_system_caller_addr();
-        let handle = (syms.dlopen)(c_path.as_ptr(), flags, caller_addr);
+        // Strategy 1: Explicit Namespace Loading via __loader_android_dlopen_ext
+        // Target the `sphal` namespace (Same-Process HAL, home of /odm/lib64 and /vendor/lib64)
+        if let (Some(get_ns_fn), Some(dlopen_ext_fn)) = (syms.get_exported_namespace, syms.dlopen_ext) {
+            for target_ns in &["sphal", "vendor", "odm"] {
+                if let Ok(c_ns) = CString::new(*target_ns) {
+                    let ns_ptr = get_ns_fn(c_ns.as_ptr());
+                    if !ns_ptr.is_null() {
+                        log_bypass(&format!("✓ Retrieved exported namespace '{}' handle: {:p}", target_ns, ns_ptr));
+                        let extinfo = AndroidDlExtInfo {
+                            flags: ANDROID_DLEXT_USE_NAMESPACE,
+                            reserved_addr: std::ptr::null_mut(),
+                            reserved_size: 0,
+                            relro_fd: -1,
+                            library_fd: -1,
+                            library_fd_offset: 0,
+                            library_namespace: ns_ptr,
+                        };
+
+                        let caller = vendor_caller.as_ref().map(|(a, _)| *a).unwrap_or_else(get_system_caller_addr);
+                        let handle = dlopen_ext_fn(c_path.as_ptr(), flags, &extinfo, caller);
+                        if !handle.is_null() {
+                            log_bypass(&format!("✓ Successfully loaded {} into namespace '{}'", path, target_ns));
+                            return Ok(handle);
+                        } else if let Some(err_fn) = syms.dlerror {
+                            let p = err_fn();
+                            if !p.is_null() {
+                                let err_str = CStr::from_ptr(p).to_string_lossy().to_string();
+                                log_bypass(&format!("ℹ dlopen_ext for {} into '{}' returned: {}", path, target_ns, err_str));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Strategy 2: Vendor Caller Address Spoofing via __loader_dlopen
+        // Passing an address inside a /vendor/ module causes Bionic to treat the caller as sphal
+        if let Some((v_addr, ref v_path)) = vendor_caller {
+            log_bypass(&format!("ℹ Attempting caller spoofing with vendor module {} ({:p})", v_path, v_addr));
+            let handle = (syms.dlopen)(c_path.as_ptr(), flags, v_addr);
+            if !handle.is_null() {
+                log_bypass(&format!("✓ Successfully loaded {} via vendor caller spoofing", path));
+                return Ok(handle);
+            } else if let Some(err_fn) = syms.dlerror {
+                let p = err_fn();
+                if !p.is_null() {
+                    let err_str = CStr::from_ptr(p).to_string_lossy().to_string();
+                    log_bypass(&format!("ℹ dlopen with vendor caller returned: {}", err_str));
+                }
+            }
+        }
+
+        // Strategy 3: Standard __loader_dlopen with system caller
+        let sys_caller = get_system_caller_addr();
+        let handle = (syms.dlopen)(c_path.as_ptr(), flags, sys_caller);
         if !handle.is_null() {
+            log_bypass(&format!("✓ Successfully loaded {} via system caller", path));
             return Ok(handle);
         }
         if let Some(err_fn) = syms.dlerror {
@@ -520,6 +678,15 @@ pub unsafe fn bypass_dlsym(handle: *mut c_void, symbol: &str) -> Result<*mut c_v
 
     if let Some(syms) = get_linker_symbols() {
         if let Some(dlsym_fn) = syms.dlsym {
+            // First try with vendor caller if available
+            if let Some((v_addr, _)) = find_vendor_caller_addr() {
+                let sym_ptr = dlsym_fn(handle, c_sym.as_ptr(), v_addr);
+                if !sym_ptr.is_null() {
+                    return Ok(sym_ptr);
+                }
+            }
+
+            // Fallback to system caller
             let caller_addr = get_system_caller_addr();
             let sym_ptr = dlsym_fn(handle, c_sym.as_ptr(), caller_addr);
             if !sym_ptr.is_null() {
