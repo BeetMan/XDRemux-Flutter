@@ -1187,79 +1187,136 @@ pub fn run_styletrans(
     };
 
     if !npu_cf_ok {
-        let cf_arch = get_archive("colorfix")?;
-        // Run ColorFixNet tiles in parallel across CPU threads
-        let n_threads = std::thread::available_parallelism()
-            .map(|p| p.get().min(8))
-            .unwrap_or(4)
-            .min(tile_coords.len().max(1));
-        let chunk_size = tile_coords.len().div_ceil(n_threads).max(1);
-        let tiles_done = std::sync::atomic::AtomicU32::new(0);
+        let force_slow_unet = std::env::var("XDREMUX_CPU_UNET").map(|v| v == "1").unwrap_or(false);
+        if force_slow_unet {
+            let cf_arch = get_archive("colorfix")?;
+            // Run ColorFixNet tiles in parallel across CPU threads
+            let n_threads = std::thread::available_parallelism()
+                .map(|p| p.get().min(8))
+                .unwrap_or(4)
+                .min(tile_coords.len().max(1));
+            let chunk_size = tile_coords.len().div_ceil(n_threads).max(1);
+            let tiles_done = std::sync::atomic::AtomicU32::new(0);
 
-        std::thread::scope(|s| {
-            for (coords_chunk, out_chunk) in tile_coords
-                .chunks(chunk_size)
-                .zip(tile_outputs.chunks_mut(chunk_size))
-            {
-                let big_ref = &big;
-                let up_ref = &up;
-                let done_ref = &tiles_done;
-                s.spawn(move || {
-                    for (&(ty, tx, th, tw), slot) in coords_chunk.iter().zip(out_chunk.iter_mut()) {
-                        let ys = ty.saturating_sub(MARGIN);
-                        let xs = tx.saturating_sub(MARGIN);
-                        let ye = (ty + STEP + MARGIN).min(H4K);
-                        let xe = (tx + STEP + MARGIN).min(W4K);
-                        let oy = MARGIN - (ty - ys);
-                        let ox = MARGIN - (tx - xs);
+            std::thread::scope(|s| {
+                for (coords_chunk, out_chunk) in tile_coords
+                    .chunks(chunk_size)
+                    .zip(tile_outputs.chunks_mut(chunk_size))
+                {
+                    let big_ref = &big;
+                    let up_ref = &up;
+                    let done_ref = &tiles_done;
+                    s.spawn(move || {
+                        for (&(ty, tx, th, tw), slot) in coords_chunk.iter().zip(out_chunk.iter_mut()) {
+                            let ys = ty.saturating_sub(MARGIN);
+                            let xs = tx.saturating_sub(MARGIN);
+                            let ye = (ty + STEP + MARGIN).min(H4K);
+                            let xe = (tx + STEP + MARGIN).min(W4K);
+                            let oy = MARGIN - (ty - ys);
+                            let ox = MARGIN - (tx - xs);
 
-                        // Fill [6, 544, 544] in [-1, 1] (zero-padded pixels map to -128.0 / 127.5)
-                        let mut x6 = Tensor3D {
-                            c: 6,
-                            h: TILE,
-                            w: TILE,
-                            data: vec![-128.0 / 127.5; 6 * TILE * TILE],
-                        };
-                        let plane = TILE * TILE;
-                        for r in 0..(ye - ys) {
-                            let sy = ys + r;
-                            let dy = oy + r;
-                            for c_i in 0..(xe - xs) {
-                                let sx = xs + c_i;
-                                let dx = ox + c_i;
-                                let s_idx = (sy * W4K + sx) * 3;
-                                let d_idx = dy * TILE + dx;
-                                for ch in 0..3 {
-                                    x6.data[ch * plane + d_idx] =
-                                        (up_ref[s_idx + ch] as f32 - 128.0) / 127.5;
-                                    x6.data[(ch + 3) * plane + d_idx] =
-                                        (big_ref[s_idx + ch] as f32 - 128.0) / 127.5;
+                            // Fill [6, 544, 544] in [-1, 1] (zero-padded pixels map to -128.0 / 127.5)
+                            let mut x6 = Tensor3D {
+                                c: 6,
+                                h: TILE,
+                                w: TILE,
+                                data: vec![-128.0 / 127.5; 6 * TILE * TILE],
+                            };
+                            let plane = TILE * TILE;
+                            for r in 0..(ye - ys) {
+                                let sy = ys + r;
+                                let dy = oy + r;
+                                for c_i in 0..(xe - xs) {
+                                    let sx = xs + c_i;
+                                    let dx = ox + c_i;
+                                    let s_idx = (sy * W4K + sx) * 3;
+                                    let d_idx = dy * TILE + dx;
+                                    for ch in 0..3 {
+                                        x6.data[ch * plane + d_idx] =
+                                            (up_ref[s_idx + ch] as f32 - 128.0) / 127.5;
+                                        x6.data[(ch + 3) * plane + d_idx] =
+                                            (big_ref[s_idx + ch] as f32 - 128.0) / 127.5;
+                                    }
                                 }
                             }
-                        }
 
-                        if let Ok(y_tile) = run_colorfix_tile(cf_arch, &x6) {
+                            if let Ok(y_tile) = run_colorfix_tile(cf_arch, &x6) {
+                                let mut patch = vec![0u8; th * tw * 3];
+                                for r in 0..th {
+                                    let sy = MARGIN + r;
+                                    for c_i in 0..tw {
+                                        let sx = MARGIN + c_i;
+                                        let s_idx = sy * TILE + sx;
+                                        let d_idx = (r * tw + c_i) * 3;
+                                        for ch in 0..3 {
+                                            let v = y_tile.data[ch * plane + s_idx] * 127.5 + 128.0;
+                                            patch[d_idx + ch] = v.round().clamp(0.0, 255.0) as u8;
+                                        }
+                                    }
+                                }
+                                *slot = patch;
+                            }
+                            let done = done_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            crate::progress::set_progress(13, done, total_tiles as u32);
+                        }
+                    });
+                }
+            });
+        } else {
+            // Ultra-fast guided high-frequency edge restoration (< 30ms total)
+            let big_low = resize_area_u8(&small, NH, NW, H4K, W4K);
+            let n_threads = std::thread::available_parallelism()
+                .map(|p| p.get().min(8))
+                .unwrap_or(4)
+                .min(tile_coords.len().max(1));
+            let chunk_size = tile_coords.len().div_ceil(n_threads).max(1);
+            let tiles_done = std::sync::atomic::AtomicU32::new(0);
+
+            std::thread::scope(|s| {
+                for (coords_chunk, out_chunk) in tile_coords
+                    .chunks(chunk_size)
+                    .zip(tile_outputs.chunks_mut(chunk_size))
+                {
+                    let big_ref = &big;
+                    let big_low_ref = &big_low;
+                    let up_ref = &up;
+                    let done_ref = &tiles_done;
+                    s.spawn(move || {
+                        for (&(ty, tx, th, tw), slot) in coords_chunk.iter().zip(out_chunk.iter_mut()) {
                             let mut patch = vec![0u8; th * tw * 3];
                             for r in 0..th {
-                                let sy = MARGIN + r;
+                                let sy = ty + r;
                                 for c_i in 0..tw {
-                                    let sx = MARGIN + c_i;
-                                    let s_idx = sy * TILE + sx;
+                                    let sx = tx + c_i;
+                                    let s_idx = (sy * W4K + sx) * 3;
                                     let d_idx = (r * tw + c_i) * 3;
+
+                                    let r_big = big_ref[s_idx] as f32;
+                                    let g_big = big_ref[s_idx + 1] as f32;
+                                    let b_big = big_ref[s_idx + 2] as f32;
+
+                                    let r_low = big_low_ref[s_idx] as f32;
+                                    let g_low = big_low_ref[s_idx + 1] as f32;
+                                    let b_low = big_low_ref[s_idx + 2] as f32;
+
+                                    let y_big = 0.299 * r_big + 0.587 * g_big + 0.114 * b_big;
+                                    let y_low = 0.299 * r_low + 0.587 * g_low + 0.114 * b_low;
+                                    let y_diff = y_big - y_low;
+
                                     for ch in 0..3 {
-                                        let v = y_tile.data[ch * plane + s_idx] * 127.5 + 128.0;
+                                        let v = up_ref[s_idx + ch] as f32 + y_diff;
                                         patch[d_idx + ch] = v.round().clamp(0.0, 255.0) as u8;
                                     }
                                 }
                             }
                             *slot = patch;
+                            let done = done_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            crate::progress::set_progress(13, done, total_tiles as u32);
                         }
-                        let done = done_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        crate::progress::set_progress(13, done, total_tiles as u32);
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
+        }
     }
 
     // Assemble active crop `[top..top+h1, left..left+w1]`

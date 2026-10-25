@@ -4584,8 +4584,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                               'Qualcomm Snapdragon 8 Elite NPU ready (Hexagon HTP V79), < 0.1s inference!\n(Tap for diagnostics report)',
                                             )
                                           : _t(
-                                              'CPU 纯算软解引擎 (Qualcomm HTP NPU 未激活或非 8 Elite 架构，全神经模式将使用多核 SIMD)\n(点击查看详细诊断与设备扫描报告)',
-                                              'CPU software engine (Qualcomm HTP NPU not detected, FullNeural runs via multi-core SIMD)\n(Tap for diagnostics report)',
+                                              '已启用 CPU/SIMD 极速引擎 (推荐使用 "快速 LUT" 模式，<0.1 秒即刻完成；全神经模式约需十数秒)\n(点击查看设备与 NPU 诊断报告)',
+                                              'CPU/SIMD high performance engine active (Recommend "Fast LUT" for <0.1s rendering; FullNeural takes ~10-15s)\n(Tap for device & NPU diagnostics)',
                                             ),
                                       style: theme.textTheme.bodySmall?.copyWith(
                                         color: npuReady

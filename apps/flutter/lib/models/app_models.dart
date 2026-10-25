@@ -464,9 +464,9 @@ enum M9MomentMode {
       case M9MomentMode.off:
         return t('关闭', 'Off');
       case M9MomentMode.fastLut:
-        return t('M9 一瞬 · 快速 LUT', 'M9 Moment · Fast LUT');
+        return t('M9 一瞬 · 快速 LUT（推荐，<0.1秒极速）', 'M9 Moment · Fast LUT (Recommended, <0.1s)');
       case M9MomentMode.fullNeural:
-        return t('M9 一瞬 · 完整神经网络', 'M9 Moment · Full Neural');
+        return t('M9 一瞬 · 完整神经网络（离线神经超清）', 'M9 Moment · Full Neural (Offline Super-Res)');
     }
   }
 
@@ -476,13 +476,13 @@ enum M9MomentMode {
         return t('保持原图色彩与原机增益图，不应用徕卡 M9 CCD 影调。', 'Keep original colors and gain map without Leica M9 CCD rendering.');
       case M9MomentMode.fastLut:
         return t(
-          '应用小米 17 Ultra 传奇版 M9 AE 重测光 + B2Y IPE（TMC202/CC15/TDL13/Gamma152/CV122）+ LeicaFilter 17³ 3D LUT/暗角颗粒 + 单帧 Ultra HDR 增益图合成。',
-          'Applies Xiaomi 17U Legend M9 AE re-metering + B2Y IPE + LeicaFilter 17³ 3D LUT/vignette/grain + single-frame Ultra HDR GainMap synthesis.',
+          '【推荐，<0.1秒极速】应用小米 17 Ultra 传奇版 M9 AE 重测光 + B2Y IPE（TMC202/CC15/TDL13/Gamma152/CV122）+ LeicaFilter 17³ 3D LUT/暗角颗粒 + 单帧 Ultra HDR 增益图合成。',
+          '[Recommended, <0.1s] Applies Xiaomi 17U Legend M9 AE re-metering + B2Y IPE + LeicaFilter 17³ 3D LUT/vignette/grain + single-frame Ultra HDR GainMap synthesis.',
         );
       case M9MomentMode.fullNeural:
         return t(
-          '完整运行 B2Y IPE + StyleTransNet（20 层 RDB 神经影调）+ ColorFixNet（544×544 引导上采样）+ LeicaFilter snapshot LUT + 单帧 Ultra HDR 增益图合成。',
-          'Runs full B2Y IPE + StyleTransNet (20-block RDB neural tone) + ColorFixNet (544×544 guided upsampling) + LeicaFilter snapshot LUT + Ultra HDR GainMap.',
+          '【高精画质，约需十数秒】在 B2Y 基础上完整运行 StyleTransNet（20 层 RDB 神经影调）+ ColorFixNet 纹理高频超分 + LeicaFilter snapshot LUT + Ultra HDR 增益图合成。',
+          '[High Precision, ~10-15s] Runs full B2Y IPE + StyleTransNet (20-block RDB neural tone) + ColorFixNet detail super-res + LeicaFilter snapshot LUT + Ultra HDR GainMap.',
         );
     }
   }

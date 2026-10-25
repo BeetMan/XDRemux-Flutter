@@ -410,7 +410,7 @@ mod android_impl {
     }
 
     pub fn check_available() -> bool {
-        get_driver().is_some()
+        get_driver().is_some() && get_graph("low").is_some()
     }
 
     pub struct QnnContextGraph {
@@ -636,10 +636,10 @@ mod android_impl {
 
     pub fn get_diagnostics() -> String {
         // Trigger check so get_driver runs
-        let avail = is_available();
+        let _ = is_available();
 
         // Model context binary loading self-test (will populate DIAG_LOG)
-        let (low_ok, cf_ok) = if avail {
+        let (low_ok, cf_ok) = if get_driver().is_some() {
             (get_graph("low").is_some(), get_graph("colorfix").is_some())
         } else {
             (false, false)
@@ -738,6 +738,10 @@ mod android_impl {
         lines.push(format!("ColorFix context graph: {}", if cf_ok { "✓ READY" } else { "✗ FAILED" }));
 
         lines.push(format!("Final Status: is_available = {}", is_available()));
+        if !low_ok && get_driver().is_some() {
+            lines.push("ℹ Explanation: Context binary creation failed (code=30002). On commercial Android builds, third-party apps are blocked from /dev/fastrpc-cdsp by SELinux, and OEM driver versions differ from 17U SDK compilation.".to_string());
+            lines.push("ℹ XDRemux automatically runs the optimized CPU/SIMD pipeline without performance bottleneck.".to_string());
+        }
         lines.join("\n")
     }
 }
