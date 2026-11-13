@@ -593,6 +593,9 @@ unsafe fn open_encoder(
         set_param(param, "aq-mode", "1");
     }
 
+    if exp_encoder_tool().is_some() {
+        eprintln!("[exp-encoder] WARNING: x265 opened directly {width}x{height} rgb={is_rgb}");
+    }
     xlog(&format!("x265 opening {}x{} (rgb={})", width, height, is_rgb));
     let encoder = x265_encoder_open_216(param);
     if encoder.is_null() {
@@ -636,6 +639,79 @@ pub fn x265_encode_tiles_oppo_sdr(
     x265_encode_tiles_inner(tiles, width, height, pixel_bytes, use_420, true, false)
 }
 
+
+// ===========================================================================
+// EXPERIMENT (apple-drop-x265 phase 0) -- never merge.
+// XDREMUX_EXP_ENCODER=<tool> routes every encode through an external tool
+// (VideoToolbox) instead of x265. The tool gets a job directory with
+// `job.txt` + `in_<i>.raw` (planar Y,U,V; 10-bit as little-endian u16) and
+// writes `out_<i>.hevc` (Annex-B, parameter sets + one picture).
+// ===========================================================================
+#[cfg(not(xdremux_ffmpeg_fallback))]
+pub fn exp_encoder_tool() -> Option<String> {
+    std::env::var("XDREMUX_EXP_ENCODER").ok().filter(|s| !s.is_empty())
+}
+
+#[cfg(xdremux_ffmpeg_fallback)]
+pub fn exp_encoder_tool() -> Option<String> {
+    None
+}
+
+/// The public VideoToolbox API has no 8-bit 4:4:4, so the experiment forces
+/// every three-channel picture to 4:2:0.
+pub fn exp_force_420() -> bool {
+    exp_encoder_tool().is_some()
+}
+
+#[cfg(not(xdremux_ffmpeg_fallback))]
+fn exp_external_encode(
+    tool: &str,
+    kind: &str,
+    width: u32,
+    height: u32,
+    full_range: bool,
+    colour: (&str, &str, &str),
+    label: &str,
+    inputs: &[Vec<u8>],
+) -> std::io::Result<Vec<Vec<u8>>> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("xdremux-exp-{}-{}", std::process::id(), n));
+    std::fs::create_dir_all(&dir)?;
+    let job = format!(
+        "kind={kind}\nwidth={width}\nheight={height}\ncount={}\nfull_range={}\nprimaries={}\ntransfer={}\nmatrix={}\nlabel={label}\n",
+        inputs.len(),
+        full_range as u8,
+        colour.0,
+        colour.1,
+        colour.2
+    );
+    std::fs::write(dir.join("job.txt"), job)?;
+    for (i, data) in inputs.iter().enumerate() {
+        std::fs::write(dir.join(format!("in_{i}.raw")), data)?;
+    }
+    let status = std::process::Command::new(tool).arg(&dir).status()?;
+    if !status.success() {
+        return Err(io_err(&format!("exp encoder failed: {status} ({})", dir.display())));
+    }
+    let mut out = Vec::with_capacity(inputs.len());
+    let mut total = 0usize;
+    for i in 0..inputs.len() {
+        let stream = std::fs::read(dir.join(format!("out_{i}.hevc")))?;
+        total += stream.len();
+        out.push(stream);
+    }
+    eprintln!(
+        "[exp-encoder] {label} kind={kind} {width}x{height} n={} bytes={total}",
+        inputs.len()
+    );
+    if std::env::var_os("XDREMUX_EXP_KEEP").is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(out)
+}
+
 #[cfg(not(xdremux_ffmpeg_fallback))]
 fn x265_encode_tiles_inner(
     tiles: &[&[u8]],
@@ -656,6 +732,60 @@ fn x265_encode_tiles_inner(
         if t.len() != expected {
             return Err(io_err("tile size mismatch in batch encode"));
         }
+    }
+
+    if let Some(tool) = exp_encoder_tool() {
+        let is_rgb = pixel_bytes == 3;
+        if is_rgb && !use_420 {
+            return Err(io_err("exp encoder: 8-bit 4:4:4 requested (no public VideoToolbox profile)"));
+        }
+        let kind = if use_420 { "yuv420_8" } else { "mono8" };
+        let colour = if !is_rgb {
+            ("undef", "undef", "undef")
+        } else if icc_rgb {
+            ("undef", "undef", "bt709")
+        } else if oppo_sdr {
+            ("bt470bg", "srgb", "smpte170m")
+        } else {
+            ("bt709", "bt709", "bt709")
+        };
+        let label = if !is_rgb {
+            "gray"
+        } else if icc_rgb {
+            "rgb-icc"
+        } else if oppo_sdr {
+            "rgb-oppo"
+        } else {
+            "rgb"
+        };
+        let inputs: Vec<Vec<u8>> = tiles
+            .iter()
+            .map(|tile| {
+                if !use_420 {
+                    return tile.to_vec();
+                }
+                let (mut y, u, v) = if is_rgb {
+                    if oppo_sdr {
+                        rgb_to_yuv420_limited601(tile, width, height)
+                    } else {
+                        rgb_to_yuv420(tile, width, height)
+                    }
+                } else {
+                    let cw = ((width + 1) / 2) as usize;
+                    let ch = ((height + 1) / 2) as usize;
+                    (tile.to_vec(), vec![128u8; cw * ch], vec![128u8; cw * ch])
+                };
+                y.extend_from_slice(&u);
+                y.extend_from_slice(&v);
+                y
+            })
+            .collect();
+        let streams = exp_external_encode(&tool, kind, width, height, true, colour, label, &inputs)?;
+        return Ok(streams
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| if i == 0 { s } else { drop_parameter_nals(&s) })
+            .collect());
     }
 
     // Encode one tile with its own single-frame encoder session. This is
@@ -1361,6 +1491,25 @@ pub fn encode_thumbnail_10bit(
         return Err(io_err("10-bit thumbnail: raster size mismatch"));
     }
     let (y_plane, u_plane, v_plane) = codes16_to_yuv420_10bit(codes16, width, height);
+    if let Some(tool) = exp_encoder_tool() {
+        let mut raw = Vec::with_capacity((y_plane.len() + u_plane.len() + v_plane.len()) * 2);
+        for plane in [&y_plane, &u_plane, &v_plane] {
+            for sample in plane.iter() {
+                raw.extend_from_slice(&sample.to_le_bytes());
+            }
+        }
+        let streams = exp_external_encode(
+            &tool,
+            "yuv420_10",
+            width,
+            height,
+            false,
+            ("undef", "undef", "undef"),
+            "linear-thumbnail",
+            &[raw],
+        )?;
+        return streams.into_iter().next().ok_or_else(|| io_err("exp encoder: no stream"));
+    }
     let mut out_ptr: *mut u8 = std::ptr::null_mut();
     let mut out_len: c_int = 0;
     let status = unsafe {

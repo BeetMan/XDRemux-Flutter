@@ -524,6 +524,7 @@ pub(crate) fn synthesize_source_container_from_rgb_with_icc(
     rgb: &[u8], width: u32, height: u32, exif_tiff: Option<Vec<u8>>,
     use_420: bool, icc: Option<&[u8]>,
 ) -> Result<Vec<u8>, String> {
+    let use_420 = use_420 || crate::hevc::exp_force_420();
     if let Some(profile) = icc { crate::jpeg_color::validate_rgb_icc(profile)?; }
     let rgb = rgb.to_vec();
     let cols = width.div_ceil(TILE_SIZE).max(1);

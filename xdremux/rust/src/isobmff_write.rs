@@ -986,7 +986,7 @@ fn tile_and_encode(
     // Gallery reads 4:2:0 only). When OPPO compat is off, keep 4:4:4 for the
     // best chroma precision — this is also what Windows/Android originally
     // produced.
-    let use_420 = oppo_compat.wants_oppo_compat();
+    let use_420 = oppo_compat.wants_oppo_compat() || (pixel_bytes == 3 && crate::hevc::exp_force_420());
     let batch_streams = crate::hevc::x265_encode_tiles(
         &tile_refs,
         tile_size,
