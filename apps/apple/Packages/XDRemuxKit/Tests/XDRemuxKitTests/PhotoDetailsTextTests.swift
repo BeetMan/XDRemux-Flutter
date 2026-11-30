@@ -7,6 +7,42 @@ final class PhotoDetailsTextTests: XCTestCase {
         try JSONDecoder().decode(PhotoDetails.self, from: Data(json.utf8))
     }
 
+    func testOppoTailBecomesOneVendorBlock() throws {
+        let json = """
+        {"success":true,"oppo":{
+          "device":"OPPO Find X8 Ultra",
+          "entries":[
+            {"name":"src.image","length":2223272},
+            {"name":"filter.info","length":140},
+            {"name":"private.emptyspace","length":4}
+          ],
+          "filter":{"colorTemperature":6119,"enabled":true,"intensity":100,"lut":"fuji_cc.bin",
+            "luxIndex":289.6,"mirrored":true,"saturation":1,"softLight":true,"sourceOrientation":270,"version":4},
+          "portrait":{"camera":"front","depthHeight":616,"depthWidth":820,"fNumber":4.5,"faceCount":1,"mirrored":true},
+          "sourceImage":{"height":2464,"width":3280},
+          "watermark":{"kind":"frame","margins":{"bottom":1082,"left":136,"right":136,"top":1082},
+            "picture":{"height":6560,"width":4928,"x":136,"y":1082},"style":"hassel_style_master_mode_1"}
+        }}
+        """
+        let details = try details(json)
+        XCTAssertEqual(details.privateVendorBlocks.map(\.brand), ["oppo"])
+        XCTAssertEqual(details.privateVendorBlocks.first?.title, "OPPO 私有数据")
+        let rows = Dictionary(uniqueKeysWithValues: (details.privateVendorBlocks.first?.rows ?? []).map { ($0.label, $0.value) })
+        XCTAssertEqual(rows["水印机型"], "OPPO Find X8 Ultra")
+        XCTAssertEqual(rows["水印"], "烘焙边框")
+        XCTAssertEqual(rows["水印样式"], "hassel_style_master_mode_1")
+        XCTAssertEqual(rows["边框内画面"], "4928 × 6560，边框 左 136 上 1082 右 136 下 1082")
+        XCTAssertEqual(rows["滤镜"], "fuji_cc.bin，强度 100，柔光")
+        XCTAssertEqual(rows["拍摄时的光线"], "色温 6119，照度指数 289.6")
+        XCTAssertEqual(rows["原图方向"], "270°，成片左右镜像")
+        XCTAssertEqual(rows["滤镜数据版本"], "4.0")
+        XCTAssertEqual(rows["人像景深"], "前置 820 × 616，虚化光圈 f/4.5，1 张人脸，成片左右镜像")
+        XCTAssertEqual(rows["未处理原图"], "3280 × 2464")
+        XCTAssertEqual(rows["尾部条目"], "3 项，共 2.12 MB")
+        XCTAssertEqual(rows["条目清单"], "src.image (2.12 MB)\nfilter.info (140 B)\nprivate.emptyspace (4 B)")
+        XCTAssertTrue(try details(#"{"success":true}"#).privateVendorBlocks.isEmpty)
+    }
+
     func testMegapixelsRoundsByMagnitude() throws {
         XCTAssertEqual(try details(#"{"success":true,"width":8192,"height":7168}"#).megapixelsText, "59 MP")
         XCTAssertEqual(try details(#"{"success":true,"width":3244,"height":5444}"#).megapixelsText, "18 MP")

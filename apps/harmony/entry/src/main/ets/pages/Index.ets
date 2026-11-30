@@ -45,6 +45,7 @@ import {
   NativePhotoDetails,
   NativeProgress
 } from '../queue/NativeTypes';
+import { VendorPrivateBlock, VendorPrivateRow, vendorPrivateBlocks } from '../queue/VendorPrivateInfo';
 import {
   QueueController,
   QueueItem,
@@ -6157,6 +6158,21 @@ struct Index {
             .fontColor(this.galleryInfoPanelSecondaryTextColor())
             .width('100%')
             .margin({ top: 8 });
+          ForEach(vendorPrivateBlocks(this.galleryDetails), (block: VendorPrivateBlock) => {
+            Text(block.title)
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.galleryInfoPanelPrimaryTextColor())
+              .width('100%')
+              .margin({ top: 14, bottom: 4 });
+            ForEach(block.rows, (row: VendorPrivateRow) => {
+              Text(row.label + '  ' + row.text)
+                .fontSize(13)
+                .fontColor(this.galleryInfoPanelSecondaryTextColor())
+                .width('100%')
+                .margin({ top: 8 });
+            }, (row: VendorPrivateRow) => block.brand + ':' + row.label);
+          }, (block: VendorPrivateBlock) => block.brand);
         }
         }
       }

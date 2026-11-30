@@ -143,6 +143,17 @@ struct PhotoDetailView: View {
                                        m.isDualStream ? L("双流") : nil,
                                        m.hasAudio == true ? L("有声音") : nil].compactMap { $0 }.joined(separator: " · "))
                 }
+                ForEach(item.details?.privateVendorBlocks ?? []) { block in
+                    GridRow {
+                        Text(block.title)
+                            .font(.subheadline.weight(.semibold))
+                            .gridCellColumns(2)
+                            .padding(.top, 6)
+                    }
+                    ForEach(block.rows) { row in
+                        InfoRow(verbatim: row.label, row.value)
+                    }
+                }
             }
     }
 
@@ -650,6 +661,13 @@ struct InfoRow: View {
 
     init(_ label: LocalizedStringKey, _ value: String?, singleLine: Bool = false) {
         self.label = label
+        self.value = value
+        self.singleLine = singleLine
+    }
+
+    /// A label that is already the display text, such as a vendor-block row.
+    init(verbatim label: String, _ value: String?, singleLine: Bool = false) {
+        self.label = LocalizedStringKey(stringLiteral: label)
         self.value = value
         self.singleLine = singleLine
     }
