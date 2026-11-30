@@ -23,6 +23,70 @@ extension XDRemuxEngine: ConversionBackend {
 
 extension XDRemuxEngine: Styles3Backend {}
 
+/// One opaque Xiaomi blob, or one watermark switch (`on` set, `length` absent).
+public struct XiaomiNamedValue: Codable, Equatable, Sendable {
+    public var name: String
+    public var length: Int?
+    public var on: Bool?
+}
+
+public struct XiaomiWatermark: Codable, Equatable, Sendable {
+    public var device: String?
+    public var logo: String?
+    public var switches: [XiaomiNamedValue]?
+}
+
+/// `madrid_image` size and the three switches whose values were checked.
+public struct XiaomiMadrid: Codable, Equatable, Sendable {
+    public var width: Int?
+    public var height: Int?
+    public var location: Bool?
+    public var time: Bool?
+    public var dark: Bool?
+}
+
+/// Checked Xiaomi fields. Opaque blobs stay in `entries` as a name and a length.
+public struct XiaomiPrivateInfo: Codable, Equatable, Sendable {
+    public var makerNote: XiaomiNamedValue?
+    public var watermark: XiaomiWatermark?
+    public var madrid: XiaomiMadrid?
+    public var user: Bool?
+    public var entries: [XiaomiNamedValue]?
+
+    public var rows: [(label: String, value: String)] {
+        var lines: [(String, String)] = []
+        if let device = watermark?.device, !device.isEmpty {
+            lines.append(("水印机型", device))
+        }
+        if let logo = watermark?.logo, !logo.isEmpty {
+            lines.append(("水印标志", logo))
+        }
+        if let switches = watermark?.switches, !switches.isEmpty {
+            let text = switches.map { "\($0.name) \($0.on == true ? "开" : "关")" }.joined(separator: "\n")
+            lines.append(("水印开关", text))
+        }
+        if let madrid, let width = madrid.width, let height = madrid.height {
+            lines.append(("madrid_image", "\(width) × \(height)"))
+            var flags: [String] = []
+            if let on = madrid.location { flags.append("location_enabled \(on ? "开" : "关")") }
+            if let on = madrid.time { flags.append("time_enabled \(on ? "开" : "关")") }
+            if let on = madrid.dark { flags.append("dark \(on ? "开" : "关")") }
+            if !flags.isEmpty { lines.append(("madrid 开关", flags.joined(separator: "\n"))) }
+        }
+        if user == true { lines.append(("User", "有")) }
+        for entry in entries ?? [] {
+            lines.append((entry.name, Self.byteSize(entry.length ?? 0)))
+        }
+        return lines
+    }
+
+    private static func byteSize(_ bytes: Int) -> String {
+        if bytes >= 1024 * 1024 { return String(format: "%.2f MB", Double(bytes) / 1024 / 1024) }
+        if bytes >= 1024 { return String(format: "%.1f KB", Double(bytes) / 1024) }
+        return "\(bytes) B"
+    }
+}
+
 /// Decoded `xdremux_inspect_photo_details` report. Keys follow
 /// `xdremux/rust/src/photo_details.rs`; all fields are optional because Rust
 /// omits what it could not read.
@@ -46,6 +110,8 @@ public struct PhotoDetails: Codable, Equatable, Sendable {
     public var gainMapMax: Double?
     public var applePhotographicStyles: Bool?
     public var applePortrait: Bool?
+    /// Xiaomi private photo data. Absent when none of the checked fields exist.
+    public var xiaomi: XiaomiPrivateInfo?
 
     public var dimensionsText: String? {
         guard let width, let height else { return nil }

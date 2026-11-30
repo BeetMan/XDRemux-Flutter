@@ -43,6 +43,9 @@ pub struct PhotoDetails {
 
     // OPPO private tail data, see `oppo_details`. Absent without a tail.
     pub oppo: Option<serde_json::Value>,
+    // Xiaomi private photo data, see `xiaomi_details`. Absent when none of
+    // the checked fields are present.
+    pub xiaomi: Option<serde_json::Value>,
 }
 
 impl PhotoDetails {
@@ -111,6 +114,9 @@ impl PhotoDetails {
         }
         if let Some(v) = &self.oppo {
             map.insert("oppo".into(), v.clone());
+        }
+        if let Some(v) = &self.xiaomi {
+            map.insert("xiaomi".into(), v.clone());
         }
         serde_json::Value::Object(map)
     }
@@ -560,8 +566,10 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
         details.gain_map_max = Some((gain_map_max * 10.0).round() / 10.0);
     }
 
-    // 4. OPPO private tail
+    // 4. OPPO private tail, then Xiaomi private data. Each brand is its own
+    // optional object and is omitted when that brand wrote nothing we report.
     details.oppo = crate::oppo_details::inspect(data);
+    details.xiaomi = crate::xiaomi_details::inspect(data);
 
     details
 }

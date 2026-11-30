@@ -976,6 +976,7 @@ name = "xdremux-core"
 version = "0.4.8"
 dependencies = [
  "cc",
+ "flate2",
  "heif-oxide",
  "jpeg-decoder",
  "libc",

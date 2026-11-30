@@ -45,6 +45,7 @@ import {
   NativePhotoDetails,
   NativeProgress
 } from '../queue/NativeTypes';
+import { XiaomiDetailRow, xiaomiDetailRows } from '../queue/XiaomiPrivateInfo';
 import {
   QueueController,
   QueueItem,
@@ -357,6 +358,7 @@ struct Index {
   @State private galleryCopiedBytes: number = 0;
   @State private galleryCurrentItem: GalleryLibraryItem | undefined = undefined;
   @State private galleryDetails: NativePhotoDetails | undefined = undefined;
+  @State private xiaomiPanelOpen: boolean = false;
   @State private galleryClassification: NativeClassificationResult | undefined = undefined;
   @State private gallerySystemImageIsHdr: boolean = false;
 
@@ -6157,6 +6159,32 @@ struct Index {
             .fontColor(this.galleryInfoPanelSecondaryTextColor())
             .width('100%')
             .margin({ top: 8 });
+          if (xiaomiDetailRows(this.galleryDetails.xiaomi).length > 0) {
+            Row() {
+              Text('小米私有数据')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.galleryInfoPanelPrimaryTextColor())
+                .layoutWeight(1)
+              Text(this.xiaomiPanelOpen ? '收起' : '展开')
+                .fontSize(13)
+                .fontColor(this.galleryInfoPanelSecondaryTextColor())
+            }
+            .width('100%')
+            .margin({ top: 14 })
+            .onClick((): void => {
+              this.xiaomiPanelOpen = !this.xiaomiPanelOpen;
+            })
+            if (this.xiaomiPanelOpen) {
+              ForEach(xiaomiDetailRows(this.galleryDetails.xiaomi), (row: XiaomiDetailRow) => {
+                Text(row.label + '  ' + row.text)
+                  .fontSize(13)
+                  .fontColor(this.galleryInfoPanelSecondaryTextColor())
+                  .width('100%')
+                  .margin({ top: 8 })
+              }, (row: XiaomiDetailRow) => row.label)
+            }
+          }
         }
         }
       }

@@ -113,11 +113,45 @@ struct PhotoDetailView: View {
     private func infoSection(_ item: PhotoItem) -> some View {
         GroupBox {
             DisclosureGroup(isExpanded: $showInfo) {
-                infoGrid(item).padding(.top, 8)
+                VStack(alignment: .leading, spacing: 8) {
+                    infoGrid(item)
+                    if let xiaomi = item.details?.xiaomi, !xiaomi.rows.isEmpty {
+                        XiaomiPrivatePanel(info: xiaomi)
+                    }
+                }
+                .padding(.top, 8)
             } label: {
                 Text("照片信息").font(.headline)
             }
             // A section header, not a link: keep the accent off the label.
+            .tint(.primary)
+        }
+    }
+
+    /// One brand, one panel. A `DisclosureGroup` starts collapsed.
+    private struct XiaomiPrivatePanel: View {
+        let info: XiaomiPrivateInfo
+
+        var body: some View {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(info.rows.enumerated()), id: \.offset) { _, row in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(row.label)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 88, alignment: .trailing)
+                            Text(row.value)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.callout)
+                    }
+                }
+                .padding(.top, 4)
+            } label: {
+                Text("小米私有数据")
+                    .font(.subheadline.weight(.semibold))
+            }
             .tint(.primary)
         }
     }
