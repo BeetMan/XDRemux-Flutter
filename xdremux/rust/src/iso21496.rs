@@ -172,11 +172,15 @@ fn validate_uhdr_gain_parameters(info: &OppoUhdrInfo) -> Result<(), String> {
 /// `tmap` writer or an XMP block.
 ///
 /// Checks the invariants a byte-level writer cannot repair: every channel
-/// field must cover `channel_count`, bounds and gamma must be finite (gamma
-/// strictly positive), the upper bound must not be below the lower bound, and
-/// headroom/scale must be finite. Trailing values beyond `channel_count` are
-/// ignored, matching how [`make_imageio_native_tmap_payload`] and
+/// field must cover `channel_count`, bounds and gamma must be finite, gamma's
+/// numerator must not be 0 (ISO 21496-1 C.2.3), the upper bound must not be
+/// below the lower bound, headroom and scale must be finite, and the two
+/// headrooms must not be equal (C.2.3). Trailing values beyond `channel_count`
+/// are ignored, matching how [`make_imageio_native_tmap_payload`] and
 /// [`make_iso21496_metadata_payload`] read per-channel fields.
+///
+/// [`build_iso_metadata`] does not call this. An LHDR scale of 1 produces
+/// equal headrooms and still writes a 62-byte tmap.
 pub fn validate_iso_meta(meta: &IsoMeta) -> Result<(), String> {
     if meta.channel_count == 0 || meta.channel_count > 3 {
         return Err(format!(
@@ -189,6 +193,11 @@ pub fn validate_iso_meta(meta: &IsoMeta) -> Result<(), String> {
         || !meta.scale.is_finite()
     {
         return Err("ISO gain-map headroom and scale must be finite".into());
+    }
+    if meta.hdr_capacity_min == meta.hdr_capacity_max {
+        return Err(
+            "ISO gain-map base and alternate headrooms must not be equal".into(),
+        );
     }
 
     let channel_fields: [(&str, &Vec<f32>); 5] = [
@@ -223,9 +232,9 @@ pub fn validate_iso_meta(meta: &IsoMeta) -> Result<(), String> {
                 "reversed ISO gain-map range for channel {channel}: max {gain_max} < min {gain_min}"
             ));
         }
-        if !gamma.is_finite() || gamma < 0.0 {
+        if !gamma.is_finite() || gamma <= 0.0 {
             return Err(format!(
-                "ISO gain-map gamma for channel {channel} must be finite and >= 0, got {gamma}"
+                "ISO gain-map gamma for channel {channel} must be finite and > 0, got {gamma}"
             ));
         }
         if !meta.offset_sdr[channel].is_finite() || !meta.offset_hdr[channel].is_finite() {
@@ -661,12 +670,13 @@ fn channel_count_for_iso_meta(meta: &IsoMeta) -> usize {
     }
 }
 
-/// Build a strict ISO 21496-1 GainMapMetadata (Appendix C.2.2) binary payload.
+/// Build bare ISO 21496-1 GainMapMetadata (Appendix C.2.2).
 ///
-/// Layout (matches the Python reference implementation):
+/// This is not the tmap item. The item adds `ToneMapImage.version` and is
+/// 62 or 142 bytes. Layout:
 /// ```text
 /// [u16be minimum_version=0][u16be writer_version=0]   // 4 bytes
-/// [u8 flags][u8 0][u8 0][u8 0]                        // 4 bytes
+/// [u8 flags]                                          // 1 byte
 /// [u32be base_hdr_headroom_num][u32be 100000]         // 8 bytes
 /// [u32be alt_hdr_headroom_num][u32be 100000]          // 8 bytes
 /// per channel:
@@ -675,11 +685,11 @@ fn channel_count_for_iso_meta(meta: &IsoMeta) -> usize {
 ///     u32be gamma *100k         u32be 100000          // 8 bytes
 ///     i32be base_offset *100k   u32be 100000          // 8 bytes
 ///     i32be alt_offset *100k    u32be 100000          // 8 bytes
-/// = 64 bytes (1 channel) or 144 bytes (3 channels)
+/// = 61 bytes (1 channel) or 141 bytes (3 channels)
 /// ```
 ///
-/// Mirrors the Python `_build_iso_gainmap_metadata_payload` helper so
-/// conformance Tier 2 byte-compares cleanly across implementations.
+/// The conformance export reports these bytes as `iso21496`. It does not
+/// report the old 64/144 form that padded three bytes after `flags`.
 pub fn make_iso21496_metadata_payload(meta: &IsoMeta) -> Vec<u8> {
     let base_headroom = meta.hdr_capacity_min;
     let alternate_headroom = meta.hdr_capacity_max;
@@ -690,16 +700,16 @@ pub fn make_iso21496_metadata_payload(meta: &IsoMeta) -> Vec<u8> {
     let flags: u8 =
         (if is_multichannel { 0x80 } else { 0 }) | (if use_base_color_space { 0x40 } else { 0 });
 
-    let mut out = Vec::with_capacity(if is_multichannel { 144 } else { 64 });
+    // Bare C.2.2 GainMapMetadata: 61 bytes (1 channel) or 141 (3 channels).
+    // The on-disk tmap item is this metadata plus ToneMapImage.version, 62/142.
+    // The old 64/144 form inserted three zero bytes after flags; that is not
+    // `reserved` and is not written or labeled as ISO metadata.
+    let mut out = Vec::with_capacity(if is_multichannel { 141 } else { 61 });
 
     // GainMapVersion
     append_u16be(0, &mut out); // minimum_version
     append_u16be(0, &mut out); // writer_version
-                               // flags byte + 3 padding bytes
     out.push(flags);
-    out.push(0);
-    out.push(0);
-    out.push(0);
 
     // Headroom rationals
     append_u32be(fixed_u32(base_headroom), &mut out);
@@ -734,8 +744,8 @@ pub fn make_iso21496_metadata_payload(meta: &IsoMeta) -> Vec<u8> {
 
     debug_assert_eq!(
         out.len(),
-        if is_multichannel { 144 } else { 64 },
-        "ISO 21496-1 GainMapMetadata must be 64 or 144 bytes"
+        if is_multichannel { 141 } else { 61 },
+        "ISO 21496-1 GainMapMetadata must be 61 or 141 bytes"
     );
     out
 }
@@ -854,18 +864,16 @@ mod tests {
 
     #[test]
     fn zero_and_negative_ratios_are_tolerated_as_unset() {
-        // OPPO sources and the synthetic-HDR path can carry an all-zero info
-        // block; `0` means "not provided" and must keep converting.
-        let meta = build_iso_metadata_from_uhdr(&vec![0.0f32; 20]).unwrap();
-        assert_eq!(meta.channel_count, 3);
-        assert_eq!(meta.gain_map_min, vec![0.0; 3]);
-        assert_eq!(meta.gain_map_max, vec![0.0; 3]);
-        assert_eq!(meta.gamma, vec![0.0; 3]);
-        assert_eq!(meta.hdr_capacity_min, 0.0);
-        assert_eq!(meta.hdr_capacity_max, 0.0);
-        assert!(validate_iso_meta(&meta).is_ok());
+        // An all-zero block has gamma 0 and equal headrooms. C.2.3 rejects it
+        // at validate_iso_meta, so the UHDR builder no longer returns it.
+        let error = build_iso_metadata_from_uhdr(&vec![0.0f32; 20]).unwrap_err();
+        assert!(
+            error.contains("gamma") || error.contains("headroom"),
+            "{error}"
+        );
 
         // A single unset bound next to a real bound is not an inverted range.
+        // The sample still has gamma 1 and unequal headrooms.
         let mut floats = make_sample_uhdr_floats();
         floats[0] = 0.0;
         floats[1] = -1.0;
@@ -879,10 +887,10 @@ mod tests {
             floats[8] = bad;
             rejects(&floats, "invalid UHDR gain-map gamma");
         }
-        // Zero gamma is legacy "unset" and is passed through unchanged.
+        // A zero gamma numerator is rejected (C.2.3), not passed through.
         let mut floats = make_sample_uhdr_floats();
         floats[8] = 0.0;
-        assert!(build_iso_metadata_from_uhdr(&floats).is_ok());
+        rejects(&floats, "ISO gain-map gamma");
     }
 
     #[test]
@@ -897,11 +905,16 @@ mod tests {
 
     #[test]
     fn hdr_capacity_is_clamped_when_source_ratio_is_below_one() {
+        // Clamping a sub-unity alternate ratio to 1 makes both headrooms 0.
+        // validate_iso_meta then refuses the equal pair. LHDR does not use
+        // this builder: build_iso_metadata(1.0) still returns that pair.
         let mut floats = make_sample_uhdr_floats();
         floats[17] = 0.5;
-        let meta = build_iso_metadata_from_uhdr(&floats).unwrap();
-        assert_eq!(meta.hdr_capacity_min, 0.0);
-        assert_eq!(meta.hdr_capacity_max, 0.0);
+        let error = build_iso_metadata_from_uhdr(&floats).unwrap_err();
+        assert!(error.contains("headrooms must not be equal"), "{error}");
+        let lhdr = build_iso_metadata(1.0);
+        assert_eq!(lhdr.hdr_capacity_min, lhdr.hdr_capacity_max);
+        assert!(validate_iso_meta(&lhdr).is_err());
     }
 
     #[test]
@@ -927,12 +940,23 @@ mod tests {
         meta.gamma = vec![f32::NAN];
         assert!(validate_iso_meta(&meta).is_err());
 
-        // Negative gamma is invalid; zero stays tolerated as legacy "unset".
+        // Negative gamma and a zero numerator are both invalid.
         let mut meta = build_iso_metadata(4.0);
         meta.gamma = vec![-1.0];
         assert!(validate_iso_meta(&meta).is_err());
         let mut meta = build_iso_metadata(4.0);
         meta.gamma = vec![0.0];
+        assert!(validate_iso_meta(&meta)
+            .unwrap_err()
+            .contains("gamma"));
+
+        // Equal headrooms are invalid. This meta is what LHDR scale 1 builds;
+        // that builder does not call this function.
+        let mut meta = build_iso_metadata(1.0);
+        assert!(validate_iso_meta(&meta)
+            .unwrap_err()
+            .contains("headrooms must not be equal"));
+        meta.hdr_capacity_max = 1.0;
         assert!(validate_iso_meta(&meta).is_ok());
 
         // Headroom must be finite.
@@ -1101,12 +1125,12 @@ mod tests {
     // ---------- strict ISO 21496-1 GainMapMetadata ----------
 
     #[test]
-    fn iso21496_payload_multichannel_is_144_bytes() {
+    fn iso21496_payload_multichannel_is_141_bytes() {
         // The sample UHDR floats produce *identical* per-channel values for
         // gain/gamma/offset. Python's _iso_channel_count returns 1 in that
         // case (it only escalates to 3 when channels actually differ), so
-        // the strict-ISO payload is 64 bytes here. Use a meta with three
-        // distinct per-channel gainMapMax values to exercise the 144-byte
+        // the bare metadata is 61 bytes here. Use a meta with three
+        // distinct per-channel gainMapMax values to exercise the 141-byte
         // path.
         let mut meta = build_iso_metadata(4.0);
         // Three distinct channels force channel_count=3 in the helper.
@@ -1119,8 +1143,8 @@ mod tests {
         let payload = make_iso21496_metadata_payload(&meta);
         assert_eq!(
             payload.len(),
-            144,
-            "multichannel ISO 21496-1 must be 144 bytes"
+            141,
+            "multichannel ISO 21496-1 metadata must be 141 bytes"
         );
     }
 
@@ -1138,20 +1162,20 @@ mod tests {
         assert_eq!(value(30), 100000);
         assert_eq!(value(110), 300000);
         let iso = make_iso21496_metadata_payload(&meta);
-        assert_eq!(iso.len(), 144);
+        assert_eq!(iso.len(), 141);
         assert_eq!(iso[4], 0x80);
         meta.gain_map_max = vec![3.0; 3];
         assert_eq!(make_clean_tmap_payload(&meta)[5], 0);
     }
 
     #[test]
-    fn iso21496_payload_monochannel_is_64_bytes() {
+    fn iso21496_payload_monochannel_is_61_bytes() {
         let meta = build_iso_metadata(4.0);
         let payload = make_iso21496_metadata_payload(&meta);
         assert_eq!(
             payload.len(),
-            64,
-            "monochannel ISO 21496-1 must be 64 bytes"
+            61,
+            "monochannel ISO 21496-1 metadata must be 61 bytes"
         );
     }
 
@@ -1164,15 +1188,14 @@ mod tests {
         assert_eq!(&payload[2..4], &[0, 0]); // writer_version
                                              // monochannel: flags = 0x40 (use_base_colour_space only)
         assert_eq!(payload[4], 0x40);
-        // 3 padding bytes
-        assert_eq!(&payload[5..8], &[0, 0, 0]);
+        // No padding after flags. base headroom starts at byte 5.
         // base headroom num (hdr_capacity_min=0.0) → 0
-        assert_eq!(&payload[8..12], &[0, 0, 0, 0]);
+        assert_eq!(&payload[5..9], &[0, 0, 0, 0]);
         // base headroom den (100000 = 0x000186A0)
-        assert_eq!(&payload[12..16], &[0x00, 0x01, 0x86, 0xA0]);
+        assert_eq!(&payload[9..13], &[0x00, 0x01, 0x86, 0xA0]);
         // alt headroom num (hdr_capacity_max = log2(4) = 2.0) → 200000 = 0x00030D40
-        assert_eq!(&payload[16..20], &[0x00, 0x03, 0x0D, 0x40]);
+        assert_eq!(&payload[13..17], &[0x00, 0x03, 0x0D, 0x40]);
         // alt headroom den (100000)
-        assert_eq!(&payload[20..24], &[0x00, 0x01, 0x86, 0xA0]);
+        assert_eq!(&payload[17..21], &[0x00, 0x01, 0x86, 0xA0]);
     }
 }
