@@ -1,8 +1,8 @@
 # XDRemux 鸿蒙原生版
 
-**当前版本：0.5.4** · 需要 HarmonyOS 7（API 26）及以上
+**当前版本：0.5.5** · 需要 HarmonyOS 7（API 26）及以上
 
-[下载鸿蒙原生版 0.5.4](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.4) · Flutter 跨平台版：[最新版本](https://github.com/BeetMan/XDRemux-Flutter/releases/latest)
+[下载鸿蒙原生版 0.5.5](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5) · Flutter 跨平台版：[最新版本](https://github.com/BeetMan/XDRemux-Flutter/releases/latest)
 
 [问题反馈](https://github.com/BeetMan/XDRemux-Flutter/issues) · [构建与安装](BUILDING.md) · [开发计划](../../docs/plans/harmony-native.md)
 
@@ -22,9 +22,9 @@ XDRemux 鸿蒙原生版是一款面向 HarmonyOS 的照片格式转换工具，�
 
 除鸿蒙原生版外，XDRemux 的 Flutter 跨平台版本见[最新发布](https://github.com/BeetMan/XDRemux-Flutter/releases/latest)，覆盖 Windows、macOS、Android、iOS 和 HarmonyOS（Flutter 引擎）。
 
-原生 0.5.4 使用与 Flutter 0.4.7 相同的 Rust 0.4.7 转换核心。核心包含 ProXDR 转标准 HDR HEIC、OPPO 兼容与 Apple 标准、符合条件的人像转换、摄影风格与动态照片处理能力。本轮新增与 Flutter 版共用的局域网互传（LocalSend），并纳入开启摄影风格时 Live Photo 配对失败的修复。两端的界面、预览和导出接入独立；Flutter 的 iOS PhotoKit 保存、编解码诊断 UI，以及可选 libheif 解码扩展不等同于鸿蒙原生版已接入。
+原生 0.5.5 使用与 Flutter 0.4.8 相同的 Rust 0.4.8 转换核心，包含统一 ISO `62/142` 字节 `tmap`、为已转换 ISO HDR HEIC / 风格 2 照片追加风格、鸿蒙全模式 4:2:0 增益图编码、OPPO / ColorOS 17.24 人像与水印边框还原、Live Photo 事务式发布以及基于 `xdremux_core` 的核心能力。本轮原生端带来图标更新、HarmonyOS 7（API 26）基线、全图按住对比 SDR（隐藏 HDR 涂层）、图库缩略图缓存与背景转暗过渡、局域网互传收件箱首开刷新、以及队列写入与图库并发的多项修复；并保留了与 Flutter 版共用的局域网互传（LocalSend）。两端的界面、预览和导出接入独立；Flutter 的 macOS / iOS VideoToolbox、iOS PhotoKit 保存、编解码诊断 UI，以及可选 libheif 解码扩展不等同于鸿蒙原生版已接入。
 
-在 HarmonyOS 上可选择 ArkUI 原生交互；需要在桌面或其他移动平台处理照片时，可选择 Flutter 版。[原生 0.5.4 更新说明](RELEASE_NOTES_v0.5.4.md)列出了本轮变化和使用范围。
+在 HarmonyOS 上可选择 ArkUI 原生交互；需要在桌面或其他移动平台处理照片时，可选择 Flutter 版。[原生 0.5.5 更新说明](RELEASE_NOTES_v0.5.5.md)列出了本轮变化和使用范围。
 
 ## 图库：从浏览照片开始
 
@@ -97,8 +97,6 @@ Apple 相关选项包括：
 
 原生版也提供了符合条件的华为人像照片向 Apple 人像转换的路径，并支持在该路径上追加摄影风格。对于已兼容 Apple 的华为 HDR 照片，可保存独立静帧或按条件附加风格数据。
 
-高级设置中提供「严格 ISO 兼容」选项，用于特定标准兼容性测试；普通使用建议保持默认配置。
-
 ## 开始使用
 
 1. 在「图库」中导入照片，或通过文件选择、系统分享添加到「队列」。
@@ -124,6 +122,10 @@ Apple 相关选项包括：
 ## Development notes
 
 This is the HarmonyOS native app for the existing Rust bridge. Its Gallery tab is a three-column XDRemux local library: users import selected photos through PhotoViewPicker, the app physically copies originals into persistent private storage, and tapping a tile opens the oversized detail card with format, dimensions, EXIF information, classification, and conversion controls. The app does not request `ohos.permission.READ_IMAGEVIDEO` or enumerate the device library. Gallery and queue imports both copy each selected URI into the app sandbox before Rust reads it; the queue retains its API 26 CURRENT-original and high-resolution HEIC options. The top navigation keeps Gallery, Queue, and Settings on the left and places Gallery's Import action on the right. The app uses a transparent immersive status bar and HDS Navigation detail title bar with adaptive material. It also receives supported HEIC/JPEG shares into sandbox files, runs a bounded foreground conversion queue, exports completed results through one serial multi-file save session, and can inspect and split Motion Photos, create eligible Live Photo pairs, and export paired HEIC/MOV files. Settings and queue recovery stay in same-page panels so opening them does not destroy the queue session.
+
+## Native 0.5.5 release (2026-11-28)
+
+The native branch catches up to main `v0.4.8` (`1782fee`), advancing the shared Rust core to `0.4.8` (matching Flutter v0.4.8: unified ISO 21496-1 62/142-byte `tmap`, HarmonyOS 4:2:0 gain map encoding in all modes, Photographic Styles 2 → 3 append without losing HDR, ColorOS 17.24 portrait/watermark border restoration, Live Photo transactional publish/rollback, and x265 ARM64 NEON on OHOS). Native app metadata is `0.5.5` / code `50500`; `.arkui` bundle identity, `compatibleSdkVersion` 26 (HarmonyOS 7), and queue/settings schemas stay backward-compatible (legacy `strictTmap` JSON fields remain tolerated). Native UI & stability updates: gain-map app icon, upright thumbnail cache for the gallery grid, hold-anywhere SDR compare with the HDR layer hidden and backdrop fade on open, instant 互传 inbox listing on tab open while switching reception cleanly, reliable HDR/SDR button tap target, and coalesced gallery/queue persistence fixes. See [0.5.5 release notes](RELEASE_NOTES_v0.5.5.md).
 
 ## Native 0.5.4 release (2026-11-07)
 
@@ -176,7 +178,7 @@ Set-Location .\apps\harmony
 devecocli build --product default --build-mode debug
 ```
 
-When no local signing profile is selected, the unsigned HAP is written to `entry/build/default/outputs/default/entry-default-unsigned.hap`. The app is displayed as `XDRemux`, with version name `0.5.4` and version code `50400`. The project targets arm64 devices and uses the independent bundle ID `io.github.beetman.xdremux.arkui`. Use local DevEco signing for device tests and leave release packages unsigned.
+When no local signing profile is selected, the unsigned HAP is written to `entry/build/default/outputs/default/entry-default-unsigned.hap`. The app is displayed as `XDRemux`, with version name `0.5.5` and version code `50500`. The project targets arm64 devices and uses the independent bundle ID `io.github.beetman.xdremux.arkui`. Use local DevEco signing for device tests and leave release packages unsigned.
 
 The local gallery index is `filesDir/xdremux-gallery/library.json`; imported originals live under `filesDir/xdremux-gallery/items/`. Queue-owned inputs remain separate under the queue sandbox. Import copies are committed to the index only after the copied file is verified, and the index is replaced atomically.
 
@@ -207,7 +209,7 @@ This worktree merged `origin/main` at `747ad8ffd4e59ecc7ea2c65feb068bb989d1f692`
 
 The previously verified main-sync HAP used staged core `D2C6BBA679846718124FE77BDDDD0276367B9EFB810A789C97714F273B828A80`; that artifact and its old-feature limitation are historical. The current code40009 build reuses staged core `B994FB28E379C8C43B40BB952B7276EF75E38E5D40DC38DCC8E579C9F81CA63D` (4,321,800 bytes), including the native Photographic Styles 3 post-processing path.
 
-The previous code40008 unsigned HAP was copied to `C:\\Users\\Beet\\Documents\\XDRemux-Flutter-logs\\harmony-native\\p3-styles3\\entry-default-unsigned-code40008-p3-styles3.hap` (5,448,800 bytes, SHA-256 `FE8F31DB6C151A73F794124061B49BC216F7BDA03EDB0F4E08FD43BA54994F67`). The earlier post-merge main-sync artifact remains at `C:\\Users\\Beet\\Documents\\XDRemux-Flutter-logs\\harmony-native\\main-sync\\entry-default-unsigned-main-sync.hap` for historical comparison.
+The previous code40008 unsigned HAP (5,448,800 bytes, SHA-256 `FE8F31DB6C151A73F794124061B49BC216F7BDA03EDB0F4E08FD43BA54994F67`) and the earlier post-merge main-sync artifact are kept outside the repository, under the `harmony-native/` evidence directory (`p3-styles3/` and `main-sync/`), for historical comparison.
 
 The user has confirmed the code40007 basic workflow works; that confirmation does not cover every error branch, boundary, cache/lifecycle path, or device compatibility case.
 
@@ -261,7 +263,7 @@ node --experimental-strip-types apps/harmony/tests/share_import_model_test.mjs
 The persistence and sandbox tests exercise the production queue codec/store and path policy through fake IO adapters, including malformed-record preservation, missing-file recovery, ownership isolation, symlink refusal, orphan cleanup, schema validation, exact Rust mappings, serial writes, and flush failure recovery. These tests do not prove Harmony picker, N-API, codec, Preferences framework integration, or device export behavior. Those require the signed-device checklist above.
 ## Motion Photo split (code40009)
 
-The previous code40009 unsigned artifact is `C:/Users/Beet/Documents/XDRemux-Flutter-logs/harmony-native/p3-motion-split/entry-default-unsigned-code40009-p3-motion-split.hap` (5,537,354 bytes, SHA256 `A80165677C2F709E29FEC1E6FAAA91EA1AEA4D7F6CCE33C3BE0955C7240A76CA`). It reuses the code40008 Rust core without rebuilding it. Build and test evidence, plus the pending device checklist, are in the same external directory.
+The previous code40009 unsigned artifact (5,537,354 bytes, SHA256 `A80165677C2F709E29FEC1E6FAAA91EA1AEA4D7F6CCE33C3BE0955C7240A76CA`) is kept outside the repository, under the `harmony-native/p3-motion-split/` evidence directory together with its build and test evidence and the pending device checklist. It reuses the code40008 Rust core without rebuilding it.
 
 After inspection identifies a Motion Photo, the details panel can split its still and video resources. Each attempt copies the materialized input to a unique scratch path and registers all candidate outputs before writing. Existing files or ownership conflicts stop the attempt without deletion. The split report must match exact candidate names, MIME-derived extensions, regular files, and expected byte lengths. Failures clean only that attempt and preserve previous successful split and conversion results; cleanup failures retain ownership for later task deletion.
 
@@ -269,9 +271,9 @@ Split results are cached by task and source input for this session. Restart requ
 
 Twelve Node test files and the unchanged C++ PS3 helper regression passed for code40009. This is host-side validation, not device N-API, picker lifecycle, playback, or Apple Photos validation. code40008 and code40009 device checks remain pending; unsigned delivery is unchanged.
 
-## Live Photo paired files (code40010)
+## Live Photo paired files (code40010, historical)
 
-The Harmony bundle ID is `io.github.beetman.xdremux.native`, distinct from the Flutter app's `io.github.beetman.xdremux` so both can be installed side by side. The versionCode is 40010 and it reuses the existing staged Rust0.4.2 core. The unsigned DevEco artifact is `C:/Users/Beet/Documents/XDRemux-Flutter-logs/harmony-native/p3-live-photo/entry-default-unsigned-code40010-p3-live-photo.hap` (5,636,835 bytes, SHA256 `8ADAE2D6540500726C09E891897AE4032CEE2DF12504A2CAD21B962653A1B42B`). DevEco skipped signing because the project has no signing profile; sign locally in DevEco only for device testing.
+This section records the code40010 test build from before the `.arkui` identity existed: it used the bundle ID `io.github.beetman.xdremux.native` (distinct from the Flutter app's `io.github.beetman.xdremux`, so both could be installed side by side), versionCode 40010 and the staged Rust 0.4.2 core. The current app is `io.github.beetman.xdremux.arkui` at 0.5.4 (see Build above). The unsigned DevEco artifact (5,636,835 bytes, SHA256 `8ADAE2D6540500726C09E891897AE4032CEE2DF12504A2CAD21B962653A1B42B`) is kept outside the repository under the `harmony-native/p3-live-photo/` evidence directory. DevEco skipped signing because the project had no signing profile; sign locally in DevEco only for device testing.
 
 Pair generation requires a currently identified Motion Photo and an Apple HEIC result whose persisted sourceInputPath exactly matches the current source. Older queue records may omit this field and remain exportable, but must be converted again before pairing. This prevents a newly imported Motion Photo from being combined with a stale successful result retained during preparation.
 

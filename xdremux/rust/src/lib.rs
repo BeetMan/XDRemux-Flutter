@@ -14,6 +14,7 @@ mod ffi_guard;
 pub mod live_photo;
 pub mod live_photo_styles;
 pub mod live_photo_bundle;
+mod live_photo_publish;
 pub mod motion_photo;
 pub mod oppo_details;
 pub mod photo_details;
@@ -76,6 +77,15 @@ fn paths_refer_to_same_file(input: &str, output: &str) -> bool {
     if input == output {
         return true;
     }
+    // Two existing paths: compare the files themselves, which also catches
+    // a different spelling on a case-insensitive volume and hard links.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(input), std::fs::metadata(output)) {
+            return a.dev() == b.dev() && a.ino() == b.ino() && a.len() == b.len();
+        }
+    }
     match (std::fs::canonicalize(input), std::fs::canonicalize(output)) {
         (Ok(input), Ok(output)) => input == output,
         _ => false,
@@ -118,9 +128,10 @@ pub struct ClassificationResult {
 ///   5=iso-no-local, 6=iso-graph
 /// - `oppo_camera_tail`: 0=off through 9=preserve-no-hdr;
 ///   255 selects the compatibility-dependent default.
-/// - `strict_tmap`: 0=ImageIO-compatible 62/142-byte payload, 1=strict
-///   ISO 21496-1 65/145-byte payload.
-/// - `apple_photographic_styles`: 1 generates the native Rust Styles graph.
+/// - `strict_tmap`: deprecated/ignored (kept at offset 2 for C ABI layout);
+///   callers should pass 0. Outputs always use normative 62/142-byte payloads.
+/// - `apple_photographic_styles`: 1 generates the native Rust Styles 2 graph;
+///   2 generates or upgrades Styles 2 to Photographic Styles 3.
 #[repr(C)]
 pub struct ConvertConfig {
     pub oppo_compat: u8,
@@ -362,6 +373,11 @@ fn xdremux_motion_photo_extract_still_impl(
 /// read from the source; the high-quality primary stream is used for
 /// dual-stream files). Writes `<stem>.heic` and `<stem>.mov` into out_dir.
 /// Returns a JSON report with the paths and the shared content identifier.
+/// Files already at those paths are replaced, unless one of them is the
+/// source or the still (then nothing is written). The composed pair is
+/// checked in memory, written, and read back before success is reported; on
+/// failure the files this call wrote are removed, replaced ones are restored,
+/// and `errorMessage` says so. The source and still are never written.
 #[no_mangle]
 pub extern "C" fn xdremux_make_live_photo(
     source_path: *const c_char,
@@ -391,6 +407,24 @@ fn xdremux_make_live_photo_impl(
         let out_dir = unsafe { CStr::from_ptr(out_dir) }
             .to_str()
             .map_err(|_| "out_dir is not valid UTF-8".to_string())?;
+        let stem = std::path::Path::new(source_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("livephoto");
+        let still_out_path = format!("{out_dir}/{stem}.heic");
+        let mov_path = format!("{out_dir}/{stem}.mov");
+        // Create out_dir first: a path through a directory that does not
+        // exist yet (`<dir>/new/..`) cannot be resolved, so the checks below
+        // would not see that it leads back to the source.
+        std::fs::create_dir_all(out_dir).map_err(|e| format!("create out_dir: {e}"))?;
+        for output in [&still_out_path, &mov_path] {
+            if paths_refer_to_same_file(source_path, output) {
+                return Err("Live Photo output must not overwrite the source".into());
+            }
+            if paths_refer_to_same_file(still_path, output) {
+                return Err("Live Photo output must not overwrite the converted still".into());
+            }
+        }
         let source = std::fs::read(source_path)
             .map_err(|e| format!("cannot read source: {e}"))?;
         let still = std::fs::read(still_path)
@@ -414,21 +448,17 @@ fn xdremux_make_live_photo_impl(
             asset.presentation_timestamp_us,
             asset.vendor_metadata.as_ref(),
         )?;
-        std::fs::create_dir_all(out_dir).map_err(|e| format!("create out_dir: {e}"))?;
-        let stem = std::path::Path::new(source_path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("livephoto");
-        let still_out_path = format!("{out_dir}/{stem}.heic");
-        let mov_path = format!("{out_dir}/{stem}.mov");
-        if paths_refer_to_same_file(source_path, &still_out_path)
-            || paths_refer_to_same_file(source_path, &mov_path)
-        {
-            return Err("Live Photo output must not overwrite the source".into());
-        }
-        std::fs::write(&still_out_path, &still_out)
-            .map_err(|e| format!("write still: {e}"))?;
-        std::fs::write(&mov_path, &mov).map_err(|e| format!("write movie: {e}"))?;
+        // Only the composed pair is needed from here on.
+        drop(still);
+        drop(source);
+        live_photo::publish_pair(
+            &still_out,
+            &mov,
+            std::path::Path::new(&still_out_path),
+            std::path::Path::new(&mov_path),
+            true,
+        )
+        .map_err(String::from)?;
         Ok(serde_json::json!({
             "success": true,
             "stillPath": still_out_path,
@@ -570,10 +600,90 @@ fn xdremux_live_photo_pair_valid_impl(
     }
 }
 
+/// Copy a composed Live Photo pair (`still_path` + `mov_path`, e.g. from
+/// `xdremux_make_live_photo` in a staging directory) to its final paths
+/// `out_still_path` + `out_mov_path`. With `replace` = 1, files already there
+/// are replaced. With 0, an existing file at either path makes the call fail;
+/// when rollback completes leaving the destination untouched, `targetExists` is
+/// `true` in the report so the caller can pick another name and retry (if
+/// rollback is incomplete, `targetExists` is `false`). The pair is checked in
+/// memory, written, and read back before success is reported; on failure the
+/// outputs this call wrote are removed, replaced files are restored, and
+/// `errorMessage` says so. The inputs are never written. Returns a JSON report
+/// with the paths and the content identifier.
+#[no_mangle]
+pub extern "C" fn xdremux_publish_live_photo_pair(
+    still_path: *const c_char,
+    mov_path: *const c_char,
+    out_still_path: *const c_char,
+    out_mov_path: *const c_char,
+    replace: u8,
+) -> *mut c_char {
+    let result = (|| -> Result<serde_json::Value, serde_json::Value> {
+        let fail = |message: String| {
+            serde_json::json!({ "success": false, "errorMessage": message, "targetExists": false })
+        };
+        if still_path.is_null()
+            || mov_path.is_null()
+            || out_still_path.is_null()
+            || out_mov_path.is_null()
+        {
+            return Err(fail("still/mov/output path is missing".into()));
+        }
+        let read = |p: *const c_char, what: &str| -> Result<String, serde_json::Value> {
+            unsafe { CStr::from_ptr(p) }
+                .to_str()
+                .map(str::to_string)
+                .map_err(|_| fail(format!("{what} path is not valid UTF-8")))
+        };
+        let still_path = read(still_path, "still")?;
+        let mov_path = read(mov_path, "mov")?;
+        let out_still = read(out_still_path, "output still")?;
+        let out_mov = read(out_mov_path, "output mov")?;
+        for output in [&out_still, &out_mov] {
+            if paths_refer_to_same_file(&still_path, output)
+                || paths_refer_to_same_file(&mov_path, output)
+            {
+                return Err(fail("Live Photo output must not overwrite its input".into()));
+            }
+        }
+        let still = std::fs::read(&still_path).map_err(|e| fail(format!("cannot read still: {e}")))?;
+        let mov = std::fs::read(&mov_path).map_err(|e| fail(format!("cannot read movie: {e}")))?;
+        live_photo::publish_pair(
+            &still,
+            &mov,
+            std::path::Path::new(&out_still),
+            std::path::Path::new(&out_mov),
+            replace != 0,
+        )
+        .map_err(|e| {
+            serde_json::json!({
+                "success": false,
+                "errorMessage": e.to_string(),
+                "targetExists": e.target_exists(),
+            })
+        })?;
+        Ok(serde_json::json!({
+            "success": true,
+            "stillPath": out_still,
+            "videoPath": out_mov,
+            "contentIdentifier": live_photo::read_still_content_identifier(&still),
+        }))
+    })();
+    let payload = result.unwrap_or_else(|failure| failure);
+    match CString::new(payload.to_string()) {
+        Ok(s) => s.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
 /// Package a composed still HEIC + MOV pair into an Apple Live Photo bundle
 /// directory (`bundle_path`, must end with `.pvt`). The pair is verified
 /// first and copied byte-for-byte; an existing bundle of the same name is
-/// replaced. Returns a JSON report with the bundle and inner file paths.
+/// replaced. Success is reported only after the bundle in place was read back
+/// and verified; on failure the new bundle is removed, a replaced one is
+/// restored, and `errorMessage` says so. Returns a JSON report with the bundle
+/// and inner file paths.
 #[no_mangle]
 pub extern "C" fn xdremux_make_live_photo_bundle(
     still_path: *const c_char,
@@ -916,7 +1026,6 @@ pub extern "C" fn xdremux_writeback_returned_photo(
                         &extracted.meta_floats,
                         OppoCompat::Iso,
                         OppoCameraTail::Off,
-                        false,
                         &iso_path,
                     )?;
                     let base = std::fs::read(&iso_path)
@@ -974,7 +1083,6 @@ pub extern "C" fn xdremux_writeback_returned_photo(
                     &extracted.meta_floats,
                     OppoCompat::Iso,
                     OppoCameraTail::Off,
-                    false,
                     &iso_path,
                 )?;
                 watermark_codec::record_phase("iso_write", t);
@@ -1670,8 +1778,8 @@ fn xdremux_convert_impl(
     let (
         oppo_compat,
         oppo_camera_tail,
-        strict_tmap,
         apple_photographic_styles,
+        wants_styles3,
         apple_portrait,
     ) = if config.is_null() {
         let oppo_compat = OppoCompat::Off;
@@ -1685,11 +1793,12 @@ fn xdremux_convert_impl(
     } else {
         let oppo_compat = OppoCompat::from_u8(unsafe { (*config).oppo_compat });
         let tail_value = unsafe { (*config).oppo_camera_tail };
+        let styles_mode = unsafe { (*config).apple_photographic_styles };
         (
             oppo_compat,
             OppoCameraTail::resolve(tail_value, oppo_compat),
-            unsafe { (*config).strict_tmap != 0 },
-            unsafe { (*config).apple_photographic_styles != 0 },
+            styles_mode != 0,
+            styles_mode >= 2,
             unsafe { (*config).apple_portrait != 0 },
         )
     };
@@ -1763,6 +1872,15 @@ fn xdremux_convert_impl(
             };
         }
     };
+
+    // A finished ISO HDR HEIC only needs the Styles layers added: its own
+    // primary and gain map are kept byte-for-byte, so nothing is decoded,
+    // re-encoded or promoted and the lossy-promotion guard does not apply.
+    if apple_photographic_styles && !apple_portrait {
+        if let Some(meta) = iso_styles_source_meta(&source) {
+            return add_styles_to_iso_source(&source, &meta, output, wants_styles3);
+        }
+    }
 
     if let Err(error) = reject_lossy_gainmap_promotion(&source, oppo_compat) {
         return ConversionResult {
@@ -1994,7 +2112,6 @@ fn xdremux_convert_impl(
             &standard_output,
             oppo_compat,
             oppo_camera_tail,
-            strict_tmap,
         )
     } else {
         convert_lhdr(
@@ -2003,7 +2120,6 @@ fn xdremux_convert_impl(
             &standard_output,
             oppo_compat,
             oppo_camera_tail,
-            strict_tmap,
         )
     };
 
@@ -2338,6 +2454,87 @@ fn portrait_src_image_base(source: &[u8]) -> Option<(Vec<u8>, container::Extract
     ))
 }
 
+/// A finished ISO 21496-1 HDR HEIC (an earlier Apple-standard conversion or a
+/// native Apple photo) rather than an OPPO ProXDR, Ultra HDR JPEG or Huawei
+/// HDR source. Such a file has no LHDR/UHDR tail, so it would otherwise be
+/// decoded as plain SDR and lose its gain map.
+fn iso_styles_source_meta(source: &[u8]) -> Option<isobmff::ParsedMeta> {
+    if source.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let meta = isobmff::parse_source_meta(source).ok()?;
+    (meta.items.iter().any(|item| item.itype == "tmap")
+        && container::extract_lhdr_from_bytes(source).is_err()
+        && !huawei_heic::inspect_bytes(source).is_huawei_hdr)
+        .then_some(meta)
+}
+
+fn conversion_failure(message: String) -> ConversionResult {
+    ConversionResult {
+        success: false,
+        mode: ptr::null_mut(),
+        family: ptr::null_mut(),
+        edr_scale: 0.0,
+        gain_map_max: 0.0,
+        error_message: CString::new(message).unwrap().into_raw(),
+    }
+}
+
+/// Add Photographic Styles to a finished ISO HDR HEIC, keeping its HDR graph.
+///
+/// The linear thumbnail is generated without the gain map (its plane is not
+/// decoded back out of the HEVC-coded item), so the Styles preview carries no
+/// HDR headroom; the primary image and gain map themselves are untouched.
+/// When the source already carries Styles 2 (`styleMetadata`) without Styles 3
+/// (`texture_styles` / 2026 semantic mattes) and `wants_styles3` is set, the
+/// existing HDR + Styles 2 container is kept intact so callers can append
+/// Styles 3 layers on top without rejecting or stacking a second Styles graph.
+fn add_styles_to_iso_source(
+    source: &[u8],
+    meta: &isobmff::ParsedMeta,
+    output: &str,
+    wants_styles3: bool,
+) -> ConversionResult {
+    let has_styles2 = photographic_styles_item(meta).is_some();
+    let has_styles3 = has_texture_styles(meta) || has_semantic_mattes(source);
+    if has_styles3 {
+        return conversion_failure(
+            if wants_styles3 {
+                "source already carries Photographic Styles 3"
+            } else {
+                "source already carries Photographic Styles"
+            }
+            .into(),
+        );
+    }
+    if has_styles2 && !wants_styles3 {
+        return conversion_failure("source already carries Photographic Styles".into());
+    }
+    if isobmff::primary_tone_map(meta).is_none() {
+        return conversion_failure("source has no valid primary tone-map relationship".into());
+    }
+    let styled = if has_styles2 {
+        Ok(source.to_vec())
+    } else {
+        styles_native::styles_native_preserving_hdr(source)
+    };
+    let styled = match styled {
+        Ok(bytes) => bytes,
+        Err(e) => return conversion_failure(format!("Rust Photographic Styles: {e}")),
+    };
+    if let Err(e) = std::fs::write(output, styled) {
+        return conversion_failure(format!("write Rust Photographic Styles output: {e}"));
+    }
+    ConversionResult {
+        success: true,
+        mode: CString::new("iso").unwrap().into_raw(),
+        family: CString::new("iso").unwrap().into_raw(),
+        edr_scale: 0.0,
+        gain_map_max: 0.0,
+        error_message: ptr::null_mut(),
+    }
+}
+
 fn reject_lossy_gainmap_promotion(source: &[u8], oppo_compat: OppoCompat) -> Result<(), String> {
     if should_reject_lossy_gainmap_promotion(
         isobmff::has_lossy_iso_gainmap_420(source),
@@ -2354,7 +2551,7 @@ const fn should_reject_lossy_gainmap_promotion(
     has_lossy_gainmap: bool,
     oppo_compat: OppoCompat,
 ) -> bool {
-    has_lossy_gainmap && !oppo_compat.wants_oppo_compat()
+    has_lossy_gainmap && !isobmff_write::gain_map_use_420(oppo_compat)
 }
 
 fn convert_lhdr(
@@ -2363,7 +2560,6 @@ fn convert_lhdr(
     output: &str,
     oppo_compat: OppoCompat,
     oppo_camera_tail: OppoCameraTail,
-    strict_tmap: bool,
 ) -> Result<(f32, f32), String> {
     progress::set_progress(1, 0, 0); // extract
 
@@ -2388,7 +2584,6 @@ fn convert_lhdr(
         edr,
         oppo_compat,
         oppo_camera_tail,
-        strict_tmap,
         output,
     )?;
 
@@ -2403,7 +2598,6 @@ fn convert_uhdr(
     output: &str,
     oppo_compat: OppoCompat,
     oppo_camera_tail: OppoCameraTail,
-    strict_tmap: bool,
 ) -> Result<(f32, f32), String> {
     progress::set_progress(1, 0, 0); // extract
 
@@ -2422,7 +2616,6 @@ fn convert_uhdr(
         extracted.gainmap_use_base_color_space,
         oppo_compat,
         oppo_camera_tail,
-        strict_tmap,
         output,
     )?;
 
@@ -2484,15 +2677,14 @@ pub extern "C" fn xdremux_prepare_tiles(
         tile_count: 0,
         error_message: ptr::null_mut(),
     };
-    let (oppo_compat, tail_policy, strict_tmap) = if config.is_null() {
+    let (oppo_compat, tail_policy) = if config.is_null() {
         let c = OppoCompat::Off;
-        (c, OppoCameraTail::default_for_compat(c), false)
+        (c, OppoCameraTail::default_for_compat(c))
     } else {
         let c = OppoCompat::from_u8(unsafe { (*config).oppo_compat });
         (
             c,
             OppoCameraTail::resolve(unsafe { (*config).oppo_camera_tail }, c),
-            unsafe { (*config).strict_tmap != 0 },
         )
     };
     let input = match unsafe { CStr::from_ptr(input_path) }.to_str() {
@@ -2539,7 +2731,6 @@ pub extern "C" fn xdremux_prepare_tiles(
                 extracted.gainmap_use_base_color_space,
                 oppo_compat,
                 tail_policy,
-                strict_tmap,
             )
         } else {
             let mask = extracted
@@ -2559,7 +2750,6 @@ pub extern "C" fn xdremux_prepare_tiles(
                 edr,
                 oppo_compat,
                 tail_policy,
-                strict_tmap,
             )
         }
     })();
@@ -2702,27 +2892,19 @@ pub extern "C" fn xdremux_progress_report(handle: u32, current: u32, total: u32)
 // FFI: verify
 // ---------------------------------------------------------------------------
 
-/// Verifies an output file contains ISO gain-map auxiliary data.
-///
-/// Checks for:
-/// 1. `auxC` property box with `urn:iso:std:iso:ts:21496:-1` in ipco
-/// 2. `tmap` item type in iinf
-/// 3. `auxl` reference in iref
-///
-/// All three must be present for the output to be considered valid ISO HDR.
+/// Verifies the output's `tmap` links the primary and gain-map image items.
 #[no_mangle]
 pub extern "C" fn xdremux_verify_output(path: *const c_char) -> bool {
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-
-    let data = match std::fs::read(path_str) {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-
-    verify_iso_gain_map(&data)
+    if path.is_null() {
+        return false;
+    }
+    ffi_guard::catch_or(false, || {
+        unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .ok()
+            .and_then(|path| std::fs::read(path).ok())
+            .is_some_and(|data| verify_iso_gain_map(&data))
+    })
 }
 
 /// Verifies a Rust Photographic Styles output in addition to the ordinary
@@ -2825,145 +3007,47 @@ fn contains_ascii(data: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && data.windows(needle.len()).any(|window| window == needle)
 }
 
+fn photographic_styles_item(meta: &isobmff::ParsedMeta) -> Option<&isobmff::ItemInfo> {
+    meta.items.iter().find(|item| {
+        item.itype == "uri "
+            && (contains_ascii(&item.raw_infe, b"styleMetadata\0")
+                || contains_ascii(&item.raw_infe, b"tag:apple.com,2023:photo:metadata:styles\0"))
+    })
+}
+
+fn has_texture_styles(meta: &isobmff::ParsedMeta) -> bool {
+    meta.items.iter().any(|item| {
+        item.itype == "uri "
+            && contains_ascii(
+                &item.raw_infe,
+                b"tag:apple.com,2026:photo:metadata:texture_styles\0",
+            )
+    })
+}
+
+fn has_semantic_mattes(data: &[u8]) -> bool {
+    contains_ascii(data, semantic_mattes::SEMANTIC_MATTE_URNS[0].as_bytes())
+}
+
 fn verify_photographic_styles(data: &[u8]) -> bool {
     let meta = match isobmff::parse_source_meta(data) {
         Ok(meta) => meta,
         Err(_) => return false,
     };
-    let style_item = match meta.items.iter().find(|item| {
-        item.itype.contains("styleMetadata")
-            || item
-                .raw_infe
-                .windows(13)
-                .any(|window| window == b"styleMetadata")
-    }) {
-        Some(item) => item,
-        None => return false,
-    };
-    let location = match meta
-        .iloc_entries
-        .iter()
-        .find(|entry| entry.item_id == style_item.item_id)
-    {
-        Some(entry) if entry.construction_method == 1 && entry.extents.len() == 1 => {
-            entry.extents[0]
-        }
-        _ => return false,
-    };
-    let top = isobmff::parse_boxes(data, 0, data.len());
-    let meta_box = match top.iter().find(|box_| &box_.btype == b"meta") {
-        Some(box_) => box_,
-        None => return false,
-    };
-    let meta_kids = isobmff::parse_boxes(data, meta_box.data_start + 4, meta_box.data_end);
-    let idat = match meta_kids.iter().find(|box_| &box_.btype == b"idat") {
-        Some(box_) => box_,
-        None => return false,
-    };
-    let start = match idat
-        .data_start
-        .checked_add(location.0 as usize)
-    {
-        Some(start) => start,
-        None => return false,
-    };
-    let end = match start.checked_add(location.1 as usize) {
-        Some(end) => end,
-        None => return false,
-    };
-    if end > idat.data_end || end > data.len() {
+    let Some(style_item) = photographic_styles_item(&meta) else {
         return false;
-    }
-    styles_bplist::contains_data_object(&data[start..end], 51_840)
+    };
+    let Ok(payload) = iso_validate::read_item_payload(data, &meta, style_item.item_id) else {
+        return false;
+    };
+    styles_bplist::contains_data_object(&payload, 51_840)
 }
 
 fn verify_iso_gain_map(data: &[u8]) -> bool {
-    let top = isobmff::parse_boxes(data, 0, data.len());
-
-    // Find meta box
-    let meta = match top.iter().find(|b| &b.btype == b"meta") {
-        Some(m) => m,
-        None => return false,
-    };
-
-    let meta_kids = isobmff::parse_boxes(data, meta.data_start + 4, meta.data_end);
-
-    // 1. Check auxC in ipco
-    let has_auxc = check_auxc_in_ipco(data, &meta_kids);
-
-    // 2. Check tmap item in iinf
-    let has_tmap = check_tmap_in_iinf(data, &meta_kids);
-
-    // 3. Check tmap→primary dimg reference in iref (ISO gain map signal)
-    let has_tmap_ref = check_tmap_dimg_in_iref(data, &meta_kids);
-
-    has_auxc && has_tmap && has_tmap_ref
-}
-
-fn check_auxc_in_ipco(data: &[u8], meta_kids: &[isobmff::BoxHeader]) -> bool {
-    let iprp = match meta_kids.iter().find(|b| &b.btype == b"iprp") {
-        Some(b) => b,
-        None => return false,
-    };
-    let iprp_kids = isobmff::parse_boxes(data, iprp.data_start, iprp.data_end);
-    let ipco = match iprp_kids.iter().find(|b| &b.btype == b"ipco") {
-        Some(b) => b,
-        None => return false,
-    };
-
-    // Scan for auxC box containing the ISO 21496-1 URN
-    let ipco_boxes = isobmff::parse_boxes(data, ipco.data_start, ipco.data_end);
-    for b in &ipco_boxes {
-        if &b.btype == b"auxC" {
-            let payload = &data[b.data_start..b.data_end];
-            // auxC payload: 4-byte aux_type (0), then null-terminated URN
-            // Check for the URN substring
-            const URN: &[u8] = b"urn:iso:std:iso:ts:21496:-1";
-            if payload.windows(URN.len()).any(|w| w == URN) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn check_tmap_in_iinf(data: &[u8], meta_kids: &[isobmff::BoxHeader]) -> bool {
-    let iinf = match meta_kids.iter().find(|b| &b.btype == b"iinf") {
-        Some(b) => b,
-        None => return false,
-    };
-    // Scan iinf payload for "tmap" type string in infe entries
-    let iinf_data = &data[iinf.data_start..iinf.data_end];
-    // infe entries contain the type string after item_ID and protection_index
-    // Simple scan: look for "tmap" as a 4-byte string in the iinf payload
-    iinf_data.windows(4).any(|w| w == b"tmap")
-}
-
-fn check_tmap_dimg_in_iref(data: &[u8], meta_kids: &[isobmff::BoxHeader]) -> bool {
-    // Find tmap item ID from iinf
-    let tmap_id = {
-        let iinf = match meta_kids.iter().find(|b| &b.btype == b"iinf") {
-            Some(b) => b,
-            None => return false,
-        };
-        let items = match isobmff::parse_iinf(data, iinf) {
-            Ok(items) => items,
-            Err(_) => return false,
-        };
-        match items.iter().find(|it| it.itype == "tmap") {
-            Some(it) => it.item_id,
-            None => return false,
-        }
-    };
-
-    let iref = match meta_kids.iter().find(|b| &b.btype == b"iref") {
-        Some(b) => b,
-        None => return false,
-    };
-    let (_, refs) = isobmff::parse_iref(data, iref);
-    // Check that tmap has a dimg reference to at least one other item
-    refs.iter()
-        .any(|r| r.rtype == "dimg" && r.from == tmap_id && !r.to.is_empty())
+    isobmff::parse_source_meta(data)
+        .ok()
+        .and_then(|meta| isobmff::primary_tone_map(&meta))
+        .is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -3300,8 +3384,11 @@ mod tests {
     }
 
     #[test]
-    fn lossy_gainmap_promotion_is_rejected_only_for_clean_iso_output() {
-        assert!(should_reject_lossy_gainmap_promotion(true, OppoCompat::Off));
+    fn lossy_gainmap_promotion_is_rejected_only_when_output_requires_full_chroma() {
+        assert_eq!(
+            should_reject_lossy_gainmap_promotion(true, OppoCompat::Off),
+            !cfg!(target_env = "ohos")
+        );
         assert!(!should_reject_lossy_gainmap_promotion(
             false,
             OppoCompat::Off
@@ -3315,6 +3402,226 @@ mod tests {
             true,
             OppoCompat::Iso
         ));
+    }
+
+    /// Build a finished ISO HDR HEIC with non-neutral gain metadata.
+    fn iso_hdr_fixture(tag: &str) -> (Vec<u8>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("xdremux_iso_styles_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exif = Some(sdr_source::minimal_exif_tiff("2020:01:01 00:00:00"));
+        let source = uhdr_jpeg::synthesize_source_container_from_rgb(
+            &vec![80; 128 * 96 * 3], 128, 96, exif, true).unwrap();
+        let mut meta_floats = uhdr_jpeg::neutral_meta_floats();
+        meta_floats[4..7].fill(4.0);
+        meta_floats[17..19].fill(4.0);
+        let extracted = container::ExtractedLhdr {
+            mode: "uhdr".into(),
+            meta_bytes: Vec::new(),
+            meta_floats,
+            gainmap_use_base_color_space: true,
+            mask_data: None,
+            gainmap_data: Some(uhdr_jpeg::IDENTITY_GAINMAP_JPEG.to_vec()),
+            manifest_entries: None,
+        };
+        let base = dir.join("base.heic");
+        convert_uhdr(&extracted, &source, base.to_str().unwrap(), OppoCompat::Off,
+            OppoCameraTail::default_for_compat(OppoCompat::Off)).unwrap();
+        (std::fs::read(&base).unwrap(), dir)
+    }
+
+    #[test]
+    fn iso_styles_source_is_only_a_finished_iso_hdr_heic() {
+        assert!(iso_styles_source_meta(b"not a photo").is_none());
+        assert!(iso_styles_source_meta(&[0xFF, 0xD8, 0xFF, 0xD9]).is_none());
+        let (iso, dir) = iso_hdr_fixture("detect");
+        assert!(iso_styles_source_meta(&iso).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn styles_are_added_to_an_iso_hdr_heic_without_touching_its_hdr_graph() {
+        let (mut iso, dir) = iso_hdr_fixture("add");
+        // Native HEICs may signal HDR through tmap/dimg alone.
+        let urn = b"urn:iso:std:iso:ts:21496:-1";
+        let urn_start = iso.windows(urn.len()).position(|w| w == urn).unwrap();
+        iso[urn_start] = b'x';
+        let input = dir.join("input.heic");
+        std::fs::write(&input, &iso).unwrap();
+        let output = dir.join("styled.heic");
+        // Deprecated `strictTmap:true` in legacy configs must be ignored so the
+        // existing normative tmap payload is preserved untouched.
+        let cfg = r#"{"outputMode":"apple","applePhotographicStyles":true,"strictTmap":true}"#;
+        let result =
+            pipeline::run_pipeline(input.to_str().unwrap(), output.to_str().unwrap(), cfg, 0);
+        assert_eq!(result["success"], true, "{result}");
+        assert_eq!(result["mode"], "iso", "{result}");
+        let styled = std::fs::read(&output).unwrap();
+        let before = isobmff::parse_source_meta(&iso).unwrap();
+        let after = isobmff::parse_source_meta(&styled).unwrap();
+        let (tmap, gain) = isobmff::primary_tone_map(&before).unwrap();
+        assert_eq!(isobmff::primary_tone_map(&after), Some((tmap, gain)));
+        let original_tmap = iso_validate::read_item_payload(&iso, &before, tmap).unwrap();
+        let preserved_tmap = iso_validate::read_item_payload(&styled, &after, tmap).unwrap();
+        assert_eq!(preserved_tmap, original_tmap);
+        for id in [before.primary_id, gain] {
+            let tile_refs = |meta: &isobmff::ParsedMeta| {
+                meta.refs
+                    .iter()
+                    .find(|r| r.rtype == "dimg" && r.from == id)
+                    .map(|r| r.to.clone())
+                    .unwrap_or_default()
+            };
+            let tiles = tile_refs(&before);
+            assert_eq!(tiles, tile_refs(&after));
+            for item in std::iter::once(id).chain(tiles) {
+                assert_eq!(
+                    iso_validate::read_item_payload(&iso, &before, item).unwrap(),
+                    iso_validate::read_item_payload(&styled, &after, item).unwrap()
+                );
+            }
+        }
+
+        // A second pass must refuse rather than stack a second Styles graph.
+        let twice = dir.join("twice.heic");
+        let again = pipeline::run_pipeline(output.to_str().unwrap(), twice.to_str().unwrap(), cfg, 0);
+        assert_eq!(
+            again["errorMessage"],
+            "source already carries Photographic Styles"
+        );
+        assert!(!twice.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn styles2_iso_hdr_heic_upgrades_to_styles3_preserving_hdr_and_styles2() {
+        let (iso, dir) = iso_hdr_fixture("upgrade_s2_s3");
+        let input = dir.join("input.heic");
+        std::fs::write(&input, &iso).unwrap();
+
+        let styles2_path = dir.join("styles2.heic");
+        let cfg_s2 = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+        let r2 = pipeline::run_pipeline(
+            input.to_str().unwrap(),
+            styles2_path.to_str().unwrap(),
+            cfg_s2,
+            0,
+        );
+        assert_eq!(r2["success"], true, "{r2}");
+
+        let styles2_bytes = std::fs::read(&styles2_path).unwrap();
+        let meta_s2 = isobmff::parse_source_meta(&styles2_bytes).unwrap();
+        let style_id_s2 = photographic_styles_item(&meta_s2).unwrap().item_id;
+        let style_payload_s2 =
+            iso_validate::read_item_payload(&styles2_bytes, &meta_s2, style_id_s2).unwrap();
+        let (tmap, gain) = isobmff::primary_tone_map(&meta_s2).unwrap();
+        let tmap_payload_s2 = iso_validate::read_item_payload(&styles2_bytes, &meta_s2, tmap).unwrap();
+
+        // Adding Styles 3 on top of Styles 2 must keep HDR + Styles 2 intact and add PS3 layers.
+        let styles3_path = dir.join("styles3.heic");
+        let cfg_s3 =
+            r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
+        let r3 = pipeline::run_pipeline(
+            styles2_path.to_str().unwrap(),
+            styles3_path.to_str().unwrap(),
+            cfg_s3,
+            0,
+        );
+        assert_eq!(r3["success"], true, "{r3}");
+        assert_eq!(r3["mode"], "iso", "{r3}");
+        assert_eq!(r3["styles3Applied"], true, "{r3}");
+
+        let styles3_bytes = std::fs::read(&styles3_path).unwrap();
+        let meta_s3 = isobmff::parse_source_meta(&styles3_bytes).unwrap();
+        assert_eq!(isobmff::primary_tone_map(&meta_s3), Some((tmap, gain)));
+        assert_eq!(
+            iso_validate::read_item_payload(&styles3_bytes, &meta_s3, tmap).unwrap(),
+            tmap_payload_s2
+        );
+        let style_items_s3: Vec<_> = meta_s3
+            .items
+            .iter()
+            .filter(|item| {
+                item.itype == "uri "
+                    && (contains_ascii(&item.raw_infe, b"styleMetadata\0")
+                        || contains_ascii(
+                            &item.raw_infe,
+                            b"tag:apple.com,2023:photo:metadata:styles\0",
+                        ))
+            })
+            .collect();
+        assert_eq!(style_items_s3.len(), 1);
+        assert_eq!(
+            iso_validate::read_item_payload(&styles3_bytes, &meta_s3, style_items_s3[0].item_id)
+                .unwrap(),
+            style_payload_s2
+        );
+        assert!(verify_photographic_styles(&styles3_bytes));
+        assert!(has_texture_styles(&meta_s3));
+        assert!(has_semantic_mattes(&styles3_bytes));
+
+        // Duplicate Styles 2 and Styles 3 passes on the Styles 3 output must still refuse.
+        let dup_s3 = dir.join("dup_s3.heic");
+        let again_s3 = pipeline::run_pipeline(
+            styles3_path.to_str().unwrap(),
+            dup_s3.to_str().unwrap(),
+            cfg_s3,
+            0,
+        );
+        assert_eq!(again_s3["success"], false, "{again_s3}");
+        assert_eq!(
+            again_s3["errorMessage"],
+            "source already carries Photographic Styles 3"
+        );
+        let dup_s2 = dir.join("dup_s2.heic");
+        let again_s2 = pipeline::run_pipeline(
+            styles3_path.to_str().unwrap(),
+            dup_s2.to_str().unwrap(),
+            cfg_s2,
+            0,
+        );
+        assert_eq!(again_s2["success"], false, "{again_s2}");
+        assert_eq!(
+            again_s2["errorMessage"],
+            "source already carries Photographic Styles"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_cm0_styles2_heic_verifies_and_upgrades_to_styles3() {
+        let (iso, dir) = iso_hdr_fixture("cm0_s2_s3");
+        let style_payload = styles_native::debug_build(&styles_native::StyleStateOverride::identity());
+        let native_s2 = texture_styles::inject_uri_metadata_item(
+            &iso,
+            styles_attach::STYLES_URI,
+            &style_payload,
+        )
+        .unwrap();
+        assert!(
+            verify_photographic_styles(&native_s2),
+            "cm=0 mdat Styles 2 item must verify"
+        );
+
+        let input = dir.join("native_s2.heic");
+        std::fs::write(&input, &native_s2).unwrap();
+        let output = dir.join("native_s3.heic");
+        let cfg_s3 =
+            r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
+        let report = pipeline::run_pipeline(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            cfg_s3,
+            0,
+        );
+        assert_eq!(report["success"], true, "{report}");
+        assert_eq!(report["styles3Applied"], true, "{report}");
+        let out_bytes = std::fs::read(&output).unwrap();
+        let out_meta = isobmff::parse_source_meta(&out_bytes).unwrap();
+        assert!(verify_iso_gain_map(&out_bytes));
+        assert!(verify_photographic_styles(&out_bytes));
+        assert!(has_texture_styles(&out_meta));
+        assert!(has_semantic_mattes(&out_bytes));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -3346,7 +3653,7 @@ mod tests {
         let output = CString::new(output_path.to_str().unwrap()).unwrap();
         for styles in [0, 1] {
             let config = ConvertConfig {
-                oppo_compat: 0, oppo_camera_tail: 0, strict_tmap: 1,
+                oppo_compat: 0, oppo_camera_tail: 0, strict_tmap: 0,
                 apple_photographic_styles: styles, apple_portrait: 0,
             };
             let result = xdremux_convert(input.as_ptr(), output.as_ptr(), &config);

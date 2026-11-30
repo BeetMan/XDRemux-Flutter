@@ -16,7 +16,6 @@ class ConversionRequest {
   final String outputPath;
   final int oppoCompat;
   final int oppoCameraTail;
-  final bool strictTmap;
   final bool applePhotographicStyles;
   final bool applePortrait;
   final bool applePhotographicStyles3;
@@ -31,7 +30,6 @@ class ConversionRequest {
     required this.outputPath,
     required this.oppoCompat,
     required this.oppoCameraTail,
-    required this.strictTmap,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
     this.applePhotographicStyles3 = false,
@@ -175,8 +173,8 @@ class RustConversionBackend implements ConversionBackendAdapter {
               progressHandle: request.progressHandle,
               oppoCompat: effectiveOppoCompat,
               oppoCameraTail: effectiveOppoCameraTail,
-              strictTmap: request.strictTmap,
               applePhotographicStyles: effectiveStyles,
+              applePhotographicStyles3: request.applePhotographicStyles3,
               applePortrait: request.applePortrait,
             )
           : XdRemuxFFI.convert(
@@ -184,8 +182,8 @@ class RustConversionBackend implements ConversionBackendAdapter {
               request.outputPath,
               oppoCompat: effectiveOppoCompat,
               oppoCameraTail: effectiveOppoCameraTail,
-              strictTmap: request.strictTmap,
               applePhotographicStyles: effectiveStyles,
+              applePhotographicStyles3: request.applePhotographicStyles3,
               applePortrait: request.applePortrait,
             );
       try {
@@ -214,13 +212,13 @@ class RustConversionBackend implements ConversionBackendAdapter {
 
     final outputValid = await verifyOutput(
       request.outputPath,
-      applePhotographicStyles: request.applePhotographicStyles,
+      applePhotographicStyles: effectiveStyles,
       applePortrait: request.applePortrait,
     );    if (!outputValid) {
       return result.copyWith(
         success: false,
         outputValid: false,
-        errorMessage: request.applePhotographicStyles
+        errorMessage: effectiveStyles
             ? t(
                 'Rust 输出缺少 Apple 照片可调摄影风格数据',
                 'Rust output is missing Apple Photographic Styles data',
@@ -328,7 +326,6 @@ class SwiftConversionBackend implements ConversionBackendAdapter {
         'outputMode': request.outputMode.name,
         'oppoCompat': request.oppoCompat,
         'oppoCameraTail': request.oppoCameraTail,
-        'strictTmap': request.strictTmap,
         'applePhotographicStyles': request.applePhotographicStyles,
         'applePortrait': request.applePortrait,
         'appleWatermarkPolicy': request.appleWatermarkPolicy.name,

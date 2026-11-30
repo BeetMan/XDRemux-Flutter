@@ -973,11 +973,12 @@ dependencies = [
 
 [[package]]
 name = "xdremux-core"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "cc",
  "heif-oxide",
  "jpeg-decoder",
+ "libc",
  "png 0.17.16",
  "quick-xml",
  "rust_h265",

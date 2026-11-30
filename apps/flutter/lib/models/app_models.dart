@@ -425,12 +425,17 @@ enum OutputPlanStatus {
   skipsExistingValidOutput,
   duplicateOutput,
   inputMissing,
-  outputParentIsFile;
+  outputParentIsFile,
+
+  /// The output path is the input file itself (same path, another letter
+  /// case on a case-insensitive volume, or through a link).
+  outputIsInput;
 
   bool get blocksConversion =>
       this == OutputPlanStatus.duplicateOutput ||
       this == OutputPlanStatus.inputMissing ||
-      this == OutputPlanStatus.outputParentIsFile;
+      this == OutputPlanStatus.outputParentIsFile ||
+      this == OutputPlanStatus.outputIsInput;
 
   String get displayName {
     switch (this) {
@@ -446,6 +451,8 @@ enum OutputPlanStatus {
         return t('输入缺失', 'Input missing');
       case OutputPlanStatus.outputParentIsFile:
         return t('输出路径冲突', 'Output path conflict');
+      case OutputPlanStatus.outputIsInput:
+        return t('输出会覆盖原图', 'Output would overwrite the original');
     }
   }
 }
@@ -462,7 +469,6 @@ class ConversionConfig {
   String? outputDirectory;
   OppoCompatMode oppoCompatibility;
   OppoCameraTailMode oppoCameraTail;
-  bool strictTmap;
   bool applePhotographicStyles;
   bool applePortrait;
 
@@ -493,7 +499,6 @@ class ConversionConfig {
     this.outputDirectory,
     this.oppoCompatibility = OppoCompatMode.on,
     this.oppoCameraTail = OppoCameraTailMode.automatic,
-    this.strictTmap = false,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
     this.applePhotographicStyles3 = false,
@@ -516,7 +521,6 @@ class ConversionConfig {
     'outputDirectory': outputDirectory,
     'oppoCompatibility': oppoCompatibility.name,
     'oppoCameraTail': oppoCameraTail.name,
-    'strictTmap': strictTmap,
     'applePhotographicStyles': applePhotographicStyles,
     'applePortrait': applePortrait,
     'applePhotographicStyles3': applePhotographicStyles3,
@@ -554,7 +558,6 @@ class ConversionConfig {
         (e) => e.name == json['oppoCameraTail'],
         orElse: () => OppoCameraTailMode.automatic,
       ),
-      strictTmap: json['strictTmap'] as bool? ?? false,
       applePhotographicStyles:
           json['applePhotographicStyles'] as bool? ?? false,
       applePortrait: json['applePortrait'] as bool? ?? false,
@@ -582,7 +585,6 @@ class ConversionConfig {
     outputDirectory: outputDirectory,
     oppoCompatibility: oppoCompatibility,
     oppoCameraTail: oppoCameraTail,
-    strictTmap: strictTmap,
     applePhotographicStyles: applePhotographicStyles,
     applePortrait: applePortrait,
     applePhotographicStyles3: applePhotographicStyles3,

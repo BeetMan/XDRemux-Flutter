@@ -58,9 +58,10 @@ typedef struct ConversionResult {
  *   5=iso-no-local, 6=iso-graph
  * - `oppo_camera_tail`: 0=off through 9=preserve-no-hdr;
  *   255 selects the compatibility-dependent default.
- * - `strict_tmap`: 0=ImageIO-compatible 62/142-byte payload, 1=strict
- *   ISO 21496-1 65/145-byte payload.
- * - `apple_photographic_styles`: 1 generates the native Rust Styles graph.
+ * - `strict_tmap`: deprecated/ignored (kept at offset 2 for C ABI layout);
+ *   callers should pass 0. Outputs always use normative 62/142-byte payloads.
+ * - `apple_photographic_styles`: 1 generates the native Rust Styles 2 graph;
+ *   2 generates or upgrades Styles 2 to Photographic Styles 3.
  */
 typedef struct ConvertConfig {
   uint8_t oppo_compat;
@@ -150,6 +151,11 @@ char *xdremux_motion_photo_extract_still(const char *path,
  * read from the source; the high-quality primary stream is used for
  * dual-stream files). Writes `<stem>.heic` and `<stem>.mov` into out_dir.
  * Returns a JSON report with the paths and the shared content identifier.
+ * Files already at those paths are replaced, unless one of them is the
+ * source or the still (then nothing is written). The composed pair is
+ * checked in memory, written, and read back before success is reported; on
+ * failure the files this call wrote are removed, replaced ones are restored,
+ * and `errorMessage` says so. The source and still are never written.
  */
 char *xdremux_make_live_photo(const char *source_path,
                               const char *still_path,
@@ -181,10 +187,32 @@ uint8_t xdremux_live_photo_pair_valid(const char *still_path,
                                       const char *mov_path);
 
 /**
+ * Copy a composed Live Photo pair (`still_path` + `mov_path`, e.g. from
+ * `xdremux_make_live_photo` in a staging directory) to its final paths
+ * `out_still_path` + `out_mov_path`. With `replace` = 1, files already there
+ * are replaced. With 0, an existing file at either path makes the call fail;
+ * when rollback completes leaving the destination untouched, `targetExists` is
+ * `true` in the report so the caller can pick another name and retry (if
+ * rollback is incomplete, `targetExists` is `false`). The pair is checked in
+ * memory, written, and read back before success is reported; on failure the
+ * outputs this call wrote are removed, replaced files are restored, and
+ * `errorMessage` says so. The inputs are never written. Returns a JSON report
+ * with the paths and the content identifier.
+ */
+char *xdremux_publish_live_photo_pair(const char *still_path,
+                                      const char *mov_path,
+                                      const char *out_still_path,
+                                      const char *out_mov_path,
+                                      uint8_t replace);
+
+/**
  * Package a composed still HEIC + MOV pair into an Apple Live Photo bundle
  * directory (`bundle_path`, must end with `.pvt`). The pair is verified
  * first and copied byte-for-byte; an existing bundle of the same name is
- * replaced. Returns a JSON report with the bundle and inner file paths.
+ * replaced. Success is reported only after the bundle in place was read back
+ * and verified; on failure the new bundle is removed, a replaced one is
+ * restored, and `errorMessage` says so. Returns a JSON report with the bundle
+ * and inner file paths.
  */
 char *xdremux_make_live_photo_bundle(const char *still_path,
                                      const char *mov_path,
@@ -415,14 +443,7 @@ void xdremux_progress_report(uint32_t handle,
                              uint32_t total);
 
 /**
- * Verifies an output file contains ISO gain-map auxiliary data.
- *
- * Checks for:
- * 1. `auxC` property box with `urn:iso:std:iso:ts:21496:-1` in ipco
- * 2. `tmap` item type in iinf
- * 3. `auxl` reference in iref
- *
- * All three must be present for the output to be considered valid ISO HDR.
+ * Verifies the output's `tmap` links the primary and gain-map image items.
  */
 bool xdremux_verify_output(const char *path);
 
