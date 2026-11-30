@@ -113,7 +113,13 @@ struct PhotoDetailView: View {
     private func infoSection(_ item: PhotoItem) -> some View {
         GroupBox {
             DisclosureGroup(isExpanded: $showInfo) {
-                infoGrid(item).padding(.top, 8)
+                VStack(alignment: .leading, spacing: 8) {
+                    infoGrid(item)
+                    ForEach(item.details?.privateVendorBlocks ?? []) { block in
+                        PrivateVendorPanel(block: block)
+                    }
+                }
+                .padding(.top, 8)
             } label: {
                 Text("照片信息").font(.headline)
             }
@@ -142,17 +148,6 @@ struct PhotoDetailView: View {
                                        m.videoWidth.flatMap { w in m.videoHeight.map { "\(w) × \($0)" } },
                                        m.isDualStream ? L("双流") : nil,
                                        m.hasAudio == true ? L("有声音") : nil].compactMap { $0 }.joined(separator: " · "))
-                }
-                ForEach(item.details?.privateVendorBlocks ?? []) { block in
-                    GridRow {
-                        Text(block.title)
-                            .font(.subheadline.weight(.semibold))
-                            .gridCellColumns(2)
-                            .padding(.top, 6)
-                    }
-                    ForEach(block.rows) { row in
-                        InfoRow(verbatim: row.label, row.value)
-                    }
                 }
             }
     }
@@ -625,6 +620,35 @@ struct ResultSection: View {
             }
             .padding(.top, 4)
         }
+    }
+}
+
+/// One brand's private info. Collapsed until the title is tapped; a second
+/// tap collapses it again. Another brand is another one of these.
+private struct PrivateVendorPanel: View {
+    let block: PrivateVendorBlock
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(block.rows) { row in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(row.label)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 88, alignment: .trailing)
+                        Text(row.value)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.callout)
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            Text(block.title)
+                .font(.subheadline.weight(.semibold))
+        }
+        .tint(.primary)
     }
 }
 
