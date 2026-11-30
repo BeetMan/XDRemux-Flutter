@@ -90,6 +90,8 @@
 | [upstream-issue-macos27-private-api.md](research/upstream-issue-macos27-private-api.md) | macOS 27 私有 API issue 草稿（已关闭：上游自修） |
 | [oppo-gallery-17.10.5.md](research/oppo-gallery-17.10.5.md) | ColorOS 相册 17.10.5 静态阅读：HDR / 编辑 / 人像机制、OPPO 尾部布局实测、Find X8 Ultra 前置人像与大水印 |
 | [oppo-gallery-17.24.12-20261114.md](research/oppo-gallery-17.24.12-20261114.md) | ColorOS 相册 17.24.12 增量核对（2026-11-14）：`filter.info` 字节布局、大师水印画框四角读法与 `dp2Pixel`、gain map 合成对照 ISO 21496-1、OLive XMP 属性；附探测脚本 `oppo_gallery_tail_probe.py` |
+| [oppo-camera-pipeline-20261130.md](research/oppo-camera-pipeline-20261130.md) | OPPO 相机拍照流程逆向（2026-11-30，PKJ110 / ColorOS 17.0.1.201）：应用→OCS/camera2→camx/CHI→APS 的分层链路、613 个 `com.oplus.*` 私有键、TurboHDR/LocalHDR/JpegR 三条 HDR 路径、BasicTone 3D LUT、私有尾部打包与真机样张对齐 |
+| [oppo-camera-pipeline-evidence-20261130.md](research/oppo-camera-pipeline-evidence-20261130.md) | 上篇的证据与复现：payload/EROFS 提取步骤、39 条尾部 entry↔Java 字段↔OCS 键映射、关键符号与配置清单；附工具 `tools/research/oppo_payload_extract.py` |
 | [styles-key1-color-grid-20261030.md](research/styles-key1-color-grid-20261030.md) | Standard key 1 拟合在 Photos 画色格的复现与判定（结论：key 1 回 identity，PR #38） |
 | [huawei-xmage-format.md](research/huawei-xmage-format.md) | 华为相机 HDR（XMAGE）表示法与能否纳入转换管线、鸿蒙图库输出需求 |
 | [oppo-proxdr-families.md](research/oppo-proxdr-families.md) | Find N3 / Find X8 Ultra ProXDR 采样分析（2026-09） |
