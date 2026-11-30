@@ -574,6 +574,40 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
     details
 }
 
+/// Make and Model from the first TIFF header in `data` that carries either.
+pub(crate) fn camera_make_model(data: &[u8]) -> (Option<String>, Option<String>) {
+    let mut offset = 0;
+    while offset + 8 <= data.len() {
+        let rest = &data[offset..];
+        let Some(found) = rest.windows(4).position(|window| window == b"MM\x00*" || window == b"II*\x00") else {
+            break;
+        };
+        let at = offset + found;
+        if let Some((make, model)) = tiff_make_model(&data[at..]) {
+            if make.is_some() || model.is_some() {
+                return (make, model);
+            }
+        }
+        offset = at + 4;
+    }
+    (None, None)
+}
+
+fn tiff_make_model(tiff: &[u8]) -> Option<(Option<String>, Option<String>)> {
+    let (bo, ifd0_off) = tiff_header(tiff)?;
+    let ifd0 = read_ifd(tiff, bo, ifd0_off)?;
+    let mut make = None;
+    let mut model = None;
+    for entry in &ifd0 {
+        match entry.tag {
+            0x010F => make = read_ascii(tiff, bo, entry),
+            0x0110 => model = read_ascii(tiff, bo, entry),
+            _ => {}
+        }
+    }
+    Some((make, model))
+}
+
 /// Inspects photo details from a file path.
 pub fn inspect_photo_details<P: AsRef<Path>>(path: P) -> Result<PhotoDetails, String> {
     let data = fs::read(path).map_err(|e| format!("cannot read photo file: {e}"))?;

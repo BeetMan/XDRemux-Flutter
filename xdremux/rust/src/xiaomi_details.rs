@@ -54,11 +54,34 @@ pub fn inspect(data: &[u8]) -> Option<Value> {
     if !entries.is_empty() {
         report.insert("entries".into(), Value::Array(entries));
     }
-    if report.is_empty() {
+    if report.is_empty() || !identified_as_xiaomi(data, &report) {
         None
     } else {
         Some(Value::Object(report))
     }
+}
+
+/// Make/Model says Xiaomi or Redmi, or a marker this parser already treats
+/// as Xiaomi is present. A lone `User` item or QTI debug blob is not enough.
+fn identified_as_xiaomi(data: &[u8], report: &Map<String, Value>) -> bool {
+    let (make, model) = crate::photo_details::camera_make_model(data);
+    if brand_matches(&[make.as_deref(), model.as_deref()], &["xiaomi", "redmi"]) {
+        return true;
+    }
+    report.contains_key("makerNote")
+        || report.contains_key("watermark")
+        || report.contains_key("madrid")
+        || report
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| entries.iter().any(|entry| entry["name"] == "ALGO_COMMON"))
+}
+
+fn brand_matches(fields: &[Option<&str>], needles: &[&str]) -> bool {
+    fields.iter().flatten().any(|field| {
+        let lower = field.to_ascii_lowercase();
+        needles.iter().any(|needle| lower.contains(needle))
+    })
 }
 
 trait NonZeroSum {
@@ -330,6 +353,12 @@ mod tests {
     #[test]
     fn plain_jpeg_has_no_xiaomi_block() {
         assert!(inspect(b"\xff\xd8\xff\xd9").is_none());
+    }
+
+    #[test]
+    fn user_item_without_a_xiaomi_marker_is_hidden() {
+        let data = b"\x00\x00\x00\x15infe\x02\x00\x00\x00\x00\x01\x00\x00User\x00";
+        assert!(inspect(data).is_none());
     }
 
     #[test]
