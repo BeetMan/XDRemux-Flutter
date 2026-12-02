@@ -108,6 +108,14 @@ pub fn make_irot_box(quarter_turns_ccw: u8) -> Vec<u8> {
     make_box(b"irot", &[quarter_turns_ccw & 0x03])
 }
 
+/// Width and height of the primary image item. Not the first `ispe` in
+/// `ipco`, which may be a thumbnail.
+pub(crate) fn primary_image_dimensions(meta: &ParsedMeta) -> Option<(u32, u32)> {
+    let property = item_property(meta, meta.primary_id, "ispe")?;
+    let (width, height) = ispe_dimensions(&property.raw).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// Read the dimensions from a complete `ispe` property box.
 pub fn ispe_dimensions(ispe: &[u8]) -> Result<(u32, u32), String> {
     if ispe.len() < 20 || &ispe[4..8] != b"ispe" {

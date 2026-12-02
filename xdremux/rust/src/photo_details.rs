@@ -370,8 +370,12 @@ fn parse_tiff_exif(tiff: &[u8], details: &mut PhotoDetails) {
             0x010F => details.make = read_ascii(tiff, bo, e),
             0x0110 => details.model = read_ascii(tiff, bo, e),
             0x0132 => fallback_datetime = read_ascii(tiff, bo, e),
-            0x0100 if details.width.is_none() => details.width = read_u32(tiff, bo, e),
-            0x0101 if details.height.is_none() => details.height = read_u32(tiff, bo, e),
+            0x0100 if details.width.is_none() => {
+                details.width = read_u32(tiff, bo, e).filter(|value| *value > 0)
+            }
+            0x0101 if details.height.is_none() => {
+                details.height = read_u32(tiff, bo, e).filter(|value| *value > 0)
+            }
             0x8769 => exif_ifd_off = Some(e.val_offset),
             _ => {}
         }
@@ -416,8 +420,12 @@ fn parse_tiff_exif(tiff: &[u8], details: &mut PhotoDetails) {
                             details.focal_length_35mm = Some(format!("{fl35}mm"));
                         }
                     }
-                    0xA002 if details.width.is_none() => details.width = read_u32(tiff, bo, e),
-                    0xA003 if details.height.is_none() => details.height = read_u32(tiff, bo, e),
+                    0xA002 if details.width.is_none() => {
+                        details.width = read_u32(tiff, bo, e).filter(|value| *value > 0)
+                    }
+                    0xA003 if details.height.is_none() => {
+                        details.height = read_u32(tiff, bo, e).filter(|value| *value > 0)
+                    }
                     _ => {}
                 }
             }
@@ -501,18 +509,14 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
                 parse_tiff_exif(tiff, &mut details);
             }
         }
+        // IFD0 on some Xiaomi HEICs stores 0×0. That is not a size: use the
+        // primary item's ispe. The first ispe in the file is the 512×512
+        // thumbnail, and madrid_image is the framed picture, not this field.
         if details.width.is_none() || details.height.is_none() {
             if let Ok(meta) = crate::isobmff::parse_source_meta(data) {
-                for prop in &meta.props {
-                    if prop.ptype == "ispe" {
-                        if let Ok((w, h)) = crate::isobmff::ispe_dimensions(&prop.raw) {
-                            if details.width.is_none() {
-                                details.width = Some(w);
-                                details.height = Some(h);
-                                break;
-                            }
-                        }
-                    }
+                if let Some((w, h)) = crate::isobmff::primary_image_dimensions(&meta) {
+                    details.width = Some(w);
+                    details.height = Some(h);
                 }
             }
         }
@@ -632,6 +636,44 @@ mod tests {
             assert!(details.width.is_some());
             assert!(details.height.is_some());
         }
+    }
+
+    /// Xiaomi HEIC writes 0×0 into IFD0. The displayed size is the primary
+    /// item, not that zero, the 512×512 thumbnail, or madrid_image.
+    #[test]
+    fn xiaomi_heic_zero_exif_uses_primary_image_size() {
+        let dir = "/Volumes/MacData/XDRemux/test-media/xiaomi-mix-flip-2/photos";
+        let cases = [
+            ("IMG_20261130_225200.HEIC", 3072, 4552),
+            ("IMG_20261130_225203.HEIC", 3072, 4552),
+            ("IMG_20261130_225206.HEIC", 3072, 4552),
+            ("IMG_20261130_225208.HEIC", 3072, 4552),
+            ("IMG_20261130_225215.HEIC", 3072, 4552),
+            ("IMG_20261130_225217.HEIC", 3072, 4552),
+            ("IMG_20261130_225218.HEIC", 3072, 4552),
+            ("IMG_20261130_225220.HEIC", 3072, 4552),
+            ("IMG_20261130_225223.HEIC", 3072, 4552),
+            ("IMG_20261130_225226.HEIC", 3072, 4552),
+            ("IMG_20261130_225228.HEIC", 3072, 4552),
+            ("IMG_20261130_225229.HEIC", 3072, 4552),
+            ("IMG_20261130_225311.HEIC", 3072, 4096),
+            ("IMG_20261130_225312.HEIC", 3072, 4096),
+            ("IMG_20261130_225313.HEIC", 3072, 4096),
+        ];
+        let mut seen = 0;
+        for (name, width, height) in cases {
+            let path = format!("{dir}/{name}");
+            let Ok(details) = inspect_photo_details(&path) else {
+                continue;
+            };
+            seen += 1;
+            assert_eq!(details.width, Some(width), "{name}");
+            assert_eq!(details.height, Some(height), "{name}");
+        }
+        if seen == 0 {
+            return;
+        }
+        assert_eq!(seen, cases.len());
     }
 
     #[test]

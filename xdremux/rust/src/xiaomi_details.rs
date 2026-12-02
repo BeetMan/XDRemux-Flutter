@@ -176,7 +176,10 @@ fn user_config_json(payload: &[u8]) -> Option<String> {
 fn madrid(data: &[u8]) -> Option<Value> {
     let text = String::from_utf8_lossy(data);
     let start = text.find("madrid_image")?;
-    let window = &text[start..start.saturating_add(600).min(text.len())];
+    // `find` is a char boundary. The window end is a byte offset and can
+    // land inside a multibyte character in the Xiaomi XML.
+    let end = text.floor_char_boundary(start.saturating_add(600).min(text.len()));
+    let window = text.get(start..end)?;
     let end = window.find("/>").map(|index| index + 2).unwrap_or(window.len());
     let slice = window[..end].replace("&quot;", "\"").replace("&amp;", "&");
     let width = attr_u32(&slice, "width")?;
@@ -393,6 +396,26 @@ mod tests {
         assert!(report.get("watermark").is_none());
         let names: Vec<_> = report["entries"].as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["MakerNote"]);
+    }
+
+    /// These four land a byte offset inside a multibyte character when the
+    /// madrid window is cut at a fixed 600 bytes.
+    #[test]
+    fn framed_heic_madrid_window_does_not_panic() {
+        for name in [
+            "IMG_20261130_225203.HEIC",
+            "IMG_20261130_225217.HEIC",
+            "IMG_20261130_225226.HEIC",
+            "IMG_20261130_225228.HEIC",
+        ] {
+            let Some(data) = sample(name) else {
+                return;
+            };
+            let report = inspect(&data).unwrap_or_else(|| panic!("{name} produced no report"));
+            assert!(report.get("makerNote").is_some(), "{name}");
+            assert_eq!(report["madrid"]["width"], 3072, "{name}");
+            assert_eq!(report["madrid"]["height"], 4096, "{name}");
+        }
     }
 
     #[test]
