@@ -33,6 +33,35 @@ export interface NativePhotoDetails {
   hdrKind?: string;
   edrScale?: number;
   gainMapMax?: number;
+  xiaomi?: XiaomiPrivateReport;
+}
+
+export interface XiaomiNamedValue {
+  name: string;
+  length?: number;
+  on?: boolean;
+}
+
+export interface XiaomiWatermark {
+  device?: string;
+  logo?: string;
+  switches?: XiaomiNamedValue[];
+}
+
+export interface XiaomiMadrid {
+  width?: number;
+  height?: number;
+  location?: boolean;
+  time?: boolean;
+  dark?: boolean;
+}
+
+export interface XiaomiPrivateReport {
+  makerNote?: XiaomiNamedValue;
+  watermark?: XiaomiWatermark;
+  madrid?: XiaomiMadrid;
+  user?: boolean;
+  entries?: XiaomiNamedValue[];
 }
 
 export interface NativeConversionResult {
