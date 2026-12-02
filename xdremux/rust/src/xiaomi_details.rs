@@ -386,6 +386,7 @@ mod tests {
         let Some(data) = sample("IMG_20261130_225200.HEIC") else { return };
         let report = inspect(&data).expect("heif");
         assert_eq!(report["makerNote"]["length"], 88);
+        assert!(report["makerNote"].get("name").is_none());
         assert_eq!(report["user"], true);
         assert_eq!(report["madrid"]["width"], 3072);
         assert_eq!(report["madrid"]["height"], 4096);

@@ -7,6 +7,24 @@ final class PhotoDetailsTextTests: XCTestCase {
         try JSONDecoder().decode(PhotoDetails.self, from: Data(json.utf8))
     }
 
+    /// MIX Flip 2 HEIC: `xiaomi.makerNote` is `{length}` only. Requiring `name`
+    /// used to fail the whole photo-details decode.
+    func testXiaomiMakerNoteWithoutNameStillDecodes() throws {
+        let json = """
+        {"success":true,"make":"Xiaomi","model":"MIX Flip 2","xiaomi":{
+          "makerNote":{"length":88},
+          "user":true,
+          "madrid":{"width":3072,"height":4096,"location":false,"time":true,"dark":false},
+          "entries":[{"name":"MakerNote","length":88}]
+        }}
+        """
+        let details = try details(json)
+        let rows = details.xiaomi?.rows ?? []
+        XCTAssertEqual(details.xiaomi?.makerNote?.length, 88)
+        XCTAssertEqual(rows.map(\.label), ["madrid_image", "madrid 开关", "User", "MakerNote"])
+        XCTAssertEqual(rows.first { $0.label == "MakerNote" }?.value, "88 B")
+    }
+
     func testMegapixelsRoundsByMagnitude() throws {
         XCTAssertEqual(try details(#"{"success":true,"width":8192,"height":7168}"#).megapixelsText, "59 MP")
         XCTAssertEqual(try details(#"{"success":true,"width":3244,"height":5444}"#).megapixelsText, "18 MP")

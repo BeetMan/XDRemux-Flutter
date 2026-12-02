@@ -23,11 +23,18 @@ extension XDRemuxEngine: ConversionBackend {
 
 extension XDRemuxEngine: Styles3Backend {}
 
-/// One opaque Xiaomi blob, or one watermark switch (`on` set, `length` absent).
+/// One `entries` item (name and length) or one watermark switch (`on` set,
+/// length absent). Not the MakerNote object: that one has a length and no name.
 public struct XiaomiNamedValue: Codable, Equatable, Sendable {
     public var name: String
     public var length: Int?
     public var on: Bool?
+}
+
+/// Opaque MakerNote. The core sends only `length`. The display name is the
+/// `MakerNote` entry, so a missing `name` here must not fail the whole report.
+public struct XiaomiMakerNote: Codable, Equatable, Sendable {
+    public var length: Int?
 }
 
 public struct XiaomiWatermark: Codable, Equatable, Sendable {
@@ -47,7 +54,7 @@ public struct XiaomiMadrid: Codable, Equatable, Sendable {
 
 /// Checked Xiaomi fields. Opaque blobs stay in `entries` as a name and a length.
 public struct XiaomiPrivateInfo: Codable, Equatable, Sendable {
-    public var makerNote: XiaomiNamedValue?
+    public var makerNote: XiaomiMakerNote?
     public var watermark: XiaomiWatermark?
     public var madrid: XiaomiMadrid?
     public var user: Bool?
