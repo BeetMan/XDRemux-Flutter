@@ -1,3 +1,5 @@
+import type { OppoPrivateTail } from './VendorPrivateInfo';
+
 export interface NativeClassificationResult {
   modeKey: string | null;
   folderName: string | null;
@@ -33,6 +35,8 @@ export interface NativePhotoDetails {
   hdrKind?: string;
   edrScale?: number;
   gainMapMax?: number;
+  /** Optional private tail. Another brand is another optional object. */
+  oppo?: OppoPrivateTail;
 }
 
 export interface NativeConversionResult {

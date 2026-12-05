@@ -45,6 +45,7 @@ import {
   NativePhotoDetails,
   NativeProgress
 } from '../queue/NativeTypes';
+import { VendorPrivateBlock, VendorPrivateRow, vendorPrivateBlocks } from '../queue/VendorPrivateInfo';
 import {
   QueueController,
   QueueItem,
@@ -303,6 +304,8 @@ struct Index {
   private readonly transferScrollController: Scroller = new Scroller();
   @State private mainTabIndex: number = 1;
   @State private galleryDetailVisible: boolean = false;
+  /** Brand ids whose private-info panel is open. Empty means every block is collapsed. */
+  @State private expandedVendorBrands: string[] = [];
   @State private galleryDetailMounted: boolean = false;
   @State private galleryHeroPreloadPending: boolean = false;
   @State private galleryHeroPreloadItemId: string = '';
@@ -4728,6 +4731,26 @@ struct Index {
     return this.isSystemDarkMode() ? '#FFFFFFFF' : '#FF000000';
   }
 
+  private vendorBlockExpanded(brand: string): boolean {
+    return this.expandedVendorBrands.indexOf(brand) >= 0;
+  }
+
+  private toggleVendorBlock(brand: string): void {
+    const next: string[] = [];
+    let found: boolean = false;
+    for (let i = 0; i < this.expandedVendorBrands.length; i++) {
+      if (this.expandedVendorBrands[i] === brand) {
+        found = true;
+      } else {
+        next.push(this.expandedVendorBrands[i]);
+      }
+    }
+    if (!found) {
+      next.push(brand);
+    }
+    this.expandedVendorBrands = next;
+  }
+
   private galleryInfoPanelPrimaryTextColor(): string {
     return this.isSystemDarkMode() ? '#FFF9FAFC' : '#FF17191C';
   }
@@ -6157,6 +6180,36 @@ struct Index {
             .fontColor(this.galleryInfoPanelSecondaryTextColor())
             .width('100%')
             .margin({ top: 8 });
+          ForEach(vendorPrivateBlocks(this.galleryDetails), (block: VendorPrivateBlock) => {
+            Column() {
+              Row() {
+                Text(block.title)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.galleryInfoPanelPrimaryTextColor())
+                  .layoutWeight(1)
+                Text(this.vendorBlockExpanded(block.brand) ? '收起' : '展开')
+                  .fontSize(13)
+                  .fontColor(this.galleryInfoPanelSecondaryTextColor())
+              }
+              .width('100%')
+              .margin({ top: 14 })
+              .onClick((): void => {
+                this.toggleVendorBlock(block.brand);
+              })
+              if (this.vendorBlockExpanded(block.brand)) {
+                ForEach(block.rows, (row: VendorPrivateRow) => {
+                  Text(row.label + '  ' + row.text)
+                    .fontSize(13)
+                    .fontColor(this.galleryInfoPanelSecondaryTextColor())
+                    .width('100%')
+                    .margin({ top: 8 });
+                }, (row: VendorPrivateRow) => block.brand + ':' + row.label);
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }, (block: VendorPrivateBlock) => block.brand);
         }
         }
       }
