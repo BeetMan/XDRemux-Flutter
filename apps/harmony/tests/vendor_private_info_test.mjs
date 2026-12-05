@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { vendorPrivateBlocks } from '../entry/src/main/ets/queue/VendorPrivateInfo.ts';
+
+const oppo = {
+  device: 'OPPO Find X8 Ultra',
+  entries: [
+    { name: 'src.image', length: 2223272 },
+    { name: 'filter.info', length: 140 },
+    { name: 'private.emptyspace', length: 4 }
+  ],
+  filter: {
+    colorTemperature: 6119, enabled: true, intensity: 100, lut: 'fuji_cc.bin',
+    luxIndex: 289.6, mirrored: true, softLight: true, sourceOrientation: 270, version: 4
+  },
+  portrait: { camera: 'front', depthHeight: 616, depthWidth: 820, fNumber: 4.5, faceCount: 1, mirrored: true },
+  sourceImage: { height: 2464, width: 3280 },
+  watermark: {
+    kind: 'frame',
+    margins: { bottom: 1082, left: 136, right: 136, top: 1082 },
+    picture: { height: 6560, width: 4928, x: 136, y: 1082 },
+    style: 'hassel_style_master_mode_1'
+  }
+};
+
+const blocks = vendorPrivateBlocks({ oppo });
+assert.equal(blocks.length, 1);
+assert.equal(blocks[0].brand, 'oppo');
+assert.equal(blocks[0].title, 'OPPO 私有数据');
+const rows = Object.fromEntries(blocks[0].rows.map((row) => [row.label, row.text]));
+assert.equal(rows['水印机型'], 'OPPO Find X8 Ultra');
+assert.equal(rows['水印'], '烘焙边框');
+assert.equal(rows['水印样式'], 'hassel_style_master_mode_1');
+assert.equal(rows['边框内画面'], '4928 × 6560，边框 左 136 上 1082 右 136 下 1082');
+assert.equal(rows['滤镜'], 'fuji_cc.bin，强度 100，柔光');
+assert.equal(rows['拍摄时的光线'], '色温 6119，照度指数 289.6');
+assert.equal(rows['原图方向'], '270°，成片左右镜像');
+assert.equal(rows['滤镜数据版本'], '4.0');
+assert.equal(rows['人像景深'], '前置 820 × 616，虚化光圈 f/4.5，1 张人脸，成片左右镜像');
+assert.equal(rows['未处理原图'], '3280 × 2464');
+assert.equal(rows['尾部条目'], '3 项，共 2.12 MB');
+assert.equal(rows['条目清单'], 'src.image (2.12 MB)\nfilter.info (140 B)\nprivate.emptyspace (4 B)');
+assert.deepEqual(vendorPrivateBlocks(undefined), []);
+assert.deepEqual(vendorPrivateBlocks({}), []);
+
+const none = vendorPrivateBlocks({ oppo: { watermark: { kind: 'none' } } });
+assert.equal(none[0].rows.find((row) => row.label === '水印').text, '无');
+
+// MIX Flip 2: Xiaomi is one more block, not its own panel.
+const xiaomi = vendorPrivateBlocks({
+  xiaomi: {
+    makerNote: { length: 88 },
+    user: true,
+    madrid: { width: 3072, height: 4096, location: false, time: true, dark: false },
+    watermark: { device: 'Xiaomi MIX Flip 2', switches: [{ name: 'device', on: true }, { name: 'time', on: false }] },
+    entries: [{ name: 'MakerNote', length: 88 }]
+  }
+});
+assert.deepEqual(xiaomi.map((block) => block.brand), ['xiaomi']);
+assert.equal(xiaomi[0].title, '小米私有数据');
+assert.deepEqual(xiaomi[0].rows.map((row) => row.label),
+  ['水印机型', '水印开关', 'madrid_image', 'madrid 开关', 'User', 'MakerNote']);
+const xrows = Object.fromEntries(xiaomi[0].rows.map((row) => [row.label, row.text]));
+assert.equal(xrows['水印开关'], 'device 开\ntime 关');
+assert.equal(xrows['madrid 开关'], 'location_enabled 关\ntime_enabled 开\ndark 关');
+assert.equal(xrows['MakerNote'], '88 B');
+assert.deepEqual(vendorPrivateBlocks({ xiaomi: {} }), []);

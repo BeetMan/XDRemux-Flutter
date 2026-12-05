@@ -1,3 +1,5 @@
+import type { OppoPrivateTail, XiaomiPrivateReport } from './VendorPrivateInfo';
+
 export interface NativeClassificationResult {
   modeKey: string | null;
   folderName: string | null;
@@ -33,35 +35,10 @@ export interface NativePhotoDetails {
   hdrKind?: string;
   edrScale?: number;
   gainMapMax?: number;
+  /** Private photo data per brand, folded into `vendorPrivateBlocks`.
+   *  Each is absent when the photo is not identified as that brand. */
+  oppo?: OppoPrivateTail;
   xiaomi?: XiaomiPrivateReport;
-}
-
-export interface XiaomiNamedValue {
-  name: string;
-  length?: number;
-  on?: boolean;
-}
-
-export interface XiaomiWatermark {
-  device?: string;
-  logo?: string;
-  switches?: XiaomiNamedValue[];
-}
-
-export interface XiaomiMadrid {
-  width?: number;
-  height?: number;
-  location?: boolean;
-  time?: boolean;
-  dark?: boolean;
-}
-
-export interface XiaomiPrivateReport {
-  makerNote?: XiaomiNamedValue;
-  watermark?: XiaomiWatermark;
-  madrid?: XiaomiMadrid;
-  user?: boolean;
-  entries?: XiaomiNamedValue[];
 }
 
 export interface NativeConversionResult {

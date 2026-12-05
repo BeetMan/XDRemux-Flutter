@@ -1475,7 +1475,7 @@ fn assemble_and_write(
         out.extend_from_slice(&tail);
     }
 
-    std::fs::write(output_path, &out).map_err(|e| format!("write error: {e}"))?;
+    crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), &out)?;
     Ok(())
 }
 

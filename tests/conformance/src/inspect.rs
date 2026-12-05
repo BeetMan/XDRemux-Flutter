@@ -34,7 +34,7 @@
 //!   "tmap_payloads": {
 //!     "apple_62":     { "size": <int>, "md5": "<hex>", "first16": "<hex>" },
 //!     "imageio_142":  { "size": <int>, "md5": "<hex>", "first16": "<hex>" },
-//!     "iso21496_144": { "size": <int|null>, "md5": "<hex|null>", "first16": "<hex>" }
+//!     "iso21496":     { "size": <int|null>, "md5": "<hex|null>", "first16": "<hex>" }
 //!   },
 //!   "xmp": {
 //!     "length": <int>,
@@ -288,10 +288,9 @@ fn write_tmap_payloads(s: &mut String, m: Option<&IsoMeta>) {
             write_payload_entry(s, "imageio_142", &payload, false);
 
             s.push(',');
-            // Strict ISO 21496-1: only available for the canonical UHDR
-            // 3-channel form (1-channel LHDR produces 64B which we still
-            // surface, but the multichannel 144B is the cross-implementation
-            // comparison target).
+            // Bare C.2.2 GainMapMetadata (61 or 141 bytes). This is not the
+            // tmap item: that item is 62 or 142 bytes and is reported above.
+            // The previous 64/144 form is not emitted under this name.
             let payload = make_iso21496_metadata_payload(m);
             write_payload_entry(s, "iso21496", &payload, false);
 
