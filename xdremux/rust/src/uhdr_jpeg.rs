@@ -1171,7 +1171,17 @@ mod tests {
     fn synthesize_bakes_exif_orientation_into_primary_and_gain_map() {
         let info = UhdrJpeg {
             gainmap_jpeg: TINY_16X8_JPEG.to_vec(),
-            meta_floats: vec![0.0f32; 20],
+            // A valid UHDR block (gamma 1, headrooms 0 and log2(4.926)): an
+            // all-zero block is rejected by ISO 21496-1 C.2.3 validation.
+            meta_floats: vec![
+                1.0, 1.0, 1.0, 1.0, // ratioMin, padding
+                4.926, 4.926, 4.926, // ratioMax
+                1.0, 1.0, 1.0, // gamma
+                0.0, 0.0, 0.0, // epsilonSdr
+                0.0, 0.0, 0.0, // epsilonHdr
+                1.0, 4.926, 4.926, // displayRatioSdr, displayRatioHdr, scale
+                0.0, // baseImageType
+            ],
             exif_tiff: Some(tiff_with_orientation(6)),
             use_base_color_space: true,
         };
