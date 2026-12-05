@@ -358,7 +358,8 @@ fn xdremux_motion_photo_extract_still_impl(
         let asset = motion_photo::parse_motion_photo(&data)?
             .ok_or("photo is not a Motion Photo")?;
         let still = &data[asset.still_range.start as usize..asset.still_range.end as usize];
-        std::fs::write(output_path, still).map_err(|e| format!("write still: {e}"))?;
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), still)
+            .map_err(|e| format!("write still: {e}"))?;
         Ok(serde_json::json!({ "success": true, "stillBytes": still.len() }))
     })();
     let payload = match result {
@@ -771,7 +772,7 @@ fn xdremux_inject_semantic_mattes_impl(
         let output = read(output_path)?;
         let data = std::fs::read(input).ok()?;
         let patched = semantic_mattes::inject_semantic_mattes(&data).ok()?;
-        std::fs::write(output, patched).ok()?;
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched).ok()?;
         Some(())
     })();
     if result.is_some() { 1 } else { 0 }
@@ -795,7 +796,8 @@ pub extern "C" fn xdremux_attach_styles(
         let output = read(output_path).ok_or("bad output path")?;
         let data = std::fs::read(input).map_err(|e| format!("read: {e}"))?;
         let (patched, report) = styles_attach::attach_styles(&data, grain_seed)?;
-        std::fs::write(output, patched).map_err(|e| format!("write: {e}"))?;
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched)
+            .map_err(|e| format!("write: {e}"))?;
         let added = report
             .added
             .iter()
@@ -854,7 +856,8 @@ fn xdremux_attach_style_layers_impl(
             mattes: flags & 4 != 0,
         };
         let (patched, report) = styles_attach::attach_style_layers(&data, grain_seed, layers)?;
-        std::fs::write(output, patched).map_err(|e| format!("write: {e}"))?;
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched)
+            .map_err(|e| format!("write: {e}"))?;
         let added = report
             .added
             .iter()
@@ -912,7 +915,7 @@ fn xdremux_inject_texture_styles_impl(
         let output = read(output_path)?;
         let data = std::fs::read(input).ok()?;
         let patched = texture_styles::inject_texture_styles(&data, grain_seed).ok()?;
-        std::fs::write(output, patched).ok()?;
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched).ok()?;
         Some(())
     })();
     if result.is_some() { 1 } else { 0 }
@@ -1113,7 +1116,7 @@ pub extern "C" fn xdremux_writeback_returned_photo(
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create writeback directory: {e}"))?;
         }
-        std::fs::write(output_path, &output)
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), &output)
             .map_err(|e| format!("write writeback output: {e}"))?;
         Ok(serde_json::json!({
             "success": true,
@@ -2142,7 +2145,10 @@ fn xdremux_convert_impl(
                 };
                 match portrait::run_portrait(&raw_source, &base, portrait_base_origin) {
                     Ok(portraited) => {
-                        if let Err(error) = std::fs::write(&standard_output, portraited) {
+                        if let Err(error) = crate::live_photo_publish::publish_replacing_file(
+                            std::path::Path::new(&standard_output),
+                            &portraited,
+                        ) {
                             let _ = std::fs::remove_file(&standard_output);
                             return ConversionResult {
                                 success: false,
@@ -2386,7 +2392,7 @@ fn finalize_native_styles(
     let plane = gain_map.map(|owned| owned.plane());
     let styled = styles_native::styles_native_with_gain_map(&base, plane.as_ref())
         .map_err(|e| format!("Rust Photographic Styles: {e}"))?;
-    std::fs::write(output_path, styled)
+    crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), &styled)
         .map_err(|e| format!("write Rust Photographic Styles output: {e}"))?;
     std::fs::remove_file(base_path)
         .map_err(|e| format!("remove Styles base output: {e}"))?;
@@ -2522,7 +2528,7 @@ fn add_styles_to_iso_source(
         Ok(bytes) => bytes,
         Err(e) => return conversion_failure(format!("Rust Photographic Styles: {e}")),
     };
-    if let Err(e) = std::fs::write(output, styled) {
+    if let Err(e) = crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output), &styled) {
         return conversion_failure(format!("write Rust Photographic Styles output: {e}"));
     }
     ConversionResult {

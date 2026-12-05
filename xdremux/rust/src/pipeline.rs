@@ -285,16 +285,20 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
         })();
         match step {
             Ok(patched) => {
-                if let Err(e) = std::fs::write(output, &patched) {
-                    return json!({ "success": false, "stage": "styles3", "errorMessage": format!("write: {e}") });
+                let path = std::path::Path::new(output);
+                let mut publication = crate::live_photo_publish::Publication::new(true);
+                if let Err(e) = publication.stage_file(path, &patched) {
+                    return json!({ "success": false, "stage": "styles3", "errorMessage": e });
                 }
-                data = patched;
-                styles3_applied = true;
                 verified.clear();
-                if let Err(e) = verify(&data, &mut verified) {
+                if let Err(e) = publication.finish("still", || {
+                    crate::live_photo_publish::compare_file(path, &patched)?;
+                    verify(&patched, &mut verified)
+                }) {
                     return json!({ "success": false, "stage": "styles3", "outputValid": false,
-                                   "errorMessage": format!("after PS3 post-process: {e}") });
+                                   "errorMessage": e.to_string() });
                 }
+                styles3_applied = true;
             }
             Err(e) => return json!({ "success": false, "stage": "styles3", "errorMessage": e }),
         }
