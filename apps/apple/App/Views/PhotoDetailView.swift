@@ -113,7 +113,13 @@ struct PhotoDetailView: View {
     private func infoSection(_ item: PhotoItem) -> some View {
         GroupBox {
             DisclosureGroup(isExpanded: $showInfo) {
-                infoGrid(item).padding(.top, 8)
+                VStack(alignment: .leading, spacing: 8) {
+                    infoGrid(item)
+                    ForEach(item.details?.privateVendorBlocks ?? []) { block in
+                        PrivateVendorPanel(block: block)
+                    }
+                }
+                .padding(.top, 8)
             } label: {
                 Text("照片信息").font(.headline)
             }
@@ -617,6 +623,35 @@ struct ResultSection: View {
     }
 }
 
+/// One brand's private info. Collapsed until the title is tapped; a second
+/// tap collapses it again. Another brand is another one of these.
+private struct PrivateVendorPanel: View {
+    let block: PrivateVendorBlock
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(block.rows) { row in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(row.label)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 88, alignment: .trailing)
+                        Text(row.value)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.callout)
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            Text(block.title)
+                .font(.subheadline.weight(.semibold))
+        }
+        .tint(.primary)
+    }
+}
+
 /// Set on the narrow controls column: `InfoRow` stacks the label above the
 /// value instead of using two grid columns.
 private struct InfoRowsStackedKey: EnvironmentKey {
@@ -650,6 +685,13 @@ struct InfoRow: View {
 
     init(_ label: LocalizedStringKey, _ value: String?, singleLine: Bool = false) {
         self.label = label
+        self.value = value
+        self.singleLine = singleLine
+    }
+
+    /// A label that is already the display text, such as a vendor-block row.
+    init(verbatim label: String, _ value: String?, singleLine: Bool = false) {
+        self.label = LocalizedStringKey(stringLiteral: label)
         self.value = value
         self.singleLine = singleLine
     }

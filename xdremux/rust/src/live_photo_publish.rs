@@ -460,6 +460,19 @@ pub(crate) fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), String> 
     write_synced(&mut create_new(path)?, path, bytes)
 }
 
+/// Replace `target` with `bytes` using the Live Photo publication:
+/// write a same-directory `.partial`, move an existing file to `.old`,
+/// read the placed file back, then delete `.old`. A failed read-back
+/// removes this attempt and restores `.old`.
+pub(crate) fn publish_replacing_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut publication = Publication::new(true);
+    publication.stage_file(target, bytes)?;
+    publication
+        .finish("still", || compare_file(target, bytes))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 /// Read `path` back and compare it with `expected`, 64 KiB at a time.
 pub(crate) fn compare_file(path: &Path, expected: &[u8]) -> Result<(), String> {
     let read_error = |e: std::io::Error| format!("cannot read back {}: {e}", path.display());
@@ -990,6 +1003,25 @@ mod tests {
             }
         }
         publication.finish("test output", || Ok(()))
+    }
+
+    #[test]
+    fn replacing_file_restores_the_previous_bytes_when_readback_fails() {
+        let dir = scratch("replacing-file");
+        let target = dir.join("IMG_1.heic");
+        fs::write(&target, b"previous still").unwrap();
+        // stage then finish with a verifier that fails after the file is placed
+        let mut publication = Publication::new(true);
+        publication.stage_file(&target, b"new still").unwrap();
+        let error = publication
+            .finish("still", || Err::<(), _>("unreadable".into()))
+            .unwrap_err();
+        assert!(error.to_string().contains("restored the previous"), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"previous still");
+        publish_replacing_file(&target, b"new still").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new still");
+        assert_eq!(names(&dir), ["IMG_1.heic"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

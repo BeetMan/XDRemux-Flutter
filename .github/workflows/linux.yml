@@ -38,7 +38,9 @@ permissions:
 env:
   X265_TAG: 4.2
   PUB_HOSTED_URL: https://pub.flutter-io.cn
-  FLUTTER_STORAGE_BASE_URL: https://storage.flutter-io.cn
+  # No FLUTTER_STORAGE_BASE_URL: subosito/flutter-action reads the release
+  # manifest from it, and the China mirror served hosted runners non-JSON
+  # on 2026-12-05. The other workflows already fetch Flutter from Google.
 
 jobs:
   linux-x64:

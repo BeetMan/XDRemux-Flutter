@@ -1963,26 +1963,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (outputWouldOverwriteInput(inputPath, outputPath)) {
         throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
       }
-      // A flat Live Photo pair is composed again below (or packed into .pvt).
-      // The MOV that pairs with the still about to be deleted would otherwise
-      // remain orphaned next to the new still or bundle.
-      final stalePairMovie =
-          item.motionPhoto != null &&
-              item.motionPhotoMode == MotionPhotoMode.livePhotoPair
-          ? await MotionPhotoService.pairedMovieOf(outputPath)
-          : null;
-      if (outputWouldOverwriteInput(inputPath, outputPath)) {
-        throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
-      }
-      // Remove existing output file if present
-      final outFile = File(outputPath);
-      if (outFile.existsSync()) {
-        outFile.deleteSync();
-      }
-      if (stalePairMovie != null && File(stalePairMovie).existsSync()) {
-        await File(stalePairMovie).delete();
-      }
-
+      // The core publishes the still itself: a same-directory partial, the
+      // previous file moved aside, and that previous file restored if the
+      // new bytes do not read back. Deleting it here would drop the last
+      // good result when conversion fails before the new file is committed.
       // Photographic Styles on an ordinary photo go through the conversion
       // pipeline. A Huawei portrait keeps its own remux, then the requested
       // styles layers are written onto that output.
@@ -6975,6 +6959,20 @@ class PhotoDetailsContent extends StatelessWidget {
                 ],
               ),
 
+              // OPPO private tail
+              if (details.oppo != null) ...[
+                const SizedBox(height: 12),
+                _buildSection(
+                  theme,
+                  icon: Icons.inventory_2_outlined,
+                  title: t('OPPO 私有数据', 'OPPO Private Data'),
+                  children: [
+                    for (final row in details.oppo!.rows())
+                      _detailRow(theme, row.label, row.value, selectable: row.selectable),
+                  ],
+                ),
+              ],
+
               // Motion Photo
               if (item.motionPhoto != null) ...[
                 const SizedBox(height: 12),
@@ -7220,6 +7218,10 @@ class PhotoDetailsContent extends StatelessWidget {
     }
     if (details.gainMapMax != null) {
       buffer.writeln('GainMap Max: +${details.gainMapMax!.toStringAsFixed(2)} EV');
+    }
+    if (details.oppo != null) {
+      buffer.writeln('--- ${t('OPPO 私有数据', 'OPPO Private Data')} ---');
+      buffer.writeln(details.oppo!.toClipboardText());
     }
     if (item.motionPhoto != null) {
       buffer.writeln('--- 实况/动态照片 ---');
