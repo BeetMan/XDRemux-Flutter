@@ -40,7 +40,7 @@ final class PhotoDetailsTextTests: XCTestCase {
         XCTAssertEqual(rows["未处理原图"], "3280 × 2464")
         XCTAssertEqual(rows["尾部条目"], "3 项，共 2.12 MB")
         XCTAssertEqual(rows["条目清单"], "src.image (2.12 MB)\nfilter.info (140 B)\nprivate.emptyspace (4 B)")
-        XCTAssertTrue(try details(#"{"success":true}"#).privateVendorBlocks.isEmpty)
+        XCTAssertTrue(try self.details(#"{"success":true}"#).privateVendorBlocks.isEmpty)
     }
 
     func testMegapixelsRoundsByMagnitude() throws {
