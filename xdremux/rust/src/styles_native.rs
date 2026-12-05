@@ -91,6 +91,19 @@ fn assemble_styles(
         fitted_size(pw, ph, 2560, 2880)
     };
 
+    // EXPERIMENT (green-grid bisect) -- never merge.
+    let (delta_w, delta_h) = match (
+        std::env::var("XEXP_DELTA_W").ok().and_then(|v| v.parse::<u32>().ok()),
+        std::env::var("XEXP_DELTA_H").ok().and_then(|v| v.parse::<u32>().ok()),
+    ) {
+        (Some(w), Some(h)) => (w, h),
+        _ => (delta_w, delta_h),
+    };
+
+    // EXPERIMENT (green-grid bisect) -- never merge.
+    let delta_rows = std::env::var("XEXP_DELTA_ROWS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(delta_rows);
+    let delta_cols = std::env::var("XEXP_DELTA_COLS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(delta_cols);
+
     // ---- existing sky matte detection (dedup) --------------------------
     // The scaffold stage already emits a zero sky matte + XMP sidecar;
     // re-adding one here duplicated the item (observed as V3 item76/112).
@@ -255,7 +268,7 @@ fn assemble_styles(
             Err(e) => {
                 // Legacy black placeholder fallback, using the same geometry
                 // contract as the real path so ispe and stream agree.
-                let (fw, fh) = crate::linear_thumbnail::fitted_even_dimensions(pw, ph, 1024)
+                let (fw, fh) = crate::linear_thumbnail::fitted_even_dimensions(pw, ph, std::env::var("XEXP_LT_LONG").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1024))
                     .unwrap_or((LEGACY_LT_W, LEGACY_LT_H));
                 let black = vec![0u8; (fw * fh * 3) as usize];
                 let black_refs: Vec<&[u8]> = vec![&black];
