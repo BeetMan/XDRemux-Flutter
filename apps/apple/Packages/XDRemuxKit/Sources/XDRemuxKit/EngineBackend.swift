@@ -46,9 +46,10 @@ public struct PhotoDetails: Codable, Equatable, Sendable {
     public var gainMapMax: Double?
     public var applePhotographicStyles: Bool?
     public var applePortrait: Bool?
-    /// Optional private-tail object. `oppo` is the first brand. Another brand
-    /// is another optional field, folded into `privateVendorBlocks`.
+    /// Private photo data per brand, folded into `privateVendorBlocks`.
+    /// Each is absent when the photo is not identified as that brand.
     public var oppo: OppoPrivateTail?
+    public var xiaomi: XiaomiPrivateInfo?
 
     public var dimensionsText: String? {
         guard let width, let height else { return nil }

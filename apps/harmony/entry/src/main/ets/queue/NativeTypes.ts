@@ -1,4 +1,4 @@
-import type { OppoPrivateTail } from './VendorPrivateInfo';
+import type { OppoPrivateTail, XiaomiPrivateReport } from './VendorPrivateInfo';
 
 export interface NativeClassificationResult {
   modeKey: string | null;
@@ -35,8 +35,10 @@ export interface NativePhotoDetails {
   hdrKind?: string;
   edrScale?: number;
   gainMapMax?: number;
-  /** Optional private tail. Another brand is another optional object. */
+  /** Private photo data per brand, folded into `vendorPrivateBlocks`.
+   *  Each is absent when the photo is not identified as that brand. */
   oppo?: OppoPrivateTail;
+  xiaomi?: XiaomiPrivateReport;
 }
 
 export interface NativeConversionResult {

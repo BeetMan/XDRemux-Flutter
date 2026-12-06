@@ -10,10 +10,11 @@ use serde_json::{json, Map, Value};
 use crate::container;
 use crate::portrait_depth as pd;
 
-/// What the OPPO tail of `data` says, or `None` for a file without one.
+/// What the OPPO tail of `data` says, or `None` when the file is not
+/// identified as OPPO. A tail of unrecognized names is not enough.
 pub fn inspect(data: &[u8]) -> Option<Value> {
     let entries = container::tail_entries(data);
-    if entries.is_empty() {
+    if entries.is_empty() || !identified_as_oppo(data, &entries) {
         return None;
     }
     let has = |name: &str| entries.iter().any(|(entry, _)| entry == name);
@@ -48,6 +49,34 @@ pub fn inspect(data: &[u8]) -> Option<Value> {
         report.insert("sourceImage".into(), json!({ "width": width, "height": height }));
     }
     Some(Value::Object(report))
+}
+
+/// Make/Model says OPPO, OnePlus, or realme, or the tail contains a marker
+/// this parser already understands. Other trailer names do not count.
+fn identified_as_oppo(data: &[u8], entries: &[(String, u64)]) -> bool {
+    let (make, model) = crate::photo_details::camera_make_model(data);
+    if brand_matches(&[make.as_deref(), model.as_deref()], &["oppo", "oneplus", "realme"]) {
+        return true;
+    }
+    const MARKERS: &[&str] = &[
+        "watermark.device",
+        "watermark",
+        "watermark.master.params",
+        "filter.info",
+        "rear.depth",
+        "front.depth",
+        "src.image",
+    ];
+    entries.iter().any(|(name, _)| {
+        MARKERS.contains(&name.as_str()) || name.starts_with("watermark")
+    })
+}
+
+fn brand_matches(fields: &[Option<&str>], needles: &[&str]) -> bool {
+    fields.iter().flatten().any(|field| {
+        let lower = field.to_ascii_lowercase();
+        needles.iter().any(|needle| lower.contains(needle))
+    })
 }
 
 /// Printable ASCII up to the first NUL of `bytes`, or `None` when that is
@@ -222,6 +251,18 @@ fn front_portrait(data: &[u8]) -> Value {
 mod tests {
     use super::*;
     use crate::container::test_support::tail_file;
+
+    #[test]
+    fn unknown_tail_names_are_not_oppo() {
+        let entries = vec![("private.blob".into(), 12)];
+        assert!(!identified_as_oppo(b"not a photo", &entries));
+    }
+
+    #[test]
+    fn a_checked_tail_name_is_oppo() {
+        let entries = vec![("filter.info".into(), 140)];
+        assert!(identified_as_oppo(b"not a photo", &entries));
+    }
 
     fn device(name: &str) -> Vec<u8> {
         let mut entry = vec![0u8; 80];

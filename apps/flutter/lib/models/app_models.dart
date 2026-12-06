@@ -5,6 +5,7 @@ import 'dart:io';
 
 import '../l10n/l10n.dart';
 import 'oppo_tail_details.dart';
+import 'xiaomi_private_details.dart';
 
 // ---------------------------------------------------------------------------
 // Enums (mirror Swift Family / OppoCompatibility / InputProcessingBranch)
@@ -992,6 +993,9 @@ class PhotoDetailsModel {
   /// OPPO private tail data; `null` for a file without an OPPO tail.
   final OppoTailDetails? oppo;
 
+  /// Xiaomi private photo data; `null` when none of the checked fields exist.
+  final XiaomiPrivateDetails? xiaomi;
+
   const PhotoDetailsModel({
     required this.success,
     this.errorMessage,
@@ -1011,6 +1015,7 @@ class PhotoDetailsModel {
     this.edrScale,
     this.gainMapMax,
     this.oppo,
+    this.xiaomi,
   });
 
   factory PhotoDetailsModel.fromJson(Map<String, dynamic> json) {
@@ -1033,6 +1038,7 @@ class PhotoDetailsModel {
       edrScale: (json['edrScale'] as num?)?.toDouble(),
       gainMapMax: (json['gainMapMax'] as num?)?.toDouble(),
       oppo: OppoTailDetails.fromJson(json['oppo']),
+      xiaomi: XiaomiPrivateDetails.fromJson(json['xiaomi']),
     );
   }
 

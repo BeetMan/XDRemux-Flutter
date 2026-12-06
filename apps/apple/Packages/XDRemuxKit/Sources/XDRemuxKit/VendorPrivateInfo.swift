@@ -28,13 +28,20 @@ public struct PrivateVendorRow: Identifiable, Equatable, Sendable {
 }
 
 extension PhotoDetails {
-    /// Private-tail sections in display order. Empty when the file has none.
+    /// Private-data sections in display order, one per recognized brand.
+    /// Empty when the file has none.
     public var privateVendorBlocks: [PrivateVendorBlock] {
         var blocks: [PrivateVendorBlock] = []
         if let oppo {
             let rows = oppo.rows()
             if !rows.isEmpty {
                 blocks.append(PrivateVendorBlock(brand: "oppo", title: "OPPO 私有数据", rows: rows))
+            }
+        }
+        if let xiaomi {
+            let rows = xiaomi.rows()
+            if !rows.isEmpty {
+                blocks.append(PrivateVendorBlock(brand: "xiaomi", title: "小米私有数据", rows: rows))
             }
         }
         return blocks
@@ -239,4 +246,65 @@ private func byteSize(_ bytes: Int) -> String {
         return String(format: "%.1f KB", Double(bytes) / 1024)
     }
     return "\(bytes) B"
+}
+
+// MARK: - Xiaomi
+
+/// One `entries` item (name and length) or one watermark switch (`on` set,
+/// length absent). Not the MakerNote object: that one has a length and no name.
+public struct XiaomiNamedValue: Codable, Equatable, Sendable {
+    public var name: String
+    public var length: Int?
+    public var on: Bool?
+}
+
+/// Opaque MakerNote. The core sends only `length`. The display name is the
+/// `MakerNote` entry, so a missing `name` here must not fail the whole report.
+public struct XiaomiMakerNote: Codable, Equatable, Sendable {
+    public var length: Int?
+}
+
+public struct XiaomiWatermark: Codable, Equatable, Sendable {
+    public var device: String?
+    public var logo: String?
+    public var switches: [XiaomiNamedValue]?
+}
+
+/// `madrid_image` size and the three switches whose values were checked.
+public struct XiaomiMadrid: Codable, Equatable, Sendable {
+    public var width: Int?
+    public var height: Int?
+    public var location: Bool?
+    public var time: Bool?
+    public var dark: Bool?
+}
+
+/// Checked Xiaomi fields. Opaque blobs stay in `entries` as a name and a length.
+public struct XiaomiPrivateInfo: Codable, Equatable, Sendable {
+    public var makerNote: XiaomiMakerNote?
+    public var watermark: XiaomiWatermark?
+    public var madrid: XiaomiMadrid?
+    public var user: Bool?
+    public var entries: [XiaomiNamedValue]?
+
+    public func rows() -> [PrivateVendorRow] {
+        var rows: [PrivateVendorRow] = []
+        func add(_ label: String, _ value: String) { rows.append(PrivateVendorRow(label: label, value: value)) }
+        if let device = watermark?.device, !device.isEmpty { add("水印机型", device) }
+        if let logo = watermark?.logo, !logo.isEmpty { add("水印标志", logo) }
+        if let switches = watermark?.switches, !switches.isEmpty {
+            add("水印开关", switches.map { "\($0.name) \($0.on == true ? "开" : "关")" }.joined(separator: "\n"))
+        }
+        if let madrid, let width = madrid.width, let height = madrid.height {
+            add("madrid_image", "\(width) × \(height)")
+            var flags: [String] = []
+            if let on = madrid.location { flags.append("location_enabled \(on ? "开" : "关")") }
+            if let on = madrid.time { flags.append("time_enabled \(on ? "开" : "关")") }
+            if let on = madrid.dark { flags.append("dark \(on ? "开" : "关")") }
+            if !flags.isEmpty { add("madrid 开关", flags.joined(separator: "\n")) }
+        }
+        if user == true { add("User", "有") }
+        for entry in entries ?? [] { add(entry.name, byteSize(entry.length ?? 0)) }
+        return rows
+    }
 }
