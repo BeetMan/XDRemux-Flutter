@@ -241,3 +241,13 @@ Linux 桌面本地开发使用同一 Flutter 3.50.0。系统依赖为 clang、cm
 本项目基于 [21Z121Z1/XDRemux](https://github.com/21Z121Z1/XDRemux) 的研究与原版 Swift / Python 实现开展跨平台移植，感谢上游作者及提供样片、验证与反馈的贡献者。
 
 本项目按 [GPL-3.0-only](LICENSE) 授权；历史版本、来自上游的代码与第三方组件的许可说明见 [LICENSING.md](LICENSING.md)。Apple 私有框架相关路径用于 macOS / iOS 侧载研究，不用于 App Store 分发。
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=beetman%2Fxdremux-flutter&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=beetman/xdremux-flutter&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=beetman/xdremux-flutter&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=beetman/xdremux-flutter&type=date&legend=top-left" />
+ </picture>
+</a>
