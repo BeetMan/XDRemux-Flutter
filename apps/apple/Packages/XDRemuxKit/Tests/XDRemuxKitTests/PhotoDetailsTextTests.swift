@@ -7,6 +7,26 @@ final class PhotoDetailsTextTests: XCTestCase {
         try JSONDecoder().decode(PhotoDetails.self, from: Data(json.utf8))
     }
 
+    /// MIX Flip 2 HEIC: `xiaomi.makerNote` is `{length}` only. Requiring `name`
+    /// used to fail the whole photo-details decode.
+    func testXiaomiMakerNoteWithoutNameStillDecodes() throws {
+        let json = """
+        {"success":true,"make":"Xiaomi","model":"MIX Flip 2","xiaomi":{
+          "makerNote":{"length":88},
+          "user":true,
+          "madrid":{"width":3072,"height":4096,"location":false,"time":true,"dark":false},
+          "entries":[{"name":"MakerNote","length":88}]
+        }}
+        """
+        let details = try details(json)
+        XCTAssertEqual(details.xiaomi?.makerNote?.length, 88)
+        XCTAssertEqual(details.privateVendorBlocks.map(\.brand), ["xiaomi"])
+        XCTAssertEqual(details.privateVendorBlocks.first?.title, "小米私有数据")
+        let rows = details.privateVendorBlocks.first?.rows ?? []
+        XCTAssertEqual(rows.map(\.label), ["madrid_image", "madrid 开关", "User", "MakerNote"])
+        XCTAssertEqual(rows.first { $0.label == "MakerNote" }?.value, "88 B")
+    }
+
     func testOppoTailBecomesOneVendorBlock() throws {
         let json = """
         {"success":true,"oppo":{

@@ -44,3 +44,23 @@ assert.deepEqual(vendorPrivateBlocks({}), []);
 
 const none = vendorPrivateBlocks({ oppo: { watermark: { kind: 'none' } } });
 assert.equal(none[0].rows.find((row) => row.label === '水印').text, '无');
+
+// MIX Flip 2: Xiaomi is one more block, not its own panel.
+const xiaomi = vendorPrivateBlocks({
+  xiaomi: {
+    makerNote: { length: 88 },
+    user: true,
+    madrid: { width: 3072, height: 4096, location: false, time: true, dark: false },
+    watermark: { device: 'Xiaomi MIX Flip 2', switches: [{ name: 'device', on: true }, { name: 'time', on: false }] },
+    entries: [{ name: 'MakerNote', length: 88 }]
+  }
+});
+assert.deepEqual(xiaomi.map((block) => block.brand), ['xiaomi']);
+assert.equal(xiaomi[0].title, '小米私有数据');
+assert.deepEqual(xiaomi[0].rows.map((row) => row.label),
+  ['水印机型', '水印开关', 'madrid_image', 'madrid 开关', 'User', 'MakerNote']);
+const xrows = Object.fromEntries(xiaomi[0].rows.map((row) => [row.label, row.text]));
+assert.equal(xrows['水印开关'], 'device 开\ntime 关');
+assert.equal(xrows['madrid 开关'], 'location_enabled 关\ntime_enabled 开\ndark 关');
+assert.equal(xrows['MakerNote'], '88 B');
+assert.deepEqual(vendorPrivateBlocks({ xiaomi: {} }), []);

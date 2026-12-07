@@ -15,6 +15,7 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'models/app_models.dart';
+import 'models/xiaomi_private_details.dart';
 import 'l10n/l10n.dart';
 import 'models/checkpoint_model.dart';
 import 'apple_oppo_workflow_page.dart';
@@ -6973,6 +6974,12 @@ class PhotoDetailsContent extends StatelessWidget {
                 ),
               ],
 
+              // Xiaomi private data. Collapsed until the title is tapped.
+              if (details.xiaomi != null && details.xiaomi!.rows().isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _buildXiaomiSection(theme, details.xiaomi!),
+              ],
+
               // Motion Photo
               if (item.motionPhoto != null) ...[
                 const SizedBox(height: 12),
@@ -7159,6 +7166,37 @@ class PhotoDetailsContent extends StatelessWidget {
     return PhotoDetailsSection(icon: icon, title: title, children: children);
   }
 
+  /// One brand, one panel. Starts collapsed; a tap on the title opens it.
+  Widget _buildXiaomiSection(ThemeData theme, XiaomiPrivateDetails xiaomi) {
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: theme.colorScheme.outlineVariant.withAlpha(100)),
+      ),
+      child: Theme(
+        data: theme.copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          initiallyExpanded: false,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+          leading: Icon(Icons.inventory_2_outlined, size: 16, color: theme.colorScheme.primary),
+          title: Text(
+            t('小米私有数据', 'Xiaomi Private Data'),
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          children: [
+            for (final row in xiaomi.rows())
+              _detailRow(theme, row.label, row.value),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _detailRow(ThemeData theme, String label, String value, {bool selectable = false}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -7222,6 +7260,10 @@ class PhotoDetailsContent extends StatelessWidget {
     if (details.oppo != null) {
       buffer.writeln('--- ${t('OPPO 私有数据', 'OPPO Private Data')} ---');
       buffer.writeln(details.oppo!.toClipboardText());
+    }
+    if (details.xiaomi != null && details.xiaomi!.rows().isNotEmpty) {
+      buffer.writeln('--- ${t('小米私有数据', 'Xiaomi Private Data')} ---');
+      buffer.writeln(details.xiaomi!.toClipboardText());
     }
     if (item.motionPhoto != null) {
       buffer.writeln('--- 实况/动态照片 ---');

@@ -73,8 +73,43 @@ export interface OppoPrivateTail {
   sourceImage?: OppoPixelSize;
 }
 
+export interface XiaomiNamedValue {
+  name: string;
+  length?: number;
+  on?: boolean;
+}
+
+export interface XiaomiWatermark {
+  device?: string;
+  logo?: string;
+  switches?: XiaomiNamedValue[];
+}
+
+export interface XiaomiMadrid {
+  width?: number;
+  height?: number;
+  location?: boolean;
+  time?: boolean;
+  dark?: boolean;
+}
+
+/** Checked Xiaomi fields. Opaque blobs stay in `entries` as a name and a length. */
+/** Opaque MakerNote: the core sends only `length`; its name is the `MakerNote` entry. */
+export interface XiaomiMakerNote {
+  length?: number;
+}
+
+export interface XiaomiPrivateReport {
+  makerNote?: XiaomiMakerNote;
+  watermark?: XiaomiWatermark;
+  madrid?: XiaomiMadrid;
+  user?: boolean;
+  entries?: XiaomiNamedValue[];
+}
+
 export interface VendorPrivateSource {
   oppo?: OppoPrivateTail;
+  xiaomi?: XiaomiPrivateReport;
 }
 
 function plain(value: number): string {
@@ -259,14 +294,88 @@ function oppoBlock(oppo: OppoPrivateTail): VendorPrivateBlock | undefined {
   return { brand: 'oppo', title: 'OPPO 私有数据', rows: rows };
 }
 
-/** Private-tail sections in display order. */
+function onOff(on: boolean): string {
+  return on ? '开' : '关';
+}
+
+function xiaomiBlock(report: XiaomiPrivateReport): VendorPrivateBlock | undefined {
+  const rows: VendorPrivateRow[] = [];
+  const watermark = report.watermark;
+  if (watermark !== undefined) {
+    const device: string | undefined = watermark.device;
+    if (device !== undefined && device.length > 0) {
+      rows.push({ label: '水印机型', text: device });
+    }
+    const logo: string | undefined = watermark.logo;
+    if (logo !== undefined && logo.length > 0) {
+      rows.push({ label: '水印标志', text: logo });
+    }
+  }
+  const switches: XiaomiNamedValue[] | undefined = watermark === undefined ? undefined : watermark.switches;
+  if (switches !== undefined && switches.length > 0) {
+    const parts: string[] = [];
+    for (let i = 0; i < switches.length; i++) {
+      const item: XiaomiNamedValue | undefined = switches[i];
+      if (item !== undefined && item.on !== undefined) {
+        parts.push(item.name + ' ' + onOff(item.on));
+      }
+    }
+    if (parts.length > 0) {
+      rows.push({ label: '水印开关', text: parts.join('\n') });
+    }
+  }
+  const madrid = report.madrid;
+  if (madrid !== undefined && madrid.width !== undefined && madrid.height !== undefined) {
+    rows.push({ label: 'madrid_image', text: String(madrid.width) + ' × ' + String(madrid.height) });
+    const flags: string[] = [];
+    if (madrid.location !== undefined) {
+      flags.push('location_enabled ' + onOff(madrid.location));
+    }
+    if (madrid.time !== undefined) {
+      flags.push('time_enabled ' + onOff(madrid.time));
+    }
+    if (madrid.dark !== undefined) {
+      flags.push('dark ' + onOff(madrid.dark));
+    }
+    if (flags.length > 0) {
+      rows.push({ label: 'madrid 开关', text: flags.join('\n') });
+    }
+  }
+  if (report.user === true) {
+    rows.push({ label: 'User', text: '有' });
+  }
+  const entries = report.entries;
+  if (entries !== undefined) {
+    for (let i = 0; i < entries.length; i++) {
+      const entry: XiaomiNamedValue | undefined = entries[i];
+      if (entry !== undefined) {
+        rows.push({ label: entry.name, text: byteSize(entry.length ?? 0) });
+      }
+    }
+  }
+  if (rows.length === 0) {
+    return undefined;
+  }
+  return { brand: 'xiaomi', title: '小米私有数据', rows: rows };
+}
+
+/** Private-data sections in display order, one per recognized brand. */
 export function vendorPrivateBlocks(details: VendorPrivateSource | undefined): VendorPrivateBlock[] {
-  if (details === undefined || details.oppo === undefined) {
-    return [];
+  const blocks: VendorPrivateBlock[] = [];
+  if (details === undefined) {
+    return blocks;
   }
-  const block = oppoBlock(details.oppo);
-  if (block === undefined) {
-    return [];
+  if (details.oppo !== undefined) {
+    const block = oppoBlock(details.oppo);
+    if (block !== undefined) {
+      blocks.push(block);
+    }
   }
-  return [block];
+  if (details.xiaomi !== undefined) {
+    const block = xiaomiBlock(details.xiaomi);
+    if (block !== undefined) {
+      blocks.push(block);
+    }
+  }
+  return blocks;
 }
