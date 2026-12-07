@@ -45,8 +45,8 @@ tmap 是定点有理数载荷，**写不出「范围反了」这种东西的修�
 
 `iso21496.rs` 的两个入口：
 
-- `validate_uhdr_gain_parameters()`：把 20-float UHDR info 转成 ISO 元数据之前校验逐通道参数。规则（对齐上游 21Z121Z1/XDRemux 的 `canonical_channel_values`）：`ratio_min`、`ratio_max` 有限且 `> 0`；**`ratio_max < ratio_min` 即拒绝**（reversed per-channel gain range，2026-10-15 上游修复项）；`gamma` 有限且 `> 0`；offset 必须有限。
-- `validate_iso_meta()`：对已组装的 `IsoMeta`（log 域）再校验不变量：通道字段长度 ≥ `channel_count`；逐通道 `gain_map_max ≥ gain_map_min`；`gamma > 0`；headroom 与 scale 有限。供构造路径和外部调用方（如测试、写回路径）复用。
+- `validate_uhdr_gain_parameters()`：把 20-float UHDR info 转成 ISO 元数据之前校验逐通道参数。规则（对齐上游 21Z121Z1/XDRemux 的 `canonical_channel_values`）：`ratio_min`、`ratio_max` 有限且 `> 0`；**`ratio_max < ratio_min` 即拒绝**（reversed per-channel gain range，2026-10-15 上游修复项）；`gamma` 有限且 `≥ 0`（0 表示未设置）；offset 必须有限。
+- `validate_iso_meta()`：对已组装的 `IsoMeta`（log 域）再校验不变量：通道字段长度 ≥ `channel_count`；逐通道 `gain_map_max ≥ gain_map_min`；`gamma > 0`；headroom 与 scale 有限；两个 headroom 不相等（ISO 21496-1 C.2.3）。供构造路径和外部调用方（如测试、写回路径）复用。
 
 边界语义（**比上游更宽松**，因为本移植要兼容"未设置"的零值块）：
 
@@ -57,8 +57,11 @@ tmap 是定点有理数载荷，**写不出「范围反了」这种东西的修�
 | `min < max`，含 `min < 1`（如 0.5 → 1.0） | 接受 | 增益可小于 1，表示压暗 |
 | `ratio` 为 `0` 或负数（非有限除外） | 接受，按"未设置"透传（`safe_log2 → 0`） | OPPO 源与合成 HDR 路径会带全零 20-float 块；历史上就按 no-boost 处理 |
 | `ratio` / `gamma` / `offset` 为 NaN / Inf | 拒绝 | 无法编码为有理数，静默归零会掩盖错误 |
-| `gamma = 0` | 接受，原样透传 | 同上，历史"未设置"语义；负 gamma 拒绝 |
-| `display_ratio_hdr < 1` | 接受，`hdr_capacity_max` 钳到 0 | 对齐上游 `max(ratio, 1.0)` 后再取 log2 的做法 |
+| `gamma = 0` | 接受，按"未设置"写成 1 | 同上，历史"未设置"语义；C.2.3 不允许 gamma 为 0。负 gamma 拒绝 |
+| `display_ratio_hdr < 1` | 接受，`hdr_capacity_max` 先钳到 0 | 对齐上游 `max(ratio, 1.0)` 后再取 log2 的做法 |
+| 两个 headroom 算出来相等（如 `display_ratio_hdr` 为 0 或 `< 1`） | 接受，`hdr_capacity_max` 改用各通道最大的 `gain_map_max`；它也不高于 `hdr_capacity_min` 时（全零块）取 `hdr_capacity_min + 1` | C.2.3 不允许两者相等；libultrahdr 也按最大内容增益推容量。增益全为 0 时，任何 headroom 下都渲染 SDR 底图 |
+
+> 2026-12-06：#146 让 C.2.3 校验直接拒绝全零块，转换会失败。现改为按上两行回退，`synthesize_bakes_exif_orientation_into_primary_and_gain_map` 恢复用 `vec![0.0; 20]`。
 
 > 2026-10-25 的教训：最初按上游严格度要求 `ratio > 0`，CI 的 `synthesize_bakes_exif_orientation_into_primary_and_gain_map` 立刻失败——该测试用 `vec![0.0; 20]` 合成 UHDR 容器。移植上游校验时必须先确认本仓支持的"零值=未设置"路径，否则会把合法输入拦死。
 

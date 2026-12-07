@@ -126,8 +126,8 @@ pub fn parse_oppo_uhdr_info(floats: &[f32]) -> Result<OppoUhdrInfo, String> {
 ///   which would serialize as `gain_map_max < gain_map_min`;
 /// - negative gamma.
 ///
-/// A zero gamma is tolerated for the same legacy reason (it is passed through
-/// unchanged, matching the pre-validation behavior).
+/// A zero gamma is tolerated for the same legacy reason. It means "unset", and
+/// [`build_iso_metadata_from_uhdr`] writes it as 1.
 fn validate_uhdr_gain_parameters(info: &OppoUhdrInfo) -> Result<(), String> {
     for channel in 0..3 {
         let min = info.ratio_min[channel];
@@ -247,6 +247,16 @@ pub fn validate_iso_meta(meta: &IsoMeta) -> Result<(), String> {
 }
 
 /// Build ISO 21496-1 metadata from UHDR 20-float info block.
+///
+/// Unset values in the block become values C.2.3 accepts:
+///
+/// - gamma `0` is written as `1`;
+/// - when the two headrooms come out equal (for example `display_ratio_hdr`
+///   is `0` or below `1`), the alternate headroom is the largest
+///   `gain_map_max`, as libultrahdr derives capacity from max content boost.
+///   If that is not above the base headroom either, the map has no boost and
+///   the alternate headroom is the base headroom plus 1. A zero-gain map
+///   still renders the SDR base at any headroom.
 pub fn build_iso_metadata_from_uhdr(floats: &[f32]) -> Result<IsoMeta, String> {
     let info = parse_oppo_uhdr_info(floats)?;
     validate_uhdr_gain_parameters(&info)?;
@@ -260,13 +270,26 @@ pub fn build_iso_metadata_from_uhdr(floats: &[f32]) -> Result<IsoMeta, String> {
     let cap_min = safe_log2(info.display_ratio_sdr).max(0.0);
     // Upstream clamps the alternate headroom at unity before the log, so a
     // malformed source ratio below 1.0 yields 0.0 instead of negative capacity.
-    let cap_max = safe_log2(info.display_ratio_hdr.max(1.0));
+    let mut cap_max = safe_log2(info.display_ratio_hdr.max(1.0));
+    if cap_max == cap_min {
+        let content_boost = gain_map_max.iter().copied().fold(f32::MIN, f32::max);
+        cap_max = if content_boost > cap_min {
+            content_boost
+        } else {
+            cap_min + 1.0
+        };
+    }
     let base_hdr = info.base_image_type > 0.5;
+    let gamma: Vec<f32> = info
+        .gamma
+        .iter()
+        .map(|&g| if g == 0.0 { 1.0 } else { g })
+        .collect();
 
     let meta = IsoMeta {
         gain_map_min,
         gain_map_max,
-        gamma: info.gamma.to_vec(),
+        gamma,
         offset_sdr: info.epsilon_sdr.to_vec(),
         offset_hdr: info.epsilon_hdr.to_vec(),
         hdr_capacity_min: cap_min,
@@ -864,13 +887,17 @@ mod tests {
 
     #[test]
     fn zero_and_negative_ratios_are_tolerated_as_unset() {
-        // An all-zero block has gamma 0 and equal headrooms. C.2.3 rejects it
-        // at validate_iso_meta, so the UHDR builder no longer returns it.
-        let error = build_iso_metadata_from_uhdr(&vec![0.0f32; 20]).unwrap_err();
-        assert!(
-            error.contains("gamma") || error.contains("headroom"),
-            "{error}"
-        );
+        // An all-zero block is "unset": gamma 1, no boost, and an alternate
+        // headroom one stop above the base so C.2.3 accepts the pair.
+        let meta = build_iso_metadata_from_uhdr(&vec![0.0f32; 20]).unwrap();
+        assert_eq!(meta.gamma, vec![1.0, 1.0, 1.0]);
+        assert_eq!(meta.gain_map_min, vec![0.0, 0.0, 0.0]);
+        assert_eq!(meta.gain_map_max, vec![0.0, 0.0, 0.0]);
+        assert_eq!(meta.hdr_capacity_min, 0.0);
+        assert_eq!(meta.hdr_capacity_max, 1.0);
+        assert!(validate_iso_meta(&meta).is_ok());
+        assert_eq!(make_clean_tmap_payload(&meta).len(), 62);
+        assert_eq!(make_imageio_native_tmap_payload(&meta).len(), 142);
 
         // A single unset bound next to a real bound is not an inverted range.
         // The sample still has gamma 1 and unequal headrooms.
@@ -887,10 +914,12 @@ mod tests {
             floats[8] = bad;
             rejects(&floats, "invalid UHDR gain-map gamma");
         }
-        // A zero gamma numerator is rejected (C.2.3), not passed through.
+        // A zero gamma is unset and is written as 1, only on that channel.
         let mut floats = make_sample_uhdr_floats();
+        floats[7] = 2.2;
         floats[8] = 0.0;
-        rejects(&floats, "ISO gain-map gamma");
+        let meta = build_iso_metadata_from_uhdr(&floats).unwrap();
+        assert_eq!(meta.gamma, vec![2.2, 1.0, 1.0]);
     }
 
     #[test]
@@ -906,12 +935,16 @@ mod tests {
     #[test]
     fn hdr_capacity_is_clamped_when_source_ratio_is_below_one() {
         // Clamping a sub-unity alternate ratio to 1 makes both headrooms 0.
-        // validate_iso_meta then refuses the equal pair. LHDR does not use
-        // this builder: build_iso_metadata(1.0) still returns that pair.
-        let mut floats = make_sample_uhdr_floats();
-        floats[17] = 0.5;
-        let error = build_iso_metadata_from_uhdr(&floats).unwrap_err();
-        assert!(error.contains("headrooms must not be equal"), "{error}");
+        // The alternate headroom then falls back to the max content boost.
+        // LHDR does not use this builder: build_iso_metadata(1.0) still
+        // returns the equal pair.
+        for unset in [0.5, 0.0] {
+            let mut floats = make_sample_uhdr_floats();
+            floats[17] = unset;
+            let meta = build_iso_metadata_from_uhdr(&floats).unwrap();
+            assert_eq!(meta.hdr_capacity_min, 0.0);
+            assert!((meta.hdr_capacity_max - 4.926f32.log2()).abs() < 1e-6);
+        }
         let lhdr = build_iso_metadata(1.0);
         assert_eq!(lhdr.hdr_capacity_min, lhdr.hdr_capacity_max);
         assert!(validate_iso_meta(&lhdr).is_err());
