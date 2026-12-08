@@ -3234,6 +3234,14 @@ pub struct ThumbnailResult {
     pub success: bool,
 }
 
+fn thumbnail_fail() -> ThumbnailResult {
+    ThumbnailResult {
+        data: ptr::null_mut(),
+        len: 0,
+        success: false,
+    }
+}
+
 /// Extract an embedded JPEG thumbnail from a HEIC file.
 ///
 /// Strategy:
@@ -3243,14 +3251,6 @@ pub struct ThumbnailResult {
 ///
 /// Falls back to scanning the file for the first embedded JPEG if EXIF
 /// thumbnail is not found.
-fn thumbnail_fail() -> ThumbnailResult {
-    ThumbnailResult {
-        data: ptr::null_mut(),
-        len: 0,
-        success: false,
-    }
-}
-
 #[no_mangle]
 pub extern "C" fn xdremux_extract_thumbnail(path: *const c_char) -> ThumbnailResult {
     ffi_guard::catch_or_else(thumbnail_fail, || {
