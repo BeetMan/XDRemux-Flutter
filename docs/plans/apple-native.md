@@ -84,8 +84,8 @@ SwiftUI View → ViewModel（@Observable）→ XDRemuxModel（队列/事务/策�
 - 阻塞调用放在专用执行器（actor 或 `DispatchQueue`），绝不在 MainActor 上调 Rust。
   Rust 内部 x265 自带多线程，Swift 侧默认串行化调用；并发度交给 `maxConcurrentJobs` 配置，
   先验证两路并发时内存峰值再放开。
-- 核对 release profile `panic = "abort"`：Swift 侧无法捕获 Rust panic，依赖 Rust 入口全部
-  包闭包转 `Result` 的既有纪律；P0 用故意损坏的输入验证不崩溃。
+- release profile 已改为 `panic = "unwind"` 且全部导出经 `ffi_guard` 捕获 panic 转失败值；
+  P0 仍用故意损坏的输入验证不崩溃、不污染后续调用。
 - iOS 静态链接时，Swift 直接引用符号，不再需要 Dart `DynamicLibrary.process()` 的 `-u` 符号保留
   （`apps/flutter/test/ios_ffi_contract_test.dart` 守护的那类问题在原生版天然消失），但仍要在
   Release 配置实测 dead-strip 后可用。

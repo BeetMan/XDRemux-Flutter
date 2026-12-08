@@ -88,8 +88,11 @@ impl GainMapPlane<'_> {
     /// Gain at base-image pixel `(x, y)` in a `base_width × base_height`
     /// raster, by nearest-neighbour lookup in the (smaller) gain-map plane.
     pub fn gain_at(&self, x: u32, y: u32, base_width: u32, base_height: u32) -> f32 {
-        if self.luma.is_empty() || self.width == 0 || self.height == 0
-            || base_width == 0 || base_height == 0
+        if self.luma.is_empty()
+            || self.width == 0
+            || self.height == 0
+            || base_width == 0
+            || base_height == 0
         {
             return 1.0;
         }
@@ -277,9 +280,7 @@ pub(crate) fn decode_primary_rgb8(source_heic: &[u8]) -> Result<(Vec<u8>, u32, u
     // Truncated("top-level"). Decode from the valid ISOBMFF prefix only.
     let mut pos = 0usize;
     while pos + 8 <= source_heic.len() {
-        let size = u32::from_be_bytes(
-            source_heic[pos..pos + 4].try_into().unwrap(),
-        ) as usize;
+        let size = u32::from_be_bytes(source_heic[pos..pos + 4].try_into().unwrap()) as usize;
         let (size, hdr) = if size == 1 {
             if pos + 16 > source_heic.len() {
                 break;
@@ -311,17 +312,23 @@ pub(crate) fn decode_primary_rgb8(source_heic: &[u8]) -> Result<(Vec<u8>, u32, u
     let (rgb, w, h) = match &image.pixels {
         heif_oxide::Pixels::Rgb8(v) => (v.clone(), image.width, image.height),
         heif_oxide::Pixels::Rgba8(v) => (
-            v.chunks_exact(4).flat_map(|p| p[..3].iter().copied()).collect(),
+            v.chunks_exact(4)
+                .flat_map(|p| p[..3].iter().copied())
+                .collect(),
             image.width,
             image.height,
         ),
         heif_oxide::Pixels::Rgb16(v) => (
-            v.chunks_exact(3).flat_map(|p| p.iter().map(|&s| (s >> 8) as u8)).collect(),
+            v.chunks_exact(3)
+                .flat_map(|p| p.iter().map(|&s| (s >> 8) as u8))
+                .collect(),
             image.width,
             image.height,
         ),
         heif_oxide::Pixels::Rgba16(v) => (
-            v.chunks_exact(4).flat_map(|p| p[..3].iter().map(|&s| (s >> 8) as u8)).collect(),
+            v.chunks_exact(4)
+                .flat_map(|p| p[..3].iter().map(|&s| (s >> 8) as u8))
+                .collect(),
             image.width,
             image.height,
         ),
@@ -398,10 +405,17 @@ fn encode_linear_thumbnail_codes(
         .iter()
         .map(|&code| ((u32::from(code) + 128) / 257) as u8)
         .collect();
-    let (stream, chroma) = crate::hevc::encode_tiles(&[codes8.as_slice()], width, height, 3, true, crate::hevc::HevcContent::LinearThumbnail)
-        .map_err(|e| format!("linear thumb encode: {e}"))?
-        .into_single()
-        .ok_or("linear thumb encode produced no stream")?;
+    let (stream, chroma) = crate::hevc::encode_tiles(
+        &[codes8.as_slice()],
+        width,
+        height,
+        3,
+        true,
+        crate::hevc::HevcContent::LinearThumbnail,
+    )
+    .map_err(|e| format!("linear thumb encode: {e}"))?
+    .into_single()
+    .ok_or("linear thumb encode produced no stream")?;
     let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
         .ok_or("linear thumb hvcC extraction failed")?;
     Ok((stream, hvcc, 8))
@@ -639,7 +653,11 @@ pub fn compute_presentation_light_maps(rgb: &[u8], width: u32, height: u32) -> (
                     count += 1;
                 }
             }
-            let avg = if count > 0 { (sum_luma / count as f64) as f32 } else { 0.0 };
+            let avg = if count > 0 {
+                (sum_luma / count as f64) as f32
+            } else {
+                0.0
+            };
             let t_val = (avg * TONE_SCALE + TONE_OFFSET).clamp(TONE_MIN, TONE_MAX);
             let l_val = (avg * LINEAR_SCALE + LINEAR_OFFSET).clamp(LINEAR_MIN, LINEAR_MAX);
             light_c.extend_from_slice(&f32_to_f16(t_val).to_le_bytes());
@@ -780,11 +798,20 @@ mod tests {
     #[test]
     fn fitted_even_dimensions_follow_the_native_contract() {
         // 4:3 landscape keeps the native 1024x768 shape.
-        assert_eq!(fitted_even_dimensions(4032, 3024, 1024).unwrap(), (1024, 768));
+        assert_eq!(
+            fitted_even_dimensions(4032, 3024, 1024).unwrap(),
+            (1024, 768)
+        );
         // 16:9 keeps its aspect instead of being cropped to 4:3.
-        assert_eq!(fitted_even_dimensions(4032, 2268, 1024).unwrap(), (1024, 576));
+        assert_eq!(
+            fitted_even_dimensions(4032, 2268, 1024).unwrap(),
+            (1024, 576)
+        );
         // Portrait coded frame stays portrait (irot handles display rotation).
-        assert_eq!(fitted_even_dimensions(3024, 4032, 1024).unwrap(), (768, 1024));
+        assert_eq!(
+            fitted_even_dimensions(3024, 4032, 1024).unwrap(),
+            (768, 1024)
+        );
         // Small images are never upscaled.
         assert_eq!(fitted_even_dimensions(800, 600, 1024).unwrap(), (800, 600));
         // Odd edges are forced even and stay inside the budget.

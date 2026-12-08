@@ -4,6 +4,7 @@
 
 #![recursion_limit = "256"]
 
+pub mod apple_log;
 pub mod categorize;
 pub mod codec_capabilities;
 pub mod container;
@@ -11,46 +12,45 @@ pub mod container_build;
 pub mod edr;
 pub mod exif;
 mod ffi_guard;
-pub mod live_photo;
-pub mod live_photo_styles;
-pub mod live_photo_bundle;
-mod live_photo_publish;
-pub mod motion_photo;
-pub mod oppo_details;
-pub mod xiaomi_details;
-pub mod photo_details;
-pub mod uhdr_jpeg;
 pub mod gainmap;
-pub mod hevc;
 #[cfg(any(feature = "libheif-decoder", test))]
 mod heif_decode;
+pub mod hevc;
 pub mod huawei_heic;
 pub mod iso21496;
 pub mod iso_validate;
 pub mod isobmff;
 pub mod isobmff_write;
-pub mod jpeg_decode;
 mod jpeg_color;
+pub mod jpeg_decode;
 mod jpeg_gainmap_metadata;
-pub mod apple_log;
 pub mod linear_thumbnail;
+pub mod live_photo;
+pub mod live_photo_bundle;
+mod live_photo_publish;
+pub mod live_photo_styles;
+pub mod motion_photo;
+pub mod oppo_details;
+pub mod photo_details;
 pub mod pipeline;
-pub mod progress;
 pub mod preview;
+pub mod progress;
 pub mod sdr_source;
+pub mod uhdr_jpeg;
+pub mod xiaomi_details;
 
 // Apple Photographic Styles writer (R3c). This is intentionally kept as a
 // separate native Rust path until the Photos conformance surface is stable.
-pub mod styles_bplist;
-pub mod texture_styles;
+mod apple_note_payload;
 pub mod semantic_mattes;
 pub mod styles_attach;
+pub mod styles_bplist;
 mod styles_consts;
-mod apple_note_payload;
-mod styles_graft;
 pub mod styles_fit;
+mod styles_graft;
 pub mod styles_native;
 pub mod styles_scaffold;
+pub mod texture_styles;
 
 // R5 native Rust Portrait graph writer, ported from the conformance research
 // implementation. It produces an Apple-editable depth graph from OPPO rear.depth.
@@ -163,8 +163,12 @@ fn xdremux_version_impl() -> *mut c_char {
 /// JSON capability report; free with xdremux_free_string.
 #[no_mangle]
 pub extern "C" fn xdremux_codec_capabilities() -> *mut c_char {
-    std::panic::catch_unwind(|| CString::new(codec_capabilities::report().to_string()).ok().map(CString::into_raw))
-        .ok().flatten().unwrap_or(ptr::null_mut())
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        CString::new(codec_capabilities::report().to_string())
+            .ok()
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
 }
 
 /// Choose the HEVC encoder for calls that carry no per-conversion config
@@ -175,12 +179,14 @@ pub extern "C" fn xdremux_codec_capabilities() -> *mut c_char {
 /// config takes precedence for that conversion.
 #[no_mangle]
 pub extern "C" fn xdremux_set_hevc_encoder(name: *const c_char) -> bool {
-    std::panic::catch_unwind(|| {
+    ffi_guard::catch_or(false, || {
         if name.is_null() {
             hevc::HevcBackend::set_process_choice(None);
             return true;
         }
-        let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else { return false };
+        let Some(name) = ffi_guard::borrow_cstr(name) else {
+            return false;
+        };
         if name.is_empty() {
             hevc::HevcBackend::set_process_choice(None);
             return true;
@@ -193,7 +199,6 @@ pub extern "C" fn xdremux_set_hevc_encoder(name: *const c_char) -> bool {
             None => false,
         }
     })
-    .unwrap_or(false)
 }
 
 /// Inspect a photo for Motion Photo structure. Returns a JSON report with
@@ -237,13 +242,12 @@ pub extern "C" fn xdremux_motion_photo_split(
     path: *const c_char,
     out_dir: *const c_char,
 ) -> *mut c_char {
-    ffi_guard::catch_or(ptr::null_mut(), || xdremux_motion_photo_split_impl(path, out_dir))
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_motion_photo_split_impl(path, out_dir)
+    })
 }
 
-fn xdremux_motion_photo_split_impl(
-    path: *const c_char,
-    out_dir: *const c_char,
-) -> *mut c_char {
+fn xdremux_motion_photo_split_impl(path: *const c_char, out_dir: *const c_char) -> *mut c_char {
     let result = (|| -> Result<serde_json::Value, String> {
         if path.is_null() || out_dir.is_null() {
             return Err("path/out_dir is missing".into());
@@ -255,8 +259,8 @@ fn xdremux_motion_photo_split_impl(
             .to_str()
             .map_err(|_| "out_dir is not valid UTF-8".to_string())?;
         let data = std::fs::read(path).map_err(|e| format!("cannot read photo: {e}"))?;
-        let asset = motion_photo::parse_motion_photo(&data)?
-            .ok_or("photo is not a Motion Photo")?;
+        let asset =
+            motion_photo::parse_motion_photo(&data)?.ok_or("photo is not a Motion Photo")?;
         std::fs::create_dir_all(out_dir).map_err(|e| format!("create out_dir: {e}"))?;
         let stem = std::path::Path::new(path)
             .file_stem()
@@ -276,11 +280,8 @@ fn xdremux_motion_photo_split_impl(
         };
         let write_range = |range: motion_photo::ByteRange, name: &str| -> Result<String, String> {
             let dest = format!("{out_dir}/{name}");
-            std::fs::write(
-                &dest,
-                &data[range.start as usize..range.end as usize],
-            )
-            .map_err(|e| format!("write {name}: {e}"))?;
+            std::fs::write(&dest, &data[range.start as usize..range.end as usize])
+                .map_err(|e| format!("write {name}: {e}"))?;
             Ok(dest)
         };
         let trim_bmff = |range: motion_photo::ByteRange| -> motion_photo::ByteRange {
@@ -349,15 +350,17 @@ fn xdremux_motion_photo_extract_still_impl(
             return Err("path/output_path is missing".into());
         }
         let path = unsafe { CStr::from_ptr(path) }
-            .to_str().map_err(|_| "path is not valid UTF-8".to_string())?;
+            .to_str()
+            .map_err(|_| "path is not valid UTF-8".to_string())?;
         let output_path = unsafe { CStr::from_ptr(output_path) }
-            .to_str().map_err(|_| "output_path is not valid UTF-8".to_string())?;
+            .to_str()
+            .map_err(|_| "output_path is not valid UTF-8".to_string())?;
         if path == output_path {
             return Err("input and output paths must differ".into());
         }
         let data = std::fs::read(path).map_err(|e| format!("cannot read photo: {e}"))?;
-        let asset = motion_photo::parse_motion_photo(&data)?
-            .ok_or("photo is not a Motion Photo")?;
+        let asset =
+            motion_photo::parse_motion_photo(&data)?.ok_or("photo is not a Motion Photo")?;
         let still = &data[asset.still_range.start as usize..asset.still_range.end as usize];
         crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), still)
             .map_err(|e| format!("write still: {e}"))?;
@@ -427,17 +430,16 @@ fn xdremux_make_live_photo_impl(
                 return Err("Live Photo output must not overwrite the converted still".into());
             }
         }
-        let source = std::fs::read(source_path)
-            .map_err(|e| format!("cannot read source: {e}"))?;
-        let still = std::fs::read(still_path)
-            .map_err(|e| format!("cannot read still: {e}"))?;
+        let source = std::fs::read(source_path).map_err(|e| format!("cannot read source: {e}"))?;
+        let still = std::fs::read(still_path).map_err(|e| format!("cannot read still: {e}"))?;
         let still = if let Ok(Some(still_asset)) = motion_photo::parse_motion_photo(&still) {
-            still[still_asset.still_range.start as usize..still_asset.still_range.end as usize].to_vec()
+            still[still_asset.still_range.start as usize..still_asset.still_range.end as usize]
+                .to_vec()
         } else {
             still
         };
-        let asset = motion_photo::parse_motion_photo(&source)?
-            .ok_or("source is not a Motion Photo")?;
+        let asset =
+            motion_photo::parse_motion_photo(&source)?.ok_or("source is not a Motion Photo")?;
         let primary = motion_photo::primary_video_range(&source, &asset);
         let video_full = &source[primary.start as usize..primary.end as usize];
         // ColorOS Stream-1 payloads can carry an opaque vendor suffix after
@@ -518,22 +520,29 @@ pub extern "C" fn xdremux_style_experiment(
     out_path: *const c_char,
     rename_to_metadata: u8,
 ) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_style_experiment_impl(still_path, payload_path, out_path, rename_to_metadata)
+    })
+}
+
+fn xdremux_style_experiment_impl(
+    still_path: *const c_char,
+    payload_path: *const c_char,
+    out_path: *const c_char,
+    rename_to_metadata: u8,
+) -> *mut c_char {
     let result = (|| -> Result<serde_json::Value, String> {
         let read = |p: *const c_char, what: &str| -> Result<String, String> {
-            unsafe { CStr::from_ptr(p) }
-                .to_str()
-                .map(|s| s.to_string())
-                .map_err(|_| format!("{what} path is not valid UTF-8"))
+            ffi_guard::read_cstr(p)
+                .ok_or_else(|| format!("{what} path is missing or not valid UTF-8"))
         };
         let still_path = read(still_path, "still")?;
         let payload_path = read(payload_path, "payload")?;
         let out_path = read(out_path, "out")?;
-        let data = std::fs::read(&still_path)
-            .map_err(|e| format!("cannot read still: {e}"))?;
-        let new_payload = std::fs::read(&payload_path)
-            .map_err(|e| format!("cannot read payload: {e}"))?;
-        let parsed = isobmff::parse_source_meta(&data)
-            .map_err(|e| format!("meta parse: {e}"))?;
+        let data = std::fs::read(&still_path).map_err(|e| format!("cannot read still: {e}"))?;
+        let new_payload =
+            std::fs::read(&payload_path).map_err(|e| format!("cannot read payload: {e}"))?;
+        let parsed = isobmff::parse_source_meta(&data).map_err(|e| format!("meta parse: {e}"))?;
         // The style item's infe item_type is "uri "; the distinguishing
         // item_name is styleMetadata (ours) or metadata (Apple native).
         let item_id = parsed
@@ -578,19 +587,15 @@ pub extern "C" fn xdremux_live_photo_pair_valid(
     still_path: *const c_char,
     mov_path: *const c_char,
 ) -> u8 {
-    ffi_guard::catch_or(0, || xdremux_live_photo_pair_valid_impl(still_path, mov_path))
+    ffi_guard::catch_or(0, || {
+        xdremux_live_photo_pair_valid_impl(still_path, mov_path)
+    })
 }
 
-fn xdremux_live_photo_pair_valid_impl(
-    still_path: *const c_char,
-    mov_path: *const c_char,
-) -> u8 {
+fn xdremux_live_photo_pair_valid_impl(still_path: *const c_char, mov_path: *const c_char) -> u8 {
     let result = (|| -> Option<bool> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
-        let still_path = read(still_path)?;
-        let mov_path = read(mov_path)?;
+        let still_path = ffi_guard::read_cstr(still_path)?;
+        let mov_path = ffi_guard::read_cstr(mov_path)?;
         let still = std::fs::read(still_path).ok()?;
         let mov = std::fs::read(mov_path).ok()?;
         Some(live_photo::existing_pair_is_valid(&still, &mov))
@@ -621,10 +626,26 @@ pub extern "C" fn xdremux_publish_live_photo_pair(
     out_mov_path: *const c_char,
     replace: u8,
 ) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_publish_live_photo_pair_impl(
+            still_path,
+            mov_path,
+            out_still_path,
+            out_mov_path,
+            replace,
+        )
+    })
+}
+
+fn xdremux_publish_live_photo_pair_impl(
+    still_path: *const c_char,
+    mov_path: *const c_char,
+    out_still_path: *const c_char,
+    out_mov_path: *const c_char,
+    replace: u8,
+) -> *mut c_char {
     let result = (|| -> Result<serde_json::Value, serde_json::Value> {
-        let fail = |message: String| {
-            serde_json::json!({ "success": false, "errorMessage": message, "targetExists": false })
-        };
+        let fail = |message: String| serde_json::json!({ "success": false, "errorMessage": message, "targetExists": false });
         if still_path.is_null()
             || mov_path.is_null()
             || out_still_path.is_null()
@@ -633,10 +654,8 @@ pub extern "C" fn xdremux_publish_live_photo_pair(
             return Err(fail("still/mov/output path is missing".into()));
         }
         let read = |p: *const c_char, what: &str| -> Result<String, serde_json::Value> {
-            unsafe { CStr::from_ptr(p) }
-                .to_str()
-                .map(str::to_string)
-                .map_err(|_| fail(format!("{what} path is not valid UTF-8")))
+            ffi_guard::read_cstr(p)
+                .ok_or_else(|| fail(format!("{what} path is missing or not valid UTF-8")))
         };
         let still_path = read(still_path, "still")?;
         let mov_path = read(mov_path, "mov")?;
@@ -646,10 +665,13 @@ pub extern "C" fn xdremux_publish_live_photo_pair(
             if paths_refer_to_same_file(&still_path, output)
                 || paths_refer_to_same_file(&mov_path, output)
             {
-                return Err(fail("Live Photo output must not overwrite its input".into()));
+                return Err(fail(
+                    "Live Photo output must not overwrite its input".into(),
+                ));
             }
         }
-        let still = std::fs::read(&still_path).map_err(|e| fail(format!("cannot read still: {e}")))?;
+        let still =
+            std::fs::read(&still_path).map_err(|e| fail(format!("cannot read still: {e}")))?;
         let mov = std::fs::read(&mov_path).map_err(|e| fail(format!("cannot read movie: {e}")))?;
         live_photo::publish_pair(
             &still,
@@ -742,13 +764,10 @@ fn xdremux_make_live_photo_bundle_impl(
 /// when valid.
 #[no_mangle]
 pub extern "C" fn xdremux_live_photo_bundle_valid(bundle_path: *const c_char) -> u8 {
-    if bundle_path.is_null() {
-        return 0;
-    }
-    match unsafe { CStr::from_ptr(bundle_path) }.to_str() {
-        Ok(p) if live_photo_bundle::bundle_is_valid(std::path::Path::new(p)) => 1,
+    ffi_guard::catch_or(0, || match ffi_guard::borrow_cstr(bundle_path) {
+        Some(p) if live_photo_bundle::bundle_is_valid(std::path::Path::new(p)) => 1,
         _ => 0,
-    }
+    })
 }
 
 /// Inject the 12 zero-content 2026 semantic part-matte items into an
@@ -758,7 +777,9 @@ pub extern "C" fn xdremux_inject_semantic_mattes(
     input_path: *const c_char,
     output_path: *const c_char,
 ) -> u8 {
-    ffi_guard::catch_or(0, || xdremux_inject_semantic_mattes_impl(input_path, output_path))
+    ffi_guard::catch_or(0, || {
+        xdremux_inject_semantic_mattes_impl(input_path, output_path)
+    })
 }
 
 fn xdremux_inject_semantic_mattes_impl(
@@ -766,17 +787,20 @@ fn xdremux_inject_semantic_mattes_impl(
     output_path: *const c_char,
 ) -> u8 {
     let result = (|| -> Option<()> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path)?;
         let output = read(output_path)?;
         let data = std::fs::read(input).ok()?;
         let patched = semantic_mattes::inject_semantic_mattes(&data).ok()?;
-        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched).ok()?;
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched)
+            .ok()?;
         Some(())
     })();
-    if result.is_some() { 1 } else { 0 }
+    if result.is_some() {
+        1
+    } else {
+        0
+    }
 }
 
 /// Styles attach — bring the styles + PS3 contract to any HEIC input
@@ -789,10 +813,18 @@ pub extern "C" fn xdremux_attach_styles(
     output_path: *const c_char,
     grain_seed: u64,
 ) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_attach_styles_impl(input_path, output_path, grain_seed)
+    })
+}
+
+fn xdremux_attach_styles_impl(
+    input_path: *const c_char,
+    output_path: *const c_char,
+    grain_seed: u64,
+) -> *mut c_char {
     let result = (|| -> Result<String, String> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path).ok_or("bad input path")?;
         let output = read(output_path).ok_or("bad output path")?;
         let data = std::fs::read(input).map_err(|e| format!("read: {e}"))?;
@@ -817,7 +849,9 @@ pub extern "C" fn xdremux_attach_styles(
             format!("{{\"status\":\"error\",\"message\":\"{escaped}\"}}")
         }
     };
-    CString::new(json).map(|s| s.into_raw()).unwrap_or_else(|_| std::ptr::null_mut())
+    CString::new(json)
+        .map(|s| s.into_raw())
+        .unwrap_or_else(|_| std::ptr::null_mut())
 }
 
 /// Same JSON contract as [`xdremux_attach_styles`], but only the requested
@@ -845,9 +879,7 @@ fn xdremux_attach_style_layers_impl(
     flags: u32,
 ) -> *mut c_char {
     let result = (|| -> Result<String, String> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path).ok_or("bad input path")?;
         let output = read(output_path).ok_or("bad output path")?;
         let data = std::fs::read(input).map_err(|e| format!("read: {e}"))?;
@@ -877,12 +909,14 @@ fn xdremux_attach_style_layers_impl(
             format!("{{\"status\":\"error\",\"message\":\"{escaped}\"}}")
         }
     };
-    CString::new(json).map(|s| s.into_raw()).unwrap_or_else(|_| std::ptr::null_mut())
+    CString::new(json)
+        .map(|s| s.into_raw())
+        .unwrap_or_else(|_| std::ptr::null_mut())
 }
 
 /// Frees a string previously returned by `xdremux_version`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_string(s: *mut c_char) {
+pub unsafe extern "C" fn xdremux_free_string(s: *mut c_char) {
     if !s.is_null() {
         unsafe {
             drop(CString::from_raw(s));
@@ -909,17 +943,20 @@ fn xdremux_inject_texture_styles_impl(
     grain_seed: u64,
 ) -> u8 {
     let result = (|| -> Option<()> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path)?;
         let output = read(output_path)?;
         let data = std::fs::read(input).ok()?;
         let patched = texture_styles::inject_texture_styles(&data, grain_seed).ok()?;
-        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched).ok()?;
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched)
+            .ok()?;
         Some(())
     })();
-    if result.is_some() { 1 } else { 0 }
+    if result.is_some() {
+        1
+    } else {
+        0
+    }
 }
 
 /// Return a portable JSON diagnostic for Apple Portrait input eligibility.
@@ -927,7 +964,9 @@ fn xdremux_inject_texture_styles_impl(
 /// and never transforms or rewrites the source file.
 #[no_mangle]
 pub extern "C" fn xdremux_diagnose_portrait(input_path: *const c_char) -> *mut c_char {
-    ffi_guard::catch_or(ptr::null_mut(), || xdremux_diagnose_portrait_impl(input_path))
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_diagnose_portrait_impl(input_path)
+    })
 }
 
 fn xdremux_diagnose_portrait_impl(input_path: *const c_char) -> *mut c_char {
@@ -978,6 +1017,24 @@ pub extern "C" fn xdremux_writeback_returned_photo(
     output_mode: u8,
     restore_watermark: u8,
 ) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_writeback_returned_photo_impl(
+            original_path,
+            returned_path,
+            output_path,
+            output_mode,
+            restore_watermark,
+        )
+    })
+}
+
+fn xdremux_writeback_returned_photo_impl(
+    original_path: *const c_char,
+    returned_path: *const c_char,
+    output_path: *const c_char,
+    output_mode: u8,
+    restore_watermark: u8,
+) -> *mut c_char {
     let result = (|| -> Result<serde_json::Value, String> {
         if returned_path.is_null() || output_path.is_null() {
             return Err("returned/output path is missing".into());
@@ -988,13 +1045,14 @@ pub extern "C" fn xdremux_writeback_returned_photo(
         let output_path = unsafe { CStr::from_ptr(output_path) }
             .to_str()
             .map_err(|_| "output path is not valid UTF-8".to_string())?;
-        let returned = std::fs::read(returned_path)
-            .map_err(|e| format!("cannot read returned photo: {e}"))?;
+        let returned =
+            std::fs::read(returned_path).map_err(|e| format!("cannot read returned photo: {e}"))?;
         if !is_heif_container(&returned) {
             return Err("returned photo is not a readable HEIF/HEIC container".into());
         }
 
-        let (output, watermark_metadata, entries, raster_restored, exif_grafted) = match output_mode {
+        let (output, watermark_metadata, entries, raster_restored, exif_grafted) = match output_mode
+        {
             0 => {
                 // Apple standard writeback deliberately creates a new Styles
                 // recipe instead of trying to preserve the flattened Photos
@@ -1046,7 +1104,13 @@ pub extern "C" fn xdremux_writeback_returned_photo(
                         .map_err(|e| format!("Exif graft: {e}"))?;
                     (styled, false, Vec::new(), has_watermark, exif_grafted)
                 } else {
-                    (container::strip_oppo_tail(&returned), false, Vec::new(), false, false)
+                    (
+                        container::strip_oppo_tail(&returned),
+                        false,
+                        Vec::new(),
+                        false,
+                        false,
+                    )
                 }
             }
             1 => {
@@ -1117,8 +1181,11 @@ pub extern "C" fn xdremux_writeback_returned_photo(
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create writeback directory: {e}"))?;
         }
-        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), &output)
-            .map_err(|e| format!("write writeback output: {e}"))?;
+        crate::live_photo_publish::publish_replacing_file(
+            std::path::Path::new(output_path),
+            &output,
+        )
+        .map_err(|e| format!("write writeback output: {e}"))?;
         Ok(serde_json::json!({
             "success": true,
             "outputMode": if output_mode == 1 { "oppo" } else { "apple" },
@@ -1132,13 +1199,15 @@ pub extern "C" fn xdremux_writeback_returned_photo(
             "errorMessage": serde_json::Value::Null,
         }))
     })();
-    let report = result.unwrap_or_else(|error| serde_json::json!({
-        "success": false,
-        "outputValid": false,
-        "rasterWatermarkRestored": false,
-        "watermarkMetadataPreserved": false,
-        "errorMessage": error,
-    }));
+    let report = result.unwrap_or_else(|error| {
+        serde_json::json!({
+            "success": false,
+            "outputValid": false,
+            "rasterWatermarkRestored": false,
+            "watermarkMetadataPreserved": false,
+            "errorMessage": error,
+        })
+    });
     serde_json::to_string(&report)
         .ok()
         .and_then(|json| CString::new(json).ok())
@@ -1161,7 +1230,7 @@ fn is_heif_container(data: &[u8]) -> bool {
 /// Stage: 0=idle, 1=extract, 2=decode, 3=encode tiles, 4=assemble.
 /// Dart should poll this on a timer during conversion.
 #[no_mangle]
-pub extern "C" fn xdremux_read_progress(buf: *mut u32) {
+pub unsafe extern "C" fn xdremux_read_progress(buf: *mut u32) {
     if buf.is_null() {
         return;
     }
@@ -1178,7 +1247,7 @@ pub extern "C" fn xdremux_read_progress(buf: *mut u32) {
 /// `handle` must be the value from [xdremux_progress_begin] (or 0 for the
 /// legacy most-recent view). `buf` must point to 3 × u32.
 #[no_mangle]
-pub extern "C" fn xdremux_read_progress_for(handle: u32, buf: *mut u32) {
+pub unsafe extern "C" fn xdremux_read_progress_for(handle: u32, buf: *mut u32) {
     if buf.is_null() {
         return;
     }
@@ -1301,7 +1370,12 @@ fn xdremux_classify_impl(input_path: *const c_char) -> ClassificationResult {
                 let kind = Some(extracted.mode.clone());
                 let fam = if extracted.mode == "uhdr" {
                     Some("x7".to_string())
-                } else if extracted.meta_floats.first().map(|v| *v >= 3.0).unwrap_or(false) {
+                } else if extracted
+                    .meta_floats
+                    .first()
+                    .map(|v| *v >= 3.0)
+                    .unwrap_or(false)
+                {
                     Some("x7".to_string())
                 } else {
                     Some("x6".to_string())
@@ -1317,7 +1391,7 @@ fn xdremux_classify_impl(input_path: *const c_char) -> ClassificationResult {
 
 /// Free a `ClassificationResult` previously returned by `xdremux_classify`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_classification_result(result: ClassificationResult) {
+pub unsafe extern "C" fn xdremux_free_classification_result(result: ClassificationResult) {
     for value in [
         result.mode_key,
         result.folder_name,
@@ -1444,7 +1518,8 @@ fn xdremux_remux_huawei_portrait_impl(
             return serde_json::json!({
                 "success": false,
                 "error": "portrait output must not overwrite the source",
-            }).to_string();
+            })
+            .to_string();
         }
         let data = match std::fs::read(in_str) {
             Ok(d) => d,
@@ -1458,14 +1533,16 @@ fn xdremux_remux_huawei_portrait_impl(
         };
         match portrait::run_huawei_portrait(&data) {
             Ok(remuxed) => {
-                if let Some(parent) = std::path::Path::new(out_str).parent()
+                if let Some(parent) = std::path::Path::new(out_str)
+                    .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
                 {
                     if let Err(e) = std::fs::create_dir_all(parent) {
                         return serde_json::json!({
                             "success": false,
                             "error": format!("create output directory: {e}"),
-                        }).to_string();
+                        })
+                        .to_string();
                     }
                 }
                 if let Err(e) = std::fs::write(out_str, remuxed) {
@@ -1505,16 +1582,22 @@ fn xdremux_remux_huawei_portrait_impl(
 /// Inspect a ProXDR HEIC or Ultra HDR JPEG file and return parsed metadata.
 #[no_mangle]
 pub extern "C" fn xdremux_inspect(input_path: *const c_char) -> ConversionResult {
-    let path = match unsafe { CStr::from_ptr(input_path) }.to_str() {
-        Ok(p) => p,
-        Err(_) => {
+    ffi_guard::catch_or_else(ffi_guard::conversion_panicked, || {
+        xdremux_inspect_impl(input_path)
+    })
+}
+
+fn xdremux_inspect_impl(input_path: *const c_char) -> ConversionResult {
+    let path = match ffi_guard::borrow_cstr(input_path) {
+        Some(p) => p,
+        None => {
             return ConversionResult {
                 success: false,
                 mode: ptr::null_mut(),
                 family: ptr::null_mut(),
                 edr_scale: 0.0,
                 gain_map_max: 0.0,
-                error_message: CString::new("input path is not valid UTF-8")
+                error_message: CString::new("input path is missing or not valid UTF-8")
                     .unwrap()
                     .into_raw(),
             };
@@ -1541,7 +1624,9 @@ pub extern "C" fn xdremux_inspect(input_path: *const c_char) -> ConversionResult
                 family: ptr::null_mut(),
                 edr_scale: 0.0,
                 gain_map_max: 0.0,
-                error_message: CString::new(format!("cannot read input: {e}")).unwrap().into_raw(),
+                error_message: CString::new(format!("cannot read input: {e}"))
+                    .unwrap()
+                    .into_raw(),
             };
         }
     };
@@ -1573,7 +1658,11 @@ pub extern "C" fn xdremux_inspect(input_path: *const c_char) -> ConversionResult
                 (edr as f64, gm_max)
             };
 
-            let family = if extracted.meta_floats.first().map(|v| *v >= 3.0).unwrap_or(false)
+            let family = if extracted
+                .meta_floats
+                .first()
+                .map(|v| *v >= 3.0)
+                .unwrap_or(false)
                 || extracted.mode == "uhdr"
             {
                 "x7"
@@ -1639,24 +1728,25 @@ pub extern "C" fn xdremux_convert_pipeline(
     config_json: *const c_char,
     handle: u32,
 ) -> *mut c_char {
-    let read = |p: *const c_char| -> Option<String> {
-        if p.is_null() {
-            None
-        } else {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(str::to_string)
-        }
-    };
-    let report = match (read(input_path), read(output_path)) {
-        (Some(i), Some(o)) => {
-            pipeline::run_pipeline(&i, &o, &read(config_json).unwrap_or_default(), handle)
-        }
-        _ => serde_json::json!({
-            "success": false, "stage": "config", "errorMessage": "path is missing or not UTF-8"
-        }),
-    };
-    CString::new(report.to_string())
-        .map(CString::into_raw)
-        .unwrap_or(ptr::null_mut())
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match (
+            ffi_guard::read_cstr(input_path),
+            ffi_guard::read_cstr(output_path),
+        ) {
+            (Some(i), Some(o)) => pipeline::run_pipeline(
+                &i,
+                &o,
+                &ffi_guard::read_cstr(config_json).unwrap_or_default(),
+                handle,
+            ),
+            _ => serde_json::json!({
+                "success": false, "stage": "config", "errorMessage": "path is missing or not UTF-8"
+            }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
 }
 
 /// Read-only plan for one input: classification (`modeKey`, `folderName`,
@@ -1669,20 +1759,19 @@ pub extern "C" fn xdremux_plan_output(
     input_path: *const c_char,
     config_json: *const c_char,
 ) -> *mut c_char {
-    let read = |p: *const c_char| -> Option<String> {
-        if p.is_null() {
-            None
-        } else {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(str::to_string)
-        }
-    };
-    let report = match read(input_path) {
-        Some(i) => pipeline::plan_output(&i, &read(config_json).unwrap_or_default()),
-        None => serde_json::json!({ "success": false, "errorMessage": "path is missing or not UTF-8" }),
-    };
-    CString::new(report.to_string())
-        .map(CString::into_raw)
-        .unwrap_or(ptr::null_mut())
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match ffi_guard::read_cstr(input_path) {
+            Some(i) => {
+                pipeline::plan_output(&i, &ffi_guard::read_cstr(config_json).unwrap_or_default())
+            }
+            None => {
+                serde_json::json!({ "success": false, "errorMessage": "path is missing or not UTF-8" })
+            }
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
 }
 
 /// Ask the conversion running under `handle` (from
@@ -1771,7 +1860,10 @@ fn sdr_fallback(
         .and_then(|m| m.modified())
         .map(sdr_source::exif_datetime_from_system)
         .ok();
-    Some(sdr_source::synthesize_sdr_source(source, datetime.as_deref()))
+    Some(sdr_source::synthesize_sdr_source(
+        source,
+        datetime.as_deref(),
+    ))
 }
 
 fn xdremux_convert_impl(
@@ -1779,33 +1871,28 @@ fn xdremux_convert_impl(
     output_path: *const c_char,
     config: *const ConvertConfig,
 ) -> ConversionResult {
-    let (
-        oppo_compat,
-        oppo_camera_tail,
-        apple_photographic_styles,
-        wants_styles3,
-        apple_portrait,
-    ) = if config.is_null() {
-        let oppo_compat = OppoCompat::Off;
-        (
-            oppo_compat,
-            OppoCameraTail::default_for_compat(oppo_compat),
-            false,
-            false,
-            false,
-        )
-    } else {
-        let oppo_compat = OppoCompat::from_u8(unsafe { (*config).oppo_compat });
-        let tail_value = unsafe { (*config).oppo_camera_tail };
-        let styles_mode = unsafe { (*config).apple_photographic_styles };
-        (
-            oppo_compat,
-            OppoCameraTail::resolve(tail_value, oppo_compat),
-            styles_mode != 0,
-            styles_mode >= 2,
-            unsafe { (*config).apple_portrait != 0 },
-        )
-    };
+    let (oppo_compat, oppo_camera_tail, apple_photographic_styles, wants_styles3, apple_portrait) =
+        if config.is_null() {
+            let oppo_compat = OppoCompat::Off;
+            (
+                oppo_compat,
+                OppoCameraTail::default_for_compat(oppo_compat),
+                false,
+                false,
+                false,
+            )
+        } else {
+            let oppo_compat = OppoCompat::from_u8(unsafe { (*config).oppo_compat });
+            let tail_value = unsafe { (*config).oppo_camera_tail };
+            let styles_mode = unsafe { (*config).apple_photographic_styles };
+            (
+                oppo_compat,
+                OppoCameraTail::resolve(tail_value, oppo_compat),
+                styles_mode != 0,
+                styles_mode >= 2,
+                unsafe { (*config).apple_portrait != 0 },
+            )
+        };
 
     let input = match unsafe { CStr::from_ptr(input_path) }.to_str() {
         Ok(p) => p,
@@ -1932,15 +2019,18 @@ fn xdremux_convert_impl(
         // even when Styles enables the ordinary SDR synthesis path.
         let parsed_jpeg = match uhdr_jpeg::parse(&source) {
             Ok(info) => info,
-            Err(e) => return ConversionResult {
-                success: false,
-                mode: ptr::null_mut(),
-                family: ptr::null_mut(),
-                edr_scale: 0.0,
-                gain_map_max: 0.0,
-                error_message: CString::new(format!("Ultra HDR JPEG parse: {e}"))
-                    .unwrap().into_raw(),
-            },
+            Err(e) => {
+                return ConversionResult {
+                    success: false,
+                    mode: ptr::null_mut(),
+                    family: ptr::null_mut(),
+                    edr_scale: 0.0,
+                    gain_map_max: 0.0,
+                    error_message: CString::new(format!("Ultra HDR JPEG parse: {e}"))
+                        .unwrap()
+                        .into_raw(),
+                }
+            }
         };
         let real_gain_map = matches!(parsed_jpeg,
             Some(ref info) if info.gainmap_jpeg != uhdr_jpeg::IDENTITY_GAINMAP_JPEG);
@@ -2043,11 +2133,9 @@ fn xdremux_convert_impl(
                     family: ptr::null_mut(),
                     edr_scale: 0.0,
                     gain_map_max: 0.0,
-                    error_message: CString::new(
-                        "Huawei HDR is not an OPPO LHDR/UHDR container",
-                    )
-                    .unwrap()
-                    .into_raw(),
+                    error_message: CString::new("Huawei HDR is not an OPPO LHDR/UHDR container")
+                        .unwrap()
+                        .into_raw(),
                 };
             }
         }
@@ -2140,7 +2228,11 @@ fn xdremux_convert_impl(
                             family: ptr::null_mut(),
                             edr_scale: 0.0,
                             gain_map_max: 0.0,
-                            error_message: CString::new(format!("read Rust Portrait base output: {error}")).unwrap().into_raw(),
+                            error_message: CString::new(format!(
+                                "read Rust Portrait base output: {error}"
+                            ))
+                            .unwrap()
+                            .into_raw(),
                         };
                     }
                 };
@@ -2157,7 +2249,11 @@ fn xdremux_convert_impl(
                                 family: ptr::null_mut(),
                                 edr_scale: 0.0,
                                 gain_map_max: 0.0,
-                                error_message: CString::new(format!("write Rust Portrait output: {error}")).unwrap().into_raw(),
+                                error_message: CString::new(format!(
+                                    "write Rust Portrait output: {error}"
+                                ))
+                                .unwrap()
+                                .into_raw(),
                             };
                         }
                     }
@@ -2169,7 +2265,9 @@ fn xdremux_convert_impl(
                             family: ptr::null_mut(),
                             edr_scale: 0.0,
                             gain_map_max: 0.0,
-                            error_message: CString::new(format!("Rust Apple Portrait: {error}")).unwrap().into_raw(),
+                            error_message: CString::new(format!("Rust Apple Portrait: {error}"))
+                                .unwrap()
+                                .into_raw(),
                         };
                     }
                 }
@@ -2202,7 +2300,11 @@ fn xdremux_convert_impl(
                         family: ptr::null_mut(),
                         edr_scale: 0.0,
                         gain_map_max: 0.0,
-                        error_message: CString::new(format!("publish Rust Portrait output: {error}")).unwrap().into_raw(),
+                        error_message: CString::new(format!(
+                            "publish Rust Portrait output: {error}"
+                        ))
+                        .unwrap()
+                        .into_raw(),
                     };
                 }
             }
@@ -2241,8 +2343,7 @@ fn gain_map_needs_orientation(
     orientation: exif::ExifOrientation,
     primary_irot_quarter_turns: Option<u8>,
 ) -> bool {
-    !matches!(orientation, exif::ExifOrientation::Normal)
-        && primary_irot_quarter_turns == Some(0)
+    !matches!(orientation, exif::ExifOrientation::Normal) && primary_irot_quarter_turns == Some(0)
 }
 
 /// Orientation the stored gain map needs to match the decoded thumbnail base.
@@ -2257,13 +2358,9 @@ fn gain_map_needs_orientation(
 fn gain_map_plane_orientation(source: &[u8]) -> Option<exif::ExifOrientation> {
     let meta = isobmff::parse_source_meta(source).ok()?;
     let idat = isobmff::find_idat_box(source);
-    let orientation = exif::read_heif_exif_orientation(
-        source,
-        &meta.items,
-        &meta.iloc_entries,
-        idat.as_ref(),
-    )
-    .ok()?;
+    let orientation =
+        exif::read_heif_exif_orientation(source, &meta.items, &meta.iloc_entries, idat.as_ref())
+            .ok()?;
     if matches!(orientation, exif::ExifOrientation::Normal) {
         return None;
     }
@@ -2296,14 +2393,8 @@ fn orient_gain_plane(
     let Some(orientation) = orientation else {
         return (luma, width, height);
     };
-    match isobmff_write::orient_gainmap_pixels(
-        &luma,
-        width,
-        height,
-        1,
-        width as usize,
-        orientation,
-    ) {
+    match isobmff_write::orient_gainmap_pixels(&luma, width, height, 1, width as usize, orientation)
+    {
         Ok(oriented) => oriented,
         Err(_) => (luma, width, height),
     }
@@ -2388,15 +2479,14 @@ fn finalize_native_styles(
     output_path: &str,
     gain_map: Option<&linear_thumbnail::OwnedGainMap>,
 ) -> Result<(), String> {
-    let base = std::fs::read(base_path)
-        .map_err(|e| format!("read Rust Styles base output: {e}"))?;
+    let base =
+        std::fs::read(base_path).map_err(|e| format!("read Rust Styles base output: {e}"))?;
     let plane = gain_map.map(|owned| owned.plane());
     let styled = styles_native::styles_native_with_gain_map(&base, plane.as_ref())
         .map_err(|e| format!("Rust Photographic Styles: {e}"))?;
     crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), &styled)
         .map_err(|e| format!("write Rust Photographic Styles output: {e}"))?;
-    std::fs::remove_file(base_path)
-        .map_err(|e| format!("remove Styles base output: {e}"))?;
+    std::fs::remove_file(base_path).map_err(|e| format!("remove Styles base output: {e}"))?;
     Ok(())
 }
 
@@ -2425,11 +2515,15 @@ fn portrait_src_image_base(source: &[u8]) -> Option<(Vec<u8>, container::Extract
     let info = match uhdr_jpeg::parse(&src_image) {
         Ok(Some(info)) => info,
         Ok(None) => {
-            eprintln!("portrait: src.image carries no Ultra HDR gain map; keeping the OPPO primary base");
+            eprintln!(
+                "portrait: src.image carries no Ultra HDR gain map; keeping the OPPO primary base"
+            );
             return None;
         }
         Err(e) => {
-            eprintln!("portrait: src.image Ultra HDR parse failed ({e}); keeping the OPPO primary base");
+            eprintln!(
+                "portrait: src.image Ultra HDR parse failed ({e}); keeping the OPPO primary base"
+            );
             return None;
         }
     };
@@ -2529,7 +2623,9 @@ fn add_styles_to_iso_source(
         Ok(bytes) => bytes,
         Err(e) => return conversion_failure(format!("Rust Photographic Styles: {e}")),
     };
-    if let Err(e) = crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output), &styled) {
+    if let Err(e) =
+        crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output), &styled)
+    {
         return conversion_failure(format!("write Rust Photographic Styles output: {e}"));
     }
     ConversionResult {
@@ -2674,6 +2770,29 @@ pub extern "C" fn xdremux_prepare_tiles(
     config: *const ConvertConfig,
     handle: u32,
 ) -> PreparedTilesResult {
+    ffi_guard::catch_or_else(prepared_tiles_failed, || {
+        xdremux_prepare_tiles_impl(input_path, config, handle)
+    })
+}
+
+fn prepared_tiles_failed() -> PreparedTilesResult {
+    PreparedTilesResult {
+        success: false,
+        opaque: ptr::null_mut(),
+        tile_data: ptr::null_mut(),
+        tile_data_len: 0,
+        tile_w: 0,
+        tile_h: 0,
+        tile_count: 0,
+        error_message: crate::ffi_string(Some(ffi_guard::PANIC_MESSAGE)),
+    }
+}
+
+fn xdremux_prepare_tiles_impl(
+    input_path: *const c_char,
+    config: *const ConvertConfig,
+    handle: u32,
+) -> PreparedTilesResult {
     let fail = PreparedTilesResult {
         success: false,
         opaque: ptr::null_mut(),
@@ -2694,10 +2813,15 @@ pub extern "C" fn xdremux_prepare_tiles(
             OppoCameraTail::resolve(unsafe { (*config).oppo_camera_tail }, c),
         )
     };
-    let input = match unsafe { CStr::from_ptr(input_path) }.to_str() {
-        Ok(p) => p,
-        Err(_) => {
-            return PreparedTilesResult { error_message: CString::new("input path is not valid UTF-8").unwrap().into_raw(), ..fail };
+    let input = match ffi_guard::borrow_cstr(input_path) {
+        Some(p) => p,
+        None => {
+            return PreparedTilesResult {
+                error_message: CString::new("input path is missing or not valid UTF-8")
+                    .unwrap()
+                    .into_raw(),
+                ..fail
+            };
         }
     };
 
@@ -2729,7 +2853,10 @@ pub extern "C" fn xdremux_prepare_tiles(
             (source, ext)
         };
         if extracted.mode == "uhdr" {
-            let gm = extracted.gainmap_data.as_ref().ok_or("no gainmap JPEG in UHDR data")?;
+            let gm = extracted
+                .gainmap_data
+                .as_ref()
+                .ok_or("no gainmap JPEG in UHDR data")?;
             progress::set_progress(2, 0, 0); // decode JPEG
             isobmff_write::prepare_uhdr_tiles_with_color_space(
                 &source,
@@ -2793,7 +2920,7 @@ pub extern "C" fn xdremux_prepare_tiles(
 
 /// Free a `PreparedTilesResult` returned by `xdremux_prepare_tiles`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_prepared(result: PreparedTilesResult) {
+pub unsafe extern "C" fn xdremux_free_prepared(result: PreparedTilesResult) {
     if !result.tile_data.is_null() && result.tile_data_len > 0 {
         unsafe {
             let slice = std::slice::from_raw_parts_mut(result.tile_data, result.tile_data_len);
@@ -2818,7 +2945,27 @@ pub extern "C" fn xdremux_free_prepared(result: PreparedTilesResult) {
 /// list of pointers to byte-stream HEVC NAL data with per-stream lengths in
 /// `tile_lengths`. Returns a `ConversionResult` like `xdremux_convert`.
 #[no_mangle]
-pub extern "C" fn xdremux_assemble_tiles(
+pub unsafe extern "C" fn xdremux_assemble_tiles(
+    opaque: *mut std::os::raw::c_void,
+    tile_streams: *const *const c_char,
+    tile_lengths: *const usize,
+    tile_count: usize,
+    output_path: *const c_char,
+    handle: u32,
+) -> ConversionResult {
+    ffi_guard::catch_or_else(ffi_guard::conversion_panicked, || {
+        xdremux_assemble_tiles_impl(
+            opaque,
+            tile_streams,
+            tile_lengths,
+            tile_count,
+            output_path,
+            handle,
+        )
+    })
+}
+
+fn xdremux_assemble_tiles_impl(
     opaque: *mut std::os::raw::c_void,
     tile_streams: *const *const c_char,
     tile_lengths: *const usize,
@@ -2835,12 +2982,22 @@ pub extern "C" fn xdremux_assemble_tiles(
         error_message: ptr::null_mut(),
     };
     if opaque.is_null() || tile_streams.is_null() || tile_lengths.is_null() {
-        return ConversionResult { error_message: CString::new("invalid prepared tiles handle").unwrap().into_raw(), ..fail };
+        return ConversionResult {
+            error_message: CString::new("invalid prepared tiles handle")
+                .unwrap()
+                .into_raw(),
+            ..fail
+        };
     }
-    let output = match unsafe { CStr::from_ptr(output_path) }.to_str() {
-        Ok(p) => p,
-        Err(_) => {
-            return ConversionResult { error_message: CString::new("output path is not valid UTF-8").unwrap().into_raw(), ..fail };
+    let output = match ffi_guard::borrow_cstr(output_path) {
+        Some(p) => p,
+        None => {
+            return ConversionResult {
+                error_message: CString::new("output path is missing or not valid UTF-8")
+                    .unwrap()
+                    .into_raw(),
+                ..fail
+            };
         }
     };
 
@@ -2850,7 +3007,12 @@ pub extern "C" fn xdremux_assemble_tiles(
         let ptr = unsafe { *tile_streams.add(i) };
         let len = unsafe { *tile_lengths.add(i) };
         if ptr.is_null() {
-            return ConversionResult { error_message: CString::new(format!("tile {i} stream is null")).unwrap().into_raw(), ..fail };
+            return ConversionResult {
+                error_message: CString::new(format!("tile {i} stream is null"))
+                    .unwrap()
+                    .into_raw(),
+                ..fail
+            };
         }
         let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
         streams.push(slice.to_vec());
@@ -2906,9 +3068,7 @@ pub extern "C" fn xdremux_verify_output(path: *const c_char) -> bool {
         return false;
     }
     ffi_guard::catch_or(false, || {
-        unsafe { CStr::from_ptr(path) }
-            .to_str()
-            .ok()
+        ffi_guard::borrow_cstr(path)
             .and_then(|path| std::fs::read(path).ok())
             .is_some_and(|data| verify_iso_gain_map(&data))
     })
@@ -2923,9 +3083,9 @@ pub extern "C" fn xdremux_verify_styles_output(path: *const c_char) -> bool {
 }
 
 fn xdremux_verify_styles_output_impl(path: *const c_char) -> bool {
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return false,
+    let path_str = match ffi_guard::borrow_cstr(path) {
+        Some(s) => s,
+        None => return false,
     };
     let data = match std::fs::read(path_str) {
         Ok(d) => d,
@@ -2953,9 +3113,9 @@ pub extern "C" fn xdremux_verify_portrait_output(path: *const c_char) -> bool {
 }
 
 fn xdremux_verify_portrait_output_impl(path: *const c_char) -> bool {
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return false,
+    let path_str = match ffi_guard::borrow_cstr(path) {
+        Some(s) => s,
+        None => return false,
     };
     let data = match std::fs::read(path_str) {
         Ok(d) => d,
@@ -2971,9 +3131,9 @@ pub extern "C" fn xdremux_verify_huawei_portrait_output(path: *const c_char) -> 
 }
 
 fn xdremux_verify_huawei_portrait_output_impl(path: *const c_char) -> bool {
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return false,
+    let path_str = match ffi_guard::borrow_cstr(path) {
+        Some(s) => s,
+        None => return false,
     };
     let data = match std::fs::read(path_str) {
         Ok(d) => d,
@@ -3004,7 +3164,9 @@ fn verify_portrait_graph(data: &[u8]) -> bool {
 fn portrait_mime_items_present(items: &[isobmff::ItemInfo]) -> bool {
     const NAMED: &[u8] = b"mimehdrgm-xmp\0";
     let is_primary_xmp = |item: &isobmff::ItemInfo| {
-        item.raw_infe.windows(NAMED.len()).any(|window| window == NAMED)
+        item.raw_infe
+            .windows(NAMED.len())
+            .any(|window| window == NAMED)
     };
     let mime = || items.iter().filter(|item| item.itype == "mime");
     mime().any(is_primary_xmp) && mime().any(|item| !is_primary_xmp(item))
@@ -3018,7 +3180,10 @@ fn photographic_styles_item(meta: &isobmff::ParsedMeta) -> Option<&isobmff::Item
     meta.items.iter().find(|item| {
         item.itype == "uri "
             && (contains_ascii(&item.raw_infe, b"styleMetadata\0")
-                || contains_ascii(&item.raw_infe, b"tag:apple.com,2023:photo:metadata:styles\0"))
+                || contains_ascii(
+                    &item.raw_infe,
+                    b"tag:apple.com,2023:photo:metadata:styles\0",
+                ))
     })
 }
 
@@ -3069,6 +3234,14 @@ pub struct ThumbnailResult {
     pub success: bool,
 }
 
+fn thumbnail_fail() -> ThumbnailResult {
+    ThumbnailResult {
+        data: ptr::null_mut(),
+        len: 0,
+        success: false,
+    }
+}
+
 /// Extract an embedded JPEG thumbnail from a HEIC file.
 ///
 /// Strategy:
@@ -3080,44 +3253,41 @@ pub struct ThumbnailResult {
 /// thumbnail is not found.
 #[no_mangle]
 pub extern "C" fn xdremux_extract_thumbnail(path: *const c_char) -> ThumbnailResult {
-    let fail = ThumbnailResult {
-        data: ptr::null_mut(),
-        len: 0,
-        success: false,
-    };
+    ffi_guard::catch_or_else(thumbnail_fail, || {
+        let fail = thumbnail_fail();
+        let path_str = match ffi_guard::borrow_cstr(path) {
+            Some(s) => s,
+            None => return fail,
+        };
 
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return fail,
-    };
+        let data = match std::fs::read(path_str) {
+            Ok(d) => d,
+            Err(_) => return fail,
+        };
 
-    let data = match std::fs::read(path_str) {
-        Ok(d) => d,
-        Err(_) => return fail,
-    };
+        // Try EXIF thumbnail first
+        if let Some(jpeg) = extract_exif_thumbnail(&data) {
+            return return_thumbnail(jpeg);
+        }
 
-    // Try EXIF thumbnail first
-    if let Some(jpeg) = extract_exif_thumbnail(&data) {
-        return return_thumbnail(jpeg);
-    }
+        // Fallback: scan for any embedded JPEG (e.g. gain map preview)
+        if let Some(jpeg) = find_first_jpeg(&data) {
+            return return_thumbnail(jpeg);
+        }
 
-    // Fallback: scan for any embedded JPEG (e.g. gain map preview)
-    if let Some(jpeg) = find_first_jpeg(&data) {
-        return return_thumbnail(jpeg);
-    }
-
-    fail
+        fail
+    })
 }
 
 /// Additive preview API, using the existing owned buffer ABI.
 #[no_mangle]
 pub extern "C" fn xdremux_render_thumbnail(path: *const c_char, max_size: u32) -> ThumbnailResult {
-    let fail = ThumbnailResult { data: ptr::null_mut(), len: 0, success: false };
-    if path.is_null() { return fail; }
-    std::panic::catch_unwind(|| {
-        let path = unsafe { CStr::from_ptr(path) }.to_str().ok()?;
-        preview::render(path, max_size).ok().map(return_thumbnail)
-    }).ok().flatten().unwrap_or(fail)
+    ffi_guard::catch_or_else(thumbnail_fail, || {
+        ffi_guard::borrow_cstr(path)
+            .and_then(|path| preview::render(path, max_size).ok())
+            .map(return_thumbnail)
+            .unwrap_or_else(thumbnail_fail)
+    })
 }
 
 fn return_thumbnail(jpeg: Vec<u8>) -> ThumbnailResult {
@@ -3134,7 +3304,7 @@ fn return_thumbnail(jpeg: Vec<u8>) -> ThumbnailResult {
 
 /// Free a `ThumbnailResult` previously returned by `xdremux_extract_thumbnail`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_thumbnail(result: ThumbnailResult) {
+pub unsafe extern "C" fn xdremux_free_thumbnail(result: ThumbnailResult) {
     if !result.data.is_null() && result.len > 0 {
         unsafe {
             let slice = std::slice::from_raw_parts_mut(result.data, result.len);
@@ -3298,7 +3468,7 @@ fn find_first_jpeg(data: &[u8]) -> Option<Vec<u8>> {
 
 /// Frees a `ConversionResult` previously returned by this library.
 #[no_mangle]
-pub extern "C" fn xdremux_free_result(result: ConversionResult) {
+pub unsafe extern "C" fn xdremux_free_result(result: ConversionResult) {
     if !result.mode.is_null() {
         unsafe {
             drop(CString::from_raw(result.mode));
@@ -3413,11 +3583,18 @@ mod tests {
 
     /// Build a finished ISO HDR HEIC with non-neutral gain metadata.
     fn iso_hdr_fixture(tag: &str) -> (Vec<u8>, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("xdremux_iso_styles_{tag}_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("xdremux_iso_styles_{tag}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exif = Some(sdr_source::minimal_exif_tiff("2020:01:01 00:00:00"));
         let source = uhdr_jpeg::synthesize_source_container_from_rgb(
-            &vec![80; 128 * 96 * 3], 128, 96, exif, true).unwrap();
+            &vec![80; 128 * 96 * 3],
+            128,
+            96,
+            exif,
+            true,
+        )
+        .unwrap();
         let mut meta_floats = uhdr_jpeg::neutral_meta_floats();
         meta_floats[4..7].fill(4.0);
         meta_floats[17..19].fill(4.0);
@@ -3431,8 +3608,14 @@ mod tests {
             manifest_entries: None,
         };
         let base = dir.join("base.heic");
-        convert_uhdr(&extracted, &source, base.to_str().unwrap(), OppoCompat::Off,
-            OppoCameraTail::default_for_compat(OppoCompat::Off)).unwrap();
+        convert_uhdr(
+            &extracted,
+            &source,
+            base.to_str().unwrap(),
+            OppoCompat::Off,
+            OppoCameraTail::default_for_compat(OppoCompat::Off),
+        )
+        .unwrap();
         (std::fs::read(&base).unwrap(), dir)
     }
 
@@ -3490,7 +3673,8 @@ mod tests {
 
         // A second pass must refuse rather than stack a second Styles graph.
         let twice = dir.join("twice.heic");
-        let again = pipeline::run_pipeline(output.to_str().unwrap(), twice.to_str().unwrap(), cfg, 0);
+        let again =
+            pipeline::run_pipeline(output.to_str().unwrap(), twice.to_str().unwrap(), cfg, 0);
         assert_eq!(
             again["errorMessage"],
             "source already carries Photographic Styles"
@@ -3521,12 +3705,12 @@ mod tests {
         let style_payload_s2 =
             iso_validate::read_item_payload(&styles2_bytes, &meta_s2, style_id_s2).unwrap();
         let (tmap, gain) = isobmff::primary_tone_map(&meta_s2).unwrap();
-        let tmap_payload_s2 = iso_validate::read_item_payload(&styles2_bytes, &meta_s2, tmap).unwrap();
+        let tmap_payload_s2 =
+            iso_validate::read_item_payload(&styles2_bytes, &meta_s2, tmap).unwrap();
 
         // Adding Styles 3 on top of Styles 2 must keep HDR + Styles 2 intact and add PS3 layers.
         let styles3_path = dir.join("styles3.heic");
-        let cfg_s3 =
-            r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
+        let cfg_s3 = r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
         let r3 = pipeline::run_pipeline(
             styles2_path.to_str().unwrap(),
             styles3_path.to_str().unwrap(),
@@ -3597,7 +3781,8 @@ mod tests {
     #[test]
     fn native_cm0_styles2_heic_verifies_and_upgrades_to_styles3() {
         let (iso, dir) = iso_hdr_fixture("cm0_s2_s3");
-        let style_payload = styles_native::debug_build(&styles_native::StyleStateOverride::identity());
+        let style_payload =
+            styles_native::debug_build(&styles_native::StyleStateOverride::identity());
         let native_s2 = texture_styles::inject_uri_metadata_item(
             &iso,
             styles_attach::STYLES_URI,
@@ -3612,14 +3797,9 @@ mod tests {
         let input = dir.join("native_s2.heic");
         std::fs::write(&input, &native_s2).unwrap();
         let output = dir.join("native_s3.heic");
-        let cfg_s3 =
-            r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
-        let report = pipeline::run_pipeline(
-            input.to_str().unwrap(),
-            output.to_str().unwrap(),
-            cfg_s3,
-            0,
-        );
+        let cfg_s3 = r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
+        let report =
+            pipeline::run_pipeline(input.to_str().unwrap(), output.to_str().unwrap(), cfg_s3, 0);
         assert_eq!(report["success"], true, "{report}");
         assert_eq!(report["styles3Applied"], true, "{report}");
         let out_bytes = std::fs::read(&output).unwrap();
@@ -3635,15 +3815,22 @@ mod tests {
     fn version_returns_non_null() {
         let v = xdremux_version();
         assert!(!v.is_null());
-        xdremux_free_string(v);
+        unsafe {
+            xdremux_free_string(v);
+        };
     }
 
     #[test]
     fn malformed_jpeg_gain_metadata_cannot_be_downgraded_by_styles() {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .unwrap().as_nanos();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let folder = std::env::temp_dir().join(format!(
-            "xdremux_bad_gainmap_{}_{}", std::process::id(), nonce));
+            "xdremux_bad_gainmap_{}_{}",
+            std::process::id(),
+            nonce
+        ));
         std::fs::create_dir(&folder).unwrap();
         let input_path = folder.join("input.jpg");
         let output_path = folder.join("output.heic");
@@ -3660,14 +3847,20 @@ mod tests {
         let output = CString::new(output_path.to_str().unwrap()).unwrap();
         for styles in [0, 1] {
             let config = ConvertConfig {
-                oppo_compat: 0, oppo_camera_tail: 0, strict_tmap: 0,
-                apple_photographic_styles: styles, apple_portrait: 0,
+                oppo_compat: 0,
+                oppo_camera_tail: 0,
+                strict_tmap: 0,
+                apple_photographic_styles: styles,
+                apple_portrait: 0,
             };
             let result = xdremux_convert(input.as_ptr(), output.as_ptr(), &config);
             assert!(!result.success);
             let message = unsafe { CStr::from_ptr(result.error_message) }
-                .to_string_lossy().into_owned();
-            xdremux_free_result(result);
+                .to_string_lossy()
+                .into_owned();
+            unsafe {
+                xdremux_free_result(result);
+            };
             assert!(message.contains("duplicate ISO gain-map APP2"), "{message}");
             assert!(!output_path.exists());
         }
@@ -3689,7 +3882,9 @@ mod tests {
         let empty = CString::new("").unwrap();
         let res = xdremux_inspect(empty.as_ptr());
         assert!(!res.success);
-        xdremux_free_result(res);
+        unsafe {
+            xdremux_free_result(res);
+        };
     }
 
     #[test]
@@ -3697,7 +3892,9 @@ mod tests {
         let path = CString::new("nonexistent_file_12345.heic").unwrap();
         let res = xdremux_inspect(path.as_ptr());
         assert!(!res.success);
-        xdremux_free_result(res);
+        unsafe {
+            xdremux_free_result(res);
+        };
     }
 
     #[test]
@@ -3709,7 +3906,9 @@ mod tests {
             "unreadable-image"
         );
         assert!(result.mode_key.is_null());
-        xdremux_free_classification_result(result);
+        unsafe {
+            xdremux_free_classification_result(result);
+        };
     }
 
     #[test]
@@ -3731,7 +3930,9 @@ mod tests {
         );
         assert!(result.has_tag_flags);
         assert_eq!(result.tag_flags, 16);
-        xdremux_free_classification_result(result);
+        unsafe {
+            xdremux_free_classification_result(result);
+        };
         std::fs::remove_file(path).unwrap();
     }
 
@@ -3751,7 +3952,9 @@ mod tests {
                 unsafe { CStr::from_ptr(result.family) }.to_str().unwrap(),
                 "x7"
             );
-            xdremux_free_classification_result(result);
+            unsafe {
+                xdremux_free_classification_result(result);
+            };
 
             let inspect = xdremux_inspect(path_c.as_ptr());
             assert!(inspect.success);
@@ -3765,7 +3968,9 @@ mod tests {
             );
             assert!(inspect.edr_scale > 3.0);
             assert!(inspect.gain_map_max > 2.0);
-            xdremux_free_result(inspect);
+            unsafe {
+                xdremux_free_result(inspect);
+            };
         }
     }
 
@@ -4209,12 +4414,9 @@ mod tests {
         }
         let data = std::fs::read(path).expect("huawei hdr");
         let started = std::time::Instant::now();
-        let (styled, report) = styles_attach::attach_style_layers(
-            &data,
-            1,
-            styles_attach::StyleLayers::STYLES_ONLY,
-        )
-        .expect("styles on huawei hdr");
+        let (styled, report) =
+            styles_attach::attach_style_layers(&data, 1, styles_attach::StyleLayers::STYLES_ONLY)
+                .expect("styles on huawei hdr");
         let elapsed = started.elapsed();
         eprintln!("huawei hdr styles {} bytes in {elapsed:?}", styled.len());
         assert!(
@@ -4237,12 +4439,9 @@ mod tests {
             return;
         }
         let data = std::fs::read(path).expect("portrait remux");
-        let (styled, report) = styles_attach::attach_style_layers(
-            &data,
-            1,
-            styles_attach::StyleLayers::ALL,
-        )
-        .expect("portrait styles");
+        let (styled, report) =
+            styles_attach::attach_style_layers(&data, 1, styles_attach::StyleLayers::ALL)
+                .expect("portrait styles");
         assert!(
             report.added.iter().any(|layer| *layer == "styles-native"),
             "{report:?}"
@@ -4317,11 +4516,10 @@ mod tests {
         let message = unsafe { CStr::from_ptr(result.error_message) }
             .to_string_lossy()
             .into_owned();
-        xdremux_free_string(result.error_message);
-        assert!(
-            !message.contains("Failed to locate LHDR"),
-            "{message}"
-        );
+        unsafe {
+            xdremux_free_string(result.error_message);
+        };
+        assert!(!message.contains("Failed to locate LHDR"), "{message}");
     }
 
     #[test]
@@ -4403,8 +4601,12 @@ mod tests {
         let c_in = CString::new(input_path.to_str().unwrap()).unwrap();
         let c_out = CString::new(dir.to_str().unwrap()).unwrap();
         let raw_ptr = xdremux_motion_photo_split(c_in.as_ptr(), c_out.as_ptr());
-        let json_str = unsafe { CStr::from_ptr(raw_ptr) }.to_string_lossy().into_owned();
-        xdremux_free_string(raw_ptr);
+        let json_str = unsafe { CStr::from_ptr(raw_ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe {
+            xdremux_free_string(raw_ptr);
+        };
 
         let report: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(report["success"], true);

@@ -1,9 +1,14 @@
 use std::env;
 
-fn read_item(data: &[u8], meta: &xdremux_core::isobmff::ParsedMeta, item_id: u32) -> Option<Vec<u8>> {
+fn read_item(
+    data: &[u8],
+    meta: &xdremux_core::isobmff::ParsedMeta,
+    item_id: u32,
+) -> Option<Vec<u8>> {
     let entry = meta.iloc_entries.iter().find(|e| e.item_id == item_id)?;
     let &(off, len) = entry.extents.first()?;
-    data.get(off as usize..(off + len) as usize).map(|p| p.to_vec())
+    data.get(off as usize..(off + len) as usize)
+        .map(|p| p.to_vec())
 }
 
 fn main() {
@@ -21,11 +26,17 @@ fn main() {
             println!("ipma for {}: {:?}", e.item_id, e.associations);
         }
     }
-    let edof_item = meta.items.iter().find(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"edof"));
+    let edof_item = meta
+        .items
+        .iter()
+        .find(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"edof"));
     println!("Edof item: {:?}", edof_item.map(|i| i.item_id));
 
     // Read RfDataB
-    let rf_item = meta.items.iter().find(|i| i.itype == "mime" && i.raw_infe.windows(7).any(|w| w == b"RfDataB"));
+    let rf_item = meta
+        .items
+        .iter()
+        .find(|i| i.itype == "mime" && i.raw_infe.windows(7).any(|w| w == b"RfDataB"));
     if let Some(rf) = rf_item {
         let payload = read_item(&data, &meta, rf.item_id).unwrap();
         let raw_plane = &payload[64..64 + 1024 * 768];
@@ -36,6 +47,9 @@ fn main() {
         let median = sorted[sorted.len() / 2];
         let p10 = sorted[sorted.len() / 10];
         let p90 = sorted[sorted.len() * 9 / 10];
-        println!("RfDataB plane: min={}, max={}, median={}, p10={}, p90={}", min, max, median, p10, p90);
+        println!(
+            "RfDataB plane: min={}, max={}, median={}, p10={}, p90={}",
+            min, max, median, p10, p90
+        );
     }
 }

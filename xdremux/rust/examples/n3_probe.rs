@@ -25,7 +25,11 @@ fn main() {
         match xdremux_core::container::extract_lhdr_from_bytes(&bytes) {
             Ok(e) => {
                 let v0 = e.meta_floats.first().copied().unwrap_or(f32::NAN);
-                let family = if v0 >= 3.0 || e.mode == "uhdr" { "x7" } else { "x6" };
+                let family = if v0 >= 3.0 || e.mode == "uhdr" {
+                    "x7"
+                } else {
+                    "x6"
+                };
                 println!(
                     "{name:28} {:<6} meta[0]={:.3} -> family={} floats={} mask={} gainmap={} manifest={}",
                     e.mode,

@@ -308,7 +308,8 @@ pub(crate) enum SourcePictures<'a> {
     /// Packed 16-bit R-G-B Apple Log codes per picture. Only a backend
     /// with a 10-bit encoder reads it; the ffmpeg smoke build has none.
     Rgb16(
-        #[cfg_attr(not(any(xdremux_hevc_x265, xdremux_hevc_vt)), allow(dead_code))] &'a [&'a [u16]],
+        #[cfg_attr(not(any(xdremux_hevc_x265, xdremux_hevc_vt)), allow(dead_code))]
+        &'a [&'a [u16]],
     ),
 }
 
@@ -337,7 +338,10 @@ impl EncodedTiles {
     /// encodes. `None` when the backend produced no stream.
     pub fn into_single(self) -> Option<(Vec<u8>, u8)> {
         let chroma = self.chroma_format_idc();
-        self.streams.into_iter().next().map(|stream| (stream, chroma))
+        self.streams
+            .into_iter()
+            .next()
+            .map(|stream| (stream, chroma))
     }
 }
 
@@ -398,13 +402,25 @@ fn encode_8bit_tiles(
         // (OPPO-compatible gain maps).
         1 => (
             SourcePictures::Gray8(tiles),
-            if use_420 { HevcLayout::Yuv420 } else { HevcLayout::Monochrome },
+            if use_420 {
+                HevcLayout::Yuv420
+            } else {
+                HevcLayout::Monochrome
+            },
         ),
         3 => (
             SourcePictures::Rgb8(tiles),
-            if use_420 { HevcLayout::Yuv420 } else { HevcLayout::Yuv444 },
+            if use_420 {
+                HevcLayout::Yuv420
+            } else {
+                HevcLayout::Yuv444
+            },
         ),
-        _ => return Err(invalid_input(format!("unsupported pixel_bytes {pixel_bytes}"))),
+        _ => {
+            return Err(invalid_input(format!(
+                "unsupported pixel_bytes {pixel_bytes}"
+            )))
+        }
     };
     let request = EncodeRequest {
         width,
@@ -436,7 +452,15 @@ pub fn encode_tiles(
     use_420: bool,
     content: HevcContent,
 ) -> std::io::Result<EncodedTiles> {
-    encode_8bit_tiles(tiles, width, height, pixel_bytes, use_420, HevcColor::Bt709Full, content)
+    encode_8bit_tiles(
+        tiles,
+        width,
+        height,
+        pixel_bytes,
+        use_420,
+        HevcColor::Bt709Full,
+        content,
+    )
 }
 
 /// Batch-encode RGB tiles the way OPPO camera HEVC stores them: BT.601
@@ -469,7 +493,10 @@ pub fn encode_tiles_oppo_sdr(
 /// ICC-aware JPEG primaries retain device RGB values. Only the YCbCr matrix
 /// is declared here; primaries / transfer are supplied by the HEIF ICC profile.
 pub(crate) fn encode_icc_primary_tiles(
-    tiles: &[&[u8]], width: u32, height: u32, use_420: bool,
+    tiles: &[&[u8]],
+    width: u32,
+    height: u32,
+    use_420: bool,
 ) -> std::io::Result<EncodedTiles> {
     encode_8bit_tiles(
         tiles,
@@ -615,12 +642,17 @@ pub fn encode_hevc_tile_gray(pixels: &[u8], width: u32, height: u32) -> std::io:
         // No single-tile configuration of its own: one-picture batch, 4:2:0
         // gray under `XDREMUX_GM_420`, monochrome otherwise.
         #[cfg(xdremux_hevc_vt)]
-        HevcBackend::VideoToolbox => {
-            encode_tiles(&[pixels], width, height, 1, gain_map_420_enabled(), HevcContent::GainMap)?
-                .into_single()
-                .map(|(stream, _)| stream)
-                .ok_or_else(|| invalid_input("no stream".into()))
-        }
+        HevcBackend::VideoToolbox => encode_tiles(
+            &[pixels],
+            width,
+            height,
+            1,
+            gain_map_420_enabled(),
+            HevcContent::GainMap,
+        )?
+        .into_single()
+        .map(|(stream, _)| stream)
+        .ok_or_else(|| invalid_input("no stream".into())),
         #[cfg(xdremux_hevc_x265)]
         HevcBackend::X265 => x265::encode_single_gray(pixels, width, height),
         #[cfg(xdremux_ffmpeg_fallback)]
@@ -666,15 +698,9 @@ pub fn drop_parameter_nals(data: &[u8]) -> Vec<u8> {
             pos += 1;
             continue;
         };
-        let nal_end = if let Some(next) = data[nal_start..]
-            .windows(4)
-            .position(|w| w == nal_4b)
-        {
+        let nal_end = if let Some(next) = data[nal_start..].windows(4).position(|w| w == nal_4b) {
             nal_start + next
-        } else if let Some(next) = data[nal_start..]
-            .windows(3)
-            .position(|w| w == nal_3b)
-        {
+        } else if let Some(next) = data[nal_start..].windows(3).position(|w| w == nal_3b) {
             nal_start + next
         } else {
             data.len()
@@ -711,15 +737,9 @@ pub fn hevc_byte_stream_to_length_prefixed(data: &[u8]) -> Vec<u8> {
             continue;
         };
 
-        let nal_end = if let Some(next) = data[nal_start..]
-            .windows(4)
-            .position(|w| w == nal_4b)
-        {
+        let nal_end = if let Some(next) = data[nal_start..].windows(4).position(|w| w == nal_4b) {
             nal_start + next
-        } else if let Some(next) = data[nal_start..]
-            .windows(3)
-            .position(|w| w == nal_3b)
-        {
+        } else if let Some(next) = data[nal_start..].windows(3).position(|w| w == nal_3b) {
             nal_start + next
         } else {
             data.len()
@@ -788,7 +808,10 @@ fn sps_ptl(sps: &[u8]) -> Option<(u8, u32, u8)> {
         return None;
     }
     // HEVC NAL header is 2 bytes (forbidden_bit + type + layer_id + tid_plus1).
-    let mut br = BitReader { data: &rbsp[2..], pos: 0 };
+    let mut br = BitReader {
+        data: &rbsp[2..],
+        pos: 0,
+    };
     br.read(4); // sps_video_parameter_set_id
     br.read(3); // sps_max_sub_layers_minus1
     br.read(1); // sps_temporal_id_nesting_flag
@@ -808,7 +831,10 @@ fn vps_ptl(vps: &[u8]) -> Option<(u8, u32, u8)> {
         return None;
     }
     // VPS NAL header is also 2 bytes.
-    let mut br = BitReader { data: &rbsp[2..], pos: 0 };
+    let mut br = BitReader {
+        data: &rbsp[2..],
+        pos: 0,
+    };
     br.read(4); // vps_video_parameter_set_id
     br.read(1); // vps_base_layer_internal_flag
     br.read(1); // vps_base_layer_available_flag
@@ -866,7 +892,11 @@ pub fn extract_hvcc_config_with_chroma_and_depth(
     let bit_depth_chroma: u8 = bit_depth;
 
     for i in 0..nal_positions.len() {
-        let start_code_len = if hevc_data[nal_positions[i]..].starts_with(nal_4b) { 4 } else { 3 };
+        let start_code_len = if hevc_data[nal_positions[i]..].starts_with(nal_4b) {
+            4
+        } else {
+            3
+        };
         let nal_data_start = nal_positions[i] + start_code_len;
         let nal_data_end = if i + 1 < nal_positions.len() {
             nal_positions[i + 1]
@@ -883,9 +913,15 @@ pub fn extract_hvcc_config_with_chroma_and_depth(
         let payload = &hevc_data[nal_data_start..nal_data_end];
 
         match nal_type {
-            32 => { vps_nal = Some(payload); }
-            33 => { sps_nal = Some(payload); }
-            34 => { pps_nal = Some(payload); }
+            32 => {
+                vps_nal = Some(payload);
+            }
+            33 => {
+                sps_nal = Some(payload);
+            }
+            34 => {
+                pps_nal = Some(payload);
+            }
             _ => {}
         }
     }
@@ -987,9 +1023,17 @@ fn codes16_to_yuv420_10bit_matrix(
     color: HevcColor,
 ) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
     let (y, u, v) = if color == HevcColor::Bt2020LimitedLog {
-        ([0.2627, 0.6780, 0.0593], [-0.139_630, -0.360_370, 0.5], [0.5, -0.459_786, -0.040_214])
+        (
+            [0.2627, 0.6780, 0.0593],
+            [-0.139_630, -0.360_370, 0.5],
+            [0.5, -0.459_786, -0.040_214],
+        )
     } else {
-        ([0.299, 0.587, 0.114], [-0.168_736, -0.331_264, 0.5], [0.5, -0.418_688, -0.081_312])
+        (
+            [0.299, 0.587, 0.114],
+            [-0.168_736, -0.331_264, 0.5],
+            [0.5, -0.418_688, -0.081_312],
+        )
     };
     let (w, h) = (width as usize, height as usize);
     let plane = w * h;
@@ -1165,7 +1209,10 @@ mod tests {
         };
         assert_eq!(status, 0, "10-bit encode failed");
         unsafe { crate::x265_ffi::xdremux_free_stream(out_ptr) };
-        assert!(psnr > 35.0, "reconstructed luma PSNR {psnr:.1} dB: input layout is wrong");
+        assert!(
+            psnr > 35.0,
+            "reconstructed luma PSNR {psnr:.1} dB: input layout is wrong"
+        );
     }
 
     #[test]
@@ -1175,18 +1222,30 @@ mod tests {
         let mut pixels = vec![0u8; (w * h) as usize];
         for y in 0..h {
             for x in 0..w {
-                pixels[(y * w + x) as usize] =
-                    ((x as f32 / (w - 1) as f32) * 128.0 + (y as f32 / (h - 1) as f32) * 127.0) as u8;
+                pixels[(y * w + x) as usize] = ((x as f32 / (w - 1) as f32) * 128.0
+                    + (y as f32 / (h - 1) as f32) * 127.0)
+                    as u8;
             }
         }
 
         let hevc = encode_hevc_tile_gray(&pixels, w, h).expect("encode_hevc_tile_gray failed");
-        assert!(hevc.len() > 100, "HEVC must be >100 bytes (got {})", hevc.len());
+        assert!(
+            hevc.len() > 100,
+            "HEVC must be >100 bytes (got {})",
+            hevc.len()
+        );
 
-        let nal_count = hevc.windows(4).filter(|w| *w == b"\x00\x00\x00\x01").count();
+        let nal_count = hevc
+            .windows(4)
+            .filter(|w| *w == b"\x00\x00\x00\x01")
+            .count();
         assert!(nal_count >= 2, "at least VPS+SPS/PPS NAL units expected");
 
-        eprintln!("✓ hevc_tile_gray_512: {} bytes, {} NALs", hevc.len(), nal_count);
+        eprintln!(
+            "✓ hevc_tile_gray_512: {} bytes, {} NALs",
+            hevc.len(),
+            nal_count
+        );
     }
 
     #[test]
@@ -1228,9 +1287,13 @@ mod tests {
         let tiles: Vec<Vec<u8>> = (0..4).map(|s| make(s)).collect();
         let refs: Vec<&[u8]> = tiles.iter().map(|t| t.as_slice()).collect();
 
-        let batch = encode_tiles(&refs, w, h, 1, false, HevcContent::GainMap)
-            .expect("batch encode failed");
-        assert_eq!(batch.chroma_format_idc(), 0, "gray without 4:2:0 is monochrome");
+        let batch =
+            encode_tiles(&refs, w, h, 1, false, HevcContent::GainMap).expect("batch encode failed");
+        assert_eq!(
+            batch.chroma_format_idc(),
+            0,
+            "gray without 4:2:0 is monochrome"
+        );
         let streams = batch.streams;
         assert_eq!(streams.len(), 4, "one stream per tile");
 
@@ -1239,9 +1302,14 @@ mod tests {
                 let mut pos = 0;
                 let mut types = Vec::new();
                 while pos < s.len() {
-                    let sc = if s[pos..].starts_with(&[0, 0, 0, 1]) { 4 }
-                        else if pos + 3 <= s.len() && s[pos..].starts_with(&[0, 0, 1]) { 3 }
-                        else { pos += 1; continue };
+                    let sc = if s[pos..].starts_with(&[0, 0, 0, 1]) {
+                        4
+                    } else if pos + 3 <= s.len() && s[pos..].starts_with(&[0, 0, 1]) {
+                        3
+                    } else {
+                        pos += 1;
+                        continue;
+                    };
                     let start = pos + sc;
                     if start < s.len() {
                         types.push((s[start] >> 1) & 0x3f);
@@ -1258,9 +1326,18 @@ mod tests {
             if cfg!(xdremux_ffmpeg_fallback) {
                 // The ffmpeg fallback encodes tiles independently, so every
                 // tile is self-contained with its own parameter sets.
-                assert!(nal_types.contains(&32), "tile {i} missing VPS: {nal_types:?}");
-                assert!(nal_types.contains(&33), "tile {i} missing SPS: {nal_types:?}");
-                assert!(nal_types.contains(&34), "tile {i} missing PPS: {nal_types:?}");
+                assert!(
+                    nal_types.contains(&32),
+                    "tile {i} missing VPS: {nal_types:?}"
+                );
+                assert!(
+                    nal_types.contains(&33),
+                    "tile {i} missing SPS: {nal_types:?}"
+                );
+                assert!(
+                    nal_types.contains(&34),
+                    "tile {i} missing PPS: {nal_types:?}"
+                );
             } else if i == 0 {
                 assert!(nal_types.contains(&32), "tile 0 missing VPS: {nal_types:?}");
                 assert!(nal_types.contains(&33), "tile 0 missing SPS: {nal_types:?}");
@@ -1269,9 +1346,18 @@ mod tests {
                 let hvcc = extract_hvcc_config(s).expect("hvcC from tile 0");
                 assert!(!hvcc.is_empty(), "tile 0 hvcC empty");
             } else {
-                assert!(!nal_types.contains(&32), "tile {i} has embedded VPS: {nal_types:?}");
-                assert!(!nal_types.contains(&33), "tile {i} has embedded SPS: {nal_types:?}");
-                assert!(!nal_types.contains(&34), "tile {i} has embedded PPS: {nal_types:?}");
+                assert!(
+                    !nal_types.contains(&32),
+                    "tile {i} has embedded VPS: {nal_types:?}"
+                );
+                assert!(
+                    !nal_types.contains(&33),
+                    "tile {i} has embedded SPS: {nal_types:?}"
+                );
+                assert!(
+                    !nal_types.contains(&34),
+                    "tile {i} has embedded PPS: {nal_types:?}"
+                );
             }
         }
         eprintln!("✓ batch_encode_matches_single_tile_headers: tile0 params + pure-IDR rest");

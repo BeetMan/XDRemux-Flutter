@@ -187,10 +187,17 @@ fn assemble_styles(
             ));
         }
         let refs: Vec<&[u8]> = vec![&raw];
-        let (stream, chroma) = crate::hevc::encode_tiles(&refs, matte_w, matte_h, 1, false, crate::hevc::HevcContent::Matte)
-            .map_err(|e| format!("sky matte encode: {e}"))?
-            .into_single()
-            .ok_or("sky matte encode produced no stream")?;
+        let (stream, chroma) = crate::hevc::encode_tiles(
+            &refs,
+            matte_w,
+            matte_h,
+            1,
+            false,
+            crate::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("sky matte encode: {e}"))?
+        .into_single()
+        .ok_or("sky matte encode produced no stream")?;
         let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
             .ok_or("sky hvcC extraction failed")?;
         let idr = crate::hevc::drop_parameter_nals(&stream);
@@ -198,10 +205,17 @@ fn assemble_styles(
     } else if env_sky_stream.is_some() || env_sky_hvcc.is_some() {
         let pixels = vec![0u8; (matte_w * matte_h) as usize];
         let refs: Vec<&[u8]> = vec![&pixels];
-        let (stream, chroma) = crate::hevc::encode_tiles(&refs, matte_w, matte_h, 1, false, crate::hevc::HevcContent::Matte)
-            .map_err(|e| format!("sky matte encode: {e}"))?
-            .into_single()
-            .ok_or("sky matte encode produced no stream")?;
+        let (stream, chroma) = crate::hevc::encode_tiles(
+            &refs,
+            matte_w,
+            matte_h,
+            1,
+            false,
+            crate::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("sky matte encode: {e}"))?
+        .into_single()
+        .ok_or("sky matte encode produced no stream")?;
         let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
             .ok_or("sky hvcC extraction failed")?;
         let idr = crate::hevc::drop_parameter_nals(&stream);
@@ -213,10 +227,17 @@ fn assemble_styles(
     } else {
         let pixels = vec![0u8; (matte_w * matte_h) as usize];
         let refs: Vec<&[u8]> = vec![&pixels];
-        let (stream, chroma) = crate::hevc::encode_tiles(&refs, matte_w, matte_h, 1, false, crate::hevc::HevcContent::Matte)
-            .map_err(|e| format!("sky matte encode: {e}"))?
-            .into_single()
-            .ok_or("sky matte encode produced no stream")?;
+        let (stream, chroma) = crate::hevc::encode_tiles(
+            &refs,
+            matte_w,
+            matte_h,
+            1,
+            false,
+            crate::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("sky matte encode: {e}"))?
+        .into_single()
+        .ok_or("sky matte encode produced no stream")?;
         let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
             .ok_or("sky hvcC extraction failed")?;
         let idr = crate::hevc::drop_parameter_nals(&stream);
@@ -239,13 +260,14 @@ fn assemble_styles(
     let env_lt_hvcc = std::env::var("XSTYLES_LINEAR_HVCC")
         .ok()
         .map(|p| std::fs::read(p).expect("linear hvcc file"));
-    let (lt_w, lt_h, linear_stream, linear_hvcc, dynamic_light_maps) =
-        if let Some(stream) = env_lt_stream {
-            let hvcc = env_lt_hvcc.ok_or("XDREMUX_LT_STREAM requires XDREMUX_LT_HVCC")?;
-            let idr = crate::hevc::drop_parameter_nals(&stream);
-            let stream = crate::hevc::hevc_byte_stream_to_length_prefixed(&idr);
-            (LEGACY_LT_W, LEGACY_LT_H, stream, hvcc, None)
-        } else {
+    let (lt_w, lt_h, linear_stream, linear_hvcc, dynamic_light_maps) = if let Some(stream) =
+        env_lt_stream
+    {
+        let hvcc = env_lt_hvcc.ok_or("XDREMUX_LT_STREAM requires XDREMUX_LT_HVCC")?;
+        let idr = crate::hevc::drop_parameter_nals(&stream);
+        let stream = crate::hevc::hevc_byte_stream_to_length_prefixed(&idr);
+        (LEGACY_LT_W, LEGACY_LT_H, stream, hvcc, None)
+    } else {
         let primary_irot_turns = meta
             .ipma_entries
             .iter()
@@ -259,14 +281,10 @@ fn assemble_styles(
             })
             .and_then(|p| isobmff::irot_quarter_turns(&p.raw).ok())
             .unwrap_or(0) as u32;
-        let orientation = crate::exif::read_heif_exif_orientation(
-            base,
-            &meta.items,
-            &meta.iloc_entries,
-            None,
-        )
-        .map(|o| o.to_u16())
-        .unwrap_or(1);
+        let orientation =
+            crate::exif::read_heif_exif_orientation(base, &meta.items, &meta.iloc_entries, None)
+                .map(|o| o.to_u16())
+                .unwrap_or(1);
         match crate::linear_thumbnail::generate_linear_thumbnail_and_light_maps_with_gain_map(
             base,
             primary_irot_turns,
@@ -573,11 +591,7 @@ fn assemble_styles(
         placeholder_iloc.retain(|e| e.item_id != sky_id);
     }
     let mut new_item_ids: Vec<u32> = delta_tile_ids.clone();
-    new_item_ids.extend([
-        delta_grid_id,
-        linear_id,
-        style_meta_id,
-    ]);
+    new_item_ids.extend([delta_grid_id, linear_id, style_meta_id]);
     // The sky placeholder must exist in BOTH paths so the placeholder iloc
     // matches the final iloc entry set (two-pass meta size stability).
     new_item_ids.push(sky_id);
@@ -874,10 +888,7 @@ pub fn build_style_metadata_with(state: &StyleStateOverride) -> Vec<u8> {
 /// Scene statistics ("6"). Identity path: person/skin segment histograms are
 /// legitimately zero; ToneMappedImage/LinearImage carry reference values from
 /// the golden sample (per-photo computation needs a decoder — TODO).
-fn build_stats_dict(
-    w: &mut BplistWriter,
-    overrides: Option<&[(&'static str, [f64; 9])]>,
-) -> usize {
+fn build_stats_dict(w: &mut BplistWriter, overrides: Option<&[(&'static str, [f64; 9])]>) -> usize {
     let zero_stats = |w: &mut BplistWriter| -> usize {
         let entries = [
             ("highKey", 1.0f64),
@@ -1039,13 +1050,10 @@ fn make_xmp_infe(item_id: u32) -> Vec<u8> {
 /// model). Finds the `styleMetadata` URI item and rewrites its payload in
 /// place; the container geometry stays valid because replace_item_payload
 /// re-points the iloc extent to the appended payload.
-pub fn replace_style_metadata(
-    heic: &[u8],
-    state: &StyleStateOverride,
-) -> Result<Vec<u8>, String> {
+pub fn replace_style_metadata(heic: &[u8], state: &StyleStateOverride) -> Result<Vec<u8>, String> {
     let mut output = heic.to_vec();
-    let parsed = crate::isobmff::parse_source_meta(&output)
-        .map_err(|e| format!("meta parse: {e}"))?;
+    let parsed =
+        crate::isobmff::parse_source_meta(&output).map_err(|e| format!("meta parse: {e}"))?;
     let item_id = parsed
         .items
         .iter()
@@ -1058,12 +1066,7 @@ pub fn replace_style_metadata(
         .map(|i| i.item_id)
         .ok_or("no styleMetadata item in input")?;
     let plist = build_style_metadata_with(state);
-    crate::isobmff_write::replace_item_payload(
-        &mut output,
-        item_id,
-        None,
-        &plist,
-    )?;
+    crate::isobmff_write::replace_item_payload(&mut output, item_id, None, &plist)?;
     Ok(output)
 }
 
@@ -1105,7 +1108,13 @@ mod tests {
     fn primary_dimensions_accept_small_and_narrow_images() {
         for (w, h) in [(128, 96), (512, 384), (400, 1200)] {
             let source = crate::uhdr_jpeg::synthesize_source_container_from_rgb(
-                &vec![80; w as usize * h as usize * 3], w, h, None, true).unwrap();
+                &vec![80; w as usize * h as usize * 3],
+                w,
+                h,
+                None,
+                true,
+            )
+            .unwrap();
             let meta = crate::isobmff::parse_source_meta(&source).unwrap();
             assert_eq!(primary_dims(&meta, meta.primary_id).unwrap(), (w, h));
         }
@@ -1140,18 +1149,34 @@ mod tests {
         };
         let mut state = StyleStateOverride::identity();
         let fitted = crate::styles_fit::fit_style_state(&raster, state.tag4, state.tag_h).unwrap();
-        assert_ne!(fitted.style_data, identity_style_data(), "fixture must fit a non-identity key 1");
+        assert_ne!(
+            fitted.style_data,
+            identity_style_data(),
+            "fixture must fit a non-identity key 1"
+        );
         apply_per_image_fit(&mut state, &raster);
-        assert_eq!(state.key1, identity_style_data(), "Standard key 1 must be written as identity");
+        assert_eq!(
+            state.key1,
+            identity_style_data(),
+            "Standard key 1 must be written as identity"
+        );
         assert_eq!(state.gtc, fitted.global_tone_curve.data);
-        assert_ne!(state.gtc, crate::styles_consts::FIELD_3.to_vec(), "GTC should still be fitted");
+        assert_ne!(
+            state.gtc,
+            crate::styles_consts::FIELD_3.to_vec(),
+            "GTC should still be fitted"
+        );
     }
 
     #[test]
     fn fitted_size_portrait_covers_height() {
         let (w, h) = fitted_size(3072, 4096, 2560, 2880);
         assert_eq!((w, h), (2160, 2880));
-        let (rows, cols) = if 3072 >= 4096 { (5u32, 6u32) } else { (6u32, 5u32) };
+        let (rows, cols) = if 3072 >= 4096 {
+            (5u32, 6u32)
+        } else {
+            (6u32, 5u32)
+        };
         assert_eq!(rows, 6);
         assert_eq!(cols, 5);
         assert!(rows * 512 >= h);

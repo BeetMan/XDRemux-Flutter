@@ -20,7 +20,9 @@ fn verify(donor_path: &str, returned_path: &str, output_path: &str) {
     let (donor, width, height, donor_rgba) = decode(donor_path);
     let (_, returned_w, returned_h, returned_rgba) = decode(returned_path);
     let (_, output_w, output_h, output_rgba) = decode(output_path);
-    println!("donor {width}x{height} returned {returned_w}x{returned_h} output {output_w}x{output_h}");
+    println!(
+        "donor {width}x{height} returned {returned_w}x{returned_h} output {output_w}x{output_h}"
+    );
     if (returned_w, returned_h) != (width, height) || (output_w, output_h) != (width, height) {
         println!("sizes differ");
         return;
@@ -49,7 +51,10 @@ fn verify(donor_path: &str, returned_path: &str, output_path: &str) {
             };
             let at = (row as usize * width as usize + column as usize) * 4;
             let distance = |other: &[u8]| -> u32 {
-                (0..3).map(|c| output_rgba[at + c].abs_diff(other[at + c]) as u32).max().unwrap_or(0)
+                (0..3)
+                    .map(|c| output_rgba[at + c].abs_diff(other[at + c]) as u32)
+                    .max()
+                    .unwrap_or(0)
             };
             let (to_donor, to_returned) = (distance(&donor_rgba), distance(&returned_rgba));
             sums[region][0] += to_donor as u64;
@@ -58,7 +63,10 @@ fn verify(donor_path: &str, returned_path: &str, output_path: &str) {
             worst[region] = worst[region].max(if region == 2 { to_returned } else { to_donor });
         }
     }
-    for (region, name) in ["top/bottom bands", "side borders", "picture"].iter().enumerate() {
+    for (region, name) in ["top/bottom bands", "side borders", "picture"]
+        .iter()
+        .enumerate()
+    {
         if counts[region] == 0 {
             continue;
         }
@@ -135,8 +143,7 @@ fn main() {
             [rgba[base], rgba[base + 1], rgba[base + 2]]
         };
         let frame = pixel(8, height - 9);
-        let is_frame =
-            |x: u32, y: u32| (0..3).all(|c| pixel(x, y)[c].abs_diff(frame[c]) <= 6);
+        let is_frame = |x: u32, y: u32| (0..3).all(|c| pixel(x, y)[c].abs_diff(frame[c]) <= 6);
         let row_share = |y: u32, x0: u32, x1: u32| -> f64 {
             let (mut hit, mut all) = (0u32, 0u32);
             let mut x = x0;
@@ -184,7 +191,13 @@ fn main() {
         let (mid_x, mid_y) = (x + w / 2, y + h / 2);
         let across = |horizontal: bool, edge: u32| -> Vec<[u8; 3]> {
             (edge.saturating_sub(3)..(edge + 3).min(if horizontal { width } else { height }))
-                .map(|at| if horizontal { pixel(at, mid_y) } else { pixel(mid_x, at) })
+                .map(|at| {
+                    if horizontal {
+                        pixel(at, mid_y)
+                    } else {
+                        pixel(mid_x, at)
+                    }
+                })
                 .collect()
         };
         if x > 0 {
@@ -197,7 +210,11 @@ fn main() {
             println!("  across top edge y={y}: {:?}", across(false, y));
         }
         if y + h < height {
-            println!("  across bottom edge y={}: {:?}", y + h, across(false, y + h));
+            println!(
+                "  across bottom edge y={}: {:?}",
+                y + h,
+                across(false, y + h)
+            );
         }
         // Share of the frame (everything outside the stored rect) that the
         // detected bands cover, and how uniform that frame is.

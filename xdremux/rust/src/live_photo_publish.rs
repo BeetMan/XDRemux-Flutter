@@ -1016,7 +1016,10 @@ mod tests {
         let error = publication
             .finish("still", || Err::<(), _>("unreadable".into()))
             .unwrap_err();
-        assert!(error.to_string().contains("restored the previous"), "{error}");
+        assert!(
+            error.to_string().contains("restored the previous"),
+            "{error}"
+        );
         assert_eq!(fs::read(&target).unwrap(), b"previous still");
         publish_replacing_file(&target, b"new still").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new still");

@@ -43,7 +43,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=XDREMUX_HEVC_BACKEND");
     println!("cargo:rerun-if-env-changed=XDREMUX_USE_FFMPEG");
     let legacy_ffmpeg = std::env::var_os("XDREMUX_USE_FFMPEG").is_some();
-    let backend = std::env::var("XDREMUX_HEVC_BACKEND").ok().filter(|s| !s.is_empty());
+    let backend = std::env::var("XDREMUX_HEVC_BACKEND")
+        .ok()
+        .filter(|s| !s.is_empty());
     let mut want_vt = false;
     let mut vt_with_x265 = false;
     let want_ffmpeg = match backend.as_deref() {
@@ -107,9 +109,13 @@ fn main() {
     // builds of the same platform); `XDREMUX_X265_MAIN10_DIR` likewise below.
     println!("cargo:rerun-if-env-changed=XDREMUX_X265_DIR");
     println!("cargo:rerun-if-env-changed=XDREMUX_X265_MAIN10_DIR");
-    let x265_dir_override = std::env::var("XDREMUX_X265_DIR").ok().filter(|s| !s.is_empty());
+    let x265_dir_override = std::env::var("XDREMUX_X265_DIR")
+        .ok()
+        .filter(|s| !s.is_empty());
     let (link_search, lib_name) = match target_os.as_str() {
-        _ if x265_dir_override.is_some() => (x265_dir_override.clone().unwrap(), "x265".to_string()),
+        _ if x265_dir_override.is_some() => {
+            (x265_dir_override.clone().unwrap(), "x265".to_string())
+        }
         "android" => (format!("{x265_root}/build_android"), "x265".to_string()),
         // The iOS simulator needs a library built against the iphonesimulator
         // SDK; linking the device archive fails with "building for
@@ -151,7 +157,9 @@ fn main() {
     // absent the bridge is not compiled and the 8-bit Apple Log path stays in
     // use, so each platform can adopt 10-bit independently.
     let main10_file_and_dir: Option<(String, String)> = {
-        let main10_override = std::env::var("XDREMUX_X265_MAIN10_DIR").ok().filter(|s| !s.is_empty());
+        let main10_override = std::env::var("XDREMUX_X265_MAIN10_DIR")
+            .ok()
+            .filter(|s| !s.is_empty());
         let candidates: Vec<String> = match target_os.as_str() {
             _ if main10_override.is_some() => vec![main10_override.unwrap()],
             "android" => vec![format!("{x265_root}/build_android_10bit")],
@@ -169,7 +177,11 @@ fn main() {
             // Watch the location even while absent so adding the archive later
             // reruns this script instead of silently staying 8-bit only.
             println!("cargo:rerun-if-changed={dir}");
-            let lib_name = if target_os == "windows" { "x265-static" } else { "x265" };
+            let lib_name = if target_os == "windows" {
+                "x265-static"
+            } else {
+                "x265"
+            };
             let file = if target_os == "windows" {
                 format!("{dir}/{lib_name}.lib")
             } else {
@@ -289,7 +301,12 @@ fn build_live_style_decoder() {
         .opt_level(2)
         .compile("xdremux_live_style_video");
     for framework in [
-        "AVFoundation", "CoreImage", "CoreGraphics", "CoreMedia", "CoreVideo", "Foundation",
+        "AVFoundation",
+        "CoreImage",
+        "CoreGraphics",
+        "CoreMedia",
+        "CoreVideo",
+        "Foundation",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

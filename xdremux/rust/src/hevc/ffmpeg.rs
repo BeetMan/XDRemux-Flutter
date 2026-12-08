@@ -31,7 +31,14 @@ pub(super) fn encode(
     request: &EncodeRequest,
     pictures: SourcePictures<'_>,
 ) -> std::io::Result<EncodedTiles> {
-    let EncodeRequest { width, height, layout, bit_depth, color, content: _ } = *request;
+    let EncodeRequest {
+        width,
+        height,
+        layout,
+        bit_depth,
+        color,
+        content: _,
+    } = *request;
     let (tiles, format) = match (pictures, bit_depth) {
         (SourcePictures::Gray8(tiles), HevcBitDepth::Eight) => (tiles, "gray"),
         (SourcePictures::Rgb8(tiles), HevcBitDepth::Eight) => (tiles, "rgb24"),
@@ -52,17 +59,32 @@ pub(super) fn encode(
 }
 
 /// Standalone single-tile encode (`pix_fmt_in` is `"gray"` or `"rgb24"`).
-pub(super) fn encode_single(pixels: &[u8], pix_fmt_in: &str, width: u32, height: u32) -> std::io::Result<Vec<u8>> {
+pub(super) fn encode_single(
+    pixels: &[u8],
+    pix_fmt_in: &str,
+    width: u32,
+    height: u32,
+) -> std::io::Result<Vec<u8>> {
     encode_raw_tile_inner(pixels, pix_fmt_in, width, height, false, false)
 }
 
-fn encode_raw_tile_inner(pixels: &[u8], pix_fmt_in: &str, width: u32, height: u32,
-    icc_rgb: bool, use_420: bool) -> std::io::Result<Vec<u8>> {
-    let pix_fmt_out = if icc_rgb && use_420 { "yuv420p" } else { match pix_fmt_in {
-        "gray" => "yuv444p",
-        "rgb24" => "yuv444p",
-        other => other,
-    }};
+fn encode_raw_tile_inner(
+    pixels: &[u8],
+    pix_fmt_in: &str,
+    width: u32,
+    height: u32,
+    icc_rgb: bool,
+    use_420: bool,
+) -> std::io::Result<Vec<u8>> {
+    let pix_fmt_out = if icc_rgb && use_420 {
+        "yuv420p"
+    } else {
+        match pix_fmt_in {
+            "gray" => "yuv444p",
+            "rgb24" => "yuv444p",
+            other => other,
+        }
+    };
 
     let crf: u32 = match pix_fmt_in {
         "gray" => 18,
@@ -78,36 +100,66 @@ fn encode_raw_tile_inner(pixels: &[u8], pix_fmt_in: &str, width: u32, height: u3
         "range=full:colormatrix=bt709:colorprim=bt709:transfer=bt709:psy-rd=0:aq-mode=1"
     };
 
-    let preset = if pix_fmt_in == "gray" { "ultrafast" } else { "medium" };
+    let preset = if pix_fmt_in == "gray" {
+        "ultrafast"
+    } else {
+        "medium"
+    };
 
     let ffmpeg = resolve_exe("ffmpeg");
     let mut cmd = Command::new(&ffmpeg);
     cmd.args([
         "-y",
-        "-f", "rawvideo",
-        "-pixel_format", pix_fmt_in,
-        "-video_size", &format!("{}x{}", width, height),
-        "-framerate", "1",
-        "-i", "pipe:0",
-        "-c:v", "libx265",
-        "-preset", preset,
-        "-crf", &crf.to_string(),
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        pix_fmt_in,
+        "-video_size",
+        &format!("{}x{}", width, height),
+        "-framerate",
+        "1",
+        "-i",
+        "pipe:0",
+        "-c:v",
+        "libx265",
+        "-preset",
+        preset,
+        "-crf",
+        &crf.to_string(),
     ]);
     if icc_rgb {
-        cmd.args(["-vf", "scale=in_range=full:out_range=full:out_color_matrix=bt709"]);
+        cmd.args([
+            "-vf",
+            "scale=in_range=full:out_range=full:out_color_matrix=bt709",
+        ]);
     }
-    cmd.args(["-profile:v", if icc_rgb && use_420 { "mainstillpicture" } else { "main444-8" }]);
     cmd.args([
-        "-colorspace", "bt709",
-        "-color_primaries", if icc_rgb { "2" } else { "bt709" },
-        "-color_trc", if icc_rgb { "2" } else { "bt709" },
-        "-color_range", "2",
+        "-profile:v",
+        if icc_rgb && use_420 {
+            "mainstillpicture"
+        } else {
+            "main444-8"
+        },
     ]);
     cmd.args([
-        "-x265-params", x265_params,
-        "-pix_fmt", pix_fmt_out,
-        "-frames:v", "1",
-        "-f", "hevc",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        if icc_rgb { "2" } else { "bt709" },
+        "-color_trc",
+        if icc_rgb { "2" } else { "bt709" },
+        "-color_range",
+        "2",
+    ]);
+    cmd.args([
+        "-x265-params",
+        x265_params,
+        "-pix_fmt",
+        pix_fmt_out,
+        "-frames:v",
+        "1",
+        "-f",
+        "hevc",
         "pipe:1",
     ]);
 
@@ -115,7 +167,9 @@ fn encode_raw_tile_inner(pixels: &[u8], pix_fmt_in: &str, width: u32, height: u3
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(windows)]
-    { cmd.creation_flags(CREATE_NO_WINDOW); }
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = cmd.spawn()?;
 
     let mut stdin = child.stdin.take().unwrap();
@@ -163,7 +217,9 @@ fn resolve_exe(name: &str) -> PathBuf {
     let mut cmd = std::process::Command::new(which_cmd);
     cmd.arg(name).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
-    { cmd.creation_flags(CREATE_NO_WINDOW); }
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     if let Ok(output) = cmd.output() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(line) = stdout.lines().next() {

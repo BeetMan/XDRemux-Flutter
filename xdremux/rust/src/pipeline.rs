@@ -232,7 +232,7 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
     let edr_scale = result.edr_scale;
     let gain_map_max = result.gain_map_max;
     let error = take(result.error_message);
-    crate::xdremux_free_result(result);
+    unsafe { crate::xdremux_free_result(result) };
 
     if !success {
         let cancelled = error.as_deref() == Some(crate::progress::CANCELLED_MESSAGE);

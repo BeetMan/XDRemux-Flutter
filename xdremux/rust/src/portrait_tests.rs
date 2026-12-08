@@ -126,7 +126,10 @@ fn framed_watermark_tail_is_not_a_content_rect() {
     let mut tail = vec![0u8; 23487];
     tail[..4].copy_from_slice(&1f32.to_le_bytes());
     tail[4..19].copy_from_slice(b"hassel_style_4\0");
-    assert_eq!(parse_watermark_rect(&tail, (3244, 5444), (4096, 3072), 6, None), None);
+    assert_eq!(
+        parse_watermark_rect(&tail, (3244, 5444), (4096, 3072), 6, None),
+        None
+    );
 }
 
 /// A framed-watermark tail whose last 56 bytes are `words`. Slot 5 is the
@@ -155,7 +158,9 @@ fn hassel_style_4_end_rect_is_the_content_frame() {
     let tail = framed_watermark(
         "hassel_style_4",
         23487,
-        [7642., 5064., 8724., 0., 0., 0., 136., 1082., 5064., 7642., 0., 0., 0., 0.],
+        [
+            7642., 5064., 8724., 0., 0., 0., 136., 1082., 5064., 7642., 0., 0., 0., 0.,
+        ],
     );
     assert_eq!(
         parse_watermark_rect(&tail, (5200, 8724), (3280, 2464), 1, None),
@@ -177,25 +182,36 @@ fn master_mode_end_rect_matches_the_observed_frames() {
         (
             45117,
             (6484, 10888),
-            [9540., 6315., 10888., 0., 0., 0., 170., 1348., 6314., 9540., 170., 1348., 8362., 7492.],
+            [
+                9540., 6315., 10888., 0., 0., 0., 170., 1348., 6314., 9540., 170., 1348., 8362.,
+                7492.,
+            ],
             (170, 1348, 6144, 8192),
         ),
         (
             6492,
             (5200, 8724),
-            [7642., 5065., 8724., 0., 0., 0., 136., 1082., 5064., 7642., 136., 1082., 6696., 6010.],
+            [
+                7642., 5065., 8724., 0., 0., 0., 136., 1082., 5064., 7642., 136., 1082., 6696.,
+                6010.,
+            ],
             (136, 1082, 4928, 6560),
         ),
         (
             45117,
             (4268, 4420),
-            [3746., 4210., 4420., 0., 0., 0., 86., 674., 4182., 3746., 86., 674., 4182., 3746.],
+            [
+                3746., 4210., 4420., 0., 0., 0., 86., 674., 4182., 3746., 86., 674., 4182., 3746.,
+            ],
             (86, 674, 4096, 3072),
         ),
         (
             45117,
             (8532, 8840),
-            [7492., 8420., 8840., 0., 0., 0., 170., 1348., 8362., 7492., 170., 1348., 8362., 7492.],
+            [
+                7492., 8420., 8840., 0., 0., 0., 170., 1348., 8362., 7492., 170., 1348., 8362.,
+                7492.,
+            ],
             (170, 1348, 8192, 6144),
         ),
     ] {
@@ -213,7 +229,9 @@ fn landscape_master_mode_end_rect_places_auxiliaries_inside_picture() {
     let tail = framed_watermark(
         "hassel_style_master_mode_1",
         45117,
-        [3746., 4210., 4420., 0., 0., 0., 86., 674., 4182., 3746., 86., 674., 4182., 3746.],
+        [
+            3746., 4210., 4420., 0., 0., 0., 86., 674., 4182., 3746., 86., 674., 4182., 3746.,
+        ],
     );
     let rect = parse_watermark_rect(&tail, (4268, 4420), (4096, 3072), 1, None);
     assert_eq!(rect, Some((86, 674, 4096, 3072)));
@@ -235,7 +253,11 @@ fn framed_content_rect_keeps_auxiliaries_off_the_frame() {
     for (y, row) in matte.chunks_exact(1622).enumerate() {
         let inside = (337..337 + 2048).contains(&y);
         for (x, &v) in row.iter().enumerate() {
-            let expected = if inside && (43..43 + 1536).contains(&x) { 255 } else { 0 };
+            let expected = if inside && (43..43 + 1536).contains(&x) {
+                255
+            } else {
+                0
+            };
             assert_eq!(v, expected, "({x}, {y})");
         }
     }
@@ -253,20 +275,24 @@ fn framed_end_rect_rejects_blocks_that_do_not_repeat_the_geometry() {
     for (slot, value) in [(1, 3159f32), (1, 3244.), (0, 4772.)] {
         let mut loose = FRAMED_3244;
         loose[slot] = value;
-        assert_eq!(parse(loose), Some((86, 674, 3072, 4096)), "slot {slot} = {value}");
+        assert_eq!(
+            parse(loose),
+            Some((86, 674, 3072, 4096)),
+            "slot {slot} = {value}"
+        );
     }
     for (slot, value) in [
-        (0, 4768f32),  // above the bottom edge
-        (0, 4773.),    // three rows below it
-        (1, 3156.),    // two columns left of the right edge
-        (1, 3245.),    // outside the frame
-        (2, 5440.),    // not the primary height
+        (0, 4768f32), // above the bottom edge
+        (0, 4773.),   // three rows below it
+        (1, 3156.),   // two columns left of the right edge
+        (1, 3245.),   // outside the frame
+        (2, 5440.),   // not the primary height
         (3, 1.),
         (4, 1.),
-        (6, 86.5),     // not an integer
+        (6, 86.5), // not an integer
         (7, f32::NAN),
-        (8, 3161.),    // right edge past the second float
-        (9, 4772.),    // bottom edge past the first float
+        (8, 3161.), // right edge past the second float
+        (9, 4772.), // bottom edge past the first float
     ] {
         let mut bad = FRAMED_3244;
         bad[slot] = value;
@@ -284,7 +310,11 @@ fn framed_end_rect_rejects_blocks_that_do_not_repeat_the_geometry() {
     (small[0], small[9]) = (2000., 2000.);
     assert_eq!(parse(small), None);
     // Styles without a sample are not read, whatever their end block says.
-    for style in ["hassel_style_2", "hassel_style_xpan_1", "hassel_style_master_mode_10"] {
+    for style in [
+        "hassel_style_2",
+        "hassel_style_xpan_1",
+        "hassel_style_master_mode_10",
+    ] {
         let tail = framed_watermark(style, 6492, FRAMED_3244);
         assert_eq!(
             parse_watermark_rect(&tail, (3244, 5444), (4096, 3072), 6, None),
@@ -296,7 +326,10 @@ fn framed_end_rect_rejects_blocks_that_do_not_repeat_the_geometry() {
     let mut tail = framed_watermark("hassel_style_master_mode_1", 6492, FRAMED_3244);
     let origin = tail.len() - 56;
     tail[origin + 20..origin + 24].copy_from_slice(&0f32.to_le_bytes());
-    assert_eq!(parse_watermark_rect(&tail, (3244, 5444), (4096, 3072), 6, None), None);
+    assert_eq!(
+        parse_watermark_rect(&tail, (3244, 5444), (4096, 3072), 6, None),
+        None
+    );
 }
 
 #[test]
@@ -363,8 +396,14 @@ fn inverse_cover_crop_focus_matches_raster_in_all_turns_and_padding() {
 
 #[test]
 fn mirrored_planes_and_focus_stay_together_in_all_turns() {
-    assert_eq!(orient_plane(&[1, 2, 3, 4, 5, 6], 3, 2, 0, true), (vec![3, 2, 1, 6, 5, 4], 3, 2));
-    assert_eq!(orient_plane(&[1, 2, 3, 4, 5, 6], 3, 2, 0, false), (vec![1, 2, 3, 4, 5, 6], 3, 2));
+    assert_eq!(
+        orient_plane(&[1, 2, 3, 4, 5, 6], 3, 2, 0, true),
+        (vec![3, 2, 1, 6, 5, 4], 3, 2)
+    );
+    assert_eq!(
+        orient_plane(&[1, 2, 3, 4, 5, 6], 3, 2, 0, false),
+        (vec![1, 2, 3, 4, 5, 6], 3, 2)
+    );
     assert_eq!(orient_focus((0.25, 0.75), 0, true), (0.75, 0.75));
     assert_eq!(orient_focus((0.25, 0.75), 0, false), (0.25, 0.75));
     for turns in 0..4 {
@@ -373,10 +412,18 @@ fn mirrored_planes_and_focus_stay_together_in_all_turns() {
         plane[40 * w + 75] = 255;
         let (oriented, ow, oh) = orient_plane(&plane, w, h, turns, true);
         // The flip moves the mark; an unflipped copy must not share its place.
-        assert_ne!(oriented, rotate_plane(&plane, w, h, turns).0, "turns {turns}");
+        assert_ne!(
+            oriented,
+            rotate_plane(&plane, w, h, turns).0,
+            "turns {turns}"
+        );
         let placement = PortraitPlacement::new((200, 200), None, (ow, oh));
         let (placed, cw, ch) = placement.place(&oriented, ow, oh);
-        let point = placement.focus(orient_focus((75.5 / w as f64, 40.5 / h as f64), turns, true));
+        let point = placement.focus(orient_focus(
+            (75.5 / w as f64, 40.5 / h as f64),
+            turns,
+            true,
+        ));
         let ix = (point.0 * cw as f64).floor() as usize;
         let iy = (point.1 * ch as f64).floor() as usize;
         assert_eq!(placed[iy * cw as usize + ix], 255, "turns {turns}");
@@ -391,13 +438,28 @@ fn mirror_flag_is_read_from_filter_info() {
         bytes[12..16].copy_from_slice(&mirror.to_le_bytes());
         bytes
     };
-    assert!(source_is_mirrored(&manifest_file(&[("filter.info", &info(1))])));
-    assert!(!source_is_mirrored(&manifest_file(&[("filter.info", &info(0))])));
+    assert!(source_is_mirrored(&manifest_file(&[(
+        "filter.info",
+        &info(1)
+    )])));
+    assert!(!source_is_mirrored(&manifest_file(&[(
+        "filter.info",
+        &info(0)
+    )])));
     // Anything but the observed flag value, a short entry or no entry at all
     // leaves the planes unflipped.
-    assert!(!source_is_mirrored(&manifest_file(&[("filter.info", &info(2))])));
-    assert!(!source_is_mirrored(&manifest_file(&[("filter.info", &info(1)[..14])])));
-    assert!(!source_is_mirrored(&manifest_file(&[("capture.mode", b"portrait")])));
+    assert!(!source_is_mirrored(&manifest_file(&[(
+        "filter.info",
+        &info(2)
+    )])));
+    assert!(!source_is_mirrored(&manifest_file(&[(
+        "filter.info",
+        &info(1)[..14]
+    )])));
+    assert!(!source_is_mirrored(&manifest_file(&[(
+        "capture.mode",
+        b"portrait"
+    )])));
 }
 
 #[test]
@@ -425,7 +487,10 @@ fn mirror_flag_falls_back_to_the_front_depth_config() {
     assert_eq!(front_config_mirror(&config(1.2, 280, 1, 270)), None);
 
     let mirrored = config(1.2, 544, 1, 270);
-    assert!(source_is_mirrored(&manifest_file(&[("front.depth.config", &mirrored)])));
+    assert!(source_is_mirrored(&manifest_file(&[(
+        "front.depth.config",
+        &mirrored
+    )])));
     assert!(!source_is_mirrored(&manifest_file(&[(
         "front.depth.config",
         &config(1.2, 544, 0, 270)
@@ -529,9 +594,18 @@ fn producer_scale_path_keeps_the_legacy_unstretched_mapping() {
     // is set by the scene's own rank coverage, not stretched to the full span.
     let expect_min = span * (1.0 - (200.0f64 / 255.0));
     let expect_max = span * (1.0 - (40.0f64 / 255.0));
-    assert!((fmin - expect_min).abs() < 1e-4, "fmin={fmin} expect={expect_min}");
-    assert!((fmax - expect_max).abs() < 1e-4, "fmax={fmax} expect={expect_max}");
-    assert!(fmax - fmin < span - 1e-6, "legacy range must not fill the span");
+    assert!(
+        (fmin - expect_min).abs() < 1e-4,
+        "fmin={fmin} expect={expect_min}"
+    );
+    assert!(
+        (fmax - expect_max).abs() < 1e-4,
+        "fmax={fmax} expect={expect_max}"
+    );
+    assert!(
+        fmax - fmin < span - 1e-6,
+        "legacy range must not fill the span"
+    );
     assert!(bytes.contains(&0) && bytes.contains(&255));
 }
 
@@ -613,7 +687,10 @@ fn front_depth_inverts_near_values_and_keeps_the_person_mask() {
         parsed.portrait.as_deref(),
         Some(&[0u8, 0, 254, 254, 0, 0, 254, 254][..])
     );
-    assert!(matches!(parsed.decision, pd::ScaleDecision::FrontStretch(_)));
+    assert!(matches!(
+        parsed.decision,
+        pd::ScaleDecision::FrontStretch(_)
+    ));
     assert_eq!(
         parsed.config.as_ref().and_then(|cfg| cfg.current_f_number),
         Some(4.5)
@@ -644,7 +721,10 @@ fn front_depth_with_a_low_valued_person_keeps_its_values() {
     // Disparity then puts the person nearest, the chair between, the wall last.
     let scale = pd::APPLE_REFERENCE_SPAN / 255.0;
     let (disparity, ..) = build_disparity(&parsed.ranks, parsed.exponentiation, scale, true);
-    assert!(disparity[2] > disparity[5] && disparity[5] > disparity[0], "{disparity:?}");
+    assert!(
+        disparity[2] > disparity[5] && disparity[5] > disparity[0],
+        "{disparity:?}"
+    );
 }
 
 #[test]

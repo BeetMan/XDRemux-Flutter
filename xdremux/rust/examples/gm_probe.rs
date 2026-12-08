@@ -211,7 +211,12 @@ fn main() {
             u64::from(width) * u64::from(height)
         })
         .or_else(|| candidates.first().copied())
-        .or_else(|| meta.items.iter().find(|item| item.itype == "grid").map(|item| item.item_id));
+        .or_else(|| {
+            meta.items
+                .iter()
+                .find(|item| item.itype == "grid")
+                .map(|item| item.item_id)
+        });
     let Some(grid_id) = grid_id else {
         println!("no gain-map grid referenced from tmap");
         return;
@@ -303,8 +308,8 @@ fn main() {
     let mut position = 0usize;
     let mut slice_nals = 0usize;
     while position + 4 <= payload.len() {
-        let nal_length = u32::from_be_bytes(payload[position..position + 4].try_into().unwrap())
-            as usize;
+        let nal_length =
+            u32::from_be_bytes(payload[position..position + 4].try_into().unwrap()) as usize;
         position += 4;
         if position + nal_length > payload.len() {
             break;

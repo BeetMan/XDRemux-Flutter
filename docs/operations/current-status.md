@@ -52,7 +52,7 @@ CI 核对（已实测，2026-12-08，`gh run list --commit b07d092`）：HEAD �
 ## 4. 已知问题与维护重点
 
 1. **Apple 分发与真机验收仍未闭环（未验证）**。SwiftUI GitHub 预发布包和当前 TestFlight 构建都包含 VideoToolbox 与 x265；TestFlight 0.1.2 build 9 已上传，但仓库没有 App Store Connect 处理完成、安装后运行、两种编码器真机表现、Share Extension 与相册写入验收的记录。`XDRemuxTransferCore.framework` 仍缺 dSYM；带 x265 的构建与 App Store / TestFlight 分发条款是否相容未决。见 `docs/plans/apple-drop-x265.md` 与 `docs/plans/apple-native.md`。
-2. **LHDR scale = 1 仍会构造相等 headroom（推断，读代码）**。`build_iso_metadata()` 不调用 `validate_iso_meta()`；`build_iso_metadata(1.0)` 会得到 `hdr_capacity_min == hdr_capacity_max`，校验器按 ISO 21496-1 C.2.3 会拒绝。需要决定是为无 boost 的 LHDR 写合法占位 headroom、跳过 ISO 输出，还是拒绝转换，并补回归样本。见 `xdremux/rust/src/iso21496.rs`。
+2. **FFI 边界与 LHDR scale = 1 已在 `p1/hardening` 修复（待合并）**。所有导出统一空指针检查前置 + panic 守卫，release 改为 `panic = "unwind"`，clippy `not_unsafe_ptr_arg_deref` 清零；`build_iso_metadata(1.0)` 按 UHDR 路径先例写 base+1 占位 headroom（增益映射本身保持零 boost），含回归测试。
 3. **Styles / HDR 缩略图真机 A/B 仍未完整（未验证）**。macOS「照片」已有编辑、保存、重开样本记录；iPhone 上逐帧风格实况编辑、HDR 缩略图与 VideoToolbox 4:2:0 增益映射画质影响仍需按 `docs/testing/styles-hdr-device-checklist.md` 验收。
 4. **Motion Photo 边界样本未闭环（未验证）**。只写三星 SEF、没有 Google XMP 的动态照片仍不识别；拆分 MP4 带厂商尾字节在 Apple Photos / AVFoundation 中的行为未验证。OPPO 17.24 拆分 MP4 裁尾已发布，不覆盖三星样本。
 5. **鸿蒙硬件 HEVC 编码仍是研究方向（未验证）**。已有 x265 NEON 与系统 API 调研；AVCodec / ImagePacker 是否能在真机上替代主要编码耗时，需要真机探针数据，不能根据桌面 x265 结果外推。
@@ -62,7 +62,7 @@ CI 核对（已实测，2026-12-08，`gh run list --commit b07d092`）：HEAD �
 ## 5. 下一步优先级
 
 1. **闭环 Apple 0.1.2**：确认 TestFlight build 9 在 App Store Connect 的处理结果；至少在一台 iPhone 上验收安装、相册导入 / 保存、Share Extension、HDR 预览、VideoToolbox 与 x265 两条路径；补 `XDRemuxTransferCore.framework` dSYM；决定 TestFlight / App Store 是否继续带 x265。
-2. **处理 LHDR scale = 1 的 ISO 元数据契约**：先写会失败的回归测试，再选择合法占位、拒绝转换或跳过 ISO 输出；同步 conformance 断言。
+2. **合并 `p1/hardening` 并观察 CI**：该分支含 FFI 加固、panic 策略、rustfmt 全量格式化与 LHDR 修复；合并后注意 fmt 门禁对其他在途分支的 rebase 影响。
 3. **跑 Styles / HDR 真机清单**：覆盖 `docs/testing/styles-hdr-device-checklist.md` 的 S1 / S2 / S3 / S7，记录设备、系统、样本哈希与结论。
 4. **给 `research/iphone-next` 做第一次合法容器实机验证**：把 `skin_test` 输出导入 iPhone Photos，确认 Texture Style / 柔肤入口是否出现，再决定遮罩方向、`irot` 与整人分割模型。
 5. **整理研究分支**：`research/oppo-gallery-17.24` 的 2 个文档提交决定入库或归档；`feat/m9-moment` / `feat/oppo-filter-ecosystem` 只拆小而可验证的部分，不整体接入。

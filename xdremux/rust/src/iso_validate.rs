@@ -12,9 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::isobmff::{
-    parse_boxes, parse_source_meta, BoxHeader, IlocEntry, ParsedMeta,
-};
+use crate::isobmff::{parse_boxes, parse_source_meta, BoxHeader, IlocEntry, ParsedMeta};
 
 /// Validated gain-map graph summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,14 +148,22 @@ fn item_payload(
     }
     let mut payload = Vec::new();
     for &(offset, length) in &entry.extents {
-        let length = usize::try_from(length)
-            .map_err(|_| invalid(format!("item {} extent length exceeds usize", entry.item_id)))?;
+        let length = usize::try_from(length).map_err(|_| {
+            invalid(format!(
+                "item {} extent length exceeds usize",
+                entry.item_id
+            ))
+        })?;
         let start = match entry.construction_method {
             0 => usize::try_from(offset)
                 .map_err(|_| invalid(format!("item {} offset exceeds usize", entry.item_id)))?,
             1 => {
-                let (idat_start, idat_end) =
-                    idat.ok_or_else(|| invalid(format!("item {} uses idat without an idat box", entry.item_id)))?;
+                let (idat_start, idat_end) = idat.ok_or_else(|| {
+                    invalid(format!(
+                        "item {} uses idat without an idat box",
+                        entry.item_id
+                    ))
+                })?;
                 let relative = usize::try_from(offset).map_err(|_| {
                     invalid(format!("item {} idat offset exceeds usize", entry.item_id))
                 })?;
@@ -165,7 +171,10 @@ fn item_payload(
                     .checked_add(relative)
                     .filter(|&start| start <= idat_end)
                     .ok_or_else(|| {
-                        invalid(format!("item {} idat extent starts outside idat", entry.item_id))
+                        invalid(format!(
+                            "item {} idat extent starts outside idat",
+                            entry.item_id
+                        ))
                     })?
             }
             method => {
@@ -327,17 +336,12 @@ fn associated_property<'a>(
         .get(&item_id)
         .ok_or_else(|| invalid(format!("item {item_id} has no ipma entry")))?;
     let kind_str = String::from_utf8_lossy(kind).to_string();
-    let mut matches = entry
-        .associations
-        .iter()
-        .filter_map(|&(prop_index, _)| {
-            let property = index.properties.get(&prop_index)?;
-            (property.ptype == kind_str).then_some(property)
-        });
+    let mut matches = entry.associations.iter().filter_map(|&(prop_index, _)| {
+        let property = index.properties.get(&prop_index)?;
+        (property.ptype == kind_str).then_some(property)
+    });
     let Some(property) = matches.next() else {
-        return Err(invalid(format!(
-            "item {item_id} is missing {kind_str}"
-        )));
+        return Err(invalid(format!("item {item_id} is missing {kind_str}")));
     };
     if matches.next().is_some() {
         return Err(invalid(format!(
@@ -352,7 +356,10 @@ fn parse_grid_payload(payload: &[u8]) -> Result<(u32, u32, u32, u32), String> {
         return Err(invalid("grid payload is shorter than its header"));
     }
     if payload[0] != 0 {
-        return Err(invalid(format!("grid version {} is unsupported", payload[0])));
+        return Err(invalid(format!(
+            "grid version {} is unsupported",
+            payload[0]
+        )));
     }
     if payload[1] & !1 != 0 {
         return Err(invalid(format!(
@@ -456,10 +463,11 @@ pub fn validate_gain_map_structure(source: &[u8]) -> Result<GainMapStructure, St
         return Err(invalid("gain-map dimg reference repeats a tile item ID"));
     }
 
-    let gain_location = index
-        .locations
-        .get(&gain_map_item_id)
-        .ok_or_else(|| invalid(format!("gain-map item {gain_map_item_id} has no iloc entry")))?;
+    let gain_location = index.locations.get(&gain_map_item_id).ok_or_else(|| {
+        invalid(format!(
+            "gain-map item {gain_map_item_id} has no iloc entry"
+        ))
+    })?;
     let grid_payload = item_payload(source, index.idat, gain_location)?;
     let (rows, columns, width, height) = parse_grid_payload(&grid_payload)?;
     let expected_tiles = rows

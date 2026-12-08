@@ -19,15 +19,25 @@ fn f16_to_f32(h: u16) -> f32 {
     } else {
         (1.0 + (m as f32) / 1024.0) * 2f32.powi(e - 15)
     };
-    if s == 1 { -v } else { v }
+    if s == 1 {
+        -v
+    } else {
+        v
+    }
 }
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let key1_only = args.iter().any(|a| a == "--key1-only");
-    let positional: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with("--")).collect();
+    let positional: Vec<&String> = args
+        .iter()
+        .skip(1)
+        .filter(|a| !a.starts_with("--"))
+        .collect();
     if positional.len() != 3 {
-        return Err("usage: styles_universal_graft <in.heic> <state.bin> <out.heic> [--key1-only]".into());
+        return Err(
+            "usage: styles_universal_graft <in.heic> <state.bin> <out.heic> [--key1-only]".into(),
+        );
     }
     let heic = std::fs::read(positional[0]).map_err(|e| e.to_string())?;
     let state_bin = std::fs::read(positional[1]).map_err(|e| e.to_string())?;
@@ -88,16 +98,34 @@ fn main() -> Result<(), String> {
     };
     if !stats.is_empty() {
         predicted.stats = Some(vec![
-            ("ToneMappedImage", [
-                stats[0] as f64, stats[1] as f64, stats[2] as f64, stats[3] as f64,
-                stats[4] as f64, stats[5] as f64, stats[6] as f64, stats[7] as f64,
-                stats[8] as f64,
-            ]),
-            ("LinearImage", [
-                stats[9] as f64, stats[10] as f64, stats[11] as f64, stats[12] as f64,
-                stats[13] as f64, stats[14] as f64, stats[15] as f64, stats[16] as f64,
-                stats[17] as f64,
-            ]),
+            (
+                "ToneMappedImage",
+                [
+                    stats[0] as f64,
+                    stats[1] as f64,
+                    stats[2] as f64,
+                    stats[3] as f64,
+                    stats[4] as f64,
+                    stats[5] as f64,
+                    stats[6] as f64,
+                    stats[7] as f64,
+                    stats[8] as f64,
+                ],
+            ),
+            (
+                "LinearImage",
+                [
+                    stats[9] as f64,
+                    stats[10] as f64,
+                    stats[11] as f64,
+                    stats[12] as f64,
+                    stats[13] as f64,
+                    stats[14] as f64,
+                    stats[15] as f64,
+                    stats[16] as f64,
+                    stats[17] as f64,
+                ],
+            ),
         ]);
         predicted.key7 = Some(xdremux_core::styles_native::SemanticFlags {
             people_ratio: key7[0] as f64,
@@ -129,8 +157,7 @@ fn main() -> Result<(), String> {
         .iter()
         .any(|i| i.raw_infe.windows(13).any(|w| w == b"styleMetadata"))
     {
-        return Err("input has no styleMetadata item (convert with styles enabled first)"
-            .into());
+        return Err("input has no styleMetadata item (convert with styles enabled first)".into());
     }
 
     let out = replace_style_metadata(&heic, &state)?;

@@ -35,8 +35,7 @@ fn push_hvcc_arrays(out: &mut Vec<u8>, payload: &[u8]) -> usize {
             if position + 2 > payload.len() {
                 break;
             }
-            let length =
-                u16::from_be_bytes([payload[position], payload[position + 1]]) as usize;
+            let length = u16::from_be_bytes([payload[position], payload[position + 1]]) as usize;
             position += 2;
             if position + length > payload.len() {
                 break;
@@ -51,7 +50,9 @@ fn push_hvcc_arrays(out: &mut Vec<u8>, payload: &[u8]) -> usize {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let path = args.next().expect("usage: lt_inspect <converted.heic> [out.hevc]");
+    let path = args
+        .next()
+        .expect("usage: lt_inspect <converted.heic> [out.hevc]");
     let out_path = args.next();
     let data = std::fs::read(&path).expect("read input");
     let meta = isobmff::parse_source_meta(&data).expect("parse meta");
@@ -138,9 +139,8 @@ fn main() {
         let mut position = 0usize;
         let mut slice_nals = 0usize;
         while position + 4 <= payload.len() {
-            let nal_length = u32::from_be_bytes(
-                payload[position..position + 4].try_into().unwrap(),
-            ) as usize;
+            let nal_length =
+                u32::from_be_bytes(payload[position..position + 4].try_into().unwrap()) as usize;
             position += 4;
             if position + nal_length > payload.len() {
                 println!("  truncated NAL at {position}");

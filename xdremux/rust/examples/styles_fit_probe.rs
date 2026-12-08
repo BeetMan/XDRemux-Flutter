@@ -47,7 +47,10 @@ fn main() {
             .map(|&v| (f64::from(v) * scale).clamp(0.0, 1.0) as f32)
             .collect();
         let gtc = &fitted.global_tone_curve;
-        let gtc_identity = rmse(&apply_global_tone_curve(&s, &identity_gtc), &raster.primary_linear);
+        let gtc_identity = rmse(
+            &apply_global_tone_curve(&s, &identity_gtc),
+            &raster.primary_linear,
+        );
         let monotonic = gtc.linear_samples.windows(2).all(|p| p[0] <= p[1]);
         let applied = apply_style_data(
             &fitted.style_data,

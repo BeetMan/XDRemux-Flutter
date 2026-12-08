@@ -46,7 +46,9 @@ pub fn decode_to_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32, bool), String> {
             if crate::heif_decode::is_chroma_gap(&error) {
                 return crate::heif_decode::native_rgb(&decodable)
                     .map(|(rgb, w, h)| (rgb, w, h, true))
-                    .map_err(|native| format!("HEIF decode failed: {error:?}; libheif fallback failed: {native}"));
+                    .map_err(|native| {
+                        format!("HEIF decode failed: {error:?}; libheif fallback failed: {native}")
+                    });
             }
             return Err(format!("HEIF decode failed: {error:?}"));
         }
@@ -179,7 +181,9 @@ fn heif_pixels_to_rgb8(image: &heif_oxide::DecodedImage) -> Result<(Vec<u8>, u32
 fn decode_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().map_err(|e| format!("PNG header: {e}"))?;
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| format!("PNG header: {e}"))?;
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader
         .next_frame(&mut buf)
@@ -294,7 +298,9 @@ pub fn synthesize_sdr_source(
     // color-convert, so do not attach their original profiles blindly.
     let icc = if data.starts_with(b"\xff\xd8") {
         crate::jpeg_color::read_rgb_icc(data)?
-    } else { None };
+    } else {
+        None
+    };
     let (mut rgb, mut w, mut h, oriented) = decode_to_rgb(data)?;
 
     // Exif is read independently of Ultra HDR support: a vendor JPEG with an
@@ -315,15 +321,9 @@ pub fn synthesize_sdr_source(
             .map(exif::parse_exif_orientation)
             .transpose()?
             .unwrap_or(exif::ExifOrientation::Normal);
-        let (rotated, rw, rh) = crate::isobmff_write::orient_gainmap_pixels(
-            &rgb,
-            w,
-            h,
-            3,
-            w as usize * 3,
-            orientation,
-        )
-        .map_err(|e| format!("SDR source orientation: {e}"))?;
+        let (rotated, rw, rh) =
+            crate::isobmff_write::orient_gainmap_pixels(&rgb, w, h, 3, w as usize * 3, orientation)
+                .map_err(|e| format!("SDR source orientation: {e}"))?;
         rgb = rotated;
         w = rw;
         h = rh;
@@ -340,8 +340,14 @@ pub fn synthesize_sdr_source(
         None => minimal_exif_tiff(fallback_datetime.unwrap_or("1970:01:01 00:00:00")),
     });
 
-    let container =
-        uhdr_jpeg::synthesize_source_container_from_rgb_with_icc(&rgb, w, h, exif_tiff, true, icc.as_deref())?;
+    let container = uhdr_jpeg::synthesize_source_container_from_rgb_with_icc(
+        &rgb,
+        w,
+        h,
+        exif_tiff,
+        true,
+        icc.as_deref(),
+    )?;
     let extracted = ExtractedLhdr {
         mode: "uhdr".into(),
         meta_bytes: Vec::new(),
@@ -441,12 +447,8 @@ mod tests {
         let meta = top.iter().find(|b| &b.btype == b"meta").unwrap();
         let kids = crate::isobmff::parse_boxes(&synth, meta.data_start + 4, meta.data_end);
         let idat = kids.iter().find(|b| &b.btype == b"idat");
-        let orient = crate::exif::read_heif_exif_orientation(
-            &synth,
-            &sp.items,
-            &sp.iloc_entries,
-            idat,
-        );
+        let orient =
+            crate::exif::read_heif_exif_orientation(&synth, &sp.items, &sp.iloc_entries, idat);
         assert!(orient.is_ok(), "synthesized exif: {orient:?}");
     }
 

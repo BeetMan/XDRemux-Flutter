@@ -9,8 +9,8 @@
 //! registry's "most recently active" slot, which is exactly the old global.
 
 use std::cell::Cell;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 const MAX_SLOTS: usize = 8;
 
@@ -67,13 +67,16 @@ pub fn begin_progress_with(handle: u32) -> u32 {
     // written one.
     // A cancel issued by the UI before the worker claimed the handle must
     // survive the claim (the UI allocates the handle first, then spawns).
-    let (slot, cancelled) =
-        if let Some(s) = registry.slots.iter_mut().find(|s| s.handle == handle) {
-            let c = s.cancelled;
-            (s, c)
-        } else {
-            (registry.slots.iter_mut().min_by_key(|s| s.stamp).unwrap(), false)
-        };
+    let (slot, cancelled) = if let Some(s) = registry.slots.iter_mut().find(|s| s.handle == handle)
+    {
+        let c = s.cancelled;
+        (s, c)
+    } else {
+        (
+            registry.slots.iter_mut().min_by_key(|s| s.stamp).unwrap(),
+            false,
+        )
+    };
     *slot = Slot {
         handle,
         stage: 0,

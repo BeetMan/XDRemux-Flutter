@@ -5,7 +5,9 @@
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 5 {
-        eprintln!("usage: lp_pair <still.heic> <motion.mp4> <out_still.heic> <out.mov> [source.jpg]");
+        eprintln!(
+            "usage: lp_pair <still.heic> <motion.mp4> <out_still.heic> <out.mov> [source.jpg]"
+        );
         std::process::exit(2);
     }
     let still = std::fs::read(&args[1]).unwrap();
@@ -23,11 +25,27 @@ fn main() {
         Ok((still_out, mov, id)) => {
             std::fs::write(&args[3], &still_out).unwrap();
             std::fs::write(&args[4], &mov).unwrap();
-            println!("OK content_id={id} still={}B mov={}B", still_out.len(), mov.len());
-            println!("still cid present: {}", xdremux_core::live_photo::read_still_content_identifier(&still_out).is_some());
-            println!("movie cid present: {}", xdremux_core::live_photo::read_movie_content_identifier(&mov).is_some());
-            println!("pair valid: {}", xdremux_core::live_photo::existing_pair_is_valid(&still_out, &mov));
+            println!(
+                "OK content_id={id} still={}B mov={}B",
+                still_out.len(),
+                mov.len()
+            );
+            println!(
+                "still cid present: {}",
+                xdremux_core::live_photo::read_still_content_identifier(&still_out).is_some()
+            );
+            println!(
+                "movie cid present: {}",
+                xdremux_core::live_photo::read_movie_content_identifier(&mov).is_some()
+            );
+            println!(
+                "pair valid: {}",
+                xdremux_core::live_photo::existing_pair_is_valid(&still_out, &mov)
+            );
         }
-        Err(e) => { eprintln!("ERR: {e}"); std::process::exit(1); }
+        Err(e) => {
+            eprintln!("ERR: {e}");
+            std::process::exit(1);
+        }
     }
 }

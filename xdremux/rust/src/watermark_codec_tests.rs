@@ -11,8 +11,20 @@ fn donor_file(style: &str, picture: (u32, u32, u32, u32)) -> Vec<u8> {
     let (x, y, w, h) = picture;
     let (right, bottom) = ((x + w) as f32, (y + h) as f32);
     let words = [
-        bottom, right, HEIGHT as f32, 0., 0., 0., x as f32, y as f32, right, bottom, x as f32,
-        y as f32, right, bottom,
+        bottom,
+        right,
+        HEIGHT as f32,
+        0.,
+        0.,
+        0.,
+        x as f32,
+        y as f32,
+        right,
+        bottom,
+        x as f32,
+        y as f32,
+        right,
+        bottom,
     ];
     let mut params = vec![0u8; 256];
     params[..4].copy_from_slice(&1f32.to_le_bytes());
@@ -92,7 +104,10 @@ fn full_frame_is_restored_on_all_four_sides() {
     );
     let mut restored = returned_rgba.clone();
     restore_watermark_canvas(&donor, &donor_rgba, &mut restored, WIDTH, HEIGHT).expect("restore");
-    assert_eq!(mismatches(&restored, &donor_rgba, &returned_rgba, picture), (0, 0));
+    assert_eq!(
+        mismatches(&restored, &donor_rgba, &returned_rgba, picture),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -105,7 +120,10 @@ fn bottom_bar_is_restored_where_band_detection_gives_up() {
     assert!(detect_frame_bands(&donor_rgba, WIDTH, HEIGHT).is_err());
     let mut restored = returned_rgba.clone();
     restore_watermark_canvas(&donor, &donor_rgba, &mut restored, WIDTH, HEIGHT).expect("restore");
-    assert_eq!(mismatches(&restored, &donor_rgba, &returned_rgba, picture), (0, 0));
+    assert_eq!(
+        mismatches(&restored, &donor_rgba, &returned_rgba, picture),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -116,7 +134,10 @@ fn dark_frame_is_restored_like_a_white_one() {
     let returned_rgba = edited(&donor_rgba);
     let mut restored = returned_rgba.clone();
     restore_watermark_canvas(&donor, &donor_rgba, &mut restored, WIDTH, HEIGHT).expect("restore");
-    assert_eq!(mismatches(&restored, &donor_rgba, &returned_rgba, picture), (0, 0));
+    assert_eq!(
+        mismatches(&restored, &donor_rgba, &returned_rgba, picture),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -126,7 +147,10 @@ fn stored_rect_without_a_frame_in_the_pixels_is_not_used() {
     let picture = (20, 80, 280, 320);
     let donor = donor_file("hassel_style_master_mode_1", picture);
     let donor_rgba = donor_raster((0, 0, WIDTH, HEIGHT), WHITE);
-    assert_eq!(stored_frame_picture_rect(&donor, &donor_rgba, WIDTH, HEIGHT), None);
+    assert_eq!(
+        stored_frame_picture_rect(&donor, &donor_rgba, WIDTH, HEIGHT),
+        None
+    );
     let returned_rgba = edited(&donor_rgba);
     let mut restored = returned_rgba.clone();
     assert!(restore_watermark_canvas(&donor, &donor_rgba, &mut restored, WIDTH, HEIGHT).is_err());
@@ -140,12 +164,14 @@ fn unsampled_style_keeps_band_detection() {
     let picture = (20, 80, 280, 320);
     let donor = donor_file("hassel_style_2", picture);
     let donor_rgba = donor_raster(picture, WHITE);
-    assert_eq!(stored_frame_picture_rect(&donor, &donor_rgba, WIDTH, HEIGHT), None);
+    assert_eq!(
+        stored_frame_picture_rect(&donor, &donor_rgba, WIDTH, HEIGHT),
+        None
+    );
     let returned_rgba = edited(&donor_rgba);
     let mut restored = returned_rgba.clone();
     restore_watermark_canvas(&donor, &donor_rgba, &mut restored, WIDTH, HEIGHT).expect("restore");
-    let (frame_wrong, picture_wrong) =
-        mismatches(&restored, &donor_rgba, &returned_rgba, picture);
+    let (frame_wrong, picture_wrong) = mismatches(&restored, &donor_rgba, &returned_rgba, picture);
     // Two borders of 20 columns over the 320 picture rows.
     assert_eq!((frame_wrong, picture_wrong), (2 * 20 * 320, 0));
 }
@@ -153,7 +179,11 @@ fn unsampled_style_keeps_band_detection() {
 #[test]
 fn stored_rect_reads_the_three_checked_styles() {
     let picture = (20, 80, 280, 320);
-    for style in ["hassel_style_1", "hassel_style_4", "hassel_style_master_mode_1"] {
+    for style in [
+        "hassel_style_1",
+        "hassel_style_4",
+        "hassel_style_master_mode_1",
+    ] {
         let donor = donor_file(style, picture);
         assert_eq!(
             container::watermark_frame_picture_rect(&donor, WIDTH, HEIGHT),
@@ -161,12 +191,21 @@ fn stored_rect_reads_the_three_checked_styles() {
             "{style}"
         );
         // The entry describes another image size.
-        assert_eq!(container::watermark_frame_picture_rect(&donor, WIDTH, HEIGHT + 2), None);
+        assert_eq!(
+            container::watermark_frame_picture_rect(&donor, WIDTH, HEIGHT + 2),
+            None
+        );
     }
     // A rectangle that is the whole image leaves no frame to restore.
     let donor = donor_file("hassel_style_1", (0, 0, WIDTH, HEIGHT));
-    assert_eq!(container::watermark_frame_picture_rect(&donor, WIDTH, HEIGHT), None);
-    assert_eq!(container::watermark_frame_picture_rect(&tail_file(&[]), WIDTH, HEIGHT), None);
+    assert_eq!(
+        container::watermark_frame_picture_rect(&donor, WIDTH, HEIGHT),
+        None
+    );
+    assert_eq!(
+        container::watermark_frame_picture_rect(&tail_file(&[]), WIDTH, HEIGHT),
+        None
+    );
 }
 
 #[test]
@@ -175,8 +214,16 @@ fn device_name_alone_is_not_a_rendered_watermark() {
     let only_device = tail_file(&[("watermark.device", &device)]);
     assert!(container::has_watermark_entries(&only_device));
     assert!(!container::has_rendered_watermark(&only_device));
-    assert!(!container::has_rendered_watermark(&tail_file(&[("filter.info", &device)])));
-    for name in ["watermark", "watermark.config", "watermark.params", "watermark.master.params"] {
+    assert!(!container::has_rendered_watermark(&tail_file(&[(
+        "filter.info",
+        &device
+    )])));
+    for name in [
+        "watermark",
+        "watermark.config",
+        "watermark.params",
+        "watermark.master.params",
+    ] {
         let file = tail_file(&[("watermark.device", &device), (name, &device)]);
         assert!(container::has_rendered_watermark(&file), "{name}");
     }

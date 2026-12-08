@@ -11,8 +11,12 @@ fn main() {
         match xdremux_core::iso_validate::validate_gain_map_structure(&data) {
             Ok(s) => println!(
                 "{path}: OK grid={}x{} tiles={} pixi_ch={} chroma_idc={} profile={}",
-                s.columns, s.rows, s.tile_item_ids.len(), s.channel_count,
-                s.chroma_format_idc, s.general_profile_idc
+                s.columns,
+                s.rows,
+                s.tile_item_ids.len(),
+                s.channel_count,
+                s.chroma_format_idc,
+                s.general_profile_idc
             ),
             Err(e) => println!("{path}: ERR {e}"),
         }

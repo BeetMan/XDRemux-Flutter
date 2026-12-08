@@ -37,9 +37,7 @@ pub struct GainMapParams {
 
 /// Build a lookup table of `count` entries sampled at i/1000.
 fn make_lut(count: usize, f: impl Fn(f64) -> f64) -> Vec<f32> {
-    (0..count)
-        .map(|i| f(i as f64 / 1000.0) as f32)
-        .collect()
+    (0..count).map(|i| f(i as f64 / 1000.0) as f32).collect()
 }
 
 /// Align `value` up to the next multiple of `alignment`.
@@ -285,7 +283,10 @@ mod tests {
         let _sum: u64 = output.iter().map(|&v| v as u64).take(width * height).sum();
         // Most pixels should have some gain
         let non_zero = output.iter().filter(|&&v| v > 0).count();
-        assert!(non_zero > 0, "gain map should have non-zero pixels for mid-gray");
+        assert!(
+            non_zero > 0,
+            "gain map should have non-zero pixels for mid-gray"
+        );
     }
 
     #[test]

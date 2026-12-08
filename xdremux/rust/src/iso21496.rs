@@ -179,8 +179,9 @@ fn validate_uhdr_gain_parameters(info: &OppoUhdrInfo) -> Result<(), String> {
 /// are ignored, matching how [`make_imageio_native_tmap_payload`] and
 /// [`make_iso21496_metadata_payload`] read per-channel fields.
 ///
-/// [`build_iso_metadata`] does not call this. An LHDR scale of 1 produces
-/// equal headrooms and still writes a 62-byte tmap.
+/// [`build_iso_metadata`] maps the zero-boost LHDR case (EDR scale 1) onto
+/// a placeholder alternate headroom before writing, so its output passes
+/// this validation by construction.
 pub fn validate_iso_meta(meta: &IsoMeta) -> Result<(), String> {
     if meta.channel_count == 0 || meta.channel_count > 3 {
         return Err(format!(
@@ -195,9 +196,7 @@ pub fn validate_iso_meta(meta: &IsoMeta) -> Result<(), String> {
         return Err("ISO gain-map headroom and scale must be finite".into());
     }
     if meta.hdr_capacity_min == meta.hdr_capacity_max {
-        return Err(
-            "ISO gain-map base and alternate headrooms must not be equal".into(),
-        );
+        return Err("ISO gain-map base and alternate headrooms must not be equal".into());
     }
 
     let channel_fields: [(&str, &Vec<f32>); 5] = [
@@ -261,11 +260,7 @@ pub fn build_iso_metadata_from_uhdr(floats: &[f32]) -> Result<IsoMeta, String> {
     let info = parse_oppo_uhdr_info(floats)?;
     validate_uhdr_gain_parameters(&info)?;
 
-    let gain_map_min: Vec<f32> = info
-        .ratio_min
-        .iter()
-        .map(|&v| safe_log2(v))
-        .collect();
+    let gain_map_min: Vec<f32> = info.ratio_min.iter().map(|&v| safe_log2(v)).collect();
     let gain_map_max: Vec<f32> = info.ratio_max.iter().map(|&v| safe_log2(v)).collect();
     let cap_min = safe_log2(info.display_ratio_sdr).max(0.0);
     // Upstream clamps the alternate headroom at unity before the log, so a
@@ -307,23 +302,32 @@ pub fn build_iso_metadata_from_uhdr(floats: &[f32]) -> Result<IsoMeta, String> {
 ///
 /// For LHDR, the gain map is monochrome (channel_count = 1) and derived
 /// purely from the EDR scale factor.
+///
+/// An EDR scale of 1 means the scene had no highlight boost, so the gain
+/// map is all zeroes and both headrooms would come out 0. C.2.3 rejects
+/// equal headrooms, so this follows the same placeholder the UHDR path
+/// uses: the alternate headroom becomes the base headroom plus 1. The map
+/// still renders the SDR base unchanged at any headroom.
 pub fn build_iso_metadata(edr_scale: f32) -> IsoMeta {
     let edr = edr_scale.max(1.0);
     let gm_max = safe_log2(edr);
+    let cap_max = if gm_max == 0.0 { 1.0 } else { gm_max };
 
-    IsoMeta {
+    let meta = IsoMeta {
         gain_map_min: vec![0.0],
         gain_map_max: vec![gm_max],
         gamma: vec![1.0],
         offset_sdr: vec![0.0],
         offset_hdr: vec![0.0],
         hdr_capacity_min: 0.0,
-        hdr_capacity_max: gm_max,
+        hdr_capacity_max: cap_max,
         base_rendition_is_hdr: false,
         scale: edr,
         channel_count: 1,
         use_base_color_space: true,
-    }
+    };
+    debug_assert!(validate_iso_meta(&meta).is_ok());
+    meta
 }
 
 /// Build a HEIF `clli` (content light level) item property for an ISO 21496-1
@@ -570,8 +574,14 @@ pub fn make_apple_tmap_payload(meta: &IsoMeta) -> Vec<u8> {
 
     let mut out = Vec::with_capacity(62);
     // Header: 6 bytes
-    out.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00,
-        if meta.use_base_color_space { 0x40 } else { 0 }]);
+    out.extend_from_slice(&[
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        if meta.use_base_color_space { 0x40 } else { 0 },
+    ]);
     // 14 × i32be fixed-point values. Base/alternate offset use
     // zero_as_one — writing 1/100000 instead of 0/100000.
     for (i, v) in values.iter().enumerate() {
@@ -677,10 +687,8 @@ pub fn make_clean_tmap_payload(meta: &IsoMeta) -> Vec<u8> {
 /// Returns 3 if any channel-valued field has 3 values and at least one
 /// differs from the first. A 2-element list never triggers multichannel.
 fn channel_count_for_iso_meta(meta: &IsoMeta) -> usize {
-    let check = |v: &[f32]| {
-        v.len() >= 3
-            && ((v[0] - v[1]).abs() > 1e-6 || (v[0] - v[2]).abs() > 1e-6)
-    };
+    let check =
+        |v: &[f32]| v.len() >= 3 && ((v[0] - v[1]).abs() > 1e-6 || (v[0] - v[2]).abs() > 1e-6);
     if check(&meta.gain_map_min)
         || check(&meta.gain_map_max)
         || check(&meta.gamma)
@@ -813,6 +821,35 @@ mod tests {
         assert!((safe_log2(4.0) - 2.0).abs() < 0.001);
     }
 
+    // ---------- LHDR scale-to-ISO projection ----------
+
+    #[test]
+    fn lhdr_scale_one_writes_valid_placeholder_headroom() {
+        // Regression: scale 1 used to produce hdr_capacity_min == max == 0,
+        // which ISO 21496-1 C.2.3 rejects, yet the 62-byte tmap was written.
+        let meta = build_iso_metadata(1.0);
+        assert!(validate_iso_meta(&meta).is_ok());
+        assert_ne!(meta.hdr_capacity_min, meta.hdr_capacity_max);
+        assert_eq!(meta.hdr_capacity_max, 1.0);
+        // The gain map itself stays truthful: zero boost everywhere.
+        assert_eq!(meta.gain_map_max, vec![0.0]);
+    }
+
+    #[test]
+    fn lhdr_scale_below_one_clamps_like_scale_one() {
+        let meta = build_iso_metadata(0.5);
+        assert!(validate_iso_meta(&meta).is_ok());
+        assert_eq!(meta.scale, 1.0);
+    }
+
+    #[test]
+    fn lhdr_boosted_scale_keeps_natural_headroom() {
+        let meta = build_iso_metadata(4.0);
+        assert!(validate_iso_meta(&meta).is_ok());
+        assert!((meta.hdr_capacity_max - 2.0).abs() < 0.001);
+        assert_eq!(meta.hdr_capacity_min, 0.0);
+    }
+
     // ---------- UHDR parsing ----------
 
     #[test]
@@ -936,8 +973,6 @@ mod tests {
     fn hdr_capacity_is_clamped_when_source_ratio_is_below_one() {
         // Clamping a sub-unity alternate ratio to 1 makes both headrooms 0.
         // The alternate headroom then falls back to the max content boost.
-        // LHDR does not use this builder: build_iso_metadata(1.0) still
-        // returns the equal pair.
         for unset in [0.5, 0.0] {
             let mut floats = make_sample_uhdr_floats();
             floats[17] = unset;
@@ -945,9 +980,11 @@ mod tests {
             assert_eq!(meta.hdr_capacity_min, 0.0);
             assert!((meta.hdr_capacity_max - 4.926f32.log2()).abs() < 1e-6);
         }
+        // The LHDR builder applies the same zero-boost placeholder, so a
+        // scale of 1 no longer yields the equal pair either.
         let lhdr = build_iso_metadata(1.0);
-        assert_eq!(lhdr.hdr_capacity_min, lhdr.hdr_capacity_max);
-        assert!(validate_iso_meta(&lhdr).is_err());
+        assert_ne!(lhdr.hdr_capacity_min, lhdr.hdr_capacity_max);
+        assert!(validate_iso_meta(&lhdr).is_ok());
     }
 
     #[test]
@@ -979,13 +1016,12 @@ mod tests {
         assert!(validate_iso_meta(&meta).is_err());
         let mut meta = build_iso_metadata(4.0);
         meta.gamma = vec![0.0];
-        assert!(validate_iso_meta(&meta)
-            .unwrap_err()
-            .contains("gamma"));
+        assert!(validate_iso_meta(&meta).unwrap_err().contains("gamma"));
 
-        // Equal headrooms are invalid. This meta is what LHDR scale 1 builds;
-        // that builder does not call this function.
-        let mut meta = build_iso_metadata(1.0);
+        // Equal headrooms are invalid. LHDR scale 1 no longer produces
+        // them, so force the pair equal manually.
+        let mut meta = build_iso_metadata(4.0);
+        meta.hdr_capacity_max = meta.hdr_capacity_min;
         assert!(validate_iso_meta(&meta)
             .unwrap_err()
             .contains("headrooms must not be equal"));
@@ -1033,7 +1069,9 @@ mod tests {
     fn build_iso_from_edr_one() {
         let meta = build_iso_metadata(1.0);
         assert_eq!(meta.channel_count, 1);
-        assert!((meta.hdr_capacity_max - 0.0).abs() < 0.001);
+        // No highlight boost: the alternate headroom is the C.2.3-legal
+        // placeholder (base + 1), never equal to the base headroom.
+        assert!((meta.hdr_capacity_max - 1.0).abs() < 0.001);
     }
 
     // ---------- XMP ----------

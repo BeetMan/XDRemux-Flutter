@@ -28,6 +28,9 @@ fn main() -> Result<(), String> {
     let mut out = data.clone();
     replace_item_payload(&mut out, item_id, None, &texture_info_payload(seed))?;
     std::fs::write(&args[2], out).map_err(|e| format!("write: {e}"))?;
-    println!("OK: swapped texture_styles payload of item {item_id} -> {}", args[2]);
+    println!(
+        "OK: swapped texture_styles payload of item {item_id} -> {}",
+        args[2]
+    );
     Ok(())
 }

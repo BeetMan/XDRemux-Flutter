@@ -135,7 +135,10 @@ pub fn monotonic_global_tone_curve(
 /// Decode a 516-byte key-3 resource the way the consumer does.
 pub fn decode_global_tone_curve(data: &[u8]) -> Result<Vec<f32>, String> {
     if data.len() != GTC_BYTE_COUNT || u16::from_le_bytes([data[0], data[1]]) != 257 {
-        return Err(format!("styles fit: GTC resource is not 257/516 ({} bytes)", data.len()));
+        return Err(format!(
+            "styles fit: GTC resource is not 257/516 ({} bytes)",
+            data.len()
+        ));
     }
     Ok(data[2..2 + GTC_NODE_COUNT * 2]
         .chunks_exact(2)
@@ -161,7 +164,10 @@ pub fn sample_gtc_linear(samples: &[f32], code: f32) -> f32 {
 
 /// Apply the shared GTC to every channel code.
 pub fn apply_global_tone_curve(codes: &[f32], samples: &[f32]) -> Vec<f32> {
-    codes.iter().map(|&c| sample_gtc_linear(samples, c)).collect()
+    codes
+        .iter()
+        .map(|&c| sample_gtc_linear(samples, c))
+        .collect()
 }
 
 fn gtc_node_index(code: f32) -> usize {
@@ -209,7 +215,11 @@ fn isotonic_curve(values: &[f64], counts: &[f64]) -> Vec<f32> {
     let mean = |b: &Block| b.weighted_value / b.weight.max(f64::MIN_POSITIVE);
     let mut blocks: Vec<Block> = Vec::with_capacity(values.len());
     for (index, &value) in values.iter().enumerate() {
-        let weight = if counts[index] > 0.0 { counts[index] } else { 1.0 };
+        let weight = if counts[index] > 0.0 {
+            counts[index]
+        } else {
+            1.0
+        };
         blocks.push(Block {
             lower: index,
             upper: index,
@@ -319,7 +329,11 @@ pub fn revert_local_style_data(
         let mut matrix = vec![0.0_f64; P * P];
         for row in 0..P {
             for column in 0..P {
-                let (r, c) = if column < row { (column, row) } else { (row, column) };
+                let (r, c) = if column < row {
+                    (column, row)
+                } else {
+                    (row, column)
+                };
                 matrix[row * P + column] = cell[r * P + c];
             }
         }
@@ -342,7 +356,11 @@ pub fn revert_local_style_data(
             }
         }
         for (index, delta) in block.iter().enumerate() {
-            let identity = if IDENTITY_INDICES.contains(&index) { 1.0 } else { 0.0 };
+            let identity = if IDENTITY_INDICES.contains(&index) {
+                1.0
+            } else {
+                0.0
+            };
             let value = identity + *delta as f32;
             out.extend_from_slice(&crate::linear_thumbnail::f32_to_f16(value).to_le_bytes());
         }
@@ -636,7 +654,11 @@ mod tests {
         let mut out = Vec::with_capacity(STYLE_DATA_BYTE_COUNT);
         for _ in 0..TILE_COUNT {
             for i in 0..BLOCK_VALUE_COUNT {
-                let v: u16 = if IDENTITY_INDICES.contains(&i) { 0x3c00 } else { 0 };
+                let v: u16 = if IDENTITY_INDICES.contains(&i) {
+                    0x3c00
+                } else {
+                    0
+                };
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -688,10 +710,20 @@ mod tests {
         let curve = monotonic_global_tone_curve(&thumbnail, &primary).unwrap();
         assert_eq!(curve.data.len(), GTC_BYTE_COUNT);
         assert_eq!(&curve.data[..2], &257u16.to_le_bytes());
-        assert_eq!(&curve.data[512..514], &curve.data[514..516], "last node repeats");
+        assert_eq!(
+            &curve.data[512..514],
+            &curve.data[514..516],
+            "last node repeats"
+        );
         assert!(monotonic(&curve.linear_samples));
-        assert_eq!(curve.linear_samples, decode_global_tone_curve(&curve.data).unwrap());
-        assert!(curve.linear_samples[255] < 0.4, "final node normalized to white");
+        assert_eq!(
+            curve.linear_samples,
+            decode_global_tone_curve(&curve.data).unwrap()
+        );
+        assert!(
+            curve.linear_samples[255] < 0.4,
+            "final node normalized to white"
+        );
 
         let mapped = apply_global_tone_curve(&thumbnail, &curve.linear_samples);
         let written_rmse = rmse_raw(&mapped, &primary);
@@ -747,7 +779,10 @@ mod tests {
         let curve = monotonic_global_tone_curve(&thumbnail, &primary).unwrap();
         assert!(monotonic(&curve.linear_samples));
         assert!(curve.populated_bins < 256);
-        assert!(curve.linear_samples.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        assert!(curve
+            .linear_samples
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
     }
 
     #[test]
@@ -763,7 +798,10 @@ mod tests {
     /// from styled primary to recovered thumbnail.
     #[test]
     fn key1_fit_is_local_and_points_from_styled_to_recovered() {
-        assert_eq!(tile_index(1, 0, 0) * BLOCK_VALUE_COUNT, GRID_HEIGHT * PLANE_COUNT * BLOCK_VALUE_COUNT);
+        assert_eq!(
+            tile_index(1, 0, 0) * BLOCK_VALUE_COUNT,
+            GRID_HEIGHT * PLANE_COUNT * BLOCK_VALUE_COUNT
+        );
         let (width, height) = (24, 18);
         let mut styled = vec![0.0_f32; width * height * 3];
         let mut recovered = vec![0.0_f32; width * height * 3];
@@ -798,10 +836,15 @@ mod tests {
 
     #[test]
     fn apply_style_data_identity_preserves_rgb() {
-        let rgb = [0.2_f32, 0.45, 0.7, 0.05, 0.1, 0.9, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let rgb = [
+            0.2_f32, 0.45, 0.7, 0.05, 0.1, 0.9, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+        ];
         let applied = apply_style_data(&identity_style_data(), 2, 2, &rgb).unwrap();
         for (actual, expected) in applied.iter().zip(rgb) {
-            assert!((actual - expected).abs() < 1e-5, "identity moved {expected} to {actual}");
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "identity moved {expected} to {actual}"
+            );
         }
         assert!(mean_abs_chroma_delta(&rgb, &applied) < 1e-6);
         assert!(apply_style_data(&identity_style_data(), 1, 1, &[0.0; 6]).is_err());
@@ -842,11 +885,17 @@ mod tests {
         let data = revert_local_style_data(width, height, &styled, &recovered).unwrap();
         let painted = apply_style_data(&data, width, height, &styled).unwrap();
         let invented = mean_abs_chroma_delta(&styled, &painted);
-        assert!(invented > 0.02, "fit should repaint chromaticity, got {invented}");
+        assert!(
+            invented > 0.02,
+            "fit should repaint chromaticity, got {invented}"
+        );
 
         let kept = apply_style_data(&identity_style_data(), width, height, &styled).unwrap();
         let preserved = mean_abs_chroma_delta(&styled, &kept);
-        assert!(preserved < 1e-3, "identity changed chromaticity by {preserved}");
+        assert!(
+            preserved < 1e-3,
+            "identity changed chromaticity by {preserved}"
+        );
     }
 
     #[test]
@@ -913,7 +962,10 @@ mod tests {
         let applied = apply_style_data(&fitted.style_data, width, height, &primary).unwrap();
         let fit_err = rmse_raw(&applied, &s);
         let id_err = rmse_raw(&primary, &s);
-        assert!(fit_err < id_err * 0.85, "key1 fit {fit_err} vs identity {id_err}");
+        assert!(
+            fit_err < id_err * 0.85,
+            "key1 fit {fit_err} vs identity {id_err}"
+        );
     }
 
     #[test]

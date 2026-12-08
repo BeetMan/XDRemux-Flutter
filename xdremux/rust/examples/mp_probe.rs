@@ -53,7 +53,11 @@ fn main() {
                     .file_name()
                     .unwrap()
                     .to_string_lossy();
-                println!("{{\"file\":\"{}\",\"error\":{}}}", name, serde_json::json!(e));
+                println!(
+                    "{{\"file\":\"{}\",\"error\":{}}}",
+                    name,
+                    serde_json::json!(e)
+                );
             }
         }
     }

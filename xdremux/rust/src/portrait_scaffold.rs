@@ -25,9 +25,7 @@
 //!     settings (the golden scaffold re-encodes; content is identical 8-bit
 //!     SDR, so we keep the passthrough bitstreams).
 
-use crate::isobmff::{
-    self, IlocEntry, IpmaEntry, IrefEntry, ParsedMeta,
-};
+use crate::isobmff::{self, IlocEntry, IpmaEntry, IrefEntry, ParsedMeta};
 
 use crate::portrait_graft::{find_top, idat_payload, top_level_boxes};
 
@@ -43,8 +41,7 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
     let std_top = top_level_boxes(standard)?;
     let std_meta_hdr = find_top(&std_top, b"meta").ok_or("no meta box")?;
     let std_mdat_hdr = find_top(&std_top, b"mdat").ok_or("no mdat box")?;
-    let std_meta =
-        isobmff::parse_source_meta(standard).map_err(|e| format!("meta parse: {e}"))?;
+    let std_meta = isobmff::parse_source_meta(standard).map_err(|e| format!("meta parse: {e}"))?;
     let std_idat = idat_payload(standard, &std_meta_hdr).unwrap_or_default();
 
     let primary = std_meta.primary_id;
@@ -84,7 +81,12 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
         }
         for p in &std_meta.props {
             if p.ptype == "ispe" {
-                eprintln!("ispe idx={} len={} head={:02x?}", p.index, p.raw.len(), &p.raw[..p.raw.len().min(20)]);
+                eprintln!(
+                    "ispe idx={} len={} head={:02x?}",
+                    p.index,
+                    p.raw.len(),
+                    &p.raw[..p.raw.len().min(20)]
+                );
             }
         }
     }
@@ -102,9 +104,11 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
     let x265_matte = |w: u32, h: u32, use_420: bool| -> Result<(Vec<u8>, Vec<u8>), String> {
         let pixels = vec![0u8; (w * h) as usize];
         let refs: Vec<&[u8]> = vec![&pixels];
-        let (stream, chroma) = crate::hevc::encode_tiles(&refs, w, h, 1, use_420, crate::hevc::HevcContent::Matte)
-            .map_err(|e| format!("matte HEVC encode: {e}"))?
-            .into_single().ok_or("matte encode produced no stream")?;
+        let (stream, chroma) =
+            crate::hevc::encode_tiles(&refs, w, h, 1, use_420, crate::hevc::HevcContent::Matte)
+                .map_err(|e| format!("matte HEVC encode: {e}"))?
+                .into_single()
+                .ok_or("matte encode produced no stream")?;
         let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
             .ok_or("matte hvcC extraction failed")?;
         let idr = crate::hevc::drop_parameter_nals(&stream);
@@ -116,13 +120,24 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
         let raw = std::fs::read(&raw_path).map_err(|e| format!("matte raw: {e}"))?;
         if raw.len() != (matte_w * matte_h) as usize {
             return Err(format!(
-                "matte raw size {} != {}x{}", raw.len(), matte_w, matte_h
+                "matte raw size {} != {}x{}",
+                raw.len(),
+                matte_w,
+                matte_h
             ));
         }
         let refs: Vec<&[u8]> = vec![&raw];
-        let (stream, chroma) = crate::hevc::encode_tiles(&refs, matte_w, matte_h, 1, false, crate::hevc::HevcContent::Matte)
-            .map_err(|e| format!("matte HEVC encode: {e}"))?
-            .into_single().ok_or("matte encode produced no stream")?;
+        let (stream, chroma) = crate::hevc::encode_tiles(
+            &refs,
+            matte_w,
+            matte_h,
+            1,
+            false,
+            crate::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("matte HEVC encode: {e}"))?
+        .into_single()
+        .ok_or("matte encode produced no stream")?;
         let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
             .ok_or("matte hvcC extraction failed")?;
         let idr = crate::hevc::drop_parameter_nals(&stream);
@@ -139,8 +154,8 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
     };
 
     // ---- 3. XMP payloads -----------------------------------------------
-    let exif_payload = item_payload(standard, &std_meta, exif_item.item_id)
-        .ok_or("Exif item payload missing")?;
+    let exif_payload =
+        item_payload(standard, &std_meta, exif_item.item_id).ok_or("Exif item payload missing")?;
     let (datetime, offset_time) = exif_datetime(&exif_payload)
         .unwrap_or_else(|| ("1970:01:01 00:00:00".to_string(), "+00:00".to_string()));
     let dates_xmp = build_dates_xmp(&datetime, &offset_time);
@@ -152,13 +167,7 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("Exif MakerNote injection: {e}"))?;
 
     // ---- 5. New item IDs -----------------------------------------------
-    let mut next_id = std_meta
-        .items
-        .iter()
-        .map(|i| i.item_id)
-        .max()
-        .unwrap_or(1)
-        + 1;
+    let mut next_id = std_meta.items.iter().map(|i| i.item_id).max().unwrap_or(1) + 1;
     // Avoid colliding with grpl/altr group_ids (R2 bug): group ids share
     // the same namespace in some readers; bump past any group id too.
     let max_group = max_group_id(standard, &std_meta_hdr).unwrap_or(0);
@@ -338,8 +347,7 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
     let matte_xmp_len = matte_xmp.len() as u64;
     new_idat.extend_from_slice(&matte_xmp);
 
-    let std_mdat_payload =
-        standard[std_mdat_hdr.data_start..std_mdat_hdr.data_end].to_vec();
+    let std_mdat_payload = standard[std_mdat_hdr.data_start..std_mdat_hdr.data_end].to_vec();
     let mut appended_mdat = Vec::new();
     let exif_rel_off = appended_mdat.len() as u64;
     appended_mdat.extend_from_slice(&new_exif_payload);
@@ -347,11 +355,7 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
     appended_mdat.extend_from_slice(&matte_stream);
 
     // ---- 11. ipco rebuild ------------------------------------------------
-    let mut new_ipco: Vec<u8> = std_meta
-        .props
-        .iter()
-        .flat_map(|p| p.raw.clone())
-        .collect();
+    let mut new_ipco: Vec<u8> = std_meta.props.iter().flat_map(|p| p.raw.clone()).collect();
     for p in &appended {
         new_ipco.extend_from_slice(&p.raw);
     }
@@ -549,7 +553,13 @@ fn build_maker_note() -> Vec<u8> {
     let uuid = uuid_v4_upper();
     // 91 bytes, copied verbatim from the golden scaffold (keys '0'..'7').
     let flags_bplist: &[u8] = &[
-        0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0a, 0x0a, 0x0a, 0x09, 0x0b, 0x09, 0x51, 0x37, 0x51, 0x33, 0x51, 0x34, 0x51, 0x30, 0x51, 0x35, 0x51, 0x31, 0x51, 0x36, 0x51, 0x32, 0x10, 0x00, 0x10, 0x01, 0x10, 0x04, 0x08, 0x19, 0x1b, 0x1d, 0x1f, 0x21, 0x23, 0x25, 0x27, 0x29, 0x2b, 0x2d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2f,
+        0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+        0x07, 0x08, 0x09, 0x0a, 0x0a, 0x0a, 0x0a, 0x09, 0x0b, 0x09, 0x51, 0x37, 0x51, 0x33, 0x51,
+        0x34, 0x51, 0x30, 0x51, 0x35, 0x51, 0x31, 0x51, 0x36, 0x51, 0x32, 0x10, 0x00, 0x10, 0x01,
+        0x10, 0x04, 0x08, 0x19, 0x1b, 0x1d, 0x1f, 0x21, 0x23, 0x25, 0x27, 0x29, 0x2b, 0x2d, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x2f,
     ];
     let uuid_bytes = {
         let mut u = uuid.into_bytes();
@@ -657,11 +667,19 @@ impl Bo {
         }
     }
     fn put_u16(self, out: &mut [u8], v: u16) {
-        let b = if self.0 { v.to_be_bytes() } else { v.to_le_bytes() };
+        let b = if self.0 {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        };
         out.copy_from_slice(&b);
     }
     fn put_u32(self, out: &mut [u8], v: u32) {
-        let b = if self.0 { v.to_be_bytes() } else { v.to_le_bytes() };
+        let b = if self.0 {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        };
         out.copy_from_slice(&b);
     }
 }
@@ -720,14 +738,13 @@ fn read_ifd(tiff: &[u8], bo: Bo, ifd_off: u32) -> Option<(Vec<IfdEntry>, u32)> {
         let cnt = bo.u32(&tiff[e + 4..e + 8]);
         let value_field_pos = e + 8;
         let inline_capacity = 4u64;
-        let payload_offset = type_size(typ)
-            .and_then(|ts| {
-                if ts.saturating_mul(cnt as u64) > inline_capacity {
-                    Some(bo.u32(&tiff[e + 8..e + 12]))
-                } else {
-                    None
-                }
-            });
+        let payload_offset = type_size(typ).and_then(|ts| {
+            if ts.saturating_mul(cnt as u64) > inline_capacity {
+                Some(bo.u32(&tiff[e + 8..e + 12]))
+            } else {
+                None
+            }
+        });
         entries.push(IfdEntry {
             tag,
             typ,
@@ -868,13 +885,19 @@ pub(crate) fn inject_maker_note(exif: &[u8], maker_note: &[u8]) -> Result<Vec<u8
             if matches!(e.tag, 0x8769 | 0x8825 | 0x014a) && e.typ == 4 {
                 let v = bo.u32(&tiff[e.value_field_pos..e.value_field_pos + 4]);
                 if v >= shift_after {
-                    bo.put_u32(&mut patched[e.value_field_pos..e.value_field_pos + 4], v + 12);
+                    bo.put_u32(
+                        &mut patched[e.value_field_pos..e.value_field_pos + 4],
+                        v + 12,
+                    );
                 }
                 continue;
             }
             if let Some(po) = e.payload_offset {
                 if po >= shift_after {
-                    bo.put_u32(&mut patched[e.value_field_pos..e.value_field_pos + 4], po + 12);
+                    bo.put_u32(
+                        &mut patched[e.value_field_pos..e.value_field_pos + 4],
+                        po + 12,
+                    );
                 }
             }
         }
@@ -902,7 +925,6 @@ pub(crate) fn inject_maker_note(exif: &[u8], maker_note: &[u8]) -> Result<Vec<u8
 pub(crate) fn max_group_id_pub(data: &[u8], meta: &isobmff::BoxHeader) -> Option<u32> {
     max_group_id(data, meta)
 }
-
 
 /// Minimal manifest-entry parse for callers that only need (name, offset,
 /// length) from the tail JSON array.
@@ -935,7 +957,11 @@ pub(crate) fn parse_manifest_entries(
             }
         }
         if let (Some(n), Some(o), Some(l)) = (name, offset, length) {
-            out.push(TailEntrySpec { name: n, offset: o, length: l });
+            out.push(TailEntrySpec {
+                name: n,
+                offset: o,
+                length: l,
+            });
         }
     }
     Some(out)

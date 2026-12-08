@@ -52,10 +52,7 @@ fn make_box(btype: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 
 /// Find an item's `ispe` dimensions via ipma association.
 fn item_ispe(meta: &isobmff::ParsedMeta, item_id: u32) -> Option<(u32, u32)> {
-    let assoc = meta
-        .ipma_entries
-        .iter()
-        .find(|e| e.item_id == item_id)?;
+    let assoc = meta.ipma_entries.iter().find(|e| e.item_id == item_id)?;
     assoc.associations.iter().find_map(|(index, _)| {
         meta.props
             .iter()
@@ -78,11 +75,7 @@ fn make_uri_metadata_infe(item_id: u32, uri: &str) -> Vec<u8> {
 }
 
 /// Inject a `uri metadata` item with the given URI and payload into `data`.
-pub fn inject_uri_metadata_item(
-    data: &[u8],
-    uri: &str,
-    payload: &[u8],
-) -> Result<Vec<u8>, String> {
+pub fn inject_uri_metadata_item(data: &[u8], uri: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
     let top = isobmff::parse_boxes(data, 0, data.len());
     let meta_box = top
         .iter()
@@ -164,7 +157,11 @@ pub fn inject_uri_metadata_item(
     // Rebuild iref: append cdsc entry. Native Apple captures reference the
     // primary grid AND the tmap item (texture_styles applies to the composed
     // grid + its tile map), so mirror that contract when a tmap exists.
-    let tmap_id = parsed.items.iter().find(|i| i.itype == "tmap").map(|i| i.item_id);
+    let tmap_id = parsed
+        .items
+        .iter()
+        .find(|i| i.itype == "tmap")
+        .map(|i| i.item_id);
     let mut to_ids: Vec<u32> = vec![primary_id];
     if let Some(tid) = tmap_id {
         if tid != primary_id {
@@ -268,8 +265,7 @@ pub fn inject_uri_metadata_item(
         mdat_bytes[0..4].copy_from_slice(&(grown as u32).to_be_bytes());
     }
 
-    let mut out =
-        Vec::with_capacity(data.len() + delta_total as usize + payload.len());
+    let mut out = Vec::with_capacity(data.len() + delta_total as usize + payload.len());
     out.extend_from_slice(&data[..meta_box.box_start]);
     out.extend_from_slice(&new_meta);
     out.extend_from_slice(&data[meta_box.box_start + meta_box.size as usize..mdat.box_start]);

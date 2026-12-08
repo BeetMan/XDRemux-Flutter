@@ -101,22 +101,28 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
     // "x265 rejected" finding was actually an annex-B-in-mdat bug. Envs:
     // XSCAFFOLD_VT_MATTE=1 embedded VT constant; XSCAFFOLD_X265_MATTE_420=1
     // (with XDREMUX_GM_420=1) 4:2:0 gray variant.
-    let x265_matte =
-        |w: u32, h: u32, use_420: bool| -> Result<(Vec<u8>, Vec<u8>), String> {
-            let pixels = vec![0u8; (w * h) as usize];
-            let refs: Vec<&[u8]> = vec![&pixels];
-            let (stream, chroma) = xdremux_core::hevc::encode_tiles(&refs, w, h, 1, use_420, xdremux_core::hevc::HevcContent::Matte)
-                .map_err(|e| format!("matte HEVC encode: {e}"))?
-                .into_single()
-                .ok_or("matte encode produced no stream")?;
-            let hvcc = xdremux_core::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
-                .ok_or("matte hvcC extraction failed")?;
-            let idr = xdremux_core::hevc::drop_parameter_nals(&stream);
-            Ok((
-                xdremux_core::hevc::hevc_byte_stream_to_length_prefixed(&idr),
-                hvcc,
-            ))
-        };
+    let x265_matte = |w: u32, h: u32, use_420: bool| -> Result<(Vec<u8>, Vec<u8>), String> {
+        let pixels = vec![0u8; (w * h) as usize];
+        let refs: Vec<&[u8]> = vec![&pixels];
+        let (stream, chroma) = xdremux_core::hevc::encode_tiles(
+            &refs,
+            w,
+            h,
+            1,
+            use_420,
+            xdremux_core::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("matte HEVC encode: {e}"))?
+        .into_single()
+        .ok_or("matte encode produced no stream")?;
+        let hvcc = xdremux_core::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
+            .ok_or("matte hvcC extraction failed")?;
+        let idr = xdremux_core::hevc::drop_parameter_nals(&stream);
+        Ok((
+            xdremux_core::hevc::hevc_byte_stream_to_length_prefixed(&idr),
+            hvcc,
+        ))
+    };
     let (matte_stream, matte_hvcc) = if let Ok(raw_path) = std::env::var("XSCAFFOLD_MATTE_RAW") {
         // Real matte bitmap (raw gray8, matte_w x matte_h), e.g. from the
         // `sky-matte` subcommand's SegFormer output.
@@ -130,10 +136,17 @@ pub fn scaffold(standard: &[u8]) -> Result<Vec<u8>, String> {
             ));
         }
         let refs: Vec<&[u8]> = vec![&raw];
-        let (stream, chroma) = xdremux_core::hevc::encode_tiles(&refs, matte_w, matte_h, 1, false, xdremux_core::hevc::HevcContent::Matte)
-            .map_err(|e| format!("matte HEVC encode: {e}"))?
-            .into_single()
-            .ok_or("matte encode produced no stream")?;
+        let (stream, chroma) = xdremux_core::hevc::encode_tiles(
+            &refs,
+            matte_w,
+            matte_h,
+            1,
+            false,
+            xdremux_core::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("matte HEVC encode: {e}"))?
+        .into_single()
+        .ok_or("matte encode produced no stream")?;
         let hvcc = xdremux_core::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
             .ok_or("matte hvcC extraction failed")?;
         let idr = xdremux_core::hevc::drop_parameter_nals(&stream);

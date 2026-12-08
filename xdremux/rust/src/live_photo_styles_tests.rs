@@ -53,7 +53,11 @@ fn paired_movie() -> Vec<u8> {
     stsd.extend_from_slice(&entry);
     let stbl = make_box(
         b"stbl",
-        &[full_box(b"stsd", 0, 0, &stsd), full_box(b"stts", 0, 0, &stts)].concat(),
+        &[
+            full_box(b"stsd", 0, 0, &stsd),
+            full_box(b"stts", 0, 0, &stts),
+        ]
+        .concat(),
     );
     let minf = make_box(b"minf", &stbl);
     let mdia = make_box(b"mdia", &[mdhd, hdlr, minf].concat());
@@ -88,7 +92,12 @@ fn attach_still(
 ) -> Result<Vec<u8>, String> {
     attach_with(mov, styles, level, |video, _, w, h| {
         let thumbnail = thumbnail((4 - video.display_cw_quarter_turns()) % 4, w, h)?;
-        Ok(StyleFrames::from_still(thumbnail, styles, level, video.durations.len()))
+        Ok(StyleFrames::from_still(
+            thumbnail,
+            styles,
+            level,
+            video.durations.len(),
+        ))
     })
 }
 
@@ -132,9 +141,12 @@ fn variable_size_companion_samples_follow_presentation_timing() {
             thumbnails: TrackSamples::individual(packets.clone()),
             hvcc: vec![1, 2, 3],
             matrix: 9,
-            info: Some(TrackSamples::individual(packets.iter().map(|p| mebx_sample(p)))),
+            info: Some(TrackSamples::individual(
+                packets.iter().map(|p| mebx_sample(p)),
+            )),
         })
-    }).unwrap();
+    })
+    .unwrap();
 
     let moov = moov_of(&out);
     let tracks = traks(moov);
@@ -147,8 +159,13 @@ fn variable_size_companion_samples_follow_presentation_timing() {
         let stbl = direct_child(moov, &minf, b"stbl").unwrap();
         let stsz = direct_child(moov, &stbl, b"stsz").unwrap();
         let words: Vec<usize> = moov[stsz.payload_offset() + 4..stsz.end()]
-            .chunks_exact(4).map(be).collect();
-        assert_eq!(words, [vec![0, 3], samples.iter().map(Vec::len).collect()].concat());
+            .chunks_exact(4)
+            .map(be)
+            .collect();
+        assert_eq!(
+            words,
+            [vec![0, 3], samples.iter().map(Vec::len).collect()].concat()
+        );
         let at = chunk_offset(moov, track);
         let data = samples.concat();
         assert_eq!(&out[at..at + data.len()], &data);
@@ -161,7 +178,10 @@ fn variable_size_companion_samples_follow_presentation_timing() {
 
 #[test]
 fn level_parsing_and_order() {
-    assert_eq!(MovieStyleLevel::parse("Thumbnail"), Some(MovieStyleLevel::Thumbnail));
+    assert_eq!(
+        MovieStyleLevel::parse("Thumbnail"),
+        Some(MovieStyleLevel::Thumbnail)
+    );
     assert_eq!(MovieStyleLevel::parse(" b "), Some(MovieStyleLevel::Info));
     assert_eq!(MovieStyleLevel::parse("full"), Some(MovieStyleLevel::Full));
     assert_eq!(MovieStyleLevel::parse("off"), Some(MovieStyleLevel::Off));
@@ -192,7 +212,10 @@ fn bplist_reader_round_trips_writer_output() {
     assert_eq!(lookup(&dict, "4"), Some(&PlistValue::Real(6.5)));
     assert_eq!(lookup(&dict, "3"), Some(&PlistValue::Data(vec![7u8; 516])));
     assert_eq!(lookup(&dict, "2"), Some(&PlistValue::Bool(true)));
-    assert_eq!(lookup(&dict, "Preset"), Some(&PlistValue::Str("Studio".into())));
+    assert_eq!(
+        lookup(&dict, "Preset"),
+        Some(&PlistValue::Str("Studio".into()))
+    );
     assert_eq!(lookup(&dict, "list"), Some(&PlistValue::Other));
     assert!(parse_bplist_dict(b"not a plist at all, definitely not one").is_none());
 }
@@ -201,7 +224,13 @@ fn bplist_reader_round_trips_writer_output() {
 fn off_level_returns_movie_unchanged() {
     let mov = paired_movie();
     let seen = std::cell::Cell::new(None);
-    let out = attach_still(&mov, &styles(true), MovieStyleLevel::Off, fake_thumbnail(&seen)).unwrap();
+    let out = attach_still(
+        &mov,
+        &styles(true),
+        MovieStyleLevel::Off,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
     assert_eq!(out, mov);
     assert!(seen.get().is_none());
 }
@@ -210,18 +239,30 @@ fn off_level_returns_movie_unchanged() {
 fn thumbnail_level_adds_linear_thumbnail_track_only() {
     let mov = paired_movie();
     let seen = std::cell::Cell::new(None);
-    let out =
-        attach_still(&mov, &styles(true), MovieStyleLevel::Thumbnail, fake_thumbnail(&seen)).unwrap();
+    let out = attach_still(
+        &mov,
+        &styles(true),
+        MovieStyleLevel::Thumbnail,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
     // Coded 1728×1296 landscape shown through a 90° CW matrix: the
     // display-oriented still rotates 3 CW turns back to coded geometry.
     assert_eq!(seen.get(), Some((3, 128, 96)));
     // Source samples and pairing survive.
     assert!(out.starts_with(&mov[..mov.len() - moov_of(&mov).len()]));
-    assert_eq!(crate::live_photo::read_movie_content_identifier(&out).as_deref(), Some(CID));
+    assert_eq!(
+        crate::live_photo::read_movie_content_identifier(&out).as_deref(),
+        Some(CID)
+    );
 
     let moov = moov_of(&out);
     let tracks = traks(moov);
-    assert_eq!(tracks.len(), 4, "video + still-image-time + thumbnail + live-photo-info");
+    assert_eq!(
+        tracks.len(),
+        4,
+        "video + still-image-time + thumbnail + live-photo-info"
+    );
     let thumb = tracks[2];
     let raw = &moov[thumb.offset..thumb.end()];
     assert!(contains(raw, THUMBNAIL_TAG));
@@ -235,13 +276,26 @@ fn thumbnail_level_adds_linear_thumbnail_track_only() {
     assert!(!contains(moov, SMARTSTYLE_INFO_KEY));
     assert!(!contains(moov, b"smartstyle.bypassed"));
     // mvhd next_track_id follows the new track.
-    let mvhd = direct_child(moov, &MovBox { offset: 0, size: moov.len(), kind: *b"moov", header_size: 8 }, b"mvhd").unwrap();
+    let mvhd = direct_child(
+        moov,
+        &MovBox {
+            offset: 0,
+            size: moov.len(),
+            kind: *b"moov",
+            header_size: 8,
+        },
+        b"mvhd",
+    )
+    .unwrap();
     assert_eq!(&moov[mvhd.end() - 4..mvhd.end()], &5u32.to_be_bytes());
     // live-photo-info: native key atom with dims patched to the coded size,
     // one native no-face record per frame.
     let info = tracks[3];
     let raw = &moov[info.offset..info.end()];
-    assert!(contains(raw, b"com.apple.quicktime.com.apple.quicktime.live-photo-info"));
+    assert!(contains(
+        raw,
+        b"com.apple.quicktime.com.apple.quicktime.live-photo-info"
+    ));
     let mut dims = b"dims".to_vec();
     dims.extend_from_slice(&1728u32.to_be_bytes());
     dims.extend_from_slice(&1296u32.to_be_bytes());
@@ -255,7 +309,13 @@ fn thumbnail_level_adds_linear_thumbnail_track_only() {
 fn info_level_adds_smartstyle_track_and_movie_keys() {
     let mov = paired_movie();
     let seen = std::cell::Cell::new(None);
-    let out = attach_still(&mov, &styles(true), MovieStyleLevel::Info, fake_thumbnail(&seen)).unwrap();
+    let out = attach_still(
+        &mov,
+        &styles(true),
+        MovieStyleLevel::Info,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
     let moov = moov_of(&out);
     let tracks = traks(moov);
     assert_eq!(tracks.len(), 5);
@@ -274,18 +334,40 @@ fn info_level_adds_smartstyle_track_and_movie_keys() {
     assert_eq!(lookup(&dict, "h"), Some(&PlistValue::Real(0.5)));
     assert!(lookup(&dict, "b").is_none(), "b only rides on matte frames");
     assert!(matches!(lookup(&dict, "3"), Some(PlistValue::Data(d)) if d.len() == 516));
-    for key in ["rendering-version", "tone", "color", "intensity", "bypassed", "cast"] {
-        assert!(contains(moov, format!("com.apple.quicktime.smartstyle.{key}").as_bytes()), "{key}");
+    for key in [
+        "rendering-version",
+        "tone",
+        "color",
+        "intensity",
+        "bypassed",
+        "cast",
+    ] {
+        assert!(
+            contains(
+                moov,
+                format!("com.apple.quicktime.smartstyle.{key}").as_bytes()
+            ),
+            "{key}"
+        );
     }
     assert!(!contains(moov, b"texturestyle"));
-    assert_eq!(crate::live_photo::read_movie_content_identifier(&out).as_deref(), Some(CID));
+    assert_eq!(
+        crate::live_photo::read_movie_content_identifier(&out).as_deref(),
+        Some(CID)
+    );
 }
 
 #[test]
 fn full_level_adds_mattes_and_texture_style() {
     let mov = paired_movie();
     let seen = std::cell::Cell::new(None);
-    let out = attach_still(&mov, &styles(true), MovieStyleLevel::Full, fake_thumbnail(&seen)).unwrap();
+    let out = attach_still(
+        &mov,
+        &styles(true),
+        MovieStyleLevel::Full,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
     let moov = moov_of(&out);
     let tracks = traks(moov);
     assert_eq!(tracks.len(), 2 + 2 + 3 + 2);
@@ -303,15 +385,27 @@ fn full_level_adds_mattes_and_texture_style() {
     let at = chunk_offset(moov, &texture);
     let size = u32::from_be_bytes(out[at..at + 4].try_into().unwrap()) as usize;
     let dict = parse_bplist_dict(&out[at + 8..at + size]).unwrap();
-    assert_eq!(lookup(&dict, "CaptureMode"), Some(&PlistValue::Str("LivePhoto".into())));
-    assert_eq!(lookup(&dict, "Preset"), Some(&PlistValue::Str("Standard".into())));
+    assert_eq!(
+        lookup(&dict, "CaptureMode"),
+        Some(&PlistValue::Str("LivePhoto".into()))
+    );
+    assert_eq!(
+        lookup(&dict, "Preset"),
+        Some(&PlistValue::Str("Standard".into()))
+    );
 }
 
 #[test]
 fn full_level_without_texture_skips_texture_track() {
     let mov = paired_movie();
     let seen = std::cell::Cell::new(None);
-    let out = attach_still(&mov, &styles(false), MovieStyleLevel::Full, fake_thumbnail(&seen)).unwrap();
+    let out = attach_still(
+        &mov,
+        &styles(false),
+        MovieStyleLevel::Full,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
     let moov = moov_of(&out);
     assert_eq!(traks(moov).len(), 2 + 2 + 3 + 1);
     assert!(!contains(moov, b"texturestyle"));
@@ -321,7 +415,18 @@ fn full_level_without_texture_skips_texture_track() {
 fn second_attach_is_rejected() {
     let mov = paired_movie();
     let seen = std::cell::Cell::new(None);
-    let once = attach_still(&mov, &styles(true), MovieStyleLevel::Thumbnail, fake_thumbnail(&seen)).unwrap();
-    let again = attach_still(&once, &styles(true), MovieStyleLevel::Thumbnail, fake_thumbnail(&seen));
+    let once = attach_still(
+        &mov,
+        &styles(true),
+        MovieStyleLevel::Thumbnail,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
+    let again = attach_still(
+        &once,
+        &styles(true),
+        MovieStyleLevel::Thumbnail,
+        fake_thumbnail(&seen),
+    );
     assert!(again.is_err());
 }

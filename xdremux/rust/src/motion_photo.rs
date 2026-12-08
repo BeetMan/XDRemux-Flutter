@@ -232,10 +232,13 @@ impl MotionPhotoAsset {
 
 fn extract_xmp_prefix(data: &[u8]) -> Result<Option<&[u8]>, String> {
     let prefix = &data[..data.len().min(MAX_XMP_SCAN_BYTES)];
-    let starts = [find_sub(prefix, b"<x:xmpmeta"), find_sub(prefix, b"<xmpmeta")]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+    let starts = [
+        find_sub(prefix, b"<x:xmpmeta"),
+        find_sub(prefix, b"<xmpmeta"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     let Some(&start) = starts.iter().min() else {
         return Ok(None);
     };
@@ -256,9 +259,7 @@ fn find_sub(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
-    haystack
-        .windows(needle.len())
-        .position(|w| w == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 fn local_name(name: &str) -> &str {
@@ -349,8 +350,8 @@ fn parse_standard_xmp(xmp: &[u8]) -> Result<StandardXmp, String> {
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.clone())
     };
-    let enabled = attr("MotionPhoto").as_deref() == Some("1")
-        || attr("MicroVideo").as_deref() == Some("1");
+    let enabled =
+        attr("MotionPhoto").as_deref() == Some("1") || attr("MicroVideo").as_deref() == Some("1");
     let version = attr("MotionPhotoVersion").and_then(|v| v.parse::<i64>().ok());
     let mut timestamp: Option<i64> = None;
     for name in [
@@ -421,7 +422,10 @@ fn validate_directory(items: &[MotionPhotoItem]) -> Result<(), String> {
 }
 
 /// Tightly packed Android JPEG resources, walked from EOF backwards.
-fn jpeg_resource_ranges(items: &[MotionPhotoItem], file_size: u64) -> Result<Vec<ByteRange>, String> {
+fn jpeg_resource_ranges(
+    items: &[MotionPhotoItem],
+    file_size: u64,
+) -> Result<Vec<ByteRange>, String> {
     validate_directory(items)?;
     let n = items.len();
     let mut starts = vec![0u64; n];
@@ -451,7 +455,12 @@ fn jpeg_resource_ranges(items: &[MotionPhotoItem], file_size: u64) -> Result<Vec
     if starts[0] != 0 || ends[n - 1] != file_size {
         return Err("invalid Motion Photo resource ranges".into());
     }
-    Ok((0..n).map(|i| ByteRange { start: starts[i], end: ends[i] }).collect())
+    Ok((0..n)
+        .map(|i| ByteRange {
+            start: starts[i],
+            end: ends[i],
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -819,7 +828,6 @@ fn parse_huawei_appended_motion_photo(data: &[u8]) -> Result<Option<MotionPhotoA
     Err("Huawei OpenHarmony Motion Photo has no valid appended MP4".into())
 }
 
-
 fn heif_ranges(
     data: &[u8],
     items: &[MotionPhotoItem],
@@ -838,8 +846,7 @@ fn heif_ranges(
         if boxes.len() >= 4096 {
             return Err("too many HEIF top-level boxes".into());
         }
-        let b = read_box_header(data, cursor, file_size)
-            .ok_or("invalid HEIF top-level box")?;
+        let b = read_box_header(data, cursor, file_size).ok_or("invalid HEIF top-level box")?;
         cursor = b.end();
         boxes.push(b);
     }
@@ -929,9 +936,7 @@ fn parse_android_motion_photo(data: &[u8]) -> Result<Option<MotionPhotoAsset>, S
             },
         ];
         source_kind = "legacyMicroVideoV1b";
-        presentation_source = parsed
-            .timestamp
-            .map(|_| "legacyMicroVideoXMP".to_string());
+        presentation_source = parsed.timestamp.map(|_| "legacyMicroVideoXMP".to_string());
     } else {
         return Err("Motion Photo directory is missing".into());
     }
@@ -1125,8 +1130,10 @@ fn oppo_fallback(data: &[u8], lpex: Option<&OppoMetadata>) -> Option<MotionPhoto
         .map(|x| String::from_utf8_lossy(x).into_owned())
         .unwrap_or_default();
     let lower = text.to_ascii_lowercase();
-    let has_signature =
-        lpex.is_some() || text.contains("OpCamera:") || lower.contains("oppo") || lower.contains("oplus");
+    let has_signature = lpex.is_some()
+        || text.contains("OpCamera:")
+        || lower.contains("oppo")
+        || lower.contains("oplus");
     if !has_signature {
         return None;
     }
@@ -1175,22 +1182,21 @@ fn oppo_fallback(data: &[u8], lpex: Option<&OppoMetadata>) -> Option<MotionPhoto
         ],
     );
 
-    let (video_start, stream_count) = if lpex.map(|l| l.version >= 1).unwrap_or(false)
-        && offsets.len() >= 2
-    {
-        (offsets[offsets.len() - 2], 2u32)
-    } else {
-        let mut start = None;
-        let mut lengths = declared_lengths.clone();
-        lengths.sort_unstable_by(|a, b| b.cmp(a));
-        for length in lengths {
-            if length > 0 && length <= size && is_ftyp_start(data, size - length, size) {
-                start = Some(size - length);
-                break;
+    let (video_start, stream_count) =
+        if lpex.map(|l| l.version >= 1).unwrap_or(false) && offsets.len() >= 2 {
+            (offsets[offsets.len() - 2], 2u32)
+        } else {
+            let mut start = None;
+            let mut lengths = declared_lengths.clone();
+            lengths.sort_unstable_by(|a, b| b.cmp(a));
+            for length in lengths {
+                if length > 0 && length <= size && is_ftyp_start(data, size - length, size) {
+                    start = Some(size - length);
+                    break;
+                }
             }
-        }
-        (start.unwrap_or(offsets[offsets.len() - 1]), 1u32)
-    };
+            (start.unwrap_or(offsets[offsets.len() - 1]), 1u32)
+        };
 
     let mut metadata = lpex.cloned().unwrap_or_default();
     metadata.stream_count = stream_count;
@@ -1198,7 +1204,9 @@ fn oppo_fallback(data: &[u8], lpex: Option<&OppoMetadata>) -> Option<MotionPhoto
     let source_name = if presentation.is_some() {
         Some("androidXMP".to_string())
     } else {
-        metadata.cover_frame_pts_us.map(|_| "oppoCoverFrame".to_string())
+        metadata
+            .cover_frame_pts_us
+            .map(|_| "oppoCoverFrame".to_string())
     };
     let video_range = ByteRange::new(video_start, size).ok()?;
     Some(MotionPhotoAsset {
@@ -1330,9 +1338,8 @@ pub fn standalone_bmff_length(data: &[u8]) -> Result<usize, String> {
     let mut offset = 0usize;
     let mut kinds: Vec<[u8; 4]> = Vec::new();
     while offset < file_size {
-        let parsed = read_box_header(data, offset as u64, file_size as u64).filter(|b| {
-            b.kind.iter().all(|&v| (0x20..=0x7e).contains(&v))
-        });
+        let parsed = read_box_header(data, offset as u64, file_size as u64)
+            .filter(|b| b.kind.iter().all(|&v| (0x20..=0x7e).contains(&v)));
         match parsed {
             Some(b) => {
                 let has = |k: &[u8; 4]| kinds.iter().any(|x| x == k);
@@ -1507,9 +1514,9 @@ fn parse_trak_into(trak: &[u8], out: &mut VideoStreamDetails) {
                             let stbl = &minf[ioff..ioff + isz];
                             let mut soff = 8usize;
                             while soff + 8 <= stbl.len() {
-                                let ssz = u32::from_be_bytes(
-                                    stbl[soff..soff + 4].try_into().unwrap(),
-                                ) as usize;
+                                let ssz =
+                                    u32::from_be_bytes(stbl[soff..soff + 4].try_into().unwrap())
+                                        as usize;
                                 let skd = &stbl[soff + 4..soff + 8];
                                 if ssz < 8 || soff + ssz > stbl.len() {
                                     break;
@@ -1526,10 +1533,9 @@ fn parse_trak_into(trak: &[u8], out: &mut VideoStreamDetails) {
                                     if entry_count > 0 && soff + 24 <= soff + ssz {
                                         let entry_start = soff + 16;
                                         let entry_sz = u32::from_be_bytes(
-                                            stbl[entry_start..entry_start + 4]
-                                                .try_into()
-                                                .unwrap(),
-                                        ) as usize;
+                                            stbl[entry_start..entry_start + 4].try_into().unwrap(),
+                                        )
+                                            as usize;
                                         if entry_sz >= 8 && entry_start + entry_sz <= soff + ssz {
                                             codec = String::from_utf8_lossy(
                                                 &stbl[entry_start + 4..entry_start + 8],
@@ -1551,12 +1557,14 @@ fn parse_trak_into(trak: &[u8], out: &mut VideoStreamDetails) {
                                                     stbl[entry_start + 32..entry_start + 34]
                                                         .try_into()
                                                         .unwrap(),
-                                                ) as u32;
+                                                )
+                                                    as u32;
                                                 let h = u16::from_be_bytes(
                                                     stbl[entry_start + 34..entry_start + 36]
                                                         .try_into()
                                                         .unwrap(),
-                                                ) as u32;
+                                                )
+                                                    as u32;
                                                 if w > 0 && h > 0 {
                                                     tkhd_w = w;
                                                     tkhd_h = h;
@@ -1856,7 +1864,8 @@ mod tests {
     fn parses_oppo_dual_stream_fallback() {
         let video1 = make_ftyp_stream(120);
         let video2 = make_ftyp_stream(180);
-        let lpex_json = br#"{"version":1,"coverFramePts":1634640,"videoSize":[1920,1080],"streamCount":2}"#;
+        let lpex_json =
+            br#"{"version":1,"coverFramePts":1634640,"videoSize":[1920,1080],"streamCount":2}"#;
         let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:OpCamera="http://com.oppo/camera" OpCamera:VideoLength="0"/></rdf:RDF></x:xmpmeta>"#;
         let mut data = vec![0xFF, 0xD8];
         data.extend(std::iter::repeat(0x55u8).take(3000));
@@ -1875,10 +1884,7 @@ mod tests {
         assert_eq!(meta.cover_frame_pts_us, Some(1_634_640));
         assert_eq!(meta.video_width, Some(1920));
         assert_eq!(asset.presentation_timestamp_us, Some(1_634_640));
-        assert_eq!(
-            asset.presentation_source.as_deref(),
-            Some("oppoCoverFrame")
-        );
+        assert_eq!(asset.presentation_source.as_deref(), Some("oppoCoverFrame"));
         // video range covers both streams; the primary (high quality) video
         // is the FIRST stream, the second is a proxy (matches upstream's
         // ColorOS 16 fixture expectations).
@@ -1895,7 +1901,9 @@ mod tests {
             return;
         }
         let data = std::fs::read(sample).expect("read sample");
-        let asset = parse_motion_photo(&data).expect("parse ok").expect("is motion photo");
+        let asset = parse_motion_photo(&data)
+            .expect("parse ok")
+            .expect("is motion photo");
         assert_eq!(asset.source_kind, "oppoLivePhoto");
         let json = asset.to_json_with_media(&data);
         assert_eq!(json["isDualStream"], true);
