@@ -36,6 +36,8 @@
 #                             not compared yet.
 #   XDREMUX_SKIP_TRANSFER=1   reuse the existing XDRemuxTransferCore.xcframework
 #   XDREMUX_RELEASE_OUT       output dir (default apps/apple/build/release/<version>)
+#   XDREMUX_MACOS_ARCH        arm64 (default) or x86_64. x86_64 produces an
+#                             experimental Intel macOS DMG; iOS remains arm64-only.
 #   XDREMUX_TEAM_ID           developer team (default W94G5B6VGC; "" disables team filter)
 #   XDREMUX_MACOS_SIGN        auto (default) | developer-id | ad-hoc
 #   XDREMUX_DEVELOPER_ID      explicit "Developer ID Application: ..." identity or SHA-1
@@ -55,6 +57,8 @@ cd "$APP_DIR"
 source "$ROOT/tools/apple/macos_release_signing.sh"
 
 VERSION="$(sed -nE 's/^[[:space:]]*CFBundleShortVersionString:[[:space:]]*"([^"]+)".*/\1/p' project.yml | head -n1)"
+MACOS_ARCH="${XDREMUX_MACOS_ARCH:-arm64}"
+case "$MACOS_ARCH" in arm64|x86_64) ;; *) echo "XDREMUX_MACOS_ARCH must be arm64 or x86_64" >&2; exit 2 ;; esac
 BUILD_NO="$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"([^"]+)".*/\1/p' project.yml | head -n1)"
 [[ "$BUILD_NO" =~ ^[0-9]+$ ]] || { echo "bad CURRENT_PROJECT_VERSION in project.yml: '$BUILD_NO'" >&2; exit 1; }
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad CFBundleShortVersionString in project.yml: '$VERSION'" >&2; exit 1; }
@@ -74,13 +78,13 @@ mkdir -p "$OUT"
 
 # ---------------------------------------------------------------- 1. cores
 if [ "${XDREMUX_SKIP_CORE:-0}" != 1 ]; then
-  echo "==> XDRemuxCore.xcframework (macos ios ios-sim, arm64, VideoToolbox + x265)"
-  XDREMUX_APPLE_SLICES="macos ios ios-sim" XDREMUX_APPLE_ARCHS=arm64 XDREMUX_APPLE_HEVC=vt+x265 \
+  echo "==> XDRemuxCore.xcframework (macos ios ios-sim, macOS arch $MACOS_ARCH, VideoToolbox + x265)"
+  XDREMUX_APPLE_SLICES="macos ios ios-sim" XDREMUX_APPLE_ARCHS="$MACOS_ARCH" XDREMUX_APPLE_HEVC=vt+x265 \
     "$ROOT/xdremux/rust/build_apple.sh"
 fi
 if [ "${XDREMUX_SKIP_TRANSFER:-0}" != 1 ]; then
-  echo "==> XDRemuxTransferCore.xcframework (ios ios-sim macos)"
-  "$ROOT/tools/apple/build_transfer_xcframework.sh"
+  echo "==> XDRemuxTransferCore.xcframework (ios ios-sim macos, macOS arch $MACOS_ARCH)"
+  XDREMUX_TRANSFER_MACOS_ARCHS="$MACOS_ARCH" "$ROOT/tools/apple/build_transfer_xcframework.sh"
 fi
 CORE_REC="$APP_DIR/Frameworks/XDRemuxCore.xcframework/BUILD_RECORD.txt"
 XFER_REC="$APP_DIR/Frameworks/XDRemuxTransferCore.xcframework/BUILD_RECORD.txt"
@@ -97,7 +101,7 @@ fi
 if ! git -C "$ROOT" diff --quiet "$xfer_commit" HEAD -- crates/xdremux-transfer crates/xdremux-transfer-ffi ':!*Cargo.lock'; then
   echo "XDRemuxTransferCore.xcframework was built from $xfer_commit but the transfer crates changed since; rebuild it" >&2; exit 1
 fi
-for slice in macos-arm64 ios-arm64; do
+for slice in "macos-$MACOS_ARCH" ios-arm64; do
   [ -f "$APP_DIR/Frameworks/XDRemuxCore.xcframework/$slice/libXDRemuxCore.a" ] || { echo "core is missing the $slice slice" >&2; exit 1; }
   [ -d "$APP_DIR/Frameworks/XDRemuxTransferCore.xcframework/$slice/XDRemuxTransferCore.framework" ] || { echo "transfer core is missing the $slice slice" >&2; exit 1; }
 done
@@ -111,14 +115,14 @@ MAC_BUILD_LOG="$OUT/macos-build.log"
 set +e
 if [ "$MACOS_SIGN_MODE" = "developer-id" ]; then
   xcodebuild -project XDRemux.xcodeproj -scheme XDRemux -configuration Release \
-    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$DD" \
+    -destination "platform=macOS,arch=$MACOS_ARCH" -derivedDataPath "$DD" \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$MACOS_SIGN_IDENTITY" \
     DEVELOPMENT_TEAM="${XDREMUX_TEAM_ID-W94G5B6VGC}" \
     ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS="--timestamp" \
     build >"$MAC_BUILD_LOG" 2>&1
 else
   xcodebuild -project XDRemux.xcodeproj -scheme XDRemux -configuration Release \
-    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$DD" \
+    -destination "platform=macOS,arch=$MACOS_ARCH" -derivedDataPath "$DD" \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
     build >"$MAC_BUILD_LOG" 2>&1
 fi
@@ -167,7 +171,7 @@ test -f "$MAC_APP/Contents/Frameworks/XDRemuxTransferCore.framework/XDRemuxTrans
 test -f "$IOS_APP/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore" || { echo "iOS bundle lacks the transfer framework" >&2; exit 1; }
 test -d "$IOS_APP/PlugIns/XDRemuxShare.appex" || { echo "iOS bundle lacks the Share Extension" >&2; exit 1; }
 test -z "$(find "$MAC_APP" -name '*.appex')" || { echo "macOS bundle must not embed the iOS Share Extension" >&2; exit 1; }
-lipo -info "$MAC_APP/Contents/MacOS/XDRemux" | /usr/bin/grep -q arm64
+lipo -info "$MAC_APP/Contents/MacOS/XDRemux" | /usr/bin/grep -q "$MACOS_ARCH"
 codesign -v --deep --strict "$MAC_APP"
 codesign -d --entitlements - "$MAC_APP" 2>/dev/null | /usr/bin/grep -q 'com.apple.security.app-sandbox' || { echo "macOS app lost its sandbox entitlement" >&2; exit 1; }
 if [ "$MACOS_SIGN_MODE" = "developer-id" ]; then
@@ -192,7 +196,11 @@ cp "$ROOT/LICENSING.md" "$STAGE/LICENSING.md"
 if [ "$MACOS_DO_NOTARIZE" -eq 0 ]; then
   "$ROOT/tools/apple/write_privacy_shortcut.sh" "$STAGE" >/dev/null
 fi
-DMG="$OUT/XDRemux-Apple-macOS-$VERSION.dmg"
+if [ "$MACOS_ARCH" = arm64 ]; then
+  DMG="$OUT/XDRemux-Apple-macOS-$VERSION.dmg"
+else
+  DMG="$OUT/XDRemux-Apple-macOS-$MACOS_ARCH-$VERSION.dmg"
+fi
 # Installer window (app -> Applications on a drawn background), see tools/apple/dmg.
 # Strict, same as CI: a broken dmgbuild setup fails here instead of signing
 # and notarizing an image without the layout.
@@ -223,6 +231,7 @@ rm -rf "$IPA_STAGE"
   echo "macos_sign_mode=$MACOS_SIGN_MODE"
   echo "macos_sign_identity=$MACOS_SIGN_IDENTITY"
   echo "macos_notarized=$MACOS_DO_NOTARIZE"
+  echo "macos_arch=$MACOS_ARCH"
   echo "--- XDRemuxCore.xcframework"; cat "$CORE_REC"
   echo "--- XDRemuxTransferCore.xcframework"; cat "$XFER_REC"
 } > "$OUT/BUILD_RECORD.txt"
