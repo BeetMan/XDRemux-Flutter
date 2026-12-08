@@ -7,12 +7,12 @@
 //! instead. A photo that trips an out-of-range slice in a parser then fails
 //! that one call rather than taking the host app down with it.
 //!
-//! The guards only catch anything when the core is built with
-//! `panic = "unwind"`. `build_ohos.sh` builds the HarmonyOS library that way;
-//! the workspace release profile keeps `panic = "abort"` for the other
-//! platforms, where a panic still aborts before these helpers see it. The
-//! default panic hook has already printed the message and location to stderr
-//! by the time a guard returns its failure value.
+//! The workspace release profile builds every platform with
+//! `panic = "unwind"`, so these guards are live everywhere; `build_ohos.sh`
+//! still exports `CARGO_PROFILE_RELEASE_PANIC=unwind` explicitly so the
+//! HarmonyOS build does not regress if the workspace default ever changes.
+//! The default panic hook has already printed the message and location to
+//! stderr by the time a guard returns its failure value.
 //!
 //! `AssertUnwindSafe` is sound here: the bodies own their working state, which
 //! the unwind drops, and the shared progress registry they write tolerates
@@ -40,6 +40,35 @@ pub(crate) fn catch_or<T>(failure: T, body: impl FnOnce() -> T) -> T {
 /// on that path, so it may allocate or release per-call state.
 pub(crate) fn catch_or_else<T>(failure: impl FnOnce() -> T, body: impl FnOnce() -> T) -> T {
     panic::catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| failure())
+}
+
+/// Read a C string argument into an owned `String`, null-safely.
+///
+/// Returns `None` when the pointer is null or the bytes are not valid UTF-8.
+/// The null check must happen before the dereference: `CStr::from_ptr` on a
+/// null pointer is immediate undefined behaviour, which neither the panic
+/// guards nor the caller's error path can observe.
+///
+/// This only defends against null. A non-null pointer that does not reference
+/// a valid NUL-terminated string remains the caller's contract violation, as
+/// with any C ABI.
+pub(crate) fn read_cstr(p: *const std::os::raw::c_char) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    unsafe { std::ffi::CStr::from_ptr(p) }
+        .to_str()
+        .ok()
+        .map(str::to_string)
+}
+
+/// Borrowed variant of [`read_cstr`] for hot paths that do not need an owned
+/// copy. The lifetime is unbound; use it only within the call.
+pub(crate) fn borrow_cstr<'a>(p: *const std::os::raw::c_char) -> Option<&'a str> {
+    if p.is_null() {
+        return None;
+    }
+    unsafe { std::ffi::CStr::from_ptr(p) }.to_str().ok()
 }
 
 /// Failure value for `xdremux_convert` and `xdremux_convert_with_progress`:
@@ -94,7 +123,7 @@ mod tests {
         assert!(catch_or(false, || true));
         let report = catch_or(ptr::null_mut(), || CString::new("{}").unwrap().into_raw());
         assert!(!report.is_null());
-        crate::xdremux_free_string(report);
+        unsafe { crate::xdremux_free_string(report); };
     }
 
     #[test]
@@ -150,7 +179,7 @@ mod tests {
         assert_eq!(message.to_str(), Ok(PANIC_MESSAGE));
         assert_eq!(progress::current_handle(), 0, "stale progress handle");
         assert_eq!(progress::read_progress_for(handle), None);
-        crate::xdremux_free_result(result);
+        unsafe { crate::xdremux_free_result(result); };
     }
 
     #[test]
@@ -175,7 +204,7 @@ mod tests {
             assert!(!value.has_tag_flags);
             assert_eq!((value.tag_flags, value.unknown_flags), (0, 0));
         }
-        crate::xdremux_free_classification_result(result);
-        crate::xdremux_free_classification_result(unreadable);
+        unsafe { crate::xdremux_free_classification_result(result); };
+        unsafe { crate::xdremux_free_classification_result(unreadable); };
     }
 }

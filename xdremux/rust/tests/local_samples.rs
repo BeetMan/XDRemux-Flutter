@@ -265,7 +265,7 @@ fn recognizes_huawei_motion_samples_when_available() {
                 let report: serde_json::Value = serde_json::from_str(
                     unsafe { CStr::from_ptr(response) }.to_str().expect("UTF-8 report"))
                     .expect("JSON extraction report");
-                xdremux_core::xdremux_free_string(response);
+                unsafe { xdremux_core::xdremux_free_string(response); };
                 assert_eq!(report["success"], true, "{report}");
                 assert_eq!(fs::read(&output_path).expect("read extracted still"), still);
                 let (still_out, mov, content_id) = xdremux_core::live_photo::make_live_photo(
@@ -420,7 +420,7 @@ fn remuxes_huawei_portrait_samples_when_available() {
         let json: serde_json::Value = serde_json::from_str(unsafe {
             std::ffi::CStr::from_ptr(result).to_str().unwrap()
         }).unwrap();
-        xdremux_core::xdremux_free_string(result);
+        unsafe { xdremux_core::xdremux_free_string(result); };
         assert_eq!(json["success"], true, "{json}");
         assert_eq!(fs::read(&nested).unwrap(), remuxed, "FFI differs from the shared core");
         assert_eq!(fs::read(sample).unwrap(), source_bytes, "source was modified");
@@ -663,7 +663,7 @@ fn converts_local_samples_to_valid_iso_gain_maps() {
             )
         };
         let success = result.success;
-        xdremux_free_result(result);
+        unsafe { xdremux_free_result(result); };
 
         assert!(
             success,
@@ -715,7 +715,7 @@ fn converts_real_sample_to_photos_editable_styles() {
         )
     };
     let success = result.success;
-    xdremux_free_result(result);
+    unsafe { xdremux_free_result(result); };
 
     assert!(
         success,

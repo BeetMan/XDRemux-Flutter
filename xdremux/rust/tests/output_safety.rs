@@ -7,7 +7,7 @@ fn portrait_ffi_refuses_in_place_output_before_reading_or_writing() {
     let report: serde_json::Value = serde_json::from_str(unsafe {
         CStr::from_ptr(result).to_str().unwrap()
     }).unwrap();
-    xdremux_core::xdremux_free_string(result);
+    unsafe { xdremux_core::xdremux_free_string(result); };
     assert_eq!(report["success"], false);
     assert!(report["error"].as_str().unwrap().contains("must not overwrite"));
 }
@@ -16,7 +16,7 @@ fn make_live_photo(source: &std::path::Path, still: &std::path::Path, out: &std:
     let c = |p: &std::path::Path| CString::new(p.to_str().unwrap()).unwrap();
     let result = xdremux_core::xdremux_make_live_photo(c(source).as_ptr(), c(still).as_ptr(), c(out).as_ptr());
     let report = serde_json::from_str(unsafe { CStr::from_ptr(result).to_str().unwrap() }).unwrap();
-    xdremux_core::xdremux_free_string(result);
+    unsafe { xdremux_core::xdremux_free_string(result); };
     report
 }
 

@@ -163,8 +163,12 @@ fn xdremux_version_impl() -> *mut c_char {
 /// JSON capability report; free with xdremux_free_string.
 #[no_mangle]
 pub extern "C" fn xdremux_codec_capabilities() -> *mut c_char {
-    std::panic::catch_unwind(|| CString::new(codec_capabilities::report().to_string()).ok().map(CString::into_raw))
-        .ok().flatten().unwrap_or(ptr::null_mut())
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        CString::new(codec_capabilities::report().to_string())
+            .ok()
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
 }
 
 /// Choose the HEVC encoder for calls that carry no per-conversion config
@@ -175,12 +179,12 @@ pub extern "C" fn xdremux_codec_capabilities() -> *mut c_char {
 /// config takes precedence for that conversion.
 #[no_mangle]
 pub extern "C" fn xdremux_set_hevc_encoder(name: *const c_char) -> bool {
-    std::panic::catch_unwind(|| {
+    ffi_guard::catch_or(false, || {
         if name.is_null() {
             hevc::HevcBackend::set_process_choice(None);
             return true;
         }
-        let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else { return false };
+        let Some(name) = ffi_guard::borrow_cstr(name) else { return false };
         if name.is_empty() {
             hevc::HevcBackend::set_process_choice(None);
             return true;
@@ -193,7 +197,6 @@ pub extern "C" fn xdremux_set_hevc_encoder(name: *const c_char) -> bool {
             None => false,
         }
     })
-    .unwrap_or(false)
 }
 
 /// Inspect a photo for Motion Photo structure. Returns a JSON report with
@@ -518,12 +521,20 @@ pub extern "C" fn xdremux_style_experiment(
     out_path: *const c_char,
     rename_to_metadata: u8,
 ) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_style_experiment_impl(still_path, payload_path, out_path, rename_to_metadata)
+    })
+}
+
+fn xdremux_style_experiment_impl(
+    still_path: *const c_char,
+    payload_path: *const c_char,
+    out_path: *const c_char,
+    rename_to_metadata: u8,
+) -> *mut c_char {
     let result = (|| -> Result<serde_json::Value, String> {
         let read = |p: *const c_char, what: &str| -> Result<String, String> {
-            unsafe { CStr::from_ptr(p) }
-                .to_str()
-                .map(|s| s.to_string())
-                .map_err(|_| format!("{what} path is not valid UTF-8"))
+            ffi_guard::read_cstr(p).ok_or_else(|| format!("{what} path is missing or not valid UTF-8"))
         };
         let still_path = read(still_path, "still")?;
         let payload_path = read(payload_path, "payload")?;
@@ -586,11 +597,8 @@ fn xdremux_live_photo_pair_valid_impl(
     mov_path: *const c_char,
 ) -> u8 {
     let result = (|| -> Option<bool> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
-        let still_path = read(still_path)?;
-        let mov_path = read(mov_path)?;
+        let still_path = ffi_guard::read_cstr(still_path)?;
+        let mov_path = ffi_guard::read_cstr(mov_path)?;
         let still = std::fs::read(still_path).ok()?;
         let mov = std::fs::read(mov_path).ok()?;
         Some(live_photo::existing_pair_is_valid(&still, &mov))
@@ -621,6 +629,24 @@ pub extern "C" fn xdremux_publish_live_photo_pair(
     out_mov_path: *const c_char,
     replace: u8,
 ) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_publish_live_photo_pair_impl(
+            still_path,
+            mov_path,
+            out_still_path,
+            out_mov_path,
+            replace,
+        )
+    })
+}
+
+fn xdremux_publish_live_photo_pair_impl(
+    still_path: *const c_char,
+    mov_path: *const c_char,
+    out_still_path: *const c_char,
+    out_mov_path: *const c_char,
+    replace: u8,
+) -> *mut c_char {
     let result = (|| -> Result<serde_json::Value, serde_json::Value> {
         let fail = |message: String| {
             serde_json::json!({ "success": false, "errorMessage": message, "targetExists": false })
@@ -633,10 +659,7 @@ pub extern "C" fn xdremux_publish_live_photo_pair(
             return Err(fail("still/mov/output path is missing".into()));
         }
         let read = |p: *const c_char, what: &str| -> Result<String, serde_json::Value> {
-            unsafe { CStr::from_ptr(p) }
-                .to_str()
-                .map(str::to_string)
-                .map_err(|_| fail(format!("{what} path is not valid UTF-8")))
+            ffi_guard::read_cstr(p).ok_or_else(|| fail(format!("{what} path is missing or not valid UTF-8")))
         };
         let still_path = read(still_path, "still")?;
         let mov_path = read(mov_path, "mov")?;
@@ -742,13 +765,12 @@ fn xdremux_make_live_photo_bundle_impl(
 /// when valid.
 #[no_mangle]
 pub extern "C" fn xdremux_live_photo_bundle_valid(bundle_path: *const c_char) -> u8 {
-    if bundle_path.is_null() {
-        return 0;
-    }
-    match unsafe { CStr::from_ptr(bundle_path) }.to_str() {
-        Ok(p) if live_photo_bundle::bundle_is_valid(std::path::Path::new(p)) => 1,
-        _ => 0,
-    }
+    ffi_guard::catch_or(0, || {
+        match ffi_guard::borrow_cstr(bundle_path) {
+            Some(p) if live_photo_bundle::bundle_is_valid(std::path::Path::new(p)) => 1,
+            _ => 0,
+        }
+    })
 }
 
 /// Inject the 12 zero-content 2026 semantic part-matte items into an
@@ -766,9 +788,7 @@ fn xdremux_inject_semantic_mattes_impl(
     output_path: *const c_char,
 ) -> u8 {
     let result = (|| -> Option<()> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path)?;
         let output = read(output_path)?;
         let data = std::fs::read(input).ok()?;
@@ -789,10 +809,18 @@ pub extern "C" fn xdremux_attach_styles(
     output_path: *const c_char,
     grain_seed: u64,
 ) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_attach_styles_impl(input_path, output_path, grain_seed)
+    })
+}
+
+fn xdremux_attach_styles_impl(
+    input_path: *const c_char,
+    output_path: *const c_char,
+    grain_seed: u64,
+) -> *mut c_char {
     let result = (|| -> Result<String, String> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path).ok_or("bad input path")?;
         let output = read(output_path).ok_or("bad output path")?;
         let data = std::fs::read(input).map_err(|e| format!("read: {e}"))?;
@@ -845,9 +873,7 @@ fn xdremux_attach_style_layers_impl(
     flags: u32,
 ) -> *mut c_char {
     let result = (|| -> Result<String, String> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path).ok_or("bad input path")?;
         let output = read(output_path).ok_or("bad output path")?;
         let data = std::fs::read(input).map_err(|e| format!("read: {e}"))?;
@@ -882,7 +908,7 @@ fn xdremux_attach_style_layers_impl(
 
 /// Frees a string previously returned by `xdremux_version`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_string(s: *mut c_char) {
+pub unsafe extern "C" fn xdremux_free_string(s: *mut c_char) {
     if !s.is_null() {
         unsafe {
             drop(CString::from_raw(s));
@@ -909,9 +935,7 @@ fn xdremux_inject_texture_styles_impl(
     grain_seed: u64,
 ) -> u8 {
     let result = (|| -> Option<()> {
-        let read = |p: *const c_char| -> Option<String> {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(|s| s.to_string())
-        };
+        let read = |p: *const c_char| -> Option<String> { ffi_guard::read_cstr(p) };
         let input = read(input_path)?;
         let output = read(output_path)?;
         let data = std::fs::read(input).ok()?;
@@ -972,6 +996,24 @@ fn xdremux_diagnose_portrait_impl(input_path: *const c_char) -> *mut c_char {
 /// visible watermark canvas and appends its complete OPPO footer.
 #[no_mangle]
 pub extern "C" fn xdremux_writeback_returned_photo(
+    original_path: *const c_char,
+    returned_path: *const c_char,
+    output_path: *const c_char,
+    output_mode: u8,
+    restore_watermark: u8,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_writeback_returned_photo_impl(
+            original_path,
+            returned_path,
+            output_path,
+            output_mode,
+            restore_watermark,
+        )
+    })
+}
+
+fn xdremux_writeback_returned_photo_impl(
     original_path: *const c_char,
     returned_path: *const c_char,
     output_path: *const c_char,
@@ -1161,7 +1203,7 @@ fn is_heif_container(data: &[u8]) -> bool {
 /// Stage: 0=idle, 1=extract, 2=decode, 3=encode tiles, 4=assemble.
 /// Dart should poll this on a timer during conversion.
 #[no_mangle]
-pub extern "C" fn xdremux_read_progress(buf: *mut u32) {
+pub unsafe extern "C" fn xdremux_read_progress(buf: *mut u32) {
     if buf.is_null() {
         return;
     }
@@ -1178,7 +1220,7 @@ pub extern "C" fn xdremux_read_progress(buf: *mut u32) {
 /// `handle` must be the value from [xdremux_progress_begin] (or 0 for the
 /// legacy most-recent view). `buf` must point to 3 × u32.
 #[no_mangle]
-pub extern "C" fn xdremux_read_progress_for(handle: u32, buf: *mut u32) {
+pub unsafe extern "C" fn xdremux_read_progress_for(handle: u32, buf: *mut u32) {
     if buf.is_null() {
         return;
     }
@@ -1317,7 +1359,7 @@ fn xdremux_classify_impl(input_path: *const c_char) -> ClassificationResult {
 
 /// Free a `ClassificationResult` previously returned by `xdremux_classify`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_classification_result(result: ClassificationResult) {
+pub unsafe extern "C" fn xdremux_free_classification_result(result: ClassificationResult) {
     for value in [
         result.mode_key,
         result.folder_name,
@@ -1505,16 +1547,22 @@ fn xdremux_remux_huawei_portrait_impl(
 /// Inspect a ProXDR HEIC or Ultra HDR JPEG file and return parsed metadata.
 #[no_mangle]
 pub extern "C" fn xdremux_inspect(input_path: *const c_char) -> ConversionResult {
-    let path = match unsafe { CStr::from_ptr(input_path) }.to_str() {
-        Ok(p) => p,
-        Err(_) => {
+    ffi_guard::catch_or_else(ffi_guard::conversion_panicked, || {
+        xdremux_inspect_impl(input_path)
+    })
+}
+
+fn xdremux_inspect_impl(input_path: *const c_char) -> ConversionResult {
+    let path = match ffi_guard::borrow_cstr(input_path) {
+        Some(p) => p,
+        None => {
             return ConversionResult {
                 success: false,
                 mode: ptr::null_mut(),
                 family: ptr::null_mut(),
                 edr_scale: 0.0,
                 gain_map_max: 0.0,
-                error_message: CString::new("input path is not valid UTF-8")
+                error_message: CString::new("input path is missing or not valid UTF-8")
                     .unwrap()
                     .into_raw(),
             };
@@ -1639,24 +1687,19 @@ pub extern "C" fn xdremux_convert_pipeline(
     config_json: *const c_char,
     handle: u32,
 ) -> *mut c_char {
-    let read = |p: *const c_char| -> Option<String> {
-        if p.is_null() {
-            None
-        } else {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(str::to_string)
-        }
-    };
-    let report = match (read(input_path), read(output_path)) {
-        (Some(i), Some(o)) => {
-            pipeline::run_pipeline(&i, &o, &read(config_json).unwrap_or_default(), handle)
-        }
-        _ => serde_json::json!({
-            "success": false, "stage": "config", "errorMessage": "path is missing or not UTF-8"
-        }),
-    };
-    CString::new(report.to_string())
-        .map(CString::into_raw)
-        .unwrap_or(ptr::null_mut())
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match (ffi_guard::read_cstr(input_path), ffi_guard::read_cstr(output_path)) {
+            (Some(i), Some(o)) => {
+                pipeline::run_pipeline(&i, &o, &ffi_guard::read_cstr(config_json).unwrap_or_default(), handle)
+            }
+            _ => serde_json::json!({
+                "success": false, "stage": "config", "errorMessage": "path is missing or not UTF-8"
+            }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
 }
 
 /// Read-only plan for one input: classification (`modeKey`, `folderName`,
@@ -1669,20 +1712,15 @@ pub extern "C" fn xdremux_plan_output(
     input_path: *const c_char,
     config_json: *const c_char,
 ) -> *mut c_char {
-    let read = |p: *const c_char| -> Option<String> {
-        if p.is_null() {
-            None
-        } else {
-            unsafe { CStr::from_ptr(p) }.to_str().ok().map(str::to_string)
-        }
-    };
-    let report = match read(input_path) {
-        Some(i) => pipeline::plan_output(&i, &read(config_json).unwrap_or_default()),
-        None => serde_json::json!({ "success": false, "errorMessage": "path is missing or not UTF-8" }),
-    };
-    CString::new(report.to_string())
-        .map(CString::into_raw)
-        .unwrap_or(ptr::null_mut())
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match ffi_guard::read_cstr(input_path) {
+            Some(i) => pipeline::plan_output(&i, &ffi_guard::read_cstr(config_json).unwrap_or_default()),
+            None => serde_json::json!({ "success": false, "errorMessage": "path is missing or not UTF-8" }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
 }
 
 /// Ask the conversion running under `handle` (from
@@ -2674,6 +2712,29 @@ pub extern "C" fn xdremux_prepare_tiles(
     config: *const ConvertConfig,
     handle: u32,
 ) -> PreparedTilesResult {
+    ffi_guard::catch_or_else(prepared_tiles_failed, || {
+        xdremux_prepare_tiles_impl(input_path, config, handle)
+    })
+}
+
+fn prepared_tiles_failed() -> PreparedTilesResult {
+    PreparedTilesResult {
+        success: false,
+        opaque: ptr::null_mut(),
+        tile_data: ptr::null_mut(),
+        tile_data_len: 0,
+        tile_w: 0,
+        tile_h: 0,
+        tile_count: 0,
+        error_message: crate::ffi_string(Some(ffi_guard::PANIC_MESSAGE)),
+    }
+}
+
+fn xdremux_prepare_tiles_impl(
+    input_path: *const c_char,
+    config: *const ConvertConfig,
+    handle: u32,
+) -> PreparedTilesResult {
     let fail = PreparedTilesResult {
         success: false,
         opaque: ptr::null_mut(),
@@ -2694,10 +2755,10 @@ pub extern "C" fn xdremux_prepare_tiles(
             OppoCameraTail::resolve(unsafe { (*config).oppo_camera_tail }, c),
         )
     };
-    let input = match unsafe { CStr::from_ptr(input_path) }.to_str() {
-        Ok(p) => p,
-        Err(_) => {
-            return PreparedTilesResult { error_message: CString::new("input path is not valid UTF-8").unwrap().into_raw(), ..fail };
+    let input = match ffi_guard::borrow_cstr(input_path) {
+        Some(p) => p,
+        None => {
+            return PreparedTilesResult { error_message: CString::new("input path is missing or not valid UTF-8").unwrap().into_raw(), ..fail };
         }
     };
 
@@ -2793,7 +2854,7 @@ pub extern "C" fn xdremux_prepare_tiles(
 
 /// Free a `PreparedTilesResult` returned by `xdremux_prepare_tiles`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_prepared(result: PreparedTilesResult) {
+pub unsafe extern "C" fn xdremux_free_prepared(result: PreparedTilesResult) {
     if !result.tile_data.is_null() && result.tile_data_len > 0 {
         unsafe {
             let slice = std::slice::from_raw_parts_mut(result.tile_data, result.tile_data_len);
@@ -2818,7 +2879,20 @@ pub extern "C" fn xdremux_free_prepared(result: PreparedTilesResult) {
 /// list of pointers to byte-stream HEVC NAL data with per-stream lengths in
 /// `tile_lengths`. Returns a `ConversionResult` like `xdremux_convert`.
 #[no_mangle]
-pub extern "C" fn xdremux_assemble_tiles(
+pub unsafe extern "C" fn xdremux_assemble_tiles(
+    opaque: *mut std::os::raw::c_void,
+    tile_streams: *const *const c_char,
+    tile_lengths: *const usize,
+    tile_count: usize,
+    output_path: *const c_char,
+    handle: u32,
+) -> ConversionResult {
+    ffi_guard::catch_or_else(ffi_guard::conversion_panicked, || {
+        xdremux_assemble_tiles_impl(opaque, tile_streams, tile_lengths, tile_count, output_path, handle)
+    })
+}
+
+fn xdremux_assemble_tiles_impl(
     opaque: *mut std::os::raw::c_void,
     tile_streams: *const *const c_char,
     tile_lengths: *const usize,
@@ -2837,10 +2911,10 @@ pub extern "C" fn xdremux_assemble_tiles(
     if opaque.is_null() || tile_streams.is_null() || tile_lengths.is_null() {
         return ConversionResult { error_message: CString::new("invalid prepared tiles handle").unwrap().into_raw(), ..fail };
     }
-    let output = match unsafe { CStr::from_ptr(output_path) }.to_str() {
-        Ok(p) => p,
-        Err(_) => {
-            return ConversionResult { error_message: CString::new("output path is not valid UTF-8").unwrap().into_raw(), ..fail };
+    let output = match ffi_guard::borrow_cstr(output_path) {
+        Some(p) => p,
+        None => {
+            return ConversionResult { error_message: CString::new("output path is missing or not valid UTF-8").unwrap().into_raw(), ..fail };
         }
     };
 
@@ -2906,9 +2980,7 @@ pub extern "C" fn xdremux_verify_output(path: *const c_char) -> bool {
         return false;
     }
     ffi_guard::catch_or(false, || {
-        unsafe { CStr::from_ptr(path) }
-            .to_str()
-            .ok()
+        ffi_guard::borrow_cstr(path)
             .and_then(|path| std::fs::read(path).ok())
             .is_some_and(|data| verify_iso_gain_map(&data))
     })
@@ -2923,9 +2995,9 @@ pub extern "C" fn xdremux_verify_styles_output(path: *const c_char) -> bool {
 }
 
 fn xdremux_verify_styles_output_impl(path: *const c_char) -> bool {
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return false,
+    let path_str = match ffi_guard::borrow_cstr(path) {
+        Some(s) => s,
+        None => return false,
     };
     let data = match std::fs::read(path_str) {
         Ok(d) => d,
@@ -2953,9 +3025,9 @@ pub extern "C" fn xdremux_verify_portrait_output(path: *const c_char) -> bool {
 }
 
 fn xdremux_verify_portrait_output_impl(path: *const c_char) -> bool {
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return false,
+    let path_str = match ffi_guard::borrow_cstr(path) {
+        Some(s) => s,
+        None => return false,
     };
     let data = match std::fs::read(path_str) {
         Ok(d) => d,
@@ -2971,9 +3043,9 @@ pub extern "C" fn xdremux_verify_huawei_portrait_output(path: *const c_char) -> 
 }
 
 fn xdremux_verify_huawei_portrait_output_impl(path: *const c_char) -> bool {
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return false,
+    let path_str = match ffi_guard::borrow_cstr(path) {
+        Some(s) => s,
+        None => return false,
     };
     let data = match std::fs::read(path_str) {
         Ok(d) => d,
@@ -3078,46 +3150,51 @@ pub struct ThumbnailResult {
 ///
 /// Falls back to scanning the file for the first embedded JPEG if EXIF
 /// thumbnail is not found.
-#[no_mangle]
-pub extern "C" fn xdremux_extract_thumbnail(path: *const c_char) -> ThumbnailResult {
-    let fail = ThumbnailResult {
+fn thumbnail_fail() -> ThumbnailResult {
+    ThumbnailResult {
         data: ptr::null_mut(),
         len: 0,
         success: false,
-    };
-
-    let path_str = match unsafe { CStr::from_ptr(path) }.to_str() {
-        Ok(s) => s,
-        Err(_) => return fail,
-    };
-
-    let data = match std::fs::read(path_str) {
-        Ok(d) => d,
-        Err(_) => return fail,
-    };
-
-    // Try EXIF thumbnail first
-    if let Some(jpeg) = extract_exif_thumbnail(&data) {
-        return return_thumbnail(jpeg);
     }
+}
 
-    // Fallback: scan for any embedded JPEG (e.g. gain map preview)
-    if let Some(jpeg) = find_first_jpeg(&data) {
-        return return_thumbnail(jpeg);
-    }
+#[no_mangle]
+pub extern "C" fn xdremux_extract_thumbnail(path: *const c_char) -> ThumbnailResult {
+    ffi_guard::catch_or_else(thumbnail_fail, || {
+        let fail = thumbnail_fail();
+        let path_str = match ffi_guard::borrow_cstr(path) {
+            Some(s) => s,
+            None => return fail,
+        };
 
-    fail
+        let data = match std::fs::read(path_str) {
+            Ok(d) => d,
+            Err(_) => return fail,
+        };
+
+        // Try EXIF thumbnail first
+        if let Some(jpeg) = extract_exif_thumbnail(&data) {
+            return return_thumbnail(jpeg);
+        }
+
+        // Fallback: scan for any embedded JPEG (e.g. gain map preview)
+        if let Some(jpeg) = find_first_jpeg(&data) {
+            return return_thumbnail(jpeg);
+        }
+
+        fail
+    })
 }
 
 /// Additive preview API, using the existing owned buffer ABI.
 #[no_mangle]
 pub extern "C" fn xdremux_render_thumbnail(path: *const c_char, max_size: u32) -> ThumbnailResult {
-    let fail = ThumbnailResult { data: ptr::null_mut(), len: 0, success: false };
-    if path.is_null() { return fail; }
-    std::panic::catch_unwind(|| {
-        let path = unsafe { CStr::from_ptr(path) }.to_str().ok()?;
-        preview::render(path, max_size).ok().map(return_thumbnail)
-    }).ok().flatten().unwrap_or(fail)
+    ffi_guard::catch_or_else(thumbnail_fail, || {
+        ffi_guard::borrow_cstr(path)
+            .and_then(|path| preview::render(path, max_size).ok())
+            .map(return_thumbnail)
+            .unwrap_or_else(thumbnail_fail)
+    })
 }
 
 fn return_thumbnail(jpeg: Vec<u8>) -> ThumbnailResult {
@@ -3134,7 +3211,7 @@ fn return_thumbnail(jpeg: Vec<u8>) -> ThumbnailResult {
 
 /// Free a `ThumbnailResult` previously returned by `xdremux_extract_thumbnail`.
 #[no_mangle]
-pub extern "C" fn xdremux_free_thumbnail(result: ThumbnailResult) {
+pub unsafe extern "C" fn xdremux_free_thumbnail(result: ThumbnailResult) {
     if !result.data.is_null() && result.len > 0 {
         unsafe {
             let slice = std::slice::from_raw_parts_mut(result.data, result.len);
@@ -3298,7 +3375,7 @@ fn find_first_jpeg(data: &[u8]) -> Option<Vec<u8>> {
 
 /// Frees a `ConversionResult` previously returned by this library.
 #[no_mangle]
-pub extern "C" fn xdremux_free_result(result: ConversionResult) {
+pub unsafe extern "C" fn xdremux_free_result(result: ConversionResult) {
     if !result.mode.is_null() {
         unsafe {
             drop(CString::from_raw(result.mode));
@@ -3635,7 +3712,7 @@ mod tests {
     fn version_returns_non_null() {
         let v = xdremux_version();
         assert!(!v.is_null());
-        xdremux_free_string(v);
+        unsafe { xdremux_free_string(v); };
     }
 
     #[test]
@@ -3667,7 +3744,7 @@ mod tests {
             assert!(!result.success);
             let message = unsafe { CStr::from_ptr(result.error_message) }
                 .to_string_lossy().into_owned();
-            xdremux_free_result(result);
+            unsafe { xdremux_free_result(result); };
             assert!(message.contains("duplicate ISO gain-map APP2"), "{message}");
             assert!(!output_path.exists());
         }
@@ -3689,7 +3766,7 @@ mod tests {
         let empty = CString::new("").unwrap();
         let res = xdremux_inspect(empty.as_ptr());
         assert!(!res.success);
-        xdremux_free_result(res);
+        unsafe { xdremux_free_result(res); };
     }
 
     #[test]
@@ -3697,7 +3774,7 @@ mod tests {
         let path = CString::new("nonexistent_file_12345.heic").unwrap();
         let res = xdremux_inspect(path.as_ptr());
         assert!(!res.success);
-        xdremux_free_result(res);
+        unsafe { xdremux_free_result(res); };
     }
 
     #[test]
@@ -3709,7 +3786,7 @@ mod tests {
             "unreadable-image"
         );
         assert!(result.mode_key.is_null());
-        xdremux_free_classification_result(result);
+        unsafe { xdremux_free_classification_result(result); };
     }
 
     #[test]
@@ -3731,7 +3808,7 @@ mod tests {
         );
         assert!(result.has_tag_flags);
         assert_eq!(result.tag_flags, 16);
-        xdremux_free_classification_result(result);
+        unsafe { xdremux_free_classification_result(result); };
         std::fs::remove_file(path).unwrap();
     }
 
@@ -3751,7 +3828,7 @@ mod tests {
                 unsafe { CStr::from_ptr(result.family) }.to_str().unwrap(),
                 "x7"
             );
-            xdremux_free_classification_result(result);
+            unsafe { xdremux_free_classification_result(result); };
 
             let inspect = xdremux_inspect(path_c.as_ptr());
             assert!(inspect.success);
@@ -3765,7 +3842,7 @@ mod tests {
             );
             assert!(inspect.edr_scale > 3.0);
             assert!(inspect.gain_map_max > 2.0);
-            xdremux_free_result(inspect);
+            unsafe { xdremux_free_result(inspect); };
         }
     }
 
@@ -4317,7 +4394,7 @@ mod tests {
         let message = unsafe { CStr::from_ptr(result.error_message) }
             .to_string_lossy()
             .into_owned();
-        xdremux_free_string(result.error_message);
+        unsafe { xdremux_free_string(result.error_message); };
         assert!(
             !message.contains("Failed to locate LHDR"),
             "{message}"
@@ -4404,7 +4481,7 @@ mod tests {
         let c_out = CString::new(dir.to_str().unwrap()).unwrap();
         let raw_ptr = xdremux_motion_photo_split(c_in.as_ptr(), c_out.as_ptr());
         let json_str = unsafe { CStr::from_ptr(raw_ptr) }.to_string_lossy().into_owned();
-        xdremux_free_string(raw_ptr);
+        unsafe { xdremux_free_string(raw_ptr); };
 
         let report: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(report["success"], true);

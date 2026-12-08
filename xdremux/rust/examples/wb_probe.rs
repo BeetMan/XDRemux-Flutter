@@ -32,5 +32,5 @@ fn main() {
     }
     let msg = unsafe { std::ffi::CStr::from_ptr(report) };
     println!("{}", msg.to_string_lossy());
-    xdremux_core::xdremux_free_string(report);
+    unsafe { xdremux_core::xdremux_free_string(report); };
 }

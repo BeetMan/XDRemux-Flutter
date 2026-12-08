@@ -56,7 +56,7 @@ fn main() -> Result<(), String> {
         let result = xdremux_core::xdremux_convert(input_c.as_ptr(), target_c.as_ptr(), &config);
         case["conversion"] = json!({"success":result.success, "error":message(result.error_message),
             "edrScale":result.edr_scale,"gainMapMax":result.gain_map_max});
-        xdremux_core::xdremux_free_result(result);
+        unsafe { xdremux_core::xdremux_free_result(result); };
         if target.exists() {
             let bytes = std::fs::read(&target).map_err(|e| e.to_string())?;
             case["outputBytes"] = json!(bytes.len());
@@ -121,7 +121,7 @@ fn main() -> Result<(), String> {
                 value["useBaseColorSpace"] = json!(context.gainmap_use_base_color_space);
             }
             case["hardwarePrepare"] = value;
-            xdremux_core::xdremux_free_prepared(prepared);
+            unsafe { xdremux_core::xdremux_free_prepared(prepared); };
         }
         let after = std::fs::read(input).map_err(|e| e.to_string())?;
         case["sha256After"] = json!(hash(&after));

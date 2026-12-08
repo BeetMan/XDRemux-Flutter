@@ -22,5 +22,5 @@ fn main() {
         let msg = unsafe { std::ffi::CStr::from_ptr(result.error_message) };
         println!("error: {}", msg.to_string_lossy());
     }
-    xdremux_core::xdremux_free_result(result);
+    unsafe { xdremux_core::xdremux_free_result(result); };
 }

@@ -36,7 +36,7 @@ fn issue11_redmi_jpeg_keeps_hdr_in_both_output_modes() {
         let error = if result.error_message.is_null() { String::new() }
             else { unsafe { CStr::from_ptr(result.error_message).to_string_lossy().into_owned() } };
         let (success, edr, max) = (result.success, result.edr_scale, result.gain_map_max);
-        xdremux_free_result(result);
+        unsafe { xdremux_free_result(result); };
         assert!(success, "{mode}: {error}");
         assert!((edr - 2.1793833).abs() < 1e-5);
         assert!((max - 1.12392).abs() < 1e-5);
@@ -76,7 +76,7 @@ fn mix_flip2_icc_and_watermark_geometry_survive_both_outputs() {
         let error = if result.error_message.is_null() { String::new() }
             else { unsafe { CStr::from_ptr(result.error_message).to_string_lossy().into_owned() } };
         let success = result.success;
-        xdremux_free_result(result);
+        unsafe { xdremux_free_result(result); };
         assert!(success, "{mode}: {error}");
         assert!(xdremux_verify_output(output_c.as_ptr()));
         let bytes = std::fs::read(&output).unwrap();
