@@ -13,8 +13,13 @@ fn main() {
     };
     let r = xdremux_core::xdremux_convert(input.as_ptr(), output.as_ptr(), &cfg);
     let msg = unsafe {
-        if r.error_message.is_null() { String::new() }
-        else { std::ffi::CStr::from_ptr(r.error_message).to_string_lossy().into_owned() }
+        if r.error_message.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr(r.error_message)
+                .to_string_lossy()
+                .into_owned()
+        }
     };
     println!("success={} mode_err='{}'", r.success, msg);
 }

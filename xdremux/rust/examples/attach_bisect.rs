@@ -4,7 +4,9 @@ use xdremux_core::isobmff_write::replace_item_payload;
 use xdremux_core::semantic_mattes::inject_semantic_mattes;
 use xdremux_core::styles_attach::{strip_makernote, STYLES_URI};
 use xdremux_core::styles_native::{build_style_metadata_with, StyleStateOverride};
-use xdremux_core::texture_styles::{inject_uri_metadata_item, texture_info_payload, TEXTURE_STYLES_URI};
+use xdremux_core::texture_styles::{
+    inject_uri_metadata_item, texture_info_payload, TEXTURE_STYLES_URI,
+};
 
 fn exif_payload_of(data: &[u8], exif_id: u32) -> Option<Vec<u8>> {
     let parsed = xdremux_core::isobmff::parse_source_meta(data).ok()?;
@@ -33,18 +35,25 @@ fn spoof_model(payload: &[u8], model: &[u8]) -> Result<Vec<u8>, String> {
     let prefix = 10usize;
     let tiff_off = prefix;
     let be = out[tiff_off] == b'M';
-    let rd = |b: &[u8]| if be { u32::from_be_bytes([b[0],b[1],b[2],b[3]]) } else { u32::from_le_bytes([b[0],b[1],b[2],b[3]]) };
-    let ifd0 = rd(&out[tiff_off+4..tiff_off+8]) as usize + tiff_off;
-    let n = u16::from_be_bytes([out[ifd0], out[ifd0+1]]) as usize;
+    let rd = |b: &[u8]| {
+        if be {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        }
+    };
+    let ifd0 = rd(&out[tiff_off + 4..tiff_off + 8]) as usize + tiff_off;
+    let n = u16::from_be_bytes([out[ifd0], out[ifd0 + 1]]) as usize;
     for i in 0..n {
         let e = ifd0 + 2 + i * 12;
-        let tag = u16::from_be_bytes([out[e], out[e+1]]);
+        let tag = u16::from_be_bytes([out[e], out[e + 1]]);
         if tag == 0x0110 {
-            let cnt = u32::from_be_bytes([out[e+4],out[e+5],out[e+6],out[e+7]]) as usize;
-            let off = rd(&out[e+8..e+12]) as usize + tiff_off;
-            let mut v = model.to_vec(); v.push(0);
+            let cnt = u32::from_be_bytes([out[e + 4], out[e + 5], out[e + 6], out[e + 7]]) as usize;
+            let off = rd(&out[e + 8..e + 12]) as usize + tiff_off;
+            let mut v = model.to_vec();
+            v.push(0);
             v.resize(cnt, 0);
-            out[off..off+cnt].copy_from_slice(&v);
+            out[off..off + cnt].copy_from_slice(&v);
             return Ok(out);
         }
     }
@@ -53,7 +62,9 @@ fn spoof_model(payload: &[u8], model: &[u8]) -> Result<Vec<u8>, String> {
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
-    if a.len() < 4 { return Err("usage: attach_bisect <in> <out> <mode> [spoof-model]".into()); }
+    if a.len() < 4 {
+        return Err("usage: attach_bisect <in> <out> <mode> [spoof-model]".into());
+    }
     let data = std::fs::read(&a[1]).map_err(|e| format!("read: {e}"))?;
     // mode: letters s/t/m (styles/texture/mattes) + optional n (Apple maker
     // note upsert) + optional -stripnote prefix.
@@ -80,18 +91,30 @@ fn main() -> Result<(), String> {
     }
     if base_mode.contains('n') {
         let parsed = xdremux_core::isobmff::parse_source_meta(&out).map_err(|e| e.to_string())?;
-        let exif_id = parsed.items.iter().find(|i| i.itype == "Exif").map(|i| i.item_id).ok_or("no exif")?;
+        let exif_id = parsed
+            .items
+            .iter()
+            .find(|i| i.itype == "Exif")
+            .map(|i| i.item_id)
+            .ok_or("no exif")?;
         let payload = exif_payload_of(&out, exif_id).ok_or("no exif payload")?;
         let note = xdremux_core::styles_scaffold::compose_styles_maker_note(&payload)?;
         let merged = xdremux_core::styles_attach::upsert_for_probe(&payload, &note)?;
-        if merged != payload { replace_item_payload(&mut out, exif_id, None, &merged)?; }
+        if merged != payload {
+            replace_item_payload(&mut out, exif_id, None, &merged)?;
+        }
     }
     if base_mode.contains('m') {
         out = inject_semantic_mattes(&out)?;
     }
     if a.len() > 4 && a[4] == "spoof" {
         let parsed = xdremux_core::isobmff::parse_source_meta(&out).map_err(|e| e.to_string())?;
-        let exif_id = parsed.items.iter().find(|i| i.itype == "Exif").map(|i| i.item_id).ok_or("no exif")?;
+        let exif_id = parsed
+            .items
+            .iter()
+            .find(|i| i.itype == "Exif")
+            .map(|i| i.item_id)
+            .ok_or("no exif")?;
         let payload = exif_payload_of(&out, exif_id).ok_or("no exif payload")?;
         let patched = spoof_model(&payload, b"iPhone 18 Pro")?;
         replace_item_payload(&mut out, exif_id, None, &patched)?;

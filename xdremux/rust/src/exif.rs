@@ -254,21 +254,33 @@ pub(crate) fn ensure_exif_ifd(tiff: &mut Vec<u8>) -> Result<(), String> {
     let (be, ifd0) = tiff_ifd0_offset(tiff).ok_or("invalid TIFF header")?;
     let count = read_u16(tiff, ifd0, be).ok_or("truncated IFD0")?;
     let start = ifd0.checked_add(2).ok_or("IFD0 offset overflow")?;
-    let end = start.checked_add(usize::from(count) * 12).ok_or("IFD0 size overflow")?;
+    let end = start
+        .checked_add(usize::from(count) * 12)
+        .ok_or("IFD0 size overflow")?;
     let directory = tiff.get(start..end).ok_or("truncated IFD0 entries")?;
-    let next: [u8; 4] = tiff.get(end..end.checked_add(4).ok_or("IFD0 overflow")?)
-        .ok_or("truncated IFD0 chain pointer")?.try_into().unwrap();
-    let mut entries: Vec<[u8; 12]> = directory.chunks_exact(12)
-        .map(|entry| entry.try_into().unwrap()).collect();
+    let next: [u8; 4] = tiff
+        .get(end..end.checked_add(4).ok_or("IFD0 overflow")?)
+        .ok_or("truncated IFD0 chain pointer")?
+        .try_into()
+        .unwrap();
+    let mut entries: Vec<[u8; 12]> = directory
+        .chunks_exact(12)
+        .map(|entry| entry.try_into().unwrap())
+        .collect();
     if entries.iter().any(|e| read_u16(e, 0, be) == Some(0x8769)) {
         return Ok(());
     }
     let count = count.checked_add(1).ok_or("IFD0 entry count overflow")?;
     let u16bytes = |v: u16| if be { v.to_be_bytes() } else { v.to_le_bytes() };
     let u32bytes = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
-    let aligned = tiff.len().checked_add(tiff.len() % 2).ok_or("TIFF size overflow")?;
+    let aligned = tiff
+        .len()
+        .checked_add(tiff.len() % 2)
+        .ok_or("TIFF size overflow")?;
     let exif_offset = u32::try_from(aligned).map_err(|_| "TIFF exceeds 32-bit offsets")?;
-    let new_ifd0 = exif_offset.checked_add(6).ok_or("TIFF directory offset overflow")?;
+    let new_ifd0 = exif_offset
+        .checked_add(6)
+        .ok_or("TIFF directory offset overflow")?;
     let mut pointer = [0; 12];
     pointer[..2].copy_from_slice(&u16bytes(0x8769));
     pointer[2..4].copy_from_slice(&u16bytes(4));
@@ -279,7 +291,9 @@ pub(crate) fn ensure_exif_ifd(tiff: &mut Vec<u8>) -> Result<(), String> {
     tiff.resize(aligned, 0);
     tiff.extend([0; 6]); // empty ExifIFD + next-IFD pointer
     tiff.extend(u16bytes(count));
-    for entry in entries { tiff.extend(entry); }
+    for entry in entries {
+        tiff.extend(entry);
+    }
     tiff.extend(next);
     tiff[4..8].copy_from_slice(&u32bytes(new_ifd0));
     Ok(())
@@ -600,9 +614,7 @@ pub fn find_exif_iloc_entry<'a>(
     iloc_entries: &'a [IlocEntry],
 ) -> Option<&'a IlocEntry> {
     let exif_id = items.iter().find(|item| item.itype == "Exif")?.item_id;
-    iloc_entries
-        .iter()
-        .find(|entry| entry.item_id == exif_id)
+    iloc_entries.iter().find(|entry| entry.item_id == exif_id)
 }
 
 /// Apply the OPPO UserComment patch to the source mdat payload, confined to
@@ -646,7 +658,8 @@ pub fn apply_oppo_usercomment_patch(
 
     // TIFF byte-order marker sits after the 4-byte Exif-to-TIFF offset field
     // ("Exif\0\0"). Swift reads that field as a BE u32; OPPO files use 6.
-    let tiff_offset = u32::from_be_bytes(exif_payload[0..4].try_into().expect("4-byte field")) as usize;
+    let tiff_offset =
+        u32::from_be_bytes(exif_payload[0..4].try_into().expect("4-byte field")) as usize;
     let tiff_start = 4 + tiff_offset;
     if tiff_start < 4 || tiff_start + 8 > exif_payload.len() {
         return None;
@@ -742,8 +755,9 @@ pub fn apply_oppo_usercomment_patch(
     let (digits_start, digits_end, replacement) = adjust_oppo_usercomment(tag, mode)?;
 
     // Rebuild the value: bytes before prefix + prefix + new digits + trailing.
-    let mut rebuilt =
-        Vec::with_capacity(new_value.len() + replacement.len().saturating_sub(digits_end - digits_start));
+    let mut rebuilt = Vec::with_capacity(
+        new_value.len() + replacement.len().saturating_sub(digits_end - digits_start),
+    );
     rebuilt.extend_from_slice(&new_value[..tag.offset]);
     rebuilt.extend_from_slice(&new_value[tag.offset..digits_start]);
     rebuilt.extend_from_slice(&replacement);
@@ -902,7 +916,10 @@ mod tests {
         let original = tiff.clone();
         ensure_exif_ifd(&mut tiff).unwrap();
         assert_eq!(&tiff[8..original.len()], &original[8..]);
-        assert_eq!(parse_exif_orientation(&tiff).unwrap(), ExifOrientation::Rotate90Clockwise);
+        assert_eq!(
+            parse_exif_orientation(&tiff).unwrap(),
+            ExifOrientation::Rotate90Clockwise
+        );
         let (be, ifd0) = tiff_ifd0_offset(&tiff).unwrap();
         assert_eq!(read_u16(&tiff, ifd0, be), Some(2));
         let unchanged = tiff.clone();
@@ -1104,7 +1121,11 @@ mod tests {
         let trailing = b"TAIL-DATA";
         let trailing_start = payload.len();
         payload.extend_from_slice(trailing);
-        assert_eq!(uc_entry_slot + 4 + 21, trailing_start, "value is 21 bytes after the offset field");
+        assert_eq!(
+            uc_entry_slot + 4 + 21,
+            trailing_start,
+            "value is 21 bytes after the offset field"
+        );
 
         let extent_off = 100u64;
         let mut mdat = vec![0u8; extent_off as usize];

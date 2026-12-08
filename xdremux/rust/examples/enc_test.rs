@@ -6,7 +6,9 @@ fn main() {
     let rgb = vec![128u8; (w * h * 3) as usize];
     let refs: Vec<&[u8]> = vec![&rgb];
     // Synthetic RGB test tiles; treated as primary-image content.
-    let streams = encode_tiles(&refs, w, h, 3, true, HevcContent::Primary).unwrap().streams;
+    let streams = encode_tiles(&refs, w, h, 3, true, HevcContent::Primary)
+        .unwrap()
+        .streams;
     let stream = &streams[0];
     println!("stream len {}", stream.len());
     let idr = drop_parameter_nals(stream);
@@ -15,7 +17,14 @@ fn main() {
     let mut annex: Vec<u8> = Vec::new();
     let mut i = 0usize;
     while i + 4 <= stream.len() {
-        let sc = if stream[i..i + 4] == [0, 0, 0, 1] { 4 } else if stream[i..i + 3] == [0, 0, 1] { 3 } else { i += 1; continue };
+        let sc = if stream[i..i + 4] == [0, 0, 0, 1] {
+            4
+        } else if stream[i..i + 3] == [0, 0, 1] {
+            3
+        } else {
+            i += 1;
+            continue;
+        };
         let start = i + sc;
         i = start;
         let mut j = start;

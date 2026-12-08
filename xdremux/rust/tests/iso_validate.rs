@@ -76,7 +76,9 @@ impl Default for Fixture {
 
 fn build_file(tile_count: usize, chroma: u8, pixi_channels: u8) -> Vec<u8> {
     assert_eq!(tile_count, 1, "synthetic grid uses a single tile");
-    let ftyp = make_ftyp_box(&[0, 0, 0, 0x18, b'f', b't', b'y', b't', b'm', b'i', b'f', b'1']);
+    let ftyp = make_ftyp_box(&[
+        0, 0, 0, 0x18, b'f', b't', b'y', b't', b'm', b'i', b'f', b'1',
+    ]);
 
     // Item payloads live in mdat: one tile HEVC NAL-ish blob.
     let tile_payload: Vec<u8> = vec![0, 0, 0, 1, 0x28, 0x01, 0xAB, 0xCD];
@@ -85,14 +87,14 @@ fn build_file(tile_count: usize, chroma: u8, pixi_channels: u8) -> Vec<u8> {
     // 5 hvcC(gain? no—tiles carry hvcC), 5 hvcC(tile), 6 ispe(tmap),
     // 7 pixi(tmap), 8 ispe(tile).
     let props: Vec<Vec<u8>> = vec![
-        make_ispe_box(16, 16),       // 1 primary
-        pixi_box(3),                 // 2 primary: RGB
-        make_ispe_box(16, 16),       // 3 gain map
-        pixi_box(pixi_channels),     // 4 gain map
-        hvcC_box(chroma),            // 5 tile codec
-        make_ispe_box(16, 16),       // 6 tmap
-        pixi_box(3),                 // 7 tmap
-        make_ispe_box(16, 16),       // 8 tile
+        make_ispe_box(16, 16),   // 1 primary
+        pixi_box(3),             // 2 primary: RGB
+        make_ispe_box(16, 16),   // 3 gain map
+        pixi_box(pixi_channels), // 4 gain map
+        hvcC_box(chroma),        // 5 tile codec
+        make_ispe_box(16, 16),   // 6 tmap
+        pixi_box(3),             // 7 tmap
+        make_ispe_box(16, 16),   // 8 tile
     ];
     let ipco = make_box(b"ipco", &props.concat());
     let ipma = make_box(
@@ -160,8 +162,22 @@ fn build_file(tile_count: usize, chroma: u8, pixi_channels: u8) -> Vec<u8> {
     ];
 
     let make_meta = |iloc: &[u8]| {
-        let children = [pitm.clone(), iinf.clone(), iref.clone(), iprp.clone(), iloc.to_vec()].concat();
-        make_box(b"meta", &[0, 0, 0, 0].iter().chain(children.iter()).copied().collect::<Vec<u8>>())
+        let children = [
+            pitm.clone(),
+            iinf.clone(),
+            iref.clone(),
+            iprp.clone(),
+            iloc.to_vec(),
+        ]
+        .concat();
+        make_box(
+            b"meta",
+            &[0, 0, 0, 0]
+                .iter()
+                .chain(children.iter())
+                .copied()
+                .collect::<Vec<u8>>(),
+        )
     };
     let meta_len = make_meta(&make_iloc_box(&iloc_entries)).len();
 
@@ -208,7 +224,9 @@ fn accepts_a_wellformed_tiled_gain_map() {
 #[test]
 fn rejects_a_second_meta_box() {
     let mut data = fixture_bytes();
-    let ftyp = make_ftyp_box(&[0, 0, 0, 0x18, b'f', b't', b'y', b't', b'm', b'i', b'f', b'1']);
+    let ftyp = make_ftyp_box(&[
+        0, 0, 0, 0x18, b'f', b't', b'y', b't', b'm', b'i', b'f', b'1',
+    ]);
     data.splice(ftyp.len()..ftyp.len(), ftyp.iter().copied());
     assert!(validate_gain_map_structure(&data).is_err());
 }
@@ -245,7 +263,10 @@ fn rejects_missing_iref_graph() {
     // Zero out the iref full box version/flags won't break parsing; instead
     // corrupt the dimg rtype so the tmap has no dimg reference.
     let needle = b"dimg";
-    let pos = data.windows(4).position(|w| w == needle).expect("dimg present");
+    let pos = data
+        .windows(4)
+        .position(|w| w == needle)
+        .expect("dimg present");
     data[pos..pos + 4].copy_from_slice(b"thmb");
     assert!(validate_gain_map_structure(&data).is_err());
 }

@@ -40,18 +40,34 @@ const AUXC_GLASSES: &[u8] = b"urn:com:apple:photo:2020:aux:semanticglassesmatte"
 const INTRINSIC_REF_W: u32 = 4208;
 const INTRINSIC_REF_H: u32 = 3156;
 const INTRINSIC: [f64; 9] = [
-    2860.37890625, 0.0, 0.0,
-    0.0, 2860.37890625, 0.0,
-    2098.31103515625, 1591.0140380859375, 1.0,
+    2860.37890625,
+    0.0,
+    0.0,
+    0.0,
+    2860.37890625,
+    0.0,
+    2098.31103515625,
+    1591.0140380859375,
+    1.0,
 ];
 const INV_LENS_DISTORTION: [f64; 8] = [
-    0.0, 0.54487484693527222, -0.05080728605389595, 0.0016805990599095821,
-    7.3705832619452849e-06, -1.7933325580088422e-06, 3.9592695344481392e-08,
+    0.0,
+    0.54487484693527222,
+    -0.05080728605389595,
+    0.0016805990599095821,
+    7.3705832619452849e-06,
+    -1.7933325580088422e-06,
+    3.9592695344481392e-08,
     -2.6891447402199731e-10,
 ];
 const LENS_DISTORTION: [f64; 8] = [
-    0.0, -0.55521947145462036, 0.053949449211359024, -0.0018901334842666984,
-    -4.6210166146920528e-06, 1.9594019704527454e-06, -4.5183909946899803e-08,
+    0.0,
+    -0.55521947145462036,
+    0.053949449211359024,
+    -0.0018901334842666984,
+    -4.6210166146920528e-06,
+    1.9594019704527454e-06,
+    -4.5183909946899803e-08,
     3.1430857916348032e-10,
 ];
 const DISTORTION_CENTER_X: f64 = 2105.552734375;
@@ -142,12 +158,8 @@ fn parse_front_depth(source: &[u8]) -> Result<DepthData, String> {
         .unwrap_or((width as u32, height as u32));
     let f_number = pd::read_f32le(&config_bytes, config_bytes.len().saturating_sub(4))
         .filter(|value| value.is_finite() && (1.0..=22.0).contains(value));
-    let (focus_x, focus_y) = person_focus(
-        portrait.as_deref().unwrap_or(&[]),
-        width,
-        height,
-        src_dims,
-    );
+    let (focus_x, focus_y) =
+        person_focus(portrait.as_deref().unwrap_or(&[]), width, height, src_dims);
     let person_fraction = portrait
         .as_deref()
         .map(|mask| mask.iter().filter(|byte| **byte >= 128).count() as f64 / plane as f64)
@@ -249,10 +261,9 @@ fn person_focus(mask: &[u8], width: usize, height: usize, src: (u32, u32)) -> (i
 fn parse_rear_depth(source: &[u8]) -> Result<DepthData, String> {
     let compressed = crate::container::extract_tail_entry(source, "rear.depth")
         .ok_or("no rear.depth tail entry (not an OPPO portrait photo?)")?;
-    let config_bytes =
-        crate::container::extract_tail_entry(source, "rear.depth.config");
-    let decoded = zstd::decode_all(compressed.as_slice())
-        .map_err(|e| format!("rear.depth zstd: {e}"))?;
+    let config_bytes = crate::container::extract_tail_entry(source, "rear.depth.config");
+    let decoded =
+        zstd::decode_all(compressed.as_slice()).map_err(|e| format!("rear.depth zstd: {e}"))?;
     if decoded.len() < pd::HEADER_SIZE {
         return Err("rear.depth shorter than 768-byte header".into());
     }
@@ -311,10 +322,7 @@ fn parse_rear_depth(source: &[u8]) -> Result<DepthData, String> {
     } else if rank_max > 0 {
         // The empty-rank gate applies to every calibrated path, and the curve
         // is preferred over the physical reconstruction when available.
-        if let Some(scale) = config_bytes
-            .as_deref()
-            .and_then(pd::scale_from_depth_curve)
-        {
+        if let Some(scale) = config_bytes.as_deref().and_then(pd::scale_from_depth_curve) {
             pd::ScaleDecision::CurveDerived(scale)
         } else {
             let cfg = config.as_ref();
@@ -337,9 +345,7 @@ fn parse_rear_depth(source: &[u8]) -> Result<DepthData, String> {
                                 pd::ScaleDecision::Unavailable("p50 formula non-finite".into())
                             }
                         }
-                        None => {
-                            pd::ScaleDecision::Unavailable("focus window out of range".into())
-                        }
+                        None => pd::ScaleDecision::Unavailable("focus window out of range".into()),
                     }
                 }
                 _ => pd::ScaleDecision::Unavailable(
@@ -576,8 +582,6 @@ fn portrait_matte_xmp() -> Vec<u8> {
         .to_vec()
 }
 
-
-
 /// Content rectangle in primary pixels. Recognize the observed packed Hasselblad
 /// layout explicitly; retain the older aligned symmetric-corner format separately.
 fn watermark_content_rect(
@@ -589,7 +593,13 @@ fn watermark_content_rect(
 ) -> Option<(u32, u32, u32, u32)> {
     let tail = crate::container::extract_tail_entry(input, "watermark.master.params")?;
     let crop = crate::container::extract_tail_entry(input, "crop.region");
-    parse_watermark_rect(&tail, (primary_w, primary_h), source_dims, orientation, crop.as_deref())
+    parse_watermark_rect(
+        &tail,
+        (primary_w, primary_h),
+        source_dims,
+        orientation,
+        crop.as_deref(),
+    )
 }
 
 /// Content rect of the framed styles `hassel_style_4` and
@@ -636,7 +646,12 @@ fn parse_watermark_rect(
                 .then_some(value as u32)
         };
         let raw = (integer(14177)?, integer(14181)?);
-        let (x, y, w, h) = (integer(14153)?, integer(14157)?, integer(14161)?, integer(14165)?);
+        let (x, y, w, h) = (
+            integer(14153)?,
+            integer(14157)?,
+            integer(14161)?,
+            integer(14165)?,
+        );
         let oriented = match orientation {
             1 | 3 => source,
             6 | 8 => (source.1, source.0),
@@ -669,10 +684,7 @@ fn parse_watermark_rect(
     for k in 0..n.saturating_sub(4) {
         let quad = [f[k], f[k + 1], f[k + 2], f[k + 3]];
         if !quad.iter().all(|v| {
-            v.is_finite()
-                && v.abs() <= 1_000_000.0
-                && *v > 1.0
-                && (v - v.round()).abs() < 0.01
+            v.is_finite() && v.abs() <= 1_000_000.0 && *v > 1.0 && (v - v.round()).abs() < 0.01
         }) {
             continue;
         }
@@ -719,12 +731,19 @@ impl PortraitPlacement {
         let half = |n: u32| ((n as f64 * 0.5).round() as usize).max(64) & !1;
         let canvas = (half(frame.0), half(frame.1));
         let (x, y, w, h) = rect.unwrap_or((0, 0, frame.0, frame.1));
-        let scaled = |n: u32, full: u32, target: usize| (n as f64 / full as f64 * target as f64).round() as usize;
+        let scaled = |n: u32, full: u32, target: usize| {
+            (n as f64 / full as f64 * target as f64).round() as usize
+        };
         let cx = scaled(x, frame.0, canvas.0).min(canvas.0 - 1);
         let cy = scaled(y, frame.1, canvas.1).min(canvas.1 - 1);
         let cw = scaled(w, frame.0, canvas.0).clamp(1, canvas.0 - cx);
         let ch = scaled(h, frame.1, canvas.1).clamp(1, canvas.1 - cy);
-        Self { canvas, content: (cx, cy, cw, ch), source, crop: cover_crop(source.0, source.1, cw, ch) }
+        Self {
+            canvas,
+            content: (cx, cy, cw, ch),
+            source,
+            crop: cover_crop(source.0, source.1, cw, ch),
+        }
     }
 
     fn focus(&self, normalized: (f64, f64)) -> (f64, f64) {
@@ -733,19 +752,26 @@ impl PortraitPlacement {
         // Inverse crop: divide by the retained fraction, never multiply.
         let x = ((normalized.0 * self.source.0 as f64 - sx as f64) / sw as f64).clamp(0.0, 1.0);
         let y = ((normalized.1 * self.source.1 as f64 - sy as f64) / sh as f64).clamp(0.0, 1.0);
-        ((cx as f64 + x * cw as f64) / self.canvas.0 as f64,
-         (cy as f64 + y * ch as f64) / self.canvas.1 as f64)
+        (
+            (cx as f64 + x * cw as f64) / self.canvas.0 as f64,
+            (cy as f64 + y * ch as f64) / self.canvas.1 as f64,
+        )
     }
 
     fn place(&self, plane: &[u8], rw: usize, rh: usize) -> (Vec<u8>, u32, u32) {
         let (sx, sy, sw, sh) = self.crop;
         // Mattes are 2x the depth plane: scale the SAME crop rather than rounding
         // a second crop independently and moving subject edges by a pixel.
-        let (sx, sy, sw, sh) = (sx * rw / self.source.0, sy * rh / self.source.1,
-            sw * rw / self.source.0, sh * rh / self.source.1);
+        let (sx, sy, sw, sh) = (
+            sx * rw / self.source.0,
+            sy * rh / self.source.1,
+            sw * rw / self.source.0,
+            sh * rh / self.source.1,
+        );
         let mut cropped = vec![0; sw * sh];
         for y in 0..sh {
-            cropped[y * sw..(y + 1) * sw].copy_from_slice(&plane[(sy + y) * rw + sx..(sy + y) * rw + sx + sw]);
+            cropped[y * sw..(y + 1) * sw]
+                .copy_from_slice(&plane[(sy + y) * rw + sx..(sy + y) * rw + sx + sw]);
         }
         let (cx, cy, cw, ch) = self.content;
         let content = resample_plane(&cropped, sw, sh, cw, ch);
@@ -778,7 +804,11 @@ fn source_is_mirrored(input: &[u8]) -> bool {
 /// from the end. `None` when the two integers are not a flag and a rotation.
 pub(crate) fn front_config_mirror(config: &[u8]) -> Option<bool> {
     let version = pd::read_f32le(config, 0)?;
-    let end = if version >= 1.1 { config.len().checked_sub(4)? } else { config.len() };
+    let end = if version >= 1.1 {
+        config.len().checked_sub(4)?
+    } else {
+        config.len()
+    };
     // The fixed fields before the two integers take 276 bytes.
     let at = end.checked_sub(8).filter(|at| *at >= 276)?;
     let mirror = pd::read_u32le(config, at)?;
@@ -788,7 +818,13 @@ pub(crate) fn front_config_mirror(config: &[u8]) -> Option<bool> {
 
 /// Source-frame plane as it sits in the saved picture: rotated upright, then
 /// flipped left to right when the picture was saved mirrored.
-fn orient_plane(plane: &[u8], w: usize, h: usize, turns: u8, mirrored: bool) -> (Vec<u8>, usize, usize) {
+fn orient_plane(
+    plane: &[u8],
+    w: usize,
+    h: usize,
+    turns: u8,
+    mirrored: bool,
+) -> (Vec<u8>, usize, usize) {
     let (mut oriented, ow, oh) = rotate_plane(plane, w, h, turns);
     if mirrored {
         for row in oriented.chunks_exact_mut(ow.max(1)) {
@@ -801,11 +837,20 @@ fn orient_plane(plane: &[u8], w: usize, h: usize, turns: u8, mirrored: bool) -> 
 /// The focus point through the same rotation and flip as [orient_plane].
 fn orient_focus(focus: (f64, f64), turns: u8, mirrored: bool) -> (f64, f64) {
     let (x, y) = rotate_focus(focus, turns);
-    if mirrored { (1.0 - x, y) } else { (x, y) }
+    if mirrored {
+        (1.0 - x, y)
+    } else {
+        (x, y)
+    }
 }
 
 fn rotate_focus((x, y): (f64, f64), turns: u8) -> (f64, f64) {
-    match turns { 1 => (1.0 - y, x), 2 => (1.0 - x, 1.0 - y), 3 => (y, 1.0 - x), _ => (x, y) }
+    match turns {
+        1 => (1.0 - y, x),
+        2 => (1.0 - x, 1.0 - y),
+        3 => (y, 1.0 - x),
+        _ => (x, y),
+    }
 }
 
 fn rotate_plane(plane: &[u8], w: usize, h: usize, turns: u8) -> (Vec<u8>, usize, usize) {
@@ -971,10 +1016,7 @@ fn encode_mono(
     let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
         .ok_or("mono hvcC extraction failed")?;
     let idr = crate::hevc::drop_parameter_nals(&stream);
-    Ok((
-        crate::hevc::hevc_byte_stream_to_length_prefixed(&idr),
-        hvcc,
-    ))
+    Ok((crate::hevc::hevc_byte_stream_to_length_prefixed(&idr), hvcc))
 }
 
 /// Upscale a gray plane 2x with bilinear interpolation.
@@ -1033,9 +1075,8 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
             let rendered = crate::isobmff_write::read_exif_payload(base)?.unwrap_or_default();
             let meta = isobmff::parse_source_meta(base)?;
             let (width, height) = base_primary_dims(&meta)?;
-            let restored = crate::styles_scaffold::restore_capture_exif(
-                &original, &rendered, width, height,
-            )?;
+            let restored =
+                crate::styles_scaffold::restore_capture_exif(&original, &rendered, width, height)?;
             let mut output = base.to_vec();
             crate::isobmff_write::install_exif_payload(&mut output, &restored)?;
             Some(output)
@@ -1133,20 +1174,22 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
         .unwrap_or(0.0);
     let headroom_normalized = (headroom / 4.0).min(1.0);
     let lux_normalized = 0.5; // Swift default when aecLuxIndex is absent
-    let near_boost = if depth.near_object_detected { 1.15 } else { 1.0 };
+    let near_boost = if depth.near_object_detected {
+        1.15
+    } else {
+        1.0
+    };
     // Temporary experimental knob for REND strength. Default = 1.0.
     let rend_boost: f64 = std::env::var("XDREMUX_PORTRAIT_REND_BOOST")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(1.0)
         .max(0.0);
-    let fitted_primary_gain = ((0.02
-        + 0.17 * focus_normalized
-        + 0.04 * headroom_normalized
-        + 0.02 * lux_normalized)
-        * near_boost
-        * rend_boost)
-        .clamp(0.005, 0.25);
+    let fitted_primary_gain =
+        ((0.02 + 0.17 * focus_normalized + 0.04 * headroom_normalized + 0.02 * lux_normalized)
+            * near_boost
+            * rend_boost)
+            .clamp(0.005, 0.25);
     let activation = fitted_primary_gain / 0.25;
     let dynamic = xhlrb_dynamic_values(activation, headroom, true);
     let rend = patch_rend(&dynamic)?;
@@ -1157,12 +1200,7 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
         .as_ref()
         .and_then(|c| c.current_f_number)
         .unwrap_or(9.0) as f64;
-    let disparity_xmp = disparity_xmp(
-        f64::from(float_min).into(),
-        float_max,
-        &rend_b64,
-        aperture,
-    );
+    let disparity_xmp = disparity_xmp(f64::from(float_min).into(), float_max, &rend_b64, aperture);
 
     // ---- mattes -------------------------------------------------------------
     let person_plane = depth
@@ -1181,20 +1219,39 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
     let m0 = isobmff::parse_source_meta(base).map_err(|e| format!("meta parse: {e}"))?;
     let (pw_frame, ph_frame) = base_primary_dims(&m0)?;
     let source_orientation = crate::container::extract_tail_entry(input, "src.image")
-        .as_deref().map(jpeg_orientation).unwrap_or(1);
+        .as_deref()
+        .map(jpeg_orientation)
+        .unwrap_or(1);
     let content_rect = match origin {
-        BaseOrigin::OppoPrimary => {
-            watermark_content_rect(input, pw_frame, ph_frame, depth.src_dims, source_orientation)
-        }
+        BaseOrigin::OppoPrimary => watermark_content_rect(
+            input,
+            pw_frame,
+            ph_frame,
+            depth.src_dims,
+            source_orientation,
+        ),
         // The src.image base has no watermark frame: the primary storage frame
         // is the whole clean frame, so the aux planes cover it proportionally.
         BaseOrigin::SrcImage => None,
     };
     let (_, _, content_w, content_h) = content_rect.unwrap_or((0, 0, pw_frame, ph_frame));
     let rotate = content_h > content_w && depth.width > depth.height;
-    let turns = if rotate { if source_orientation == 8 { 3 } else { 1 } }
-        else if source_orientation == 3 { 2 } else { 0 };
-    let source = if turns % 2 == 1 { (depth.height, depth.width) } else { (depth.width, depth.height) };
+    let turns = if rotate {
+        if source_orientation == 8 {
+            3
+        } else {
+            1
+        }
+    } else if source_orientation == 3 {
+        2
+    } else {
+        0
+    };
+    let source = if turns % 2 == 1 {
+        (depth.height, depth.width)
+    } else {
+        (depth.width, depth.height)
+    };
     let placement = PortraitPlacement::new((pw_frame, ph_frame), content_rect, source);
     // A mirrored selfie is saved flipped left to right, while the tail planes
     // keep the source frame. src.image is that source frame, so only the OPPO
@@ -1203,8 +1260,10 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
     eprintln!("portrait: primary frame {pw_frame}x{ph_frame}, quarter-turns={turns}, mirrored={mirrored}, watermark content rect: {content_rect:?}");
     let cfg = depth.config.as_ref();
     let source_focus = (
-        cfg.map(|c| c.focus_x as f64 / depth.src_dims.0.max(1) as f64).unwrap_or(0.5),
-        cfg.map(|c| c.focus_y as f64 / depth.src_dims.1.max(1) as f64).unwrap_or(0.5),
+        cfg.map(|c| c.focus_x as f64 / depth.src_dims.0.max(1) as f64)
+            .unwrap_or(0.5),
+        cfg.map(|c| c.focus_y as f64 / depth.src_dims.1.max(1) as f64)
+            .unwrap_or(0.5),
     );
     let focus = placement.focus(orient_focus(source_focus, turns, mirrored));
     let place = |plane: &[u8], w: usize, h: usize| {
@@ -1213,11 +1272,21 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
     };
     let (disp_final, disp_fw, disp_fh) = place(&disparity_u8, depth.width, depth.height);
     let (matte_final, matte_fw, matte_fh) = place(&person_up, mu_w as usize, mu_h as usize);
-    let hair_final = hair_up.as_ref().map(|h| place(h, mu_w as usize, mu_h as usize).0);
-    let (disparity_stream, disparity_hvcc) =
-        encode_mono(&disp_final, disp_fw, disp_fh, crate::hevc::HevcContent::Disparity)?;
-    let (person_stream, person_hvcc) =
-        encode_mono(&matte_final, matte_fw, matte_fh, crate::hevc::HevcContent::Matte)?;
+    let hair_final = hair_up
+        .as_ref()
+        .map(|h| place(h, mu_w as usize, mu_h as usize).0);
+    let (disparity_stream, disparity_hvcc) = encode_mono(
+        &disp_final,
+        disp_fw,
+        disp_fh,
+        crate::hevc::HevcContent::Disparity,
+    )?;
+    let (person_stream, person_hvcc) = encode_mono(
+        &matte_final,
+        matte_fw,
+        matte_fh,
+        crate::hevc::HevcContent::Matte,
+    )?;
     let (hair_stream, hair_hvcc) = match &hair_final {
         Some(h) => encode_mono(h, matte_fw, matte_fh, crate::hevc::HevcContent::Matte)?,
         None => (person_stream.clone(), person_hvcc.clone()),
@@ -1253,8 +1322,16 @@ fn base64_encode(data: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[(n >> 18) as usize & 63] as char);
         out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -1364,12 +1441,15 @@ fn attach_portrait_graph(
     // Focus XMP is NOT a separate mime item: the base converter already
     // emits an hdrgm-xmp mime item with cdsc->primary, and ImageIO merges
     // only that one as the primary XMP. We rewrite its payload in place.
-    let mut new_infes: Vec<Vec<u8>> = meta
-        .items
-        .iter()
-        .map(|i| i.raw_infe.clone())
-        .collect();
-    for id in [disparity_id, portrait_matte_id, skin_id, hair_id, teeth_id, glasses_id] {
+    let mut new_infes: Vec<Vec<u8>> = meta.items.iter().map(|i| i.raw_infe.clone()).collect();
+    for id in [
+        disparity_id,
+        portrait_matte_id,
+        skin_id,
+        hair_id,
+        teeth_id,
+        glasses_id,
+    ] {
         new_infes.push(isobmff::make_infe_box(id, "hvc1", 1)); // hidden
     }
     for id in [
@@ -1424,7 +1504,14 @@ fn attach_portrait_graph(
 
     // ---- refs ------------------------------------------------------------------
     let mut new_refs: Vec<IrefEntry> = meta.refs.clone();
-    for image_id in [disparity_id, portrait_matte_id, skin_id, hair_id, teeth_id, glasses_id] {
+    for image_id in [
+        disparity_id,
+        portrait_matte_id,
+        skin_id,
+        hair_id,
+        teeth_id,
+        glasses_id,
+    ] {
         new_refs.push(IrefEntry {
             rtype: "auxl".into(),
             from: image_id,
@@ -1454,12 +1541,13 @@ fn attach_portrait_graph(
     let std_idat = idat_payload(base, &meta_hdr).unwrap_or_default();
     let new_idat = std_idat; // XMP payloads go to mdat (golden layout), idat stays untouched
     let semantic_xmp = crate::portrait_scaffold::matte_xmp_pub();
-    let datetime = extract_exif_datetime(base, &meta).unwrap_or_else(|| "1970:01:01 00:00:00".into());
+    let datetime =
+        extract_exif_datetime(base, &meta).unwrap_or_else(|| "1970:01:01 00:00:00".into());
     // Merge the Focus region into the base converter's hdrgm-xmp mime item
     // (the only mime XMP ImageIO merges for the primary).
     let hdrgm_item = find_primary_xmp_item(&meta, primary)?;
-    let hdrgm_payload = read_item_payload(base, &meta, hdrgm_item)
-        .ok_or("hdrgm-xmp item payload unreadable")?;
+    let hdrgm_payload =
+        read_item_payload(base, &meta, hdrgm_item).ok_or("hdrgm-xmp item payload unreadable")?;
 
     // Swift-reference marker metadata: CustomRendered = 9 + the Apple portrait
     // MakerNote. These repairs do not by themselves prove Photos capability gating.
@@ -1481,7 +1569,9 @@ fn attach_portrait_graph(
             // normalize the final EXIF to agree with upright pixels / irot=0.
             // Passthrough OPPO primaries retain their original transform.
             Some(match origin {
-                BaseOrigin::SrcImage => crate::styles_scaffold::normalize_primary_orientation(&marked)?,
+                BaseOrigin::SrcImage => {
+                    crate::styles_scaffold::normalize_primary_orientation(&marked)?
+                }
                 BaseOrigin::OppoPrimary => marked,
             })
         }
@@ -1518,7 +1608,11 @@ fn attach_portrait_graph(
         appended_mdat.extend_from_slice(patched);
         (rel, patched.len() as u64)
     });
-    push_mdat(portrait_matte_xmp_id, &portrait_matte_xmp(), &mut appended_mdat);
+    push_mdat(
+        portrait_matte_xmp_id,
+        &portrait_matte_xmp(),
+        &mut appended_mdat,
+    );
     for xmp_id in [skin_xmp_id, hair_xmp_id, teeth_xmp_id, glasses_xmp_id] {
         push_mdat(xmp_id, &semantic_xmp, &mut appended_mdat);
     }
@@ -1648,7 +1742,6 @@ fn attach_portrait_graph(
     Ok(build(&final_iloc))
 }
 
-
 /// Find the base converter's primary-XMP mime item (the hdrgm-xmp mime with
 /// cdsc -> [primary, tmap]); ImageIO merges only this one as the primary's
 /// XMP metadata.
@@ -1671,10 +1764,7 @@ fn find_primary_xmp_item(meta: &ParsedMeta, primary: u32) -> Result<u32, String>
 
 /// Read an item payload handling both cm=0 (absolute) and cm=1 (idat).
 fn read_item_payload(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Option<Vec<u8>> {
-    let entry = meta
-        .iloc_entries
-        .iter()
-        .find(|e| e.item_id == item_id)?;
+    let entry = meta.iloc_entries.iter().find(|e| e.item_id == item_id)?;
     let &(off, len) = entry.extents.first()?;
     let abs = if entry.construction_method == 1 {
         // idat-relative: locate idat via a fresh top-level scan
@@ -1685,7 +1775,8 @@ fn read_item_payload(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Option<Vec
     } else {
         off
     };
-    data.get(abs as usize..(abs + len) as usize).map(|p| p.to_vec())
+    data.get(abs as usize..(abs + len) as usize)
+        .map(|p| p.to_vec())
 }
 
 /// Inject the MWG Focus region (+ dates/creator) into an existing XMP packet
@@ -1749,7 +1840,6 @@ fn merge_focus_into_xmp(
     out.push_str(&text[pos..]);
     Ok(out.into_bytes())
 }
-
 
 /// Source-supported CustomRendered=9 (SHORT), without touching DigitalZoomRatio.
 fn patch_exif_portrait_markers(exif: &[u8], maker_note: &[u8]) -> Result<Vec<u8>, String> {
@@ -1832,11 +1922,19 @@ fn extract_exif_fnumber(payload: &[u8]) -> Option<f64> {
     let le = tiff.starts_with(b"II");
     let u16v = |o: usize| -> Option<u16> {
         let b: [u8; 2] = tiff.get(o..o + 2)?.try_into().ok()?;
-        Some(if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+        Some(if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
     };
     let u32v = |o: usize| -> Option<u32> {
         let b: [u8; 4] = tiff.get(o..o + 4)?.try_into().ok()?;
-        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Some(if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     };
     let ifd0 = u32v(4)? as usize;
     let n0 = u16v(ifd0)? as usize;
@@ -1852,7 +1950,8 @@ fn extract_exif_fnumber(payload: &[u8]) -> Option<f64> {
     let ne = u16v(exif_ifd)? as usize;
     for k in 0..ne {
         let pos = exif_ifd + 2 + k * 12;
-        if u16v(pos)? == 0x829d { // FNumber
+        if u16v(pos)? == 0x829d {
+            // FNumber
             let off = u32v(pos + 8)? as usize;
             let num = u32v(off)? as f64;
             let den = u32v(off + 4)? as f64;
@@ -1879,7 +1978,9 @@ fn extract_exif_datetime(base: &[u8], meta: &ParsedMeta) -> Option<String> {
     // TIFF tag 0x9003 (DateTimeOriginal), ASCII "YYYY:MM:DD HH:MM:SS"
     let mut windows = payload.windows(4);
     let mut pos = 0;
-    while let Some(p) = windows.position(|w| w[0] == b'2' && w[1] == b'0' && w[2].is_ascii_digit() && w[3].is_ascii_digit()) {
+    while let Some(p) = windows.position(|w| {
+        w[0] == b'2' && w[1] == b'0' && w[2].is_ascii_digit() && w[3].is_ascii_digit()
+    }) {
         let at = pos + p;
         if let Some(slice) = payload.get(at..at + 19) {
             if slice[4] == b':' && slice[7] == b':' && slice[10] == b' ' {
@@ -1934,7 +2035,8 @@ fn derive_huawei_portrait_matte(
     if rf_payload.len() >= p1_end + 64 {
         let sub = &rf_payload[p1_end..];
         if sub.len() >= 64 && u32::from_le_bytes([sub[0], sub[1], sub[2], sub[3]]) == 0x7b07 {
-            let u32_at = |o: usize| u32::from_le_bytes([sub[o], sub[o + 1], sub[o + 2], sub[o + 3]]);
+            let u32_at =
+                |o: usize| u32::from_le_bytes([sub[o], sub[o + 1], sub[o + 2], sub[o + 3]]);
             let c1_x = u32_at(20);
             let c1_y = u32_at(24);
             let c2_x = u32_at(28);
@@ -2046,9 +2148,7 @@ pub fn huawei_person_contour(source: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
         return None;
     }
     let raw_plane = &rf_payload[64..64 + 1024 * 768];
-    let u16_at = |off: usize| -> u16 {
-        u16::from_le_bytes([rf_payload[off], rf_payload[off + 1]])
-    };
+    let u16_at = |off: usize| -> u16 { u16::from_le_bytes([rf_payload[off], rf_payload[off + 1]]) };
     let mode_flags = u16_at(2);
     let dim_major = u16_at(24) as f64;
     let dim_minor = u16_at(26) as f64;
@@ -2150,13 +2250,21 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
     let (pw_frame, ph_frame) = item_dims(&meta, primary)?;
 
     // Gain-map grid item (must target the gain map grid, not edof or primary).
-    let tmap_item = meta.items.iter().find(|i| i.itype == "tmap").map(|i| i.item_id);
+    let tmap_item = meta
+        .items
+        .iter()
+        .find(|i| i.itype == "tmap")
+        .map(|i| i.item_id);
     let gain_grid = tmap_item
         .and_then(|tmap_id| {
             meta.refs
                 .iter()
                 .find(|r| r.rtype == "dimg" && r.from == tmap_id)
-                .and_then(|r| r.to.iter().copied().find(|id| *id != meta.primary_id && *id != primary))
+                .and_then(|r| {
+                    r.to.iter()
+                        .copied()
+                        .find(|id| *id != meta.primary_id && *id != primary)
+                })
         })
         .or_else(|| {
             meta.items
@@ -2178,8 +2286,8 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
         .find(|i| i.itype == "mime" && i.raw_infe.windows(7).any(|w| w == b"RfDataB"))
         .ok_or("no RfDataB item found in Huawei HEIC")?;
 
-    let rf_payload = read_item_payload(source, &meta, rf_item.item_id)
-        .ok_or("RfDataB payload unreadable")?;
+    let rf_payload =
+        read_item_payload(source, &meta, rf_item.item_id).ok_or("RfDataB payload unreadable")?;
     if rf_payload.len() < 64 + 1024 * 768 {
         return Err("RfDataB payload too short for 1024x768 plane".into());
     }
@@ -2191,9 +2299,7 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
     // Offset 26 (u16le): dim_minor (e.g. 3072)
     // Offset 28 (u16le): pos_major (focus coordinate along major dimension)
     // Offset 30 (u16le): pos_minor (focus coordinate along minor dimension)
-    let u16_at = |off: usize| -> u16 {
-        u16::from_le_bytes([rf_payload[off], rf_payload[off + 1]])
-    };
+    let u16_at = |off: usize| -> u16 { u16::from_le_bytes([rf_payload[off], rf_payload[off + 1]]) };
     let mode_flags = u16_at(2);
     let dim_major = u16_at(24) as f64;
     let dim_minor = u16_at(26) as f64;
@@ -2243,8 +2349,12 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
     let (disp_final, disp_fw, disp_fh) = upscale2x(&disp_oriented, ow as usize, oh as usize);
 
     // Encode disparity mono8 stream
-    let (disparity_stream, disparity_hvcc) =
-        encode_mono(&disp_final, disp_fw, disp_fh, crate::hevc::HevcContent::Disparity)?;
+    let (disparity_stream, disparity_hvcc) = encode_mono(
+        &disp_final,
+        disp_fw,
+        disp_fh,
+        crate::hevc::HevcContent::Disparity,
+    )?;
 
     let exif_item = meta
         .items
@@ -2281,11 +2391,9 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
     let headroom = 1.0f64;
     let headroom_normalized = (headroom / 4.0).min(1.0);
     let lux_normalized = 0.5f64;
-    let fitted_primary_gain = (0.02
-        + 0.17 * focus_normalized
-        + 0.04 * headroom_normalized
-        + 0.02 * lux_normalized)
-        .clamp(0.005, 0.25);
+    let fitted_primary_gain =
+        (0.02 + 0.17 * focus_normalized + 0.04 * headroom_normalized + 0.02 * lux_normalized)
+            .clamp(0.005, 0.25);
     let activation = (fitted_primary_gain / 0.25).clamp(0.1, 1.0);
     let dynamic = xhlrb_dynamic_values(activation, headroom, true);
     let rend = patch_rend(&dynamic)?;
@@ -2304,8 +2412,12 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
         focus_rank,
     );
     let (person_matte, _, _) = upscale2x(&matte_oriented, ow as usize, oh as usize);
-    let (person_stream, person_hvcc) =
-        encode_mono(&person_matte, disp_fw, disp_fh, crate::hevc::HevcContent::Matte)?;
+    let (person_stream, person_hvcc) = encode_mono(
+        &person_matte,
+        disp_fw,
+        disp_fh,
+        crate::hevc::HevcContent::Matte,
+    )?;
     let hair_stream = person_stream.clone();
     let hair_hvcc = person_hvcc.clone();
 
@@ -2551,7 +2663,8 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
     let patched_exif = patch_exif_portrait_markers(&exif_payload, &PORTRAIT_MAKER_NOTE.to_vec())?;
 
     // Primary XMP with Focus region
-    let datetime = extract_exif_datetime(source, &meta).unwrap_or_else(|| "1970:01:01 00:00:00".into());
+    let datetime =
+        extract_exif_datetime(source, &meta).unwrap_or_else(|| "1970:01:01 00:00:00".into());
     let base_xmp = match existing_primary_xmp {
         Some(id) => read_item_payload(source, &meta, id).ok_or("existing XMP unreadable")?,
         None => {
@@ -2571,14 +2684,8 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
             ).into_bytes()
         }
     };
-    let merged_main_xmp = merge_focus_into_xmp(
-        &base_xmp,
-        focus_x,
-        focus_y,
-        pw_frame,
-        ph_frame,
-        &datetime,
-    )?;
+    let merged_main_xmp =
+        merge_focus_into_xmp(&base_xmp, focus_x, focus_y, pw_frame, ph_frame, &datetime)?;
 
     // Appended mdat
     let std_idat = idat_payload(source, &meta_hdr).unwrap_or_default();
@@ -2630,8 +2737,16 @@ pub fn run_huawei_portrait(source: &[u8]) -> Result<Vec<u8>, String> {
         .chain(new_props.iter().flatten().copied())
         .collect();
 
-    let primary_override = if edof_item.is_some() { Some(primary) } else { None };
-    let drop_auxc = if edof_item.is_some() { Some(primary) } else { None };
+    let primary_override = if edof_item.is_some() {
+        Some(primary)
+    } else {
+        None
+    };
+    let drop_auxc = if edof_item.is_some() {
+        Some(primary)
+    } else {
+        None
+    };
     let build = |iloc_entries: &[IlocEntry]| -> Vec<u8> {
         portrait_graft::build_output_pub(
             primary_override,

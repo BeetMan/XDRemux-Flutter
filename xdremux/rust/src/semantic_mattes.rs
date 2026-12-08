@@ -17,8 +17,8 @@
 //! iinf / iloc / iref / ipma / ipco, grow mdat, shift construction=0 extents.
 
 use crate::hevc::{
-    drop_parameter_nals, extract_hvcc_config_with_chroma, hevc_byte_stream_to_length_prefixed,
-    encode_tiles,
+    drop_parameter_nals, encode_tiles, extract_hvcc_config_with_chroma,
+    hevc_byte_stream_to_length_prefixed,
 };
 use crate::isobmff;
 
@@ -55,7 +55,8 @@ fn encode_gray(pixels: &[u8], w: u32, h: u32) -> Result<(Vec<u8>, Vec<u8>), Stri
         .map_err(|e| format!("matte HEVC encode: {e}"))?
         .into_single()
         .ok_or("matte encode produced no stream")?;
-    let hvcc = extract_hvcc_config_with_chroma(&stream, chroma).ok_or("matte hvcC extraction failed")?;
+    let hvcc =
+        extract_hvcc_config_with_chroma(&stream, chroma).ok_or("matte hvcC extraction failed")?;
     let idr = drop_parameter_nals(&stream);
     Ok((hevc_byte_stream_to_length_prefixed(&idr), hvcc))
 }
@@ -101,7 +102,10 @@ pub fn inject_semantic_mattes_with(
         .find(|b| b.btype == *b"iloc")
         .ok_or("iloc not found")?;
     let iref = children.iter().find(|b| b.btype == *b"iref");
-    let iprp = children.iter().find(|b| b.btype == *b"iprp").ok_or("iprp not found")?;
+    let iprp = children
+        .iter()
+        .find(|b| b.btype == *b"iprp")
+        .ok_or("iprp not found")?;
     let pitm = children
         .iter()
         .find(|b| b.btype == *b"pitm")
@@ -133,9 +137,8 @@ pub fn inject_semantic_mattes_with(
         .position(|urn| urn.ends_with("semanticpersonmatte"))
         .ok_or("semanticpersonmatte URN missing")?;
     let (black_stream, black_hvcc) = black_matte()?;
-    let person_plane = person.filter(|(pixels, w, h)| {
-        *w > 0 && *h > 0 && pixels.len() == (*w as usize) * (*h as usize)
-    });
+    let person_plane = person
+        .filter(|(pixels, w, h)| *w > 0 && *h > 0 && pixels.len() == (*w as usize) * (*h as usize));
     let person_encoded = match person_plane {
         Some((pixels, w, h)) => Some((encode_gray(pixels, *w, *h)?, *w, *h)),
         None => None,
@@ -202,11 +205,7 @@ pub fn inject_semantic_mattes_with(
         let hvcc = prop(make_box(b"hvcC", hvcc), &mut next_index);
         (ispe, hvcc)
     });
-    let mut new_ipco: Vec<u8> = parsed
-        .props
-        .iter()
-        .flat_map(|p| p.raw.clone())
-        .collect();
+    let mut new_ipco: Vec<u8> = parsed.props.iter().flat_map(|p| p.raw.clone()).collect();
     for p in &new_props {
         new_ipco.extend_from_slice(p);
     }

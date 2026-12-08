@@ -63,9 +63,17 @@ fn is_source_sample(path: &Path) -> bool {
     if stem.starts_with("output_") || stem.starts_with("test_") {
         return false;
     }
-    !["_py", "_final", "_oppo", "_out", "_normal", "_iso", "_apple_portrait"]
-        .iter()
-        .any(|suffix| stem.ends_with(suffix))
+    ![
+        "_py",
+        "_final",
+        "_oppo",
+        "_out",
+        "_normal",
+        "_iso",
+        "_apple_portrait",
+    ]
+    .iter()
+    .any(|suffix| stem.ends_with(suffix))
 }
 
 fn collect_heic_sources(dir: &Path) -> Vec<PathBuf> {
@@ -258,14 +266,25 @@ fn recognizes_huawei_motion_samples_when_available() {
                 let temp = TempOutputDir::new().expect("create temporary extraction directory");
                 let output_path = temp.path.join("extracted-still.heic");
                 let source_c = CString::new(sample.to_str().expect("UTF-8 sample path")).unwrap();
-                let output_c = CString::new(output_path.to_str().expect("UTF-8 output path")).unwrap();
+                let output_c =
+                    CString::new(output_path.to_str().expect("UTF-8 output path")).unwrap();
                 let response = xdremux_core::xdremux_motion_photo_extract_still(
-                    source_c.as_ptr(), output_c.as_ptr());
-                assert!(!response.is_null(), "still extraction returned a null report");
+                    source_c.as_ptr(),
+                    output_c.as_ptr(),
+                );
+                assert!(
+                    !response.is_null(),
+                    "still extraction returned a null report"
+                );
                 let report: serde_json::Value = serde_json::from_str(
-                    unsafe { CStr::from_ptr(response) }.to_str().expect("UTF-8 report"))
-                    .expect("JSON extraction report");
-                unsafe { xdremux_core::xdremux_free_string(response); };
+                    unsafe { CStr::from_ptr(response) }
+                        .to_str()
+                        .expect("UTF-8 report"),
+                )
+                .expect("JSON extraction report");
+                unsafe {
+                    xdremux_core::xdremux_free_string(response);
+                };
                 assert_eq!(report["success"], true, "{report}");
                 assert_eq!(fs::read(&output_path).expect("read extracted still"), still);
                 let (still_out, mov, content_id) = xdremux_core::live_photo::make_live_photo(
@@ -273,9 +292,12 @@ fn recognizes_huawei_motion_samples_when_available() {
                     &video[..clean_len],
                     asset.presentation_timestamp_us,
                     asset.vendor_metadata.as_ref(),
-                ).expect("make_live_photo succeeds for Huawei motion photo");
+                )
+                .expect("make_live_photo succeeds for Huawei motion photo");
                 assert!(!content_id.is_empty());
-                assert!(xdremux_core::live_photo::existing_pair_is_valid(&still_out, &mov));
+                assert!(xdremux_core::live_photo::existing_pair_is_valid(
+                    &still_out, &mov
+                ));
 
                 recognized += 1;
             }
@@ -374,7 +396,10 @@ fn remuxes_huawei_portrait_samples_when_available() {
 
     let samples = collect_heic_sources(&sample_dir);
     if samples.is_empty() {
-        eprintln!("no samples found in {}; remux test skipped", sample_dir.display());
+        eprintln!(
+            "no samples found in {}; remux test skipped",
+            sample_dir.display()
+        );
         return;
     }
 
@@ -411,28 +436,52 @@ fn remuxes_huawei_portrait_samples_when_available() {
         assert!(!remuxed.is_empty());
         let top = xdremux_core::isobmff::parse_boxes(&remuxed, 0, remuxed.len());
         assert_eq!(top.iter().filter(|b| &b.btype == b"ftyp").count(), 1);
-        assert!(!top.iter().any(|b| &b.btype == b"moov"), "portrait still contains the appended movie");
+        assert!(
+            !top.iter().any(|b| &b.btype == b"moov"),
+            "portrait still contains the appended movie"
+        );
         let temp = TempOutputDir::new().expect("temp portrait output");
-        let nested = temp.path.join("portrait").join("nested").join("output.heic");
+        let nested = temp
+            .path
+            .join("portrait")
+            .join("nested")
+            .join("output.heic");
         let input = CString::new(sample.to_string_lossy().as_bytes()).unwrap();
         let output = CString::new(nested.to_string_lossy().as_bytes()).unwrap();
         let result = xdremux_core::xdremux_remux_huawei_portrait(input.as_ptr(), output.as_ptr());
-        let json: serde_json::Value = serde_json::from_str(unsafe {
-            std::ffi::CStr::from_ptr(result).to_str().unwrap()
-        }).unwrap();
-        unsafe { xdremux_core::xdremux_free_string(result); };
+        let json: serde_json::Value =
+            serde_json::from_str(unsafe { std::ffi::CStr::from_ptr(result).to_str().unwrap() })
+                .unwrap();
+        unsafe {
+            xdremux_core::xdremux_free_string(result);
+        };
         assert_eq!(json["success"], true, "{json}");
-        assert_eq!(fs::read(&nested).unwrap(), remuxed, "FFI differs from the shared core");
-        assert_eq!(fs::read(sample).unwrap(), source_bytes, "source was modified");
+        assert_eq!(
+            fs::read(&nested).unwrap(),
+            remuxed,
+            "FFI differs from the shared core"
+        );
+        assert_eq!(
+            fs::read(sample).unwrap(),
+            source_bytes,
+            "source was modified"
+        );
         let meta = xdremux_core::isobmff::parse_source_meta(&remuxed).expect("parse output meta");
         let edof_item = meta
             .items
             .iter()
             .find(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"edof"));
         if let Some(edof) = edof_item {
-            assert_eq!(meta.primary_id, edof.item_id, "primary should be switched to edof");
+            assert_eq!(
+                meta.primary_id, edof.item_id,
+                "primary should be switched to edof"
+            );
         }
-        let auxl = meta.refs.iter().find(|r| r.rtype == "auxl").expect("auxl reference present");
+        let auxl = meta
+            .refs
+            .iter()
+            .find(|r| r.rtype == "auxl")
+            .expect("auxl reference present");
         assert!(auxl.to.contains(&meta.primary_id));
         for item in &meta.items {
             if item.itype == "mime" {
@@ -452,10 +501,15 @@ fn remuxes_huawei_portrait_samples_when_available() {
         }
 
         // Verify portraiteffectsmatte item exists and contains non-trivial encoded matte
-        let matte_prop_idx = meta.props.iter().position(|p| {
-            p.raw.windows(20).any(|w| w == b"portraiteffectsmatte")
-        }).map(|idx| meta.props[idx].index);
-        assert!(matte_prop_idx.is_some(), "portraiteffectsmatte auxC property must exist");
+        let matte_prop_idx = meta
+            .props
+            .iter()
+            .position(|p| p.raw.windows(20).any(|w| w == b"portraiteffectsmatte"))
+            .map(|idx| meta.props[idx].index);
+        assert!(
+            matte_prop_idx.is_some(),
+            "portraiteffectsmatte auxC property must exist"
+        );
         let matte_prop_idx = matte_prop_idx.unwrap();
         let matte_item = meta.items.iter().find(|i| {
             meta.ipma_entries.iter().any(|e| {
@@ -463,11 +517,21 @@ fn remuxes_huawei_portrait_samples_when_available() {
                     && e.associations.iter().any(|(idx, _)| *idx == matte_prop_idx)
             })
         });
-        assert!(matte_item.is_some(), "portraiteffectsmatte item must exist in portrait output");
+        assert!(
+            matte_item.is_some(),
+            "portraiteffectsmatte item must exist in portrait output"
+        );
         let matte_id = matte_item.unwrap().item_id;
-        let entry = meta.iloc_entries.iter().find(|e| e.item_id == matte_id).expect("iloc for matte");
+        let entry = meta
+            .iloc_entries
+            .iter()
+            .find(|e| e.item_id == matte_id)
+            .expect("iloc for matte");
         let (_off, len) = entry.extents[0];
-        assert!(len > 3000, "portraiteffectsmatte stream must contain non-empty person mask: len={len}");
+        assert!(
+            len > 3000,
+            "portraiteffectsmatte stream must contain non-empty person mask: len={len}"
+        );
         assert!(
             xdremux_core::huawei_portrait_output_ok(&remuxed),
             "Huawei portrait output must pass the portrait-graph check: {}",
@@ -489,12 +553,19 @@ fn remuxes_huawei_portrait_samples_when_available() {
             sample.display()
         );
         assert!(
-            !styles_only.1.added.iter().any(|s| *s == "texture" || *s == "mattes"),
+            !styles_only
+                .1
+                .added
+                .iter()
+                .any(|s| *s == "texture" || *s == "mattes"),
             "{}: styles-only attach wrote Styles 3 layers",
             sample.display()
         );
         assert!(
-            styles_only.0.windows(styles_uri.len()).any(|w| w == styles_uri),
+            styles_only
+                .0
+                .windows(styles_uri.len())
+                .any(|w| w == styles_uri),
             "{}: styles URI missing after attach",
             sample.display()
         );
@@ -508,10 +579,16 @@ fn remuxes_huawei_portrait_samples_when_available() {
         fs::write(&styles_path, &styles_only.0).expect("write styles verification sample");
         let inspected = xdremux_core::photo_details::inspect_photo_details(&styles_path)
             .expect("inspect grafted portrait output");
-        assert!(inspected.apple_photographic_styles,
-            "{}: styles graft was not recognized", sample.display());
         assert!(
-            !styles_only.0.windows(texture_uri.len()).any(|w| w == texture_uri),
+            inspected.apple_photographic_styles,
+            "{}: styles graft was not recognized",
+            sample.display()
+        );
+        assert!(
+            !styles_only
+                .0
+                .windows(texture_uri.len())
+                .any(|w| w == texture_uri),
             "{}: styles-only output contains texture_styles",
             sample.display()
         );
@@ -533,12 +610,19 @@ fn remuxes_huawei_portrait_samples_when_available() {
             sample.display()
         );
         assert!(
-            styles3.1.added.iter().any(|s| *s == "mattes" || *s == "mattes-person"),
+            styles3
+                .1
+                .added
+                .iter()
+                .any(|s| *s == "mattes" || *s == "mattes-person"),
             "{}: styles 3 attach missed semantic mattes",
             sample.display()
         );
         assert!(
-            styles3.0.windows(texture_uri.len()).any(|w| w == texture_uri),
+            styles3
+                .0
+                .windows(texture_uri.len())
+                .any(|w| w == texture_uri),
             "{}: texture_styles URI missing",
             sample.display()
         );
@@ -663,7 +747,9 @@ fn converts_local_samples_to_valid_iso_gain_maps() {
             )
         };
         let success = result.success;
-        unsafe { xdremux_free_result(result); };
+        unsafe {
+            xdremux_free_result(result);
+        };
 
         assert!(
             success,
@@ -715,7 +801,9 @@ fn converts_real_sample_to_photos_editable_styles() {
         )
     };
     let success = result.success;
-    unsafe { xdremux_free_result(result); };
+    unsafe {
+        xdremux_free_result(result);
+    };
 
     assert!(
         success,
@@ -738,13 +826,19 @@ fn converts_real_sample_to_photos_editable_styles() {
 fn inspect_apple_and_huawei_depth() {
     let apple_sample = PathBuf::from(r"C:\tmp\huawei\step2-samples\IMG_3716.HEIC");
     if apple_sample.is_file() {
-        println!("\n=== Inspecting Apple Reference Sample: {} ===", apple_sample.display());
+        println!(
+            "\n=== Inspecting Apple Reference Sample: {} ===",
+            apple_sample.display()
+        );
         let bytes = fs::read(&apple_sample).expect("read apple sample");
         let meta = xdremux_core::isobmff::parse_source_meta(&bytes).expect("parse meta");
         println!("Items count: {}", meta.items.len());
         for item in &meta.items {
             let name = String::from_utf8_lossy(&item.raw_infe);
-            println!("  Item ID {}: type='{}', infe='{}'", item.item_id, item.itype, name);
+            println!(
+                "  Item ID {}: type='{}', infe='{}'",
+                item.item_id, item.itype, name
+            );
         }
         for p in &meta.props {
             if p.ptype == "auxC" {
@@ -759,18 +853,40 @@ fn inspect_apple_and_huawei_depth() {
     }
 
     let samples = [
-        ("near keyboard", r"C:\tmp\huawei\phone-20260908-0012\IMG_20260908_001257.heic"),
-        ("mid charger", r"C:\tmp\huawei\phone-20260908-0012\IMG_20260908_001259.heic"),
-        ("far monitor", r"C:\tmp\huawei\phone-20260908-0012\IMG_20260908_001301.heic"),
-        ("outdoor person/table", r"C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021118.heic"),
+        (
+            "near keyboard",
+            r"C:\tmp\huawei\phone-20260908-0012\IMG_20260908_001257.heic",
+        ),
+        (
+            "mid charger",
+            r"C:\tmp\huawei\phone-20260908-0012\IMG_20260908_001259.heic",
+        ),
+        (
+            "far monitor",
+            r"C:\tmp\huawei\phone-20260908-0012\IMG_20260908_001301.heic",
+        ),
+        (
+            "outdoor person/table",
+            r"C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021118.heic",
+        ),
     ];
     for (label, path_str) in samples {
         let p = PathBuf::from(path_str);
-        if !p.is_file() { continue; }
+        if !p.is_file() {
+            continue;
+        }
         let bytes = fs::read(&p).expect("read");
         let meta = xdremux_core::isobmff::parse_source_meta(&bytes).expect("meta");
-        let rf_item = meta.items.iter().find(|i| i.itype == "mime" && i.raw_infe.windows(7).any(|w| w == b"RfDataB")).unwrap();
-        let entry = meta.iloc_entries.iter().find(|e| e.item_id == rf_item.item_id).unwrap();
+        let rf_item = meta
+            .items
+            .iter()
+            .find(|i| i.itype == "mime" && i.raw_infe.windows(7).any(|w| w == b"RfDataB"))
+            .unwrap();
+        let entry = meta
+            .iloc_entries
+            .iter()
+            .find(|e| e.item_id == rf_item.item_id)
+            .unwrap();
         let (off, len) = entry.extents[0];
         let payload = &bytes[off as usize..(off + len) as usize];
         let header = &payload[..64];
@@ -794,10 +910,22 @@ fn inspect_apple_and_huawei_depth() {
                     rotated[ry * 768 + rx] = raw_plane[y * 1024 + x];
                 }
             }
-            (rotated, 768, 1024, pos_minor / dim_minor, pos_major / dim_major)
+            (
+                rotated,
+                768,
+                1024,
+                pos_minor / dim_minor,
+                pos_major / dim_major,
+            )
         } else {
             let r: Vec<u8> = raw_plane.iter().rev().copied().collect();
-            (r, 1024, 768, (dim_major - pos_major) / dim_major, (dim_minor - pos_minor) / dim_minor)
+            (
+                r,
+                1024,
+                768,
+                (dim_major - pos_major) / dim_major,
+                (dim_minor - pos_minor) / dim_minor,
+            )
         };
 
         let fx_px = (fx * ow as f64).clamp(0.0, (ow - 1) as f64) as usize;
@@ -835,25 +963,55 @@ fn inspect_apple_and_huawei_depth() {
                 ];
                 let min_nb = *neighbors.iter().min().unwrap();
                 let max_nb = *neighbors.iter().max().unwrap();
-                if c + 40 < min_nb { holes += 1; }
-                if c - 40 > max_nb { spikes += 1; }
+                if c + 40 < min_nb {
+                    holes += 1;
+                }
+                if c - 40 > max_nb {
+                    spikes += 1;
+                }
             }
         }
-        println!("  Noise stats: holes (dropouts) = {}, spikes = {} (total pixels = {})", holes, spikes, ow * oh);
+        println!(
+            "  Noise stats: holes (dropouts) = {}, spikes = {} (total pixels = {})",
+            holes,
+            spikes,
+            ow * oh
+        );
     }
 
     let p = PathBuf::from(r"C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021118.heic");
     if p.is_file() {
         let bytes = fs::read(&p).expect("read");
         let meta = xdremux_core::isobmff::parse_source_meta(&bytes).expect("meta");
-        let base_grid = meta.items.iter().find(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"base")).unwrap();
-        let edof_grid = meta.items.iter().find(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"edof")).unwrap();
+        let base_grid = meta
+            .items
+            .iter()
+            .find(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"base"))
+            .unwrap();
+        let edof_grid = meta
+            .items
+            .iter()
+            .find(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"edof"))
+            .unwrap();
 
-        let base_tiles = meta.refs.iter().find(|r| r.rtype == "dimg" && r.from == base_grid.item_id).unwrap();
-        let edof_tiles = meta.refs.iter().find(|r| r.rtype == "dimg" && r.from == edof_grid.item_id).unwrap();
+        let base_tiles = meta
+            .refs
+            .iter()
+            .find(|r| r.rtype == "dimg" && r.from == base_grid.item_id)
+            .unwrap();
+        let edof_tiles = meta
+            .refs
+            .iter()
+            .find(|r| r.rtype == "dimg" && r.from == edof_grid.item_id)
+            .unwrap();
 
         let get_item_len = |id: u32| -> u64 {
-            meta.iloc_entries.iter().find(|e| e.item_id == id).and_then(|e| e.extents.first()).map(|&(_, l)| l).unwrap_or(0)
+            meta.iloc_entries
+                .iter()
+                .find(|e| e.item_id == id)
+                .and_then(|e| e.extents.first())
+                .map(|&(_, l)| l)
+                .unwrap_or(0)
         };
 
         let base_tile_lens: Vec<u64> = base_tiles.to.iter().map(|&id| get_item_len(id)).collect();
@@ -870,14 +1028,33 @@ fn inspect_apple_and_huawei_depth() {
                 for sub in fs::read_dir(&path).unwrap() {
                     let sub = sub.unwrap();
                     let sp = sub.path();
-                    if sp.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("heic")) {
+                    if sp
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("heic"))
+                    {
                         if let Ok(b) = fs::read(&sp) {
                             if let Ok(m) = xdremux_core::isobmff::parse_source_meta(&b) {
-                                let has_rf = m.items.iter().any(|i| i.itype == "mime" && i.raw_infe.windows(7).any(|w| w == b"RfDataB"));
+                                let has_rf = m.items.iter().any(|i| {
+                                    i.itype == "mime"
+                                        && i.raw_infe.windows(7).any(|w| w == b"RfDataB")
+                                });
                                 if has_rf {
-                                    let has_base = m.items.iter().any(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"base"));
-                                    let has_edof = m.items.iter().any(|i| i.itype == "grid" && i.raw_infe.windows(4).any(|w| w == b"edof"));
-                                    println!("  Sample {}: primary={}, has_base={}, has_edof={}", sp.file_name().unwrap().to_str().unwrap(), m.primary_id, has_base, has_edof);
+                                    let has_base = m.items.iter().any(|i| {
+                                        i.itype == "grid"
+                                            && i.raw_infe.windows(4).any(|w| w == b"base")
+                                    });
+                                    let has_edof = m.items.iter().any(|i| {
+                                        i.itype == "grid"
+                                            && i.raw_infe.windows(4).any(|w| w == b"edof")
+                                    });
+                                    println!(
+                                        "  Sample {}: primary={}, has_base={}, has_edof={}",
+                                        sp.file_name().unwrap().to_str().unwrap(),
+                                        m.primary_id,
+                                        has_base,
+                                        has_edof
+                                    );
                                 }
                             }
                         }

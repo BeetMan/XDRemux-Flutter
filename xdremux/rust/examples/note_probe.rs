@@ -8,11 +8,19 @@ fn main() {
     let le = &tiff[0..2] == b"II";
     let u16v = |t: &[u8], o: usize| -> u16 {
         let b: [u8; 2] = t[o..o + 2].try_into().unwrap();
-        if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+        if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
     };
     let u32v = |t: &[u8], o: usize| -> u32 {
         let b: [u8; 4] = t[o..o + 4].try_into().unwrap();
-        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
     };
     let ifd0 = u32v(tiff, 4) as usize;
     let n = u16v(tiff, ifd0) as usize;
@@ -31,8 +39,15 @@ fn main() {
             let cnt = u32v(tiff, e + 4) as usize;
             let vo = u32v(tiff, e + 8) as usize;
             let note = &tiff[vo..vo + cnt];
-            println!("makernote len {} head: {:02x?}", cnt, &note[..16.min(note.len())]);
-            println!("starts with Apple iOS: {}", note.starts_with(b"Apple iOS\0\0\x01"));
+            println!(
+                "makernote len {} head: {:02x?}",
+                cnt,
+                &note[..16.min(note.len())]
+            );
+            println!(
+                "starts with Apple iOS: {}",
+                note.starts_with(b"Apple iOS\0\0\x01")
+            );
             return;
         }
     }

@@ -105,19 +105,19 @@ pub fn scaffold(standard: &[u8], preserve_hdr_properties: bool) -> Result<Vec<u8
     // "x265 rejected" finding was actually an annex-B-in-mdat bug. Envs:
     // XSCAFFOLD_VT_MATTE=1 embedded VT constant; XSCAFFOLD_X265_MATTE_420=1
     // (with XDREMUX_GM_420=1) 4:2:0 gray variant.
-    let x265_matte =
-        |w: u32, h: u32, use_420: bool| -> Result<(Vec<u8>, Vec<u8>), String> {
-            let pixels = vec![0u8; (w * h) as usize];
-            let refs: Vec<&[u8]> = vec![&pixels];
-            let (stream, chroma) = crate::hevc::encode_tiles(&refs, w, h, 1, use_420, crate::hevc::HevcContent::Matte)
+    let x265_matte = |w: u32, h: u32, use_420: bool| -> Result<(Vec<u8>, Vec<u8>), String> {
+        let pixels = vec![0u8; (w * h) as usize];
+        let refs: Vec<&[u8]> = vec![&pixels];
+        let (stream, chroma) =
+            crate::hevc::encode_tiles(&refs, w, h, 1, use_420, crate::hevc::HevcContent::Matte)
                 .map_err(|e| format!("matte HEVC encode: {e}"))?
                 .into_single()
                 .ok_or("matte encode produced no stream")?;
-            let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
-                .ok_or("matte hvcC extraction failed")?;
-            let idr = crate::hevc::drop_parameter_nals(&stream);
-            Ok((crate::hevc::hevc_byte_stream_to_length_prefixed(&idr), hvcc))
-        };
+        let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
+            .ok_or("matte hvcC extraction failed")?;
+        let idr = crate::hevc::drop_parameter_nals(&stream);
+        Ok((crate::hevc::hevc_byte_stream_to_length_prefixed(&idr), hvcc))
+    };
     let (matte_stream, matte_hvcc) = if let Ok(raw_path) = std::env::var("XSCAFFOLD_MATTE_RAW") {
         // Real matte bitmap (raw gray8, matte_w x matte_h), e.g. from the
         // `sky-matte` subcommand's SegFormer output.
@@ -131,10 +131,17 @@ pub fn scaffold(standard: &[u8], preserve_hdr_properties: bool) -> Result<Vec<u8
             ));
         }
         let refs: Vec<&[u8]> = vec![&raw];
-        let (stream, chroma) = crate::hevc::encode_tiles(&refs, matte_w, matte_h, 1, false, crate::hevc::HevcContent::Matte)
-            .map_err(|e| format!("matte HEVC encode: {e}"))?
-            .into_single()
-            .ok_or("matte encode produced no stream")?;
+        let (stream, chroma) = crate::hevc::encode_tiles(
+            &refs,
+            matte_w,
+            matte_h,
+            1,
+            false,
+            crate::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("matte HEVC encode: {e}"))?
+        .into_single()
+        .ok_or("matte encode produced no stream")?;
         let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
             .ok_or("matte hvcC extraction failed")?;
         let idr = crate::hevc::drop_parameter_nals(&stream);
@@ -625,7 +632,9 @@ fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
     for (i, entry) in entries.iter().enumerate() {
         if entries[..i].iter().any(|e| e.tag == entry.tag)
             || entry_bytes(note, entry).is_none()
-            || entry.payload_offset.is_some_and(|offset| (offset as usize) < old_end)
+            || entry
+                .payload_offset
+                .is_some_and(|offset| (offset as usize) < old_end)
         {
             return Err("invalid Apple MakerNote entry/bounds".into());
         }
@@ -637,25 +646,43 @@ fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
             return Err("invalid Apple photo UUID".into());
         }
     }
-    let complete = required.iter().all(|r| entries.iter().any(|e| {
-        e.tag == r.tag && e.typ == r.typ
-            && (r.tag == 43 || entry_bytes(note, e) == entry_bytes(styles, r))
-    }));
+    let complete = required.iter().all(|r| {
+        entries.iter().any(|e| {
+            e.tag == r.tag
+                && e.typ == r.typ
+                && (r.tag == 43 || entry_bytes(note, e) == entry_bytes(styles, r))
+        })
+    });
     if complete {
         return Ok(note.to_vec());
     }
-    let missing = required.iter().filter(|r| !entries.iter().any(|e| e.tag == r.tag)).count();
+    let missing = required
+        .iter()
+        .filter(|r| !entries.iter().any(|e| e.tag == r.tag))
+        .count();
     let growth = missing * 12;
     // Consume existing zero padding first: unknown payloads retain both their
     // original offsets and bytes. Otherwise relocate only validated layouts.
-    let first_payload = entries.iter().filter_map(|e| e.payload_offset).min()
-        .map(|v| v as usize).unwrap_or(note.len());
-    let has_padding = old_end.checked_add(growth).is_some_and(|end|
-        end <= first_payload && end <= note.len() && note[old_end..end].iter().all(|&b| b == 0));
+    let first_payload = entries
+        .iter()
+        .filter_map(|e| e.payload_offset)
+        .min()
+        .map(|v| v as usize)
+        .unwrap_or(note.len());
+    let has_padding = old_end.checked_add(growth).is_some_and(|end| {
+        end <= first_payload && end <= note.len() && note[old_end..end].iter().all(|&b| b == 0)
+    });
     let shift = if has_padding { 0 } else { growth };
-    if shift != 0 && entries.iter().any(|e| e.typ == 7 && e.payload_offset.is_some()
-        && !crate::apple_note_payload::relocatable(e.tag, entry_bytes(note, e).unwrap())) {
-        return Err("cannot expand Apple MakerNote with unknown out-of-line UNDEFINED payload".into());
+    if shift != 0
+        && entries.iter().any(|e| {
+            e.typ == 7
+                && e.payload_offset.is_some()
+                && !crate::apple_note_payload::relocatable(e.tag, entry_bytes(note, e).unwrap())
+        })
+    {
+        return Err(
+            "cannot expand Apple MakerNote with unknown out-of-line UNDEFINED payload".into(),
+        );
     }
     let count = u16::try_from(entries.len() + missing).map_err(|_| "too many MakerNote entries")?;
     // Only incomplete notes expand the directory. Payload contents are never
@@ -666,9 +693,16 @@ fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
     }
     let mut records: Vec<(u16, [u8; 12])> = Vec::new();
     for entry in &entries {
-        let mut record: [u8; 12] = note[entry.value_field_pos - 8..entry.value_field_pos + 4].try_into().unwrap();
+        let mut record: [u8; 12] = note[entry.value_field_pos - 8..entry.value_field_pos + 4]
+            .try_into()
+            .unwrap();
         if let Some(offset) = entry.payload_offset {
-            bo.put_u32(&mut record[8..12], offset.checked_add(shift as u32).ok_or("MakerNote offset overflow")?);
+            bo.put_u32(
+                &mut record[8..12],
+                offset
+                    .checked_add(shift as u32)
+                    .ok_or("MakerNote offset overflow")?,
+            );
         }
         records.push((entry.tag, record));
     }
@@ -688,7 +722,10 @@ fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
         bo.put_u16(&mut record[..2], required_entry.tag);
         bo.put_u16(&mut record[2..4], required_entry.typ);
         bo.put_u32(&mut record[4..8], required_entry.count);
-        bo.put_u32(&mut record[8..12], u32::try_from(out.len()).map_err(|_| "MakerNote too large")?);
+        bo.put_u32(
+            &mut record[8..12],
+            u32::try_from(out.len()).map_err(|_| "MakerNote too large")?,
+        );
         out.extend_from_slice(payload);
         if let Some(r) = records.iter_mut().find(|r| r.0 == required_entry.tag) {
             r.1 = record;
@@ -834,7 +871,9 @@ fn read_ifd(tiff: &[u8], bo: Bo, ifd_off: u32) -> Option<(Vec<IfdEntry>, u32)> {
         return None;
     }
     let count = bo.u16(&tiff[base..entries_start]) as usize;
-    let directory_end = entries_start.checked_add(count.checked_mul(12)?)?.checked_add(4)?;
+    let directory_end = entries_start
+        .checked_add(count.checked_mul(12)?)?
+        .checked_add(4)?;
     if directory_end > tiff.len() {
         return None;
     }
@@ -901,8 +940,15 @@ fn find_exif_ascii_tag(tiff: &[u8], bo: Bo, ifd0: u32, tag: u16) -> Option<Strin
 }
 
 fn exif_prefix_len(exif: &[u8]) -> Result<usize, String> {
-    let offset = u32::from_be_bytes(exif.get(..4).ok_or("Exif item too short")?.try_into().unwrap());
-    let prefix = 4usize.checked_add(offset as usize).ok_or("Exif offset overflow")?;
+    let offset = u32::from_be_bytes(
+        exif.get(..4)
+            .ok_or("Exif item too short")?
+            .try_into()
+            .unwrap(),
+    );
+    let prefix = 4usize
+        .checked_add(offset as usize)
+        .ok_or("Exif offset overflow")?;
     if exif.get(prefix..).filter(|t| t.len() >= 8).is_none() {
         return Err("Exif TIFF offset out of bounds".into());
     }
@@ -911,13 +957,18 @@ fn exif_prefix_len(exif: &[u8]) -> Result<usize, String> {
 
 fn entry_bytes<'a>(data: &'a [u8], entry: &IfdEntry) -> Option<&'a [u8]> {
     let len = usize::try_from(type_size(entry.typ)?.checked_mul(entry.count as u64)?).ok()?;
-    let start = entry.payload_offset.map(|v| v as usize).unwrap_or(entry.value_field_pos);
+    let start = entry
+        .payload_offset
+        .map(|v| v as usize)
+        .unwrap_or(entry.value_field_pos);
     data.get(start..start.checked_add(len)?)
 }
 
 fn exif_directory(tiff: &[u8], bo: Bo, ifd0: u32) -> Result<(usize, Vec<IfdEntry>, u32), String> {
     let (entries, _) = read_ifd(tiff, bo, ifd0).ok_or("bad IFD0")?;
-    let pointer = entries.iter().find(|e| e.tag == 0x8769 && e.typ == 4 && e.count == 1)
+    let pointer = entries
+        .iter()
+        .find(|e| e.tag == 0x8769 && e.typ == 4 && e.count == 1)
         .ok_or("no valid ExifIFD pointer")?;
     let offset = bo.u32(&tiff[pointer.value_field_pos..pointer.value_field_pos + 4]);
     let (entries, next) = read_ifd(tiff, bo, offset).ok_or("bad ExifIFD")?;
@@ -928,14 +979,21 @@ fn exif_directory(tiff: &[u8], bo: Bo, ifd0: u32) -> Result<(usize, Vec<IfdEntry
 /// Only rendering-dependent fields change; MakerNote is replaced by the portrait
 /// stage afterwards. Never relocate opaque camera/GPS payloads.
 pub(crate) fn restore_capture_exif(
-    original: &[u8], rendered: &[u8], width: u32, height: u32,
+    original: &[u8],
+    rendered: &[u8],
+    width: u32,
+    height: u32,
 ) -> Result<Vec<u8>, String> {
     let mut output = normalize_primary_orientation(original)?;
     let prefix = exif_prefix_len(&output)?;
     let (bo, ifd0) = tiff_header(&output[prefix..]).ok_or("bad TIFF header")?;
     let (entries, _) = read_ifd(&output[prefix..], bo, ifd0).ok_or("bad IFD0")?;
     for entry in &entries {
-        let value = match entry.tag { 0x0100 => width, 0x0101 => height, _ => continue };
+        let value = match entry.tag {
+            0x0100 => width,
+            0x0101 => height,
+            _ => continue,
+        };
         if entry.count != 1 || !matches!(entry.typ, 3 | 4) {
             return Err("invalid primary EXIF dimension field".into());
         }
@@ -961,10 +1019,14 @@ pub(crate) fn restore_capture_exif(
         let rp = exif_prefix_len(rendered)?;
         let rt = &rendered[rp..];
         let (rb, ri) = tiff_header(rt).ok_or("bad rendered TIFF header")?;
-        exif_directory(rt, rb, ri).ok().and_then(|(_, es, _)| {
-            es.iter().find(|e| e.tag == 0xa001 && e.typ == 3 && e.count == 1)
-                .map(|e| rb.u16(&rt[e.value_field_pos..e.value_field_pos + 2]))
-        }).unwrap_or(65535)
+        exif_directory(rt, rb, ri)
+            .ok()
+            .and_then(|(_, es, _)| {
+                es.iter()
+                    .find(|e| e.tag == 0xa001 && e.typ == 3 && e.count == 1)
+                    .map(|e| rb.u16(&rt[e.value_field_pos..e.value_field_pos + 2]))
+            })
+            .unwrap_or(65535)
     };
     let mut bytes = [0; 2];
     bo.put_u16(&mut bytes, color);
@@ -1045,7 +1107,13 @@ fn rename_extra_maker_notes(exif: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn upsert_exif_field(exif: &[u8], tag: u16, typ: u16, count: u32, value: &[u8]) -> Result<Vec<u8>, String> {
+fn upsert_exif_field(
+    exif: &[u8],
+    tag: u16,
+    typ: u16,
+    count: u32,
+    value: &[u8],
+) -> Result<Vec<u8>, String> {
     let prefix = exif_prefix_len(exif)?;
     let tiff = &exif[prefix..];
     let (bo, ifd0) = tiff_header(tiff).ok_or("bad TIFF header")?;
@@ -1058,9 +1126,7 @@ fn upsert_exif_field(exif: &[u8], tag: u16, typ: u16, count: u32, value: &[u8]) 
             ));
         }
         if entries[..i].iter().any(|previous| previous.tag == e.tag) {
-            return Err(format!(
-                "duplicate Exif tag {:#06x} (entry {})", e.tag, i
-            ));
+            return Err(format!("duplicate Exif tag {:#06x} (entry {})", e.tag, i));
         }
     }
     let mut patched = tiff.to_vec();
@@ -1071,7 +1137,9 @@ fn upsert_exif_field(exif: &[u8], tag: u16, typ: u16, count: u32, value: &[u8]) 
     if value.len() <= 4 {
         record[8..8 + value.len()].copy_from_slice(value);
     } else {
-        if patched.len() % 2 != 0 { patched.push(0); }
+        if patched.len() % 2 != 0 {
+            patched.push(0);
+        }
         let offset = u32::try_from(patched.len()).map_err(|_| "TIFF too large")?;
         bo.put_u32(&mut record[8..12], offset);
         patched.extend_from_slice(value);
@@ -1080,12 +1148,22 @@ fn upsert_exif_field(exif: &[u8], tag: u16, typ: u16, count: u32, value: &[u8]) 
         patched[e.value_field_pos - 8..e.value_field_pos + 4].copy_from_slice(&record);
     } else {
         let count = u16::try_from(entries.len() + 1).map_err(|_| "too many Exif entries")?;
-        if patched.len() % 2 != 0 { patched.push(0); }
+        if patched.len() % 2 != 0 {
+            patched.push(0);
+        }
         let offset = u32::try_from(patched.len()).map_err(|_| "TIFF too large")?;
         bo.put_u32(&mut patched[pointer..pointer + 4], offset);
-        let mut records: Vec<(u16, [u8; 12])> = entries.iter().map(|e| {
-            (e.tag, tiff[e.value_field_pos - 8..e.value_field_pos + 4].try_into().unwrap())
-        }).collect();
+        let mut records: Vec<(u16, [u8; 12])> = entries
+            .iter()
+            .map(|e| {
+                (
+                    e.tag,
+                    tiff[e.value_field_pos - 8..e.value_field_pos + 4]
+                        .try_into()
+                        .unwrap(),
+                )
+            })
+            .collect();
         records.push((tag, record));
         records.sort_by_key(|r| r.0);
         let mut directory = vec![0; 2 + records.len() * 12 + 4];

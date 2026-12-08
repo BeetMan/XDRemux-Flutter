@@ -46,7 +46,10 @@ pub fn inspect(data: &[u8]) -> Option<Value> {
     let source = container::extract_tail_entry(data, "src.image")
         .and_then(|image| pd::image_dimensions(&image));
     if let Some((width, height)) = source {
-        report.insert("sourceImage".into(), json!({ "width": width, "height": height }));
+        report.insert(
+            "sourceImage".into(),
+            json!({ "width": width, "height": height }),
+        );
     }
     Some(Value::Object(report))
 }
@@ -55,7 +58,10 @@ pub fn inspect(data: &[u8]) -> Option<Value> {
 /// this parser already understands. Other trailer names do not count.
 fn identified_as_oppo(data: &[u8], entries: &[(String, u64)]) -> bool {
     let (make, model) = crate::photo_details::camera_make_model(data);
-    if brand_matches(&[make.as_deref(), model.as_deref()], &["oppo", "oneplus", "realme"]) {
+    if brand_matches(
+        &[make.as_deref(), model.as_deref()],
+        &["oppo", "oneplus", "realme"],
+    ) {
         return true;
     }
     const MARKERS: &[&str] = &[
@@ -67,9 +73,9 @@ fn identified_as_oppo(data: &[u8], entries: &[(String, u64)]) -> bool {
         "front.depth",
         "src.image",
     ];
-    entries.iter().any(|(name, _)| {
-        MARKERS.contains(&name.as_str()) || name.starts_with("watermark")
-    })
+    entries
+        .iter()
+        .any(|(name, _)| MARKERS.contains(&name.as_str()) || name.starts_with("watermark"))
 }
 
 fn brand_matches(fields: &[Option<&str>], needles: &[&str]) -> bool {
@@ -90,7 +96,9 @@ fn ascii_field(bytes: &[u8]) -> Option<String> {
 /// A float as JSON, rounded to two decimals so 5.1 does not print as
 /// 5.099999904632568. `None` for NaN and infinities.
 fn rounded(value: f32) -> Option<f64> {
-    value.is_finite().then(|| (value as f64 * 100.0).round() / 100.0)
+    value
+        .is_finite()
+        .then(|| (value as f64 * 100.0).round() / 100.0)
 }
 
 /// `watermark.device`: a version float, one byte, then the NUL-terminated
@@ -126,7 +134,11 @@ fn watermark(data: &[u8]) -> Value {
         return Value::Object(report);
     }
     let Some(params) = container::extract_tail_entry(data, "watermark.master.params") else {
-        let kind = if container::has_rendered_watermark(data) { "unknown" } else { "none" };
+        let kind = if container::has_rendered_watermark(data) {
+            "unknown"
+        } else {
+            "none"
+        };
         return json!({ "kind": kind });
     };
     let mut report = Map::new();
@@ -140,7 +152,10 @@ fn watermark(data: &[u8]) -> Value {
         Some((width, height, rect))
     });
     if let Some((width, height, (x, y, w, h))) = picture {
-        report.insert("picture".into(), json!({ "x": x, "y": y, "width": w, "height": h }));
+        report.insert(
+            "picture".into(),
+            json!({ "x": x, "y": y, "width": w, "height": h }),
+        );
         report.insert(
             "margins".into(),
             json!({ "left": x, "top": y, "right": width - x - w, "bottom": height - y - h }),
@@ -163,9 +178,18 @@ fn filter_info(data: &[u8]) -> Option<Value> {
     report.insert("version".into(), json!(rounded(version)));
     report.insert("intensity".into(), json!(pd::read_i32le(&info, 4)));
     report.insert("sourceOrientation".into(), json!(pd::read_i32le(&info, 8)));
-    report.insert("mirrored".into(), json!(pd::read_i32le(&info, 12) == Some(1)));
-    report.insert("softLight".into(), json!(pd::read_i32le(&info, 16).is_some_and(|v| v != 0)));
-    report.insert("enabled".into(), json!(pd::read_i32le(&info, 24).is_some_and(|v| v != 0)));
+    report.insert(
+        "mirrored".into(),
+        json!(pd::read_i32le(&info, 12) == Some(1)),
+    );
+    report.insert(
+        "softLight".into(),
+        json!(pd::read_i32le(&info, 16).is_some_and(|v| v != 0)),
+    );
+    report.insert(
+        "enabled".into(),
+        json!(pd::read_i32le(&info, 24).is_some_and(|v| v != 0)),
+    );
     if let Some(lut) = ascii_field(&info[28..128]) {
         report.insert("lut".into(), json!(lut));
     }
@@ -329,7 +353,10 @@ mod tests {
         png.extend_from_slice(&218u32.to_be_bytes());
         png.extend_from_slice(&[8, 6, 0, 0, 0]);
         let overlay = inspect(&tail_file(&[("watermark", &png)])).expect("report");
-        assert_eq!(overlay["watermark"], json!({ "kind": "png", "width": 3688, "height": 218 }));
+        assert_eq!(
+            overlay["watermark"],
+            json!({ "kind": "png", "width": 3688, "height": 218 })
+        );
 
         let mut params = vec![0u8; 6492];
         params[..4].copy_from_slice(&1f32.to_le_bytes());
@@ -373,7 +400,10 @@ mod tests {
         assert!(v1["filter"].get("colorTemperature").is_none());
         // Not a version, or too short for the fixed fields: not reported.
         for bad in [filter(0.0, 140), filter(4.0, 100)] {
-            assert!(inspect(&tail_file(&[("filter.info", &bad)])).expect("report").get("filter").is_none());
+            assert!(inspect(&tail_file(&[("filter.info", &bad)]))
+                .expect("report")
+                .get("filter")
+                .is_none());
         }
     }
 
@@ -401,7 +431,10 @@ mod tests {
         );
         // Without a config the camera is still known.
         let bare = tail_file(&[("front.depth", &[0u8; 8])]);
-        assert_eq!(inspect(&bare).expect("report")["portrait"], json!({ "camera": "front" }));
+        assert_eq!(
+            inspect(&bare).expect("report")["portrait"],
+            json!({ "camera": "front" })
+        );
     }
 
     #[test]

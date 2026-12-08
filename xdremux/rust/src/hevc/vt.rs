@@ -159,7 +159,16 @@ impl Session {
         let mut out: *mut u8 = std::ptr::null_mut();
         let (mut len, mut params, mut status) = (0usize, 0usize, 0i32);
         let stage = unsafe {
-            xdremux_vt_encode(self.0, p0, p1, p2, &mut out, &mut len, &mut params, &mut status)
+            xdremux_vt_encode(
+                self.0,
+                p0,
+                p1,
+                p2,
+                &mut out,
+                &mut len,
+                &mut params,
+                &mut status,
+            )
         };
         if stage != 0 || out.is_null() || len == 0 || params == 0 || params >= len {
             if !out.is_null() {
@@ -184,7 +193,14 @@ pub(super) fn encode(
     request: &EncodeRequest,
     pictures: SourcePictures<'_>,
 ) -> std::io::Result<EncodedTiles> {
-    let EncodeRequest { width, height, layout, bit_depth, color, content } = *request;
+    let EncodeRequest {
+        width,
+        height,
+        layout,
+        bit_depth,
+        color,
+        content,
+    } = *request;
     if width == 0 || height == 0 {
         return Err(io_err("VideoToolbox: zero picture extent".into()));
     }
@@ -207,7 +223,10 @@ pub(super) fn encode(
     enum Source<'a> {
         Gray(&'a [&'a [u8]]),
         GrayAs420(&'a [&'a [u8]]),
-        Rgb { tiles: &'a [&'a [u8]], limited601: bool },
+        Rgb {
+            tiles: &'a [&'a [u8]],
+            limited601: bool,
+        },
         Codes16(&'a [&'a [u16]]),
     }
     let (source, coded) = match (pictures, bit_depth) {
@@ -217,7 +236,9 @@ pub(super) fn encode(
                 (Source::Gray(tiles), HevcLayout::Monochrome)
             }
             // Neutral chroma; like x265, gray carries no colour description.
-            HevcLayout::Yuv420 | HevcLayout::Yuv444 => (Source::GrayAs420(tiles), HevcLayout::Yuv420),
+            HevcLayout::Yuv420 | HevcLayout::Yuv444 => {
+                (Source::GrayAs420(tiles), HevcLayout::Yuv420)
+            }
         },
         (SourcePictures::Rgb8(tiles), HevcBitDepth::Eight) => {
             if layout == HevcLayout::Monochrome {
@@ -246,8 +267,15 @@ pub(super) fn encode(
             (Source::Rgb { tiles, limited601 }, HevcLayout::Yuv420)
         }
         (SourcePictures::Rgb16(codes16), HevcBitDepth::Ten) => {
-            if layout != HevcLayout::Yuv420 || !matches!(color, HevcColor::Bt601LimitedLinear | HevcColor::Bt2020LimitedLog) {
-                return Err(unsupported("10-bit pictures other than limited-range 4:2:0"));
+            if layout != HevcLayout::Yuv420
+                || !matches!(
+                    color,
+                    HevcColor::Bt601LimitedLinear | HevcColor::Bt2020LimitedLog
+                )
+            {
+                return Err(unsupported(
+                    "10-bit pictures other than limited-range 4:2:0",
+                ));
             }
             if codes16.iter().any(|tile| tile.len() != pixels * 3) {
                 return Err(io_err("10-bit thumbnail: raster size mismatch".into()));
@@ -259,7 +287,11 @@ pub(super) fn encode(
             }
             (Source::Codes16(codes16), HevcLayout::Yuv420)
         }
-        _ => return Err(unsupported("source sample depth that differs from the coded bit depth")),
+        _ => {
+            return Err(unsupported(
+                "source sample depth that differs from the coded bit depth",
+            ))
+        }
     };
 
     let count = match &source {
@@ -268,7 +300,10 @@ pub(super) fn encode(
         Source::Codes16(tiles) => tiles.len(),
     };
     if count == 0 {
-        return Ok(EncodedTiles { streams: Vec::new(), layout: coded });
+        return Ok(EncodedTiles {
+            streams: Vec::new(),
+            layout: coded,
+        });
     }
     let expected = match &source {
         Source::Gray(_) | Source::GrayAs420(_) => pixels,
@@ -306,9 +341,11 @@ pub(super) fn encode(
                 return Err(io_err(crate::progress::CANCELLED_MESSAGE.into()));
             }
             let (stream, params) = match &source {
-                Source::Gray(tiles) => {
-                    session.encode(tiles[index].as_ptr().cast(), std::ptr::null(), std::ptr::null())?
-                }
+                Source::Gray(tiles) => session.encode(
+                    tiles[index].as_ptr().cast(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )?,
                 Source::GrayAs420(tiles) => session.encode(
                     tiles[index].as_ptr().cast(),
                     neutral.as_ptr().cast(),
@@ -323,7 +360,8 @@ pub(super) fn encode(
                     session.encode(y.as_ptr().cast(), u.as_ptr().cast(), v.as_ptr().cast())?
                 }
                 Source::Codes16(codes16) => {
-                    let (y, u, v) = codes16_to_yuv420_10bit_matrix(codes16[index], width, height, color);
+                    let (y, u, v) =
+                        codes16_to_yuv420_10bit_matrix(codes16[index], width, height, color);
                     session.encode(y.as_ptr().cast(), u.as_ptr().cast(), v.as_ptr().cast())?
                 }
             };
@@ -348,17 +386,26 @@ pub(super) fn encode(
         // Redo the whole batch on the software encoder rather than fail.
         Err(error)
             if config.force_software == 0
-                && !error.to_string().contains(crate::progress::CANCELLED_MESSAGE) =>
+                && !error
+                    .to_string()
+                    .contains(crate::progress::CANCELLED_MESSAGE) =>
         {
-            debug_log(&format!("retrying {width}x{height} on the software encoder after: {error}"));
+            debug_log(&format!(
+                "retrying {width}x{height} on the software encoder after: {error}"
+            ));
             config.force_software = 1;
             run(&config).map_err(|second| {
-                io_err(format!("{second}; the hardware encoder had failed with: {error}"))
+                io_err(format!(
+                    "{second}; the hardware encoder had failed with: {error}"
+                ))
             })?
         }
         Err(error) => return Err(error),
     };
-    Ok(EncodedTiles { streams, layout: coded })
+    Ok(EncodedTiles {
+        streams,
+        layout: coded,
+    })
 }
 
 // VideoToolbox output differs between OS versions, chips and the hardware /
@@ -465,7 +512,10 @@ mod tests {
                 i += 1;
             }
         }
-        let mut b = Bits { data: rbsp[2..].to_vec(), pos: 0 };
+        let mut b = Bits {
+            data: rbsp[2..].to_vec(),
+            pos: 0,
+        };
         b.u(4);
         let sub_layers = b.u(3);
         assert_eq!(sub_layers, 0, "single temporal layer expected");
@@ -513,7 +563,11 @@ mod tests {
         let short_term_sets = b.ue();
         for set in 0..short_term_sets {
             if set > 0 {
-                assert_eq!(b.u(1), 0, "predicted reference picture sets are not parsed here");
+                assert_eq!(
+                    b.u(1),
+                    0,
+                    "predicted reference picture sets are not parsed here"
+                );
             }
             let (negative, positive) = (b.ue(), b.ue());
             for _ in 0..negative + positive {
@@ -539,12 +593,27 @@ mod tests {
             if b.u(1) == 1 {
                 b.u(3);
                 let full_range = b.u(1);
-                let (primaries, transfer, matrix) =
-                    if b.u(1) == 1 { (b.u(8), b.u(8), b.u(8)) } else { (2, 2, 2) };
-                colour = Some(Colour { full_range, primaries, transfer, matrix });
+                let (primaries, transfer, matrix) = if b.u(1) == 1 {
+                    (b.u(8), b.u(8), b.u(8))
+                } else {
+                    (2, 2, 2)
+                };
+                colour = Some(Colour {
+                    full_range,
+                    primaries,
+                    transfer,
+                    matrix,
+                });
             }
         }
-        Sps { profile, chroma, width, height, bit_depth, colour }
+        Sps {
+            profile,
+            chroma,
+            width,
+            height,
+            bit_depth,
+            colour,
+        }
     }
 
     fn gray(width: u32, height: u32, seed: u32) -> Vec<u8> {
@@ -571,10 +640,15 @@ mod tests {
         let out = vt(|| encode_tiles(&[&tile], 512, 512, 1, false, HevcContent::Matte)).unwrap();
         assert_eq!(out.layout, HevcLayout::Monochrome);
         let sps = parse_sps(&out.streams[0]);
-        assert_eq!((sps.profile, sps.chroma, sps.bit_depth), (4, 0, 8), "{sps:?}");
+        assert_eq!(
+            (sps.profile, sps.chroma, sps.bit_depth),
+            (4, 0, 8),
+            "{sps:?}"
+        );
         assert_eq!((sps.width, sps.height), (512, 512));
         assert_eq!(sps.colour.map(|c| c.full_range), Some(1), "full range");
-        let hvcc = extract_hvcc_config_with_chroma(&out.streams[0], out.chroma_format_idc()).unwrap();
+        let hvcc =
+            extract_hvcc_config_with_chroma(&out.streams[0], out.chroma_format_idc()).unwrap();
         assert_eq!(hvcc[16] & 0x03, 0, "hvcC chromaFormat follows the stream");
     }
 
@@ -584,7 +658,11 @@ mod tests {
         let out = vt(|| encode_tiles(&[&tile], 512, 512, 1, true, HevcContent::GainMap)).unwrap();
         assert_eq!(out.layout, HevcLayout::Yuv420);
         let sps = parse_sps(&out.streams[0]);
-        assert_eq!((sps.profile, sps.chroma, sps.bit_depth), (1, 1, 8), "{sps:?}");
+        assert_eq!(
+            (sps.profile, sps.chroma, sps.bit_depth),
+            (1, 1, 8),
+            "{sps:?}"
+        );
     }
 
     #[test]
@@ -597,7 +675,12 @@ mod tests {
         assert_eq!((sps.profile, sps.chroma), (1, 1), "{sps:?}");
         assert_eq!(
             sps.colour,
-            Some(Colour { full_range: 1, primaries: 1, transfer: 1, matrix: 1 }),
+            Some(Colour {
+                full_range: 1,
+                primaries: 1,
+                transfer: 1,
+                matrix: 1
+            }),
             "BT.709 full range"
         );
     }
@@ -609,7 +692,12 @@ mod tests {
         // bt470bg primaries, sRGB transfer, smpte170m matrix, flagged full range.
         assert_eq!(
             parse_sps(&out.streams[0]).colour,
-            Some(Colour { full_range: 1, primaries: 5, transfer: 13, matrix: 6 })
+            Some(Colour {
+                full_range: 1,
+                primaries: 5,
+                transfer: 13,
+                matrix: 6
+            })
         );
     }
 
@@ -619,7 +707,12 @@ mod tests {
         let out = vt(|| encode_icc_primary_tiles(&[&tile], 512, 512, true)).unwrap();
         assert_eq!(
             parse_sps(&out.streams[0]).colour,
-            Some(Colour { full_range: 1, primaries: 2, transfer: 2, matrix: 1 })
+            Some(Colour {
+                full_range: 1,
+                primaries: 2,
+                transfer: 2,
+                matrix: 1
+            })
         );
     }
 
@@ -633,7 +726,11 @@ mod tests {
                 .into_single()
                 .unwrap();
             let sps = parse_sps(&stream);
-            assert_eq!((sps.profile, sps.chroma, sps.bit_depth), (2, 1, 10), "{w}x{h}: {sps:?}");
+            assert_eq!(
+                (sps.profile, sps.chroma, sps.bit_depth),
+                (2, 1, 10),
+                "{w}x{h}: {sps:?}"
+            );
             assert_eq!((sps.width, sps.height), (w, h), "cropped size");
             assert_eq!(chroma, 1);
             if let Some(colour) = sps.colour {
@@ -647,17 +744,32 @@ mod tests {
     fn odd_and_small_sizes_keep_their_dimensions() {
         // Hardware encoders round the coded size up and crop; the SPS must
         // still describe the requested picture.
-        for (w, h) in [(2016u32, 1512u32), (1022, 766), (256, 170), (64, 64), (34, 18), (16, 16)] {
+        for (w, h) in [
+            (2016u32, 1512u32),
+            (1022, 766),
+            (256, 170),
+            (64, 64),
+            (34, 18),
+            (16, 16),
+        ] {
             let tile = gray(w, h, 1);
             let out = vt(|| encode_tiles(&[&tile], w, h, 1, false, HevcContent::Matte))
                 .unwrap_or_else(|e| panic!("mono {w}x{h}: {e}"));
             let sps = parse_sps(&out.streams[0]);
-            assert_eq!((sps.width, sps.height, sps.chroma), (w, h, 0), "mono {w}x{h}");
+            assert_eq!(
+                (sps.width, sps.height, sps.chroma),
+                (w, h, 0),
+                "mono {w}x{h}"
+            );
             let tile = rgb(w, h, 1);
             let out = vt(|| encode_tiles(&[&tile], w, h, 3, true, HevcContent::Primary))
                 .unwrap_or_else(|e| panic!("4:2:0 {w}x{h}: {e}"));
             let sps = parse_sps(&out.streams[0]);
-            assert_eq!((sps.width, sps.height, sps.chroma), (w, h, 1), "4:2:0 {w}x{h}");
+            assert_eq!(
+                (sps.width, sps.height, sps.chroma),
+                (w, h, 1),
+                "4:2:0 {w}x{h}"
+            );
         }
     }
 
@@ -670,9 +782,19 @@ mod tests {
         for (i, stream) in out.streams.iter().enumerate() {
             let types = nal_types(stream);
             let parameter_sets = types.iter().filter(|t| (32..=34).contains(*t)).count();
-            assert_eq!(parameter_sets, if i == 0 { 3 } else { 0 }, "tile {i}: {types:?}");
-            assert!(types.iter().any(|t| (16..=21).contains(t)), "tile {i} has no IRAP: {types:?}");
-            assert!(types.iter().all(|t| *t < 35), "tile {i} carries SEI/AUD: {types:?}");
+            assert_eq!(
+                parameter_sets,
+                if i == 0 { 3 } else { 0 },
+                "tile {i}: {types:?}"
+            );
+            assert!(
+                types.iter().any(|t| (16..=21).contains(t)),
+                "tile {i} has no IRAP: {types:?}"
+            );
+            assert!(
+                types.iter().all(|t| *t < 35),
+                "tile {i} carries SEI/AUD: {types:?}"
+            );
         }
     }
 
@@ -702,7 +824,10 @@ mod tests {
                 .expect("encode");
             assert!(params > 0 && params < stream.len());
             let sps = parse_sps(&stream);
-            assert_eq!((sps.profile, sps.chroma, sps.width, sps.height), (4, 0, 512, 512));
+            assert_eq!(
+                (sps.profile, sps.chroma, sps.width, sps.height),
+                (4, 0, 512, 512)
+            );
         }
     }
 
@@ -716,7 +841,12 @@ mod tests {
         let result = vt(|| encode_tiles(&refs, 512, 512, 1, false, HevcContent::GainMap));
         crate::progress::end_progress();
         let error = result.expect_err("cancelled batch must not succeed");
-        assert!(error.to_string().contains(crate::progress::CANCELLED_MESSAGE), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(crate::progress::CANCELLED_MESSAGE),
+            "{error}"
+        );
     }
 
     /// Decode a one-picture stream with the core's own decoder and return
@@ -729,8 +859,15 @@ mod tests {
                 frame = Some(decoded);
             }
         }
-        let frame = frame.or_else(|| decoder.flush()).expect("one decoded picture");
-        assert!(frame.width >= width && frame.height >= height, "decoded {}x{}", frame.width, frame.height);
+        let frame = frame
+            .or_else(|| decoder.flush())
+            .expect("one decoded picture");
+        assert!(
+            frame.width >= width && frame.height >= height,
+            "decoded {}x{}",
+            frame.width,
+            frame.height
+        );
         let luma: Vec<u16> = match frame.y.as_u8() {
             Some(bytes) => bytes.iter().map(|v| u16::from(*v)).collect(),
             None => frame.y.as_u16().expect("16-bit luma").to_vec(),
@@ -739,7 +876,8 @@ mod tests {
         let mut squared = 0f64;
         for y in 0..height as usize {
             for x in 0..width as usize {
-                let d = f64::from(luma[y * stride + x]) - f64::from(source_luma[y * width as usize + x]);
+                let d = f64::from(luma[y * stride + x])
+                    - f64::from(source_luma[y * width as usize + x]);
                 squared += d * d;
             }
         }
@@ -754,7 +892,10 @@ mod tests {
     #[test]
     fn decoded_8bit_420_luma_is_close_to_the_source() {
         let (w, h) = (512u32, 512u32);
-        for (content, name) in [(HevcContent::Primary, "primary"), (HevcContent::GainMap, "gain map")] {
+        for (content, name) in [
+            (HevcContent::Primary, "primary"),
+            (HevcContent::GainMap, "gain map"),
+        ] {
             let source = rgb(w, h, 0);
             let out = vt(|| encode_tiles(&[&source], w, h, 3, true, content)).unwrap();
             let (y, _, _) = rgb_to_yuv420(&source, w, h);
@@ -776,7 +917,10 @@ mod tests {
                 codes.extend_from_slice(&[code, code, code]);
             }
         }
-        let (stream, _) = vt(|| encode_thumbnail_10bit(&codes, w, h)).unwrap().into_single().unwrap();
+        let (stream, _) = vt(|| encode_thumbnail_10bit(&codes, w, h))
+            .unwrap()
+            .into_single()
+            .unwrap();
         let (y, _, _) = super::super::codes16_to_yuv420_10bit(&codes, w, h);
         let psnr = luma_psnr(&stream, &y, w, h, 1023.0);
         eprintln!("10-bit luma PSNR {psnr:.1} dB");
@@ -810,7 +954,11 @@ mod tests {
             encode_tiles(&[&tile], 512, 512, 3, false, HevcContent::GainMap)
         })
         .unwrap();
-        assert_eq!(out.layout, HevcLayout::Yuv444, "the static encoder keeps 4:4:4");
+        assert_eq!(
+            out.layout,
+            HevcLayout::Yuv444,
+            "the static encoder keeps 4:4:4"
+        );
         assert_eq!(parse_sps(&out.streams[0]).chroma, 3);
     }
 }

@@ -47,11 +47,8 @@ extern "C" {
         preset: *const c_char,
         tune: *const c_char,
     ) -> c_int;
-    pub fn x265_param_parse(
-        p: *mut x265_param,
-        name: *const c_char,
-        value: *const c_char,
-    ) -> c_int;
+    pub fn x265_param_parse(p: *mut x265_param, name: *const c_char, value: *const c_char)
+        -> c_int;
 
     // Picture management
     pub fn x265_picture_alloc() -> *mut x265_picture;

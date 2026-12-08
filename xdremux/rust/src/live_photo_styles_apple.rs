@@ -226,7 +226,11 @@ pub(super) fn style_frames(
         .streams
         .first()
         .and_then(|stream| {
-            hevc::extract_hvcc_config_with_chroma_and_depth(stream, encoded.chroma_format_idc(), depth)
+            hevc::extract_hvcc_config_with_chroma_and_depth(
+                stream,
+                encoded.chroma_format_idc(),
+                depth,
+            )
         })
         .ok_or("Live Photo thumbnail hvcC extraction failed")?;
     let thumbnails = TrackSamples::individual(encoded.streams.iter().map(|stream| {
@@ -272,8 +276,16 @@ mod tests {
             frame(21_000, 90_000),
             frame(24_000, 90_000),
         ];
-        set_presentation_timing(&mut video, 600, &frames, FrameTime { value: 27_000, scale: 90_000 })
-            .unwrap();
+        set_presentation_timing(
+            &mut video,
+            600,
+            &frames,
+            FrameTime {
+                value: 27_000,
+                scale: 90_000,
+            },
+        )
+        .unwrap();
         assert_eq!(video.media_timescale, 90_000);
         assert_eq!(video.first_frame_offset, 3_000);
         assert_eq!(video.durations, vec![3_000, 3_000, 3_000]);
@@ -291,7 +303,10 @@ mod tests {
             &mut video,
             44_100,
             &frames,
-            FrameTime { value: 100_000_000, scale: 1_000_000_000 },
+            FrameTime {
+                value: 100_000_000,
+                scale: 1_000_000_000,
+            },
         )
         .unwrap();
         assert_eq!(video.media_timescale, 1_000_000_000);
@@ -306,21 +321,30 @@ mod tests {
             &mut video,
             600,
             &[frame(100, 1000), frame(100, 1000)],
-            FrameTime { value: 200, scale: 1000 },
+            FrameTime {
+                value: 200,
+                scale: 1000
+            },
         )
         .is_err());
         assert!(set_presentation_timing(
             &mut video,
             600,
             &[frame(100, 1000)],
-            FrameTime { value: 100, scale: 1000 },
+            FrameTime {
+                value: 100,
+                scale: 1000
+            },
         )
         .is_err());
         assert!(set_presentation_timing(
             &mut video,
             600,
             &[],
-            FrameTime { value: 100, scale: 1000 },
+            FrameTime {
+                value: 100,
+                scale: 1000
+            },
         )
         .is_err());
     }

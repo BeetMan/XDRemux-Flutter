@@ -15,7 +15,9 @@ fn ffi_json(raw: *mut std::os::raw::c_char) -> serde_json::Value {
     let text = unsafe { CStr::from_ptr(raw) }
         .to_string_lossy()
         .into_owned();
-    unsafe { xdremux_core::xdremux_free_string(raw); };
+    unsafe {
+        xdremux_core::xdremux_free_string(raw);
+    };
     serde_json::from_str(&text).expect("FFI report is JSON")
 }
 

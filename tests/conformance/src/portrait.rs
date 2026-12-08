@@ -771,12 +771,25 @@ pub(crate) fn run_portrait(input: &[u8], base: &[u8]) -> Result<Vec<u8>, String>
         (Some(h), false) => Some(h.clone()),
         (None, _) => None,
     };
-    let (disparity_stream, disparity_hvcc) =
-        encode_mono(&disp_final, disp_fw, disp_fh, xdremux_core::hevc::HevcContent::Disparity)?;
-    let (person_stream, person_hvcc) =
-        encode_mono(&matte_final, matte_fw, matte_fh, xdremux_core::hevc::HevcContent::Matte)?;
+    let (disparity_stream, disparity_hvcc) = encode_mono(
+        &disp_final,
+        disp_fw,
+        disp_fh,
+        xdremux_core::hevc::HevcContent::Disparity,
+    )?;
+    let (person_stream, person_hvcc) = encode_mono(
+        &matte_final,
+        matte_fw,
+        matte_fh,
+        xdremux_core::hevc::HevcContent::Matte,
+    )?;
     let (hair_stream, hair_hvcc) = match &hair_final {
-        Some(h) => encode_mono(h, matte_fw, matte_fh, xdremux_core::hevc::HevcContent::Matte)?,
+        Some(h) => encode_mono(
+            h,
+            matte_fw,
+            matte_fh,
+            xdremux_core::hevc::HevcContent::Matte,
+        )?,
         None => (person_stream.clone(), person_hvcc.clone()),
     };
 
@@ -1459,9 +1472,11 @@ fn extract_exif_datetime(base: &[u8], meta: &ParsedMeta) -> Option<String> {
 /// Convert through the core library (or the app) instead; see
 /// `docs/modules/portrait-pipeline.md` §3.
 pub(crate) fn cmd_portrait(_args: &[String]) -> Result<(), String> {
-    Err("xdremux-conformance portrait: disabled - this module is a stale mirror of the \
+    Err(
+        "xdremux-conformance portrait: disabled - this module is a stale mirror of the \
          pre-curve-calibration writer and no longer matches xdremux-core (no depth-curve \
          calibration, no stretch mapping, no BaseOrigin base selection). Use the core \
          library or the app for portrait conversion; see docs/modules/portrait-pipeline.md"
-        .into())
+            .into(),
+    )
 }

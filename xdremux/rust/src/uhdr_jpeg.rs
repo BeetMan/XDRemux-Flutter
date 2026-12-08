@@ -96,7 +96,9 @@ fn walk_segments(data: &[u8]) -> Result<Segments, String> {
                 if payload.starts_with(b"MPF\0") {
                     out.mpf_tiff_file_pos = Some(pos + 4 + 4);
                     out.mpf_tiff_len = payload.len() - 4;
-                } else if let Some(iso) = payload.strip_prefix(crate::jpeg_gainmap_metadata::ISO_NAMESPACE) {
+                } else if let Some(iso) =
+                    payload.strip_prefix(crate::jpeg_gainmap_metadata::ISO_NAMESPACE)
+                {
                     if out.iso_metadata.replace(iso.to_vec()).is_some() {
                         return Err("duplicate ISO gain-map APP2 metadata".into());
                     }
@@ -173,8 +175,7 @@ fn extract_gainmap_jpeg(
     // Entry 0 is the primary image; entry 1 is the gain map.
     let second = mp_off + 16;
     let size = tiff_u32(tiff, second + 4, le).ok_or("MPF gain-map size missing")? as usize;
-    let offset =
-        tiff_u32(tiff, second + 8, le).ok_or("MPF gain-map offset missing")? as usize;
+    let offset = tiff_u32(tiff, second + 8, le).ok_or("MPF gain-map offset missing")? as usize;
     let start = tiff_file_pos
         .checked_add(offset)
         .ok_or("MPF gain-map offset overflow")?;
@@ -207,8 +208,7 @@ struct Hdrgm {
 }
 
 fn parse_hdrgm_xmp(xmp: &[u8]) -> Result<Hdrgm, String> {
-    let text =
-        std::str::from_utf8(xmp).map_err(|_| "hdrgm XMP is not UTF-8".to_string())?;
+    let text = std::str::from_utf8(xmp).map_err(|_| "hdrgm XMP is not UTF-8".to_string())?;
     let mut reader = quick_xml::Reader::from_str(text);
     reader.config_mut().check_end_names = false;
     let mut out = Hdrgm::default();
@@ -236,13 +236,10 @@ fn parse_hdrgm_xmp(xmp: &[u8]) -> Result<Hdrgm, String> {
                     out.gamma = out.gamma.or(get_f(&attrs, "Gamma"));
                     out.offset_sdr = out.offset_sdr.or(get_f(&attrs, "OffsetSDR"));
                     out.offset_hdr = out.offset_hdr.or(get_f(&attrs, "OffsetHDR"));
-                    out.capacity_min =
-                        out.capacity_min.or(get_f(&attrs, "HDRCapacityMin"));
-                    out.capacity_max =
-                        out.capacity_max.or(get_f(&attrs, "HDRCapacityMax"));
+                    out.capacity_min = out.capacity_min.or(get_f(&attrs, "HDRCapacityMin"));
+                    out.capacity_max = out.capacity_max.or(get_f(&attrs, "HDRCapacityMax"));
                     if let Some(v) = attrs.iter().find(|(n, _)| n == "BaseRenditionIsHDR") {
-                        out.base_is_hdr =
-                            v.1.eq_ignore_ascii_case("true") || v.1 == "1";
+                        out.base_is_hdr = v.1.eq_ignore_ascii_case("true") || v.1 == "1";
                     }
                 } else if matches!(
                     local.as_str(),
@@ -261,24 +258,15 @@ fn parse_hdrgm_xmp(xmp: &[u8]) -> Result<Hdrgm, String> {
             Ok(quick_xml::events::Event::Text(e)) => {
                 if let Some(local) = &current {
                     let text = e.as_ref().to_string();
-                    if let Ok(v) = text
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .parse::<f32>()
-                    {
+                    if let Ok(v) = text.split_whitespace().next().unwrap_or("").parse::<f32>() {
                         match local.as_str() {
                             "GainMapMin" => out.gain_map_min = out.gain_map_min.or(Some(v)),
                             "GainMapMax" => out.gain_map_max = out.gain_map_max.or(Some(v)),
                             "Gamma" => out.gamma = out.gamma.or(Some(v)),
                             "OffsetSDR" => out.offset_sdr = out.offset_sdr.or(Some(v)),
                             "OffsetHDR" => out.offset_hdr = out.offset_hdr.or(Some(v)),
-                            "HDRCapacityMin" => {
-                                out.capacity_min = out.capacity_min.or(Some(v))
-                            }
-                            "HDRCapacityMax" => {
-                                out.capacity_max = out.capacity_max.or(Some(v))
-                            }
+                            "HDRCapacityMin" => out.capacity_min = out.capacity_min.or(Some(v)),
+                            "HDRCapacityMax" => out.capacity_max = out.capacity_max.or(Some(v)),
                             "BaseRenditionIsHDR" => out.base_is_hdr = v > 0.5,
                             _ => {}
                         }
@@ -297,7 +285,11 @@ fn parse_hdrgm_xmp(xmp: &[u8]) -> Result<Hdrgm, String> {
 }
 
 fn log2(v: f32) -> f32 {
-    if v > 0.0 { v.log2() } else { 0.0 }
+    if v > 0.0 {
+        v.log2()
+    } else {
+        0.0
+    }
 }
 
 /// Map hdrgm fields to the OPPO-layout 20-float block (inverse of
@@ -335,43 +327,43 @@ fn hdrgm_to_meta_floats(h: &Hdrgm) -> Result<Vec<f32>, String> {
 /// Minimal 1×1 gray JPEG used as an identity gain map for SDR inputs
 /// (gain 1.0 = no HDR boost, the pipeline treats it as base = HDR).
 pub const IDENTITY_GAINMAP_JPEG: &[u8] = &[
-    0xFF,0xD8,0xFF,0xE0,0x00,0x10,0x4A,0x46,0x49,0x46,0x00,0x01,0x01,0x00,0x00,0x01,
-    0x00,0x01,0x00,0x00,0xFF,0xDB,0x00,0x43,0x00,0x03,0x02,0x02,0x03,0x02,0x02,0x03,
-    0x02,0x02,0x03,0x03,0x03,0x03,0x04,0x03,0x03,0x04,0x05,0x08,0x05,0x05,0x04,0x04,
-    0x05,0x0A,0x07,0x07,0x06,0x08,0x0C,0x0A,0x0C,0x0C,0x0B,0x0A,0x0B,0x0B,0x0D,0x0E,
-    0x12,0x10,0x0D,0x0E,0x11,0x0E,0x0B,0x0B,0x10,0x16,0x10,0x11,0x13,0x14,0x15,0x15,
-    0x15,0x0C,0x0F,0x17,0x18,0x16,0x14,0x18,0x12,0x14,0x15,0x14,0xFF,0xC0,0x00,0x0B,
-    0x08,0x00,0x01,0x00,0x01,0x01,0x01,0x11,0x00,0xFF,0xC4,0x00,0x1F,0x00,0x00,0x01,
-    0x05,0x01,0x01,0x01,0x01,0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,
-    0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,0xFF,0xC4,0x00,0xB5,0x10,0x00,
-    0x02,0x01,0x03,0x03,0x02,0x04,0x03,0x05,0x05,0x04,0x04,0x00,0x00,0x01,0x7D,0x01,
-    0x02,0x03,0x00,0x04,0x11,0x05,0x12,0x21,0x31,0x41,0x06,0x13,0x51,0x61,0x07,0x22,
-    0x71,0x14,0x32,0x81,0x91,0xA1,0x08,0x23,0x42,0xB1,0xC1,0x15,0x52,0xD1,0xF0,0x24,
-    0x33,0x62,0x72,0x82,0x09,0x0A,0x16,0x17,0x18,0x19,0x1A,0x25,0x26,0x27,0x28,0x29,
-    0x2A,0x34,0x35,0x36,0x37,0x38,0x39,0x3A,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4A,
-    0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5A,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6A,
-    0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7A,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8A,
-    0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9A,0xA2,0xA3,0xA4,0xA5,0xA6,0xA7,0xA8,
-    0xA9,0xAA,0xB2,0xB3,0xB4,0xB5,0xB6,0xB7,0xB8,0xB9,0xBA,0xC2,0xC3,0xC4,0xC5,0xC6,
-    0xC7,0xC8,0xC9,0xCA,0xD2,0xD3,0xD4,0xD5,0xD6,0xD7,0xD8,0xD9,0xDA,0xE1,0xE2,0xE3,
-    0xE4,0xE5,0xE6,0xE7,0xE8,0xE9,0xEA,0xF1,0xF2,0xF3,0xF4,0xF5,0xF6,0xF7,0xF8,0xF9,
-    0xFA,0xFF,0xDA,0x00,0x08,0x01,0x01,0x00,0x00,0x3F,0x00,0x2B,0xFF,0xD9,
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+    0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
+    0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04,
+    0x05, 0x0A, 0x07, 0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B, 0x0A, 0x0B, 0x0B, 0x0D, 0x0E,
+    0x12, 0x10, 0x0D, 0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15,
+    0x15, 0x0C, 0x0F, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xFF, 0xC0, 0x00, 0x0B,
+    0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x1F, 0x00, 0x00, 0x01,
+    0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0xFF, 0xC4, 0x00, 0xB5, 0x10, 0x00,
+    0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7D, 0x01,
+    0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22,
+    0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0, 0x24,
+    0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28, 0x29,
+    0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A,
+    0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A,
+    0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A,
+    0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8,
+    0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6,
+    0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2, 0xE3,
+    0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9,
+    0xFA, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x2B, 0xFF, 0xD9,
 ];
 
 /// Neutral 20-float metadata for an identity gain map (gain 1.0, no boost).
 pub fn neutral_meta_floats() -> Vec<f32> {
     let eps = 1.0 / 64.0;
     vec![
-        1.0, 1.0, 1.0,  // ratio_min
-        0.0,             // pad
-        1.0, 1.0, 1.0,  // ratio_max
-        1.0, 1.0, 1.0,  // gamma
-        eps, eps, eps,   // eps_sdr
-        eps, eps, eps,   // eps_hdr
-        1.0,             // drs
-        1.0,             // drh
-        1.0,             // scale
-        0.0,             // base_is_hdr
+        1.0, 1.0, 1.0, // ratio_min
+        0.0, // pad
+        1.0, 1.0, 1.0, // ratio_max
+        1.0, 1.0, 1.0, // gamma
+        eps, eps, eps, // eps_sdr
+        eps, eps, eps, // eps_hdr
+        1.0, // drs
+        1.0, // drh
+        1.0, // scale
+        0.0, // base_is_hdr
     ]
 }
 
@@ -398,7 +390,8 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
         // A single-image MPF is only an SDR JPEG when nothing in the primary
         // promises a gain map; otherwise the declared gain map is missing.
         let declares_hdrgm = segments.xmp.as_deref().is_some_and(|xmp| {
-            xmp.windows(HDRGM_NAMESPACE.len()).any(|w| w == HDRGM_NAMESPACE)
+            xmp.windows(HDRGM_NAMESPACE.len())
+                .any(|w| w == HDRGM_NAMESPACE)
         });
         if declares_hdrgm || segments.iso_metadata.is_some() {
             return Err("MPF lists no gain-map image although the primary declares one".into());
@@ -424,7 +417,10 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
                 // a complete Adobe representation of the SAME MPF gain map.
                 // Only version incompatibility can use this fallback; corrupt
                 // supported ISO metadata must never be silently overridden.
-                let xmp = gm_segments.xmp.as_deref().or(segments.xmp.as_deref())
+                let xmp = gm_segments
+                    .xmp
+                    .as_deref()
+                    .or(segments.xmp.as_deref())
                     .ok_or_else(|| format!("{error}; no Adobe XMP fallback"))?;
                 crate::jpeg_gainmap_metadata::parse_adobe_fallback(xmp)
                     .map_err(|fallback| format!("{error}; Adobe XMP fallback: {fallback}"))?
@@ -432,14 +428,19 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
             Err(error) => return Err(error.to_string()),
         }
     } else {
-        let xmp = gm_segments.xmp.or(segments.xmp)
+        let xmp = gm_segments
+            .xmp
+            .or(segments.xmp)
             .ok_or("Ultra HDR JPEG lacks ISO or XMP gain-map metadata")?;
         match crate::jpeg_gainmap_metadata::parse_apple(&xmp, segments.exif_tiff.as_deref())? {
             Some(metadata) => metadata,
             None => {
                 let f = hdrgm_to_meta_floats(&parse_hdrgm_xmp(&xmp)?)?;
                 crate::jpeg_gainmap_metadata::validate(&f)?;
-                crate::jpeg_gainmap_metadata::Metadata { floats: f, use_base_color_space: true }
+                crate::jpeg_gainmap_metadata::Metadata {
+                    floats: f,
+                    use_base_color_space: true,
+                }
             }
         }
     };
@@ -489,18 +490,32 @@ pub fn synthesize_source_container(
     // A styles scaffold requires an Exif item even for metadata-free JPEGs.
     // Path-based callers supply the source timestamp; byte-only callers use
     // a deterministic fallback instead of inventing a capture time.
-    let mut exif = info.exif_tiff.clone().unwrap_or_else(||
-        crate::sdr_source::minimal_exif_tiff("1970:01:01 00:00:00"));
+    let mut exif = info
+        .exif_tiff
+        .clone()
+        .unwrap_or_else(|| crate::sdr_source::minimal_exif_tiff("1970:01:01 00:00:00"));
     crate::exif::ensure_exif_ifd(&mut exif)?;
-    synthesize_source_container_from_rgb_with_icc(&rgb, width, height, Some(exif), use_420, icc.as_deref())
+    synthesize_source_container_from_rgb_with_icc(
+        &rgb,
+        width,
+        height,
+        Some(exif),
+        use_420,
+        icc.as_deref(),
+    )
 }
 
 pub(crate) fn inherit_missing_exif(info: &mut UhdrJpeg, input_path: &str) {
-    if info.exif_tiff.is_some() { return; }
-    let datetime = std::fs::metadata(input_path).ok().and_then(|m| m.modified().ok())
+    if info.exif_tiff.is_some() {
+        return;
+    }
+    let datetime = std::fs::metadata(input_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
         .map(crate::sdr_source::exif_datetime_from_system);
     info.exif_tiff = Some(crate::sdr_source::minimal_exif_tiff(
-        datetime.as_deref().unwrap_or("1970:01:01 00:00:00")));
+        datetime.as_deref().unwrap_or("1970:01:01 00:00:00"),
+    ));
 }
 
 /// Build the same standard HEIC source container from pixels a caller already
@@ -521,10 +536,16 @@ pub fn synthesize_source_container_from_rgb(
 /// Pixels must still be in the supplied profile's RGB space. In particular,
 /// never attach a source profile to RGB already color-converted by a decoder.
 pub(crate) fn synthesize_source_container_from_rgb_with_icc(
-    rgb: &[u8], width: u32, height: u32, exif_tiff: Option<Vec<u8>>,
-    use_420: bool, icc: Option<&[u8]>,
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    exif_tiff: Option<Vec<u8>>,
+    use_420: bool,
+    icc: Option<&[u8]>,
 ) -> Result<Vec<u8>, String> {
-    if let Some(profile) = icc { crate::jpeg_color::validate_rgb_icc(profile)?; }
+    if let Some(profile) = icc {
+        crate::jpeg_color::validate_rgb_icc(profile)?;
+    }
     let rgb = rgb.to_vec();
     let cols = width.div_ceil(TILE_SIZE).max(1);
     let rows = height.div_ceil(TILE_SIZE).max(1);
@@ -551,14 +572,16 @@ pub(crate) fn synthesize_source_container_from_rgb_with_icc(
     let tile_refs: Vec<&[u8]> = padded.iter().map(|t| t.as_slice()).collect();
     let encoded = if icc.is_some() {
         crate::hevc::encode_icc_primary_tiles(&tile_refs, TILE_SIZE, TILE_SIZE, use_420)
-    } else { crate::hevc::encode_tiles(
-        &tile_refs,
-        TILE_SIZE,
-        TILE_SIZE,
-        3,
-        use_420,
-        crate::hevc::HevcContent::Primary,
-    ) }
+    } else {
+        crate::hevc::encode_tiles(
+            &tile_refs,
+            TILE_SIZE,
+            TILE_SIZE,
+            3,
+            use_420,
+            crate::hevc::HevcContent::Primary,
+        )
+    }
     .map_err(|e| format!("Ultra HDR primary HEVC encode: {e}"))?;
     // hvcC states the layout the encoder produced, not the one requested.
     let chroma = encoded.chroma_format_idc();
@@ -606,7 +629,9 @@ pub(crate) fn synthesize_source_container_from_rgb_with_icc(
     ipco.extend_from_slice(&isobmff::make_irot_box(0));
     // ICC supplies gamut/TRC; nclx and VUI agree on BT.709 matrix/full range.
     let idx_matrix = 6u32;
-    if icc.is_some() { ipco.extend_from_slice(crate::jpeg_color::ICC_MATRIX_COLR); }
+    if icc.is_some() {
+        ipco.extend_from_slice(crate::jpeg_color::ICC_MATRIX_COLR);
+    }
 
     let mut ipma_entries: Vec<u8> = Vec::new();
     let mut entry_count = 0u32;
@@ -615,16 +640,16 @@ pub(crate) fn synthesize_source_container_from_rgb_with_icc(
         entry_count += 1;
     };
     let mut primary_assocs = vec![(idx_grid_ispe, true), (idx_colr, true), (idx_irot, true)];
-    if icc.is_some() { primary_assocs.push((idx_matrix, false)); }
+    if icc.is_some() {
+        primary_assocs.push((idx_matrix, false));
+    }
     push_entry(grid_id, &primary_assocs, &mut ipma_entries);
     for i in 0..total_tiles {
         let mut tile_assocs = vec![(idx_tile_ispe, true), (idx_hvcc, true), (idx_colr, true)];
-        if icc.is_some() { tile_assocs.push((idx_matrix, false)); }
-        push_entry(
-            first_tile_id + i as u32,
-            &tile_assocs,
-            &mut ipma_entries,
-        );
+        if icc.is_some() {
+            tile_assocs.push((idx_matrix, false));
+        }
+        push_entry(first_tile_id + i as u32, &tile_assocs, &mut ipma_entries);
     }
     if let Some(id) = exif_id {
         let _ = id; // Exif items carry no property associations.
@@ -657,9 +682,7 @@ pub(crate) fn synthesize_source_container_from_rgb_with_icc(
     let mut refs = vec![IrefEntry {
         rtype: "dimg".into(),
         from: grid_id,
-        to: (0..total_tiles)
-            .map(|i| first_tile_id + i as u32)
-            .collect(),
+        to: (0..total_tiles).map(|i| first_tile_id + i as u32).collect(),
     }];
     if let Some(id) = exif_id {
         refs.push(IrefEntry {
@@ -722,9 +745,7 @@ pub(crate) fn synthesize_source_container_from_rgb_with_icc(
 
     let assemble_meta = |iloc_box: &[u8]| -> Vec<u8> {
         let mut body = vec![0u8, 0, 0, 0];
-        for part in [
-            &hdlr, &pitm, &iinf, iloc_box, &iprp, &iref, &idat,
-        ] {
+        for part in [&hdlr, &pitm, &iinf, iloc_box, &iprp, &iref, &idat] {
             body.extend_from_slice(part);
         }
         isobmff::make_box(b"meta", &body)
@@ -783,9 +804,13 @@ mod tests {
         jpeg.extend_from_slice(&[0xff, 0xd9]);
         let payload = read_exif_payload(&jpeg).unwrap().unwrap();
         assert_eq!(&payload[4..], &tiff);
-        assert_eq!(crate::exif::parse_exif_orientation(&payload).unwrap(),
-            crate::exif::ExifOrientation::Rotate90Clockwise);
-        assert!(read_exif_payload(&[0xff, 0xd8, 0xff, 0xd9]).unwrap().is_none());
+        assert_eq!(
+            crate::exif::parse_exif_orientation(&payload).unwrap(),
+            crate::exif::ExifOrientation::Rotate90Clockwise
+        );
+        assert!(read_exif_payload(&[0xff, 0xd8, 0xff, 0xd9])
+            .unwrap()
+            .is_none());
         assert!(read_exif_payload(&[0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff]).is_err());
     }
 
@@ -807,8 +832,8 @@ mod tests {
         tiff.extend_from_slice(&32u32.to_le_bytes()); // 2 images * 16 bytes
         tiff.extend_from_slice(&26u32.to_le_bytes()); // value offset
         tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD
-        // MP entries at offset 26
-        // entry 0: primary
+                                                     // MP entries at offset 26
+                                                     // entry 0: primary
         tiff.extend_from_slice(&0u32.to_le_bytes());
         tiff.extend_from_slice(&0u32.to_le_bytes());
         tiff.extend_from_slice(&0u32.to_le_bytes());
@@ -850,8 +875,7 @@ mod tests {
         let mpf_app2_pos = file.len();
         let tiff_file_pos = mpf_app2_pos + 4 + 4; // marker(2)+len(2)+"MPF\0"(4)
         let mpf_probe = make_mpf(gainmap.len() as u32, 0);
-        let gainmap_file_pos =
-            tiff_file_pos + (mpf_probe.len() - 4) + (primary.len() - 2); // after SOS+scan+EOI
+        let gainmap_file_pos = tiff_file_pos + (mpf_probe.len() - 4) + (primary.len() - 2); // after SOS+scan+EOI
         let mpf = make_mpf(
             gainmap.len() as u32,
             (gainmap_file_pos - tiff_file_pos) as u32,
@@ -920,7 +944,9 @@ mod tests {
 
     #[test]
     fn single_image_mpf_is_treated_as_plain_sdr() {
-        let info = parse(&single_image_mpf_jpeg(None)).expect("ok").expect("identity gain map");
+        let info = parse(&single_image_mpf_jpeg(None))
+            .expect("ok")
+            .expect("identity gain map");
         assert_eq!(info.gainmap_jpeg, IDENTITY_GAINMAP_JPEG);
         assert_eq!(info.meta_floats, neutral_meta_floats());
     }
@@ -928,7 +954,9 @@ mod tests {
     #[test]
     fn single_image_mpf_with_declared_gainmap_is_an_error() {
         let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0"/></rdf:RDF></x:xmpmeta>"#;
-        let error = parse(&single_image_mpf_jpeg(Some(xmp))).err().expect("missing gain map");
+        let error = parse(&single_image_mpf_jpeg(Some(xmp)))
+            .err()
+            .expect("missing gain map");
         assert!(error.contains("no gain-map image"), "{error}");
     }
 
@@ -945,7 +973,10 @@ mod tests {
         let tiff_pos = 10usize;
         let gainmap_pos = tiff_pos + (probe.len() - 4) + primary.len() - 2;
         let mut file = vec![0xff, 0xd8];
-        file.extend(appseg(0xe2, &make_mpf(gainmap.len() as u32, (gainmap_pos - tiff_pos) as u32)));
+        file.extend(appseg(
+            0xe2,
+            &make_mpf(gainmap.len() as u32, (gainmap_pos - tiff_pos) as u32),
+        ));
         file.extend(&primary[2..]);
         file.extend(gainmap);
         file
@@ -957,7 +988,9 @@ mod tests {
         let mut iso = crate::jpeg_gainmap_metadata::ISO_NAMESPACE.to_vec();
         // packed ISO scalar, shared denominator=100, headroom 0->2 stops.
         iso.extend([0, 0, 0, 0, 0x48]);
-        for n in [100u32, 0, 200, 0, 200, 100, 0, 0] { iso.extend(n.to_be_bytes()); }
+        for n in [100u32, 0, 200, 0, 200, 100, 0, 0] {
+            iso.extend(n.to_be_bytes());
+        }
         gainmap.extend(appseg(0xe2, &iso));
         gainmap.extend(appseg(0xe1, b"http://ns.adobe.com/xap/1.0/\0<broken"));
         gainmap.extend(&tiny_jpeg(0x11, 10)[2..]);
@@ -1011,8 +1044,13 @@ mod tests {
 
     #[test]
     fn corrupt_supported_iso_does_not_fall_back_even_with_valid_adobe_xmp() {
-        for iso in [&b""[..], &[0, 2, 0, 0], &[0, 0, 0, 0, 0x48],
-            &[0, 0, 0, 0, 0x48, 0, 0, 0, 0], &[0, 0, 0, 0, 4]] {
+        for iso in [
+            &b""[..],
+            &[0, 2, 0, 0],
+            &[0, 0, 0, 0, 0x48],
+            &[0, 0, 0, 0, 0x48, 0, 0, 0, 0],
+            &[0, 0, 0, 0, 4],
+        ] {
             let jpeg = dual_metadata_jpeg(iso, Some(ADOBE_XMP));
             assert!(parse(&jpeg).is_err());
         }
@@ -1034,7 +1072,9 @@ mod tests {
         gainmap.extend(&tiny_jpeg(0x11, 10)[2..]);
         assert!(parse(&jpeg_with_gainmap(&gainmap)).is_err());
         let mut duplicate = vec![0xff, 0xd8];
-        for _ in 0..2 { duplicate.extend(appseg(0xe2, crate::jpeg_gainmap_metadata::ISO_NAMESPACE)); }
+        for _ in 0..2 {
+            duplicate.extend(appseg(0xe2, crate::jpeg_gainmap_metadata::ISO_NAMESPACE));
+        }
         duplicate.extend(&tiny_jpeg(0x11, 10)[2..]);
         assert!(parse(&jpeg_with_gainmap(&duplicate)).is_err());
     }
@@ -1113,25 +1153,47 @@ mod tests {
     #[test]
     fn jpeg_icc_is_preserved_on_primary_and_tiles_without_changing_pixels() {
         let profile = crate::jpeg_color::tests::rgb_profile();
-        let jpeg = crate::jpeg_color::tests::add_icc(TINY_16X8_JPEG,
-            &[(2, 2, &profile[64..]), (1, 2, &profile[..64])]);
+        let jpeg = crate::jpeg_color::tests::add_icc(
+            TINY_16X8_JPEG,
+            &[(2, 2, &profile[64..]), (1, 2, &profile[..64])],
+        );
         let info = parse(&jpeg).unwrap().unwrap();
         let source = synthesize_source_container(&jpeg, &info, true).unwrap();
         let parsed = isobmff::parse_source_meta(&source).unwrap();
         let expected = crate::jpeg_color::icc_colr(&profile);
-        for item in parsed.items.iter().filter(|i| i.itype == "grid" || i.itype == "hvc1") {
-            assert_eq!(associated_property(&parsed, item.item_id, "colr").raw, expected);
-            let assocs = &parsed.ipma_entries.iter().find(|a| a.item_id == item.item_id).unwrap().associations;
-            assert!(assocs.iter().any(|(index, _)| parsed.props.iter().any(|p|
-                p.index == *index && p.raw == crate::jpeg_color::ICC_MATRIX_COLR)));
+        for item in parsed
+            .items
+            .iter()
+            .filter(|i| i.itype == "grid" || i.itype == "hvc1")
+        {
+            assert_eq!(
+                associated_property(&parsed, item.item_id, "colr").raw,
+                expected
+            );
+            let assocs = &parsed
+                .ipma_entries
+                .iter()
+                .find(|a| a.item_id == item.item_id)
+                .unwrap()
+                .associations;
+            assert!(assocs.iter().any(|(index, _)| parsed
+                .props
+                .iter()
+                .any(|p| p.index == *index && p.raw == crate::jpeg_color::ICC_MATRIX_COLR)));
         }
         let (plain_rgb, w, h) = crate::jpeg_decode::decode_jpeg_to_rgb(TINY_16X8_JPEG).unwrap();
         let (tagged_rgb, iw, ih) = crate::jpeg_decode::decode_jpeg_to_rgb(&jpeg).unwrap();
         assert_eq!((w, h), (iw, ih));
-        assert_eq!(plain_rgb, tagged_rgb, "ICC extraction must not color-convert RGB");
+        assert_eq!(
+            plain_rgb, tagged_rgb,
+            "ICC extraction must not color-convert RGB"
+        );
         let plain = synthesize_source_container(TINY_16X8_JPEG, &info, true).unwrap();
         let untagged = isobmff::parse_source_meta(&plain).unwrap();
-        assert_eq!(associated_property(&untagged, untagged.primary_id, "colr").raw, isobmff::COLR_SRGB_BOX);
+        assert_eq!(
+            associated_property(&untagged, untagged.primary_id, "colr").raw,
+            isobmff::COLR_SRGB_BOX
+        );
     }
 
     #[test]
@@ -1140,8 +1202,10 @@ mod tests {
         let jpeg = crate::jpeg_color::tests::add_icc(TINY_16X8_JPEG, &[(1, 1, &profile)]);
         let (source, extracted) = crate::sdr_source::synthesize_sdr_source(&jpeg, None).unwrap();
         let meta = isobmff::parse_source_meta(&source).unwrap();
-        assert_eq!(associated_property(&meta, meta.primary_id, "colr").raw,
-            crate::jpeg_color::icc_colr(&profile));
+        assert_eq!(
+            associated_property(&meta, meta.primary_id, "colr").raw,
+            crate::jpeg_color::icc_colr(&profile)
+        );
         assert_eq!(extracted.gainmap_data.unwrap(), IDENTITY_GAINMAP_JPEG);
     }
 
@@ -1153,11 +1217,20 @@ mod tests {
         // 4:2:0 edge filtering, which is not a matrix/profile error.
         let rgb = color.repeat(512 * 512);
         let source = synthesize_source_container_from_rgb_with_icc(
-            &rgb, 512, 512, None, true, Some(&profile)).unwrap();
+            &rgb,
+            512,
+            512,
+            None,
+            true,
+            Some(&profile),
+        )
+        .unwrap();
         let (decoded, w, h, _) = crate::sdr_source::decode_to_rgb(&source).unwrap();
         assert_eq!((w, h), (512, 512));
         for pixel in decoded.chunks_exact(3) {
-            for c in 0..3 { assert!(pixel[c].abs_diff(color[c]) <= 3, "{pixel:?}"); }
+            for c in 0..3 {
+                assert!(pixel[c].abs_diff(color[c]) <= 3, "{pixel:?}");
+            }
         }
     }
 

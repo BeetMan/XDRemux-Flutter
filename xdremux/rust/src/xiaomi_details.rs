@@ -137,7 +137,9 @@ fn switches(data: &[u8]) -> Option<Value> {
 }
 
 fn user_config_json(payload: &[u8]) -> Option<String> {
-    let start = payload.windows(4).position(|window| window == b"PK\x03\x04")?;
+    let start = payload
+        .windows(4)
+        .position(|window| window == b"PK\x03\x04")?;
     let header = payload.get(start..)?;
     if header.len() < 30 {
         return None;
@@ -154,7 +156,9 @@ fn user_config_json(payload: &[u8]) -> Option<String> {
     }
     // Bit 3 stores the sizes after the bytes, not in the local header.
     if flags & 0x0008 != 0 || compressed == 0 {
-        let descriptor = header[data_at..].windows(4).position(|window| window == b"PK\x07\x08")?;
+        let descriptor = header[data_at..]
+            .windows(4)
+            .position(|window| window == b"PK\x07\x08")?;
         compressed = descriptor;
     }
     if header.len() < data_at + compressed {
@@ -180,7 +184,10 @@ fn madrid(data: &[u8]) -> Option<Value> {
     // land inside a multibyte character in the Xiaomi XML.
     let end = text.floor_char_boundary(start.saturating_add(600).min(text.len()));
     let window = text.get(start..end)?;
-    let end = window.find("/>").map(|index| index + 2).unwrap_or(window.len());
+    let end = window
+        .find("/>")
+        .map(|index| index + 2)
+        .unwrap_or(window.len());
     let slice = window[..end].replace("&quot;", "\"").replace("&amp;", "&");
     let width = attr_u32(&slice, "width")?;
     let height = attr_u32(&slice, "height")?;
@@ -226,8 +233,13 @@ fn qti_debug_length(data: &[u8]) -> Option<usize> {
         }
     }
     let mut decoded = Vec::new();
-    ZlibDecoder::new(stream.as_slice()).read_to_end(&mut decoded).ok()?;
-    if !decoded.windows(b"QTI Debug Metadata".len()).any(|window| window == b"QTI Debug Metadata") {
+    ZlibDecoder::new(stream.as_slice())
+        .read_to_end(&mut decoded)
+        .ok()?;
+    if !decoded
+        .windows(b"QTI Debug Metadata".len())
+        .any(|window| window == b"QTI Debug Metadata")
+    {
         return None;
     }
     Some(parts.iter().map(|part| part.len()).sum())
@@ -235,7 +247,10 @@ fn qti_debug_length(data: &[u8]) -> Option<usize> {
 
 fn maker_note_length(data: &[u8]) -> Option<u64> {
     let mut offset = 0;
-    while let Some(found) = data[offset..].windows(4).position(|window| window == b"MM\x00*" || window == b"II*\x00") {
+    while let Some(found) = data[offset..]
+        .windows(4)
+        .position(|window| window == b"MM\x00*" || window == b"II*\x00")
+    {
         let at = offset + found;
         if let Some(length) = tiff_maker_note_length(&data[at..]) {
             return Some(length);
@@ -255,11 +270,19 @@ fn tiff_maker_note_length(tiff: &[u8]) -> Option<u64> {
     let be = tiff.starts_with(b"MM");
     let u16 = |offset: usize| -> Option<u16> {
         let bytes = tiff.get(offset..offset + 2)?;
-        Some(if be { u16::from_be_bytes([bytes[0], bytes[1]]) } else { u16::from_le_bytes([bytes[0], bytes[1]]) })
+        Some(if be {
+            u16::from_be_bytes([bytes[0], bytes[1]])
+        } else {
+            u16::from_le_bytes([bytes[0], bytes[1]])
+        })
     };
     let u32 = |offset: usize| -> Option<u32> {
         let bytes = tiff.get(offset..offset + 4)?;
-        Some(if be { u32::from_be_bytes(bytes.try_into().ok()?) } else { u32::from_le_bytes(bytes.try_into().ok()?) })
+        Some(if be {
+            u32::from_be_bytes(bytes.try_into().ok()?)
+        } else {
+            u32::from_le_bytes(bytes.try_into().ok()?)
+        })
     };
     let mut ifd = u32(4)? as usize;
     for _ in 0..4 {
@@ -296,13 +319,19 @@ fn tiff_maker_note_length(tiff: &[u8]) -> Option<u64> {
 fn heif_item_type(data: &[u8], wanted: &str) -> bool {
     let region = &data[..data.len().min(16_384)];
     let mut offset = 0;
-    while let Some(found) = region[offset..].windows(4).position(|window| window == b"infe") {
+    while let Some(found) = region[offset..]
+        .windows(4)
+        .position(|window| window == b"infe")
+    {
         let at = offset + found;
         if at >= 4 {
             let size = u32::from_be_bytes(region[at - 4..at].try_into().unwrap_or([0; 4])) as usize;
             if (16..64).contains(&size) && at + size <= region.len() + 4 {
                 let payload = &region[at + 4..at - 4 + size];
-                if payload.first() == Some(&2) && payload.len() >= 12 && &payload[8..12] == wanted.as_bytes() {
+                if payload.first() == Some(&2)
+                    && payload.len() >= 12
+                    && &payload[8..12] == wanted.as_bytes()
+                {
                     return true;
                 }
             }
@@ -366,18 +395,29 @@ mod tests {
 
     #[test]
     fn motion_jpeg_reports_checked_watermark_fields() {
-        let Some(data) = sample("MVIMG_20261130_225210.jpg") else { return };
+        let Some(data) = sample("MVIMG_20261130_225210.jpg") else {
+            return;
+        };
         let report = inspect(&data).expect("jpeg");
         assert_eq!(report["watermark"]["device"], "MIX Flip 2");
         assert_eq!(report["watermark"]["logo"], "XIAOMI");
         let switches = report["watermark"]["switches"].as_array().unwrap();
-        assert!(switches.iter().any(|item| item["name"] == "time_switch" && item["on"] == true));
-        assert!(switches.iter().any(|item| item["name"] == "mi_logo_switch" && item["on"] == false));
+        assert!(switches
+            .iter()
+            .any(|item| item["name"] == "time_switch" && item["on"] == true));
+        assert!(switches
+            .iter()
+            .any(|item| item["name"] == "mi_logo_switch" && item["on"] == false));
         assert_eq!(report["madrid"]["width"], 3072);
         assert_eq!(report["madrid"]["height"], 4096);
         assert_eq!(report["madrid"]["location"], false);
         assert_eq!(report["makerNote"]["length"], 88);
-        let names: Vec<_> = report["entries"].as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap()).collect();
+        let names: Vec<_> = report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
         assert!(names.contains(&"MakerNote"));
         assert!(names.contains(&"ALGO_COMMON"));
         assert!(!names.contains(&"QTI debug"));
@@ -386,7 +426,9 @@ mod tests {
 
     #[test]
     fn heif_with_frame_has_exif_xmp_and_user() {
-        let Some(data) = sample("IMG_20261130_225200.HEIC") else { return };
+        let Some(data) = sample("IMG_20261130_225200.HEIC") else {
+            return;
+        };
         let report = inspect(&data).expect("heif");
         assert_eq!(report["makerNote"]["length"], 88);
         assert!(report["makerNote"].get("name").is_none());
@@ -394,7 +436,12 @@ mod tests {
         assert_eq!(report["madrid"]["width"], 3072);
         assert_eq!(report["madrid"]["height"], 4096);
         assert!(report.get("watermark").is_none());
-        let names: Vec<_> = report["entries"].as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap()).collect();
+        let names: Vec<_> = report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
         assert_eq!(names, ["MakerNote"]);
     }
 
@@ -420,7 +467,9 @@ mod tests {
 
     #[test]
     fn heif_without_frame_is_maker_note_only() {
-        let Some(data) = sample("IMG_20261130_225311.HEIC") else { return };
+        let Some(data) = sample("IMG_20261130_225311.HEIC") else {
+            return;
+        };
         let report = inspect(&data).expect("plain heif");
         assert_eq!(report["makerNote"]["length"], 88);
         assert!(report.get("madrid").is_none());
@@ -430,9 +479,16 @@ mod tests {
 
     #[test]
     fn older_jpeg_names_qti_debug_without_reading_it() {
-        let Some(data) = sample("IMG_20261019_014343.jpg") else { return };
+        let Some(data) = sample("IMG_20261019_014343.jpg") else {
+            return;
+        };
         let report = inspect(&data).expect("qti jpeg");
-        let qti = report["entries"].as_array().unwrap().iter().find(|item| item["name"] == "QTI debug").unwrap();
+        let qti = report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "QTI debug")
+            .unwrap();
         assert!(qti["length"].as_u64().unwrap() > 10_000);
         assert!(report.get("watermark").is_none());
         assert!(report["madrid"]["location"].as_bool().is_some());

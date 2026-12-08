@@ -591,7 +591,9 @@ pub fn parse_iloc(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<IlocEntry>, St
                 length = (length << 8) | data[pos] as u64;
                 pos += 1;
             }
-            let offset = base_offset.checked_add(offset).ok_or("iloc extent offset overflow")?;
+            let offset = base_offset
+                .checked_add(offset)
+                .ok_or("iloc extent offset overflow")?;
             extents.push((offset, length));
         }
 
@@ -1323,20 +1325,15 @@ mod tests {
     #[test]
     fn detects_420_gain_tiles_referenced_by_tmap_without_auxl() {
         let mut meta = test_iso_gainmap_meta(1);
-        meta.items = [
-            (1, "grid"),
-            (20, "grid"),
-            (21, "hvc1"),
-            (22, "tmap"),
-        ]
-        .into_iter()
-        .map(|(item_id, itype)| ItemInfo {
-            item_id,
-            itype: itype.into(),
-            flags: 0,
-            raw_infe: Vec::new(),
-        })
-        .collect();
+        meta.items = [(1, "grid"), (20, "grid"), (21, "hvc1"), (22, "tmap")]
+            .into_iter()
+            .map(|(item_id, itype)| ItemInfo {
+                item_id,
+                itype: itype.into(),
+                flags: 0,
+                raw_infe: Vec::new(),
+            })
+            .collect();
         meta.refs[0] = IrefEntry {
             rtype: "dimg".into(),
             from: 22,

@@ -12,13 +12,25 @@ fn main() {
             println!("raw_infe ({} bytes):", item.raw_infe.len());
             for chunk in item.raw_infe.chunks(16) {
                 let hex: Vec<String> = chunk.iter().map(|b| format!("{:02x}", b)).collect();
-                let ascii: String = chunk.iter().map(|&b| if (32..127).contains(&b) { b as char } else { '.' }).collect();
+                let ascii: String = chunk
+                    .iter()
+                    .map(|&b| {
+                        if (32..127).contains(&b) {
+                            b as char
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect();
                 println!("  {}  {}", hex.join(" "), ascii);
             }
             // iloc
             if let Some(e) = meta.iloc_entries.iter().find(|e| e.item_id == item.item_id) {
                 for (off, len) in &e.extents {
-                    println!("iloc extent: offset={} length={} construction={}", off, len, e.construction_method);
+                    println!(
+                        "iloc extent: offset={} length={} construction={}",
+                        off, len, e.construction_method
+                    );
                 }
             }
             // iref referencing this item
@@ -31,7 +43,13 @@ fn main() {
             if let Some(ip) = meta.ipma_entries.iter().find(|e| e.item_id == item.item_id) {
                 for (idx, ess) in &ip.associations {
                     if let Some(p) = meta.props.iter().find(|p| p.index == *idx) {
-                        println!("ipma prop#{} type={} essential={} rawlen={}", idx, p.ptype, ess, p.raw.len());
+                        println!(
+                            "ipma prop#{} type={} essential={} rawlen={}",
+                            idx,
+                            p.ptype,
+                            ess,
+                            p.raw.len()
+                        );
                     }
                 }
             }

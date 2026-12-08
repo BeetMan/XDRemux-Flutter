@@ -174,7 +174,12 @@ pub fn write_lhdr_iso_output(
     };
 
     // OPPO UserComment patch
-    let patch = patch_oppo_usercomment(&parsed, &mut source_mdat, mdat.data_start as usize, oppo_compat);
+    let patch = patch_oppo_usercomment(
+        &parsed,
+        &mut source_mdat,
+        mdat.data_start as usize,
+        oppo_compat,
+    );
 
     assemble_and_write(
         source_data,
@@ -211,8 +216,15 @@ pub fn write_uhdr_iso_output(
     tail_policy: OppoCameraTail,
     output_path: &str,
 ) -> Result<(), String> {
-    write_uhdr_iso_output_with_color_space(source_data, gainmap_jpeg, meta_floats, true,
-        oppo_compat, tail_policy, output_path)
+    write_uhdr_iso_output_with_color_space(
+        source_data,
+        gainmap_jpeg,
+        meta_floats,
+        true,
+        oppo_compat,
+        tail_policy,
+        output_path,
+    )
 }
 
 pub fn write_uhdr_iso_output_with_color_space(
@@ -310,7 +322,12 @@ pub fn write_uhdr_iso_output_with_color_space(
     };
 
     // OPPO UserComment patch
-    let patch = patch_oppo_usercomment(&parsed, &mut source_mdat, mdat.data_start as usize, oppo_compat);
+    let patch = patch_oppo_usercomment(
+        &parsed,
+        &mut source_mdat,
+        mdat.data_start as usize,
+        oppo_compat,
+    );
 
     assemble_and_write(
         source_data,
@@ -508,8 +525,14 @@ pub fn prepare_uhdr_tiles(
     oppo_compat: OppoCompat,
     tail_policy: OppoCameraTail,
 ) -> Result<(PreparedOutput, Vec<u8>), String> {
-    prepare_uhdr_tiles_with_color_space(source_data, gainmap_jpeg, meta_floats, true,
-        oppo_compat, tail_policy)
+    prepare_uhdr_tiles_with_color_space(
+        source_data,
+        gainmap_jpeg,
+        meta_floats,
+        true,
+        oppo_compat,
+        tail_policy,
+    )
 }
 
 pub fn prepare_uhdr_tiles_with_color_space(
@@ -580,8 +603,7 @@ pub fn assemble_prepared_tiles(
     let ftyp = find(&top, b"ftyp")?;
     let meta = find(&top, b"meta")?;
     let mdat = find(&top, b"mdat")?;
-    let (parsed, mut source_mdat, idat_opt) =
-        parse_source_structure(&prepared.source, &top, meta)?;
+    let (parsed, mut source_mdat, idat_opt) = parse_source_structure(&prepared.source, &top, meta)?;
 
     let mut tile_payloads: Vec<Vec<u8>> = Vec::with_capacity(tile_streams.len());
     let mut gain_hvcc: Vec<u8> = Vec::new();
@@ -592,8 +614,7 @@ pub fn assemble_prepared_tiles(
             // x265 fallback's cfg/env-driven default. These streams come from
             // the host's encoder, not from a `crate::hevc` backend, so there
             // is no backend-reported layout to use here.
-            gain_hvcc =
-                crate::hevc::extract_hvcc_config_with_chroma(stream, 1).unwrap_or_default();
+            gain_hvcc = crate::hevc::extract_hvcc_config_with_chroma(stream, 1).unwrap_or_default();
         }
         // Strip VPS/SPS/PPS (and SEI) so each tile is a pure IDR slice, matching
         // the software path and libheif — the decoder config lives only in hvcC.
@@ -684,7 +705,11 @@ pub fn assemble_prepared_tiles(
             .get(4..7)
             .map(|s| s.iter().copied().fold(0.0f32, f32::max))
             .unwrap_or(0.0);
-        let gm_max = if ratio_max > 0.0 { ratio_max.log2() } else { 0.0 };
+        let gm_max = if ratio_max > 0.0 {
+            ratio_max.log2()
+        } else {
+            0.0
+        };
         Ok((scale, gm_max))
     } else {
         let edr = prepared.edr_scale;
@@ -842,10 +867,7 @@ pub fn orient_gainmap_pixels(
 /// map can be brought into the same presentation frame. A passthrough primary
 /// keeps its storage layout instead, so it and its gain map share the
 /// EXIF-derived `irot` and the gain-map pixels must not move.
-fn primary_is_presentation_oriented(
-    parsed: &ParsedSource,
-    orientation: ExifOrientation,
-) -> bool {
+fn primary_is_presentation_oriented(parsed: &ParsedSource, orientation: ExifOrientation) -> bool {
     if orientation == ExifOrientation::Normal {
         return false;
     }
@@ -967,7 +989,13 @@ fn tile_and_encode(
             let x0 = col * tile_size;
             let y0 = row * tile_size;
             padded.push(build_padded_gain_tile(
-                pixels, width, height, pixel_bytes, stride, x0, y0,
+                pixels,
+                width,
+                height,
+                pixel_bytes,
+                stride,
+                x0,
+                y0,
             )?);
             tile_index += 1;
             crate::progress::set_progress(3, tile_index, total_tiles);
@@ -1401,12 +1429,11 @@ fn assemble_and_write(
                             .extents
                             .iter()
                             .map(|(off, len)| {
-                                let (adj_off, adj_len) = exif::adjusted_extent_for_patch(
-                                    *off,
-                                    *len,
-                                    patch.as_ref(),
-                                )
-                                .expect("OPPO UserComment patch crosses an item extent boundary");
+                                let (adj_off, adj_len) =
+                                    exif::adjusted_extent_for_patch(*off, *len, patch.as_ref())
+                                        .expect(
+                                        "OPPO UserComment patch crosses an item extent boundary",
+                                    );
                                 let shifted = adj_off as i64 + file_delta;
                                 ((shifted as u64), adj_len)
                             })
@@ -1617,8 +1644,8 @@ impl OppoCompat {
 /// Returns Ok(true) when the output was modified.
 pub fn graft_exif_item(output: &mut Vec<u8>, donor: &[u8]) -> Result<bool, String> {
     // ---- extract donor Exif payload ----
-    let donor_meta = isobmff::parse_source_meta(donor)
-        .map_err(|e| format!("donor meta parse: {e}"))?;
+    let donor_meta =
+        isobmff::parse_source_meta(donor).map_err(|e| format!("donor meta parse: {e}"))?;
     let Some(donor_exif_id) = donor_meta
         .items
         .iter()
@@ -1657,7 +1684,11 @@ pub fn graft_exif_item(output: &mut Vec<u8>, donor: &[u8]) -> Result<bool, Strin
                 }
                 s
             }
-            other => return Err(format!("unsupported donor Exif construction method {other}")),
+            other => {
+                return Err(format!(
+                    "unsupported donor Exif construction method {other}"
+                ))
+            }
         };
         let end = start + len as usize;
         if end > donor.len() {
@@ -1702,8 +1733,7 @@ pub fn read_exif_payload(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let start = match entry.construction_method {
             0 => off as usize,
             1 => {
-                let (idat_start, _) =
-                    idat_range.ok_or("Exif uses idat but no idat box found")?;
+                let (idat_start, _) = idat_range.ok_or("Exif uses idat but no idat box found")?;
                 idat_start + off as usize
             }
             other => return Err(format!("unsupported Exif construction method {other}")),
@@ -1746,7 +1776,8 @@ pub fn install_exif_payload(output: &mut Vec<u8>, payload: &[u8]) -> Result<bool
     // Extended-size (largesize) mdat is supported: the original header form
     // is preserved when re-emitting so interior offsets shift uniformly.
     let mdat_header_size = mdat.data_start - mdat.box_start;
-    let parsed = isobmff::parse_source_meta(output).map_err(|e| format!("output meta parse: {e}"))?;
+    let parsed =
+        isobmff::parse_source_meta(output).map_err(|e| format!("output meta parse: {e}"))?;
     let meta_kids = isobmff::parse_boxes(output, meta.data_start + 4, meta.data_end);
     let iref_box = meta_kids.iter().find(|b| &b.btype == b"iref").cloned();
 
@@ -1757,14 +1788,7 @@ pub fn install_exif_payload(output: &mut Vec<u8>, payload: &[u8]) -> Result<bool
         .map(|it| it.item_id);
     let exif_id = match existing_exif_id {
         Some(id) => id,
-        None => (parsed
-            .items
-            .iter()
-            .map(|it| it.item_id)
-            .max()
-            .unwrap_or(1)
-            + 1)
-        .max(2),
+        None => (parsed.items.iter().map(|it| it.item_id).max().unwrap_or(1) + 1).max(2),
     };
     if exif_id > 0xffff {
         return Err("no u16 item id space left for the Exif graft".into());
@@ -1806,10 +1830,7 @@ pub fn install_exif_payload(output: &mut Vec<u8>, payload: &[u8]) -> Result<bool
             from: exif_id,
             to: vec![parsed.primary_id],
         });
-        let iref_version = iref_box
-            .as_ref()
-            .map(|b| output[b.data_start])
-            .unwrap_or(0);
+        let iref_version = iref_box.as_ref().map(|b| output[b.data_start]).unwrap_or(0);
         Some(isobmff::make_iref_full_box(iref_version, &refs))
     } else {
         None
@@ -1824,59 +1845,53 @@ pub fn install_exif_payload(output: &mut Vec<u8>, payload: &[u8]) -> Result<bool
         return Err("output has trailing data after mdat; graft before appending tails".into());
     }
 
-    let assemble_meta_box = |iloc_box: &[u8]| -> Vec<u8> {
-        let meta_ver = &output[meta.data_start..meta.data_start + 4];
-        let mut parts: Vec<Vec<u8>> = Vec::new();
-        let mut shown_iref = false;
-        for kid in &meta_kids {
-            match &kid.btype {
-                b"iinf" => parts.push(
-                    new_iinf
-                        .clone()
-                        .unwrap_or_else(|| output[kid.box_start..kid.box_start + kid.size].to_vec()),
-                ),
-                b"iloc" => parts.push(iloc_box.to_vec()),
-                b"iref" => {
-                    parts.push(
-                        new_iref.clone().unwrap_or_else(|| {
+    let assemble_meta_box =
+        |iloc_box: &[u8]| -> Vec<u8> {
+            let meta_ver = &output[meta.data_start..meta.data_start + 4];
+            let mut parts: Vec<Vec<u8>> = Vec::new();
+            let mut shown_iref = false;
+            for kid in &meta_kids {
+                match &kid.btype {
+                    b"iinf" => parts.push(new_iinf.clone().unwrap_or_else(|| {
+                        output[kid.box_start..kid.box_start + kid.size].to_vec()
+                    })),
+                    b"iloc" => parts.push(iloc_box.to_vec()),
+                    b"iref" => {
+                        parts.push(new_iref.clone().unwrap_or_else(|| {
                             output[kid.box_start..kid.box_start + kid.size].to_vec()
-                        }),
-                    );
-                    shown_iref = true;
+                        }));
+                        shown_iref = true;
+                    }
+                    _ => parts.push(output[kid.box_start..kid.box_start + kid.size].to_vec()),
                 }
-                _ => parts.push(output[kid.box_start..kid.box_start + kid.size].to_vec()),
             }
-        }
-        if !shown_iref {
-            if let Some(iref) = &new_iref {
-                parts.push(iref.clone());
+            if !shown_iref {
+                if let Some(iref) = &new_iref {
+                    parts.push(iref.clone());
+                }
             }
-        }
-        let mut body = meta_ver.to_vec();
-        for p in &parts {
-            body.extend_from_slice(p);
-        }
-        isobmff::make_box(b"meta", &body)
-    };
+            let mut body = meta_ver.to_vec();
+            for p in &parts {
+                body.extend_from_slice(p);
+            }
+            isobmff::make_box(b"meta", &body)
+        };
 
     // Pass 1: placeholder offsets. make_iloc_box uses fixed 4-byte widths, so
     // the iloc box size is stable across passes.
     let pass1_iloc = isobmff::make_iloc_box(&iloc);
     let meta_pass1 = assemble_meta_box(&pass1_iloc);
-    let new_mdat_data_start =
-        prefix.len() + meta_pass1.len() + between.len() + mdat_header_size;
+    let new_mdat_data_start = prefix.len() + meta_pass1.len() + between.len() + mdat_header_size;
     let delta = new_mdat_data_start as i64 - mdat.data_start as i64;
 
     // Pass 2: final offsets. Source cm=0 extents are absolute file offsets and
     // shift by delta; the grafted Exif payload sits at the end of mdat.
     for entry in &mut iloc {
         if entry.item_id == exif_id {
-            entry.extents = vec![
-                (
-                    new_mdat_data_start as u64 + old_mdat_payload_len + align_pad,
-                    payload.len() as u64,
-                ),
-            ];
+            entry.extents = vec![(
+                new_mdat_data_start as u64 + old_mdat_payload_len + align_pad,
+                payload.len() as u64,
+            )];
         } else if entry.construction_method == 0 {
             for extent in &mut entry.extents {
                 extent.0 = (extent.0 as i64 + delta) as u64;
@@ -1903,7 +1918,8 @@ pub fn install_exif_payload(output: &mut Vec<u8>, payload: &[u8]) -> Result<bool
         v
     };
 
-    let mut out = Vec::with_capacity(prefix.len() + meta_final.len() + between.len() + mdat_box.len());
+    let mut out =
+        Vec::with_capacity(prefix.len() + meta_final.len() + between.len() + mdat_box.len());
     out.extend_from_slice(prefix);
     out.extend_from_slice(&meta_final);
     out.extend_from_slice(between);
@@ -1938,7 +1954,8 @@ pub fn replace_item_payload(
         return Err("unexpected box order: mdat before meta".into());
     }
     let mdat_header_size = mdat.data_start - mdat.box_start;
-    let parsed = isobmff::parse_source_meta(output).map_err(|e| format!("output meta parse: {e}"))?;
+    let parsed =
+        isobmff::parse_source_meta(output).map_err(|e| format!("output meta parse: {e}"))?;
     let meta_kids = isobmff::parse_boxes(output, meta.data_start + 4, meta.data_end);
     if parsed.iloc_entries.iter().all(|e| e.item_id != item_id) {
         return Err(format!("item {item_id} has no iloc entry"));
@@ -2008,41 +2025,37 @@ pub fn replace_item_payload(
         None => None,
     };
 
-    let assemble_meta_box = |iloc_box: &[u8]| -> Vec<u8> {
-        let meta_ver = &output[meta.data_start..meta.data_start + 4];
-        let mut parts: Vec<Vec<u8>> = Vec::new();
-        for kid in &meta_kids {
-            match &kid.btype {
-                b"iinf" => parts.push(
-                    new_iinf_resolved
-                        .clone()
-                        .unwrap_or_else(|| output[kid.box_start..kid.box_start + kid.size].to_vec()),
-                ),
-                b"iloc" => parts.push(iloc_box.to_vec()),
-                _ => parts.push(output[kid.box_start..kid.box_start + kid.size].to_vec()),
+    let assemble_meta_box =
+        |iloc_box: &[u8]| -> Vec<u8> {
+            let meta_ver = &output[meta.data_start..meta.data_start + 4];
+            let mut parts: Vec<Vec<u8>> = Vec::new();
+            for kid in &meta_kids {
+                match &kid.btype {
+                    b"iinf" => parts.push(new_iinf_resolved.clone().unwrap_or_else(|| {
+                        output[kid.box_start..kid.box_start + kid.size].to_vec()
+                    })),
+                    b"iloc" => parts.push(iloc_box.to_vec()),
+                    _ => parts.push(output[kid.box_start..kid.box_start + kid.size].to_vec()),
+                }
             }
-        }
-        let mut body = meta_ver.to_vec();
-        for p in &parts {
-            body.extend_from_slice(p);
-        }
-        isobmff::make_box(b"meta", &body)
-    };
+            let mut body = meta_ver.to_vec();
+            for p in &parts {
+                body.extend_from_slice(p);
+            }
+            isobmff::make_box(b"meta", &body)
+        };
 
     let pass1_iloc = isobmff::make_iloc_box(&iloc);
     let meta_pass1 = assemble_meta_box(&pass1_iloc);
-    let new_mdat_data_start =
-        prefix.len() + meta_pass1.len() + between.len() + mdat_header_size;
+    let new_mdat_data_start = prefix.len() + meta_pass1.len() + between.len() + mdat_header_size;
     let delta = new_mdat_data_start as i64 - mdat.data_start as i64;
 
     for entry in &mut iloc {
         if entry.item_id == item_id {
-            entry.extents = vec![
-                (
-                    new_mdat_data_start as u64 + old_mdat_payload_len + align_pad,
-                    new_payload.len() as u64,
-                ),
-            ];
+            entry.extents = vec![(
+                new_mdat_data_start as u64 + old_mdat_payload_len + align_pad,
+                new_payload.len() as u64,
+            )];
         } else if entry.construction_method == 0 {
             for extent in &mut entry.extents {
                 extent.0 = (extent.0 as i64 + delta) as u64;
@@ -2069,7 +2082,8 @@ pub fn replace_item_payload(
         v
     };
 
-    let mut out = Vec::with_capacity(prefix.len() + meta_final.len() + between.len() + mdat_box.len());
+    let mut out =
+        Vec::with_capacity(prefix.len() + meta_final.len() + between.len() + mdat_box.len());
     out.extend_from_slice(prefix);
     out.extend_from_slice(&meta_final);
     out.extend_from_slice(between);
@@ -2381,10 +2395,7 @@ mod tests {
         // HarmonyOS cannot decode 4:4:4 gain maps even in Apple-standard mode.
         assert!(gain_map_wants_420(OppoCompat::Off, true));
         assert!(gain_map_wants_420(OppoCompat::On, true));
-        assert_eq!(
-            gain_map_use_420(OppoCompat::Off),
-            cfg!(target_env = "ohos")
-        );
+        assert_eq!(gain_map_use_420(OppoCompat::Off), cfg!(target_env = "ohos"));
     }
 
     #[test]
@@ -2552,7 +2563,10 @@ mod tests {
         let tmap_irot = associated_property(&parsed, tmap_id, "irot");
         assert_eq!(isobmff::irot_quarter_turns(&tmap_irot.raw).unwrap(), 3);
         let tmap_ispe = associated_property(&parsed, tmap_id, "ispe");
-        assert_eq!(isobmff::ispe_dimensions(&tmap_ispe.raw).unwrap(), (512, 256));
+        assert_eq!(
+            isobmff::ispe_dimensions(&tmap_ispe.raw).unwrap(),
+            (512, 256)
+        );
 
         std::fs::remove_file(&tmp).expect("remove generated HEIC");
     }

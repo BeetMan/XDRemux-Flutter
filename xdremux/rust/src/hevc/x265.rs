@@ -6,9 +6,9 @@
 //! not read: this backend's output must not depend on it.
 
 use super::{
-    drop_parameter_nals, gain_map_420_enabled, rgb_to_yuv420,
-    rgb_to_yuv420_limited601, rgb_to_yuv444, rgb_to_yuv444_limited601, EncodeRequest,
-    EncodedTiles, HevcBitDepth, HevcColor, HevcLayout, SourcePictures,
+    drop_parameter_nals, gain_map_420_enabled, rgb_to_yuv420, rgb_to_yuv420_limited601,
+    rgb_to_yuv444, rgb_to_yuv444_limited601, EncodeRequest, EncodedTiles, HevcBitDepth, HevcColor,
+    HevcLayout, SourcePictures,
 };
 
 /// Backend entry: encode one batch described by `request`.
@@ -16,7 +16,14 @@ pub(super) fn encode(
     request: &EncodeRequest,
     pictures: SourcePictures<'_>,
 ) -> std::io::Result<EncodedTiles> {
-    let EncodeRequest { width, height, layout, bit_depth, color, content: _ } = *request;
+    let EncodeRequest {
+        width,
+        height,
+        layout,
+        bit_depth,
+        color,
+        content: _,
+    } = *request;
     let streams = match (pictures, bit_depth) {
         (SourcePictures::Gray8(tiles), HevcBitDepth::Eight) => {
             // Gray is coded 4:0:0, or 4:2:0 with neutral chroma. It carries
@@ -45,8 +52,15 @@ pub(super) fn encode(
             encode_8bit_tiles(tiles, width, height, 3, use_420, oppo_sdr, icc_rgb)?
         }
         (SourcePictures::Rgb16(codes16), HevcBitDepth::Ten) => {
-            if layout != HevcLayout::Yuv420 || !matches!(color, HevcColor::Bt601LimitedLinear | HevcColor::Bt2020LimitedLog) {
-                return Err(unsupported("10-bit pictures other than limited-range 4:2:0"));
+            if layout != HevcLayout::Yuv420
+                || !matches!(
+                    color,
+                    HevcColor::Bt601LimitedLinear | HevcColor::Bt2020LimitedLog
+                )
+            {
+                return Err(unsupported(
+                    "10-bit pictures other than limited-range 4:2:0",
+                ));
             }
             codes16
                 .iter()
@@ -58,7 +72,11 @@ pub(super) fn encode(
                 })
                 .collect::<std::io::Result<Vec<_>>>()?
         }
-        _ => return Err(unsupported("source sample depth does not match the coded bit depth")),
+        _ => {
+            return Err(unsupported(
+                "source sample depth does not match the coded bit depth",
+            ))
+        }
     };
     // x265 always codes the layout it was asked for.
     Ok(EncodedTiles { streams, layout })
@@ -95,7 +113,11 @@ fn xlog(msg: &str) {
     }
 }
 
-pub(super) fn encode_single_gray(pixels: &[u8], width: u32, height: u32) -> std::io::Result<Vec<u8>> {
+pub(super) fn encode_single_gray(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> std::io::Result<Vec<u8>> {
     use crate::x265_ffi::*;
     use std::ffi::CString;
     use std::os::raw::c_void;
@@ -117,7 +139,11 @@ pub(super) fn encode_single_gray(pixels: &[u8], width: u32, height: u32) -> std:
             ((width + 1) / 2) as i32,
         )
     } else {
-        (vec![128u8; plane_size], vec![128u8; plane_size], width as i32)
+        (
+            vec![128u8; plane_size],
+            vec![128u8; plane_size],
+            width as i32,
+        )
     };
 
     unsafe {
@@ -184,7 +210,11 @@ pub(super) fn encode_single_gray(pixels: &[u8], width: u32, height: u32) -> std:
     }
 }
 
-pub(super) fn encode_single_rgb(pixels: &[u8], width: u32, height: u32) -> std::io::Result<Vec<u8>> {
+pub(super) fn encode_single_rgb(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> std::io::Result<Vec<u8>> {
     use crate::x265_ffi::*;
     use std::ffi::CString;
     use std::os::raw::c_void;
@@ -306,7 +336,11 @@ unsafe fn setup_pic_planes(
             (false, true) => rgb_to_yuv444_limited601(pixels, width, height),
             (false, false) => rgb_to_yuv444(pixels, width, height),
         };
-        let stride = if use_420 { ((width + 1) / 2) as i32 } else { width as i32 };
+        let stride = if use_420 {
+            ((width + 1) / 2) as i32
+        } else {
+            width as i32
+        };
         (y, u, v, stride)
     } else {
         // gray: Y = pixels, U/V = 128 (full-res for 4:4:4, half-res for 4:2:0)
@@ -315,9 +349,17 @@ unsafe fn setup_pic_planes(
         let (u_plane, v_plane, stride) = if use_420 {
             let cw = ((width + 1) / 2) as usize;
             let ch = ((height + 1) / 2) as usize;
-            (vec![128u8; cw * ch], vec![128u8; cw * ch], ((width + 1) / 2) as i32)
+            (
+                vec![128u8; cw * ch],
+                vec![128u8; cw * ch],
+                ((width + 1) / 2) as i32,
+            )
         } else {
-            (vec![128u8; plane_size], vec![128u8; plane_size], width as i32)
+            (
+                vec![128u8; plane_size],
+                vec![128u8; plane_size],
+                width as i32,
+            )
         };
         (y_plane, u_plane, v_plane, stride)
     };
@@ -344,7 +386,10 @@ unsafe fn open_encoder(
     use_420: bool,
     oppo_sdr: bool,
     icc_rgb: bool,
-) -> std::io::Result<(*mut crate::x265_ffi::x265_param, *mut crate::x265_ffi::x265_encoder)> {
+) -> std::io::Result<(
+    *mut crate::x265_ffi::x265_param,
+    *mut crate::x265_ffi::x265_encoder,
+)> {
     use crate::x265_ffi::*;
     use std::ffi::CString;
 
@@ -359,7 +404,11 @@ unsafe fn open_encoder(
     // (measured on a Kirin device); fast is ~2-3x quicker at CRF14 with no
     // visible quality delta. Gain maps keep ultrafast, styles keep medium.
     let preset = CString::new(if is_rgb {
-        if oppo_sdr { "fast" } else { "medium" }
+        if oppo_sdr {
+            "fast"
+        } else {
+            "medium"
+        }
     } else {
         "ultrafast"
     })
@@ -369,16 +418,20 @@ unsafe fn open_encoder(
         return Err(io_err("x265_param_default_preset failed"));
     }
 
-    set_param(param, "input-csp", if use_420 {
-        "i420"
-    } else if !is_rgb {
-        // ISO 21496-1 gain maps are monochrome. Encoding gray through i444
-        // produces a 4:4:4 "pseudo-color" stream that standard decoders
-        // (e.g. Android's gain-map path) refuse to treat as a gain map.
-        "i400"
-    } else {
-        "i444"
-    });
+    set_param(
+        param,
+        "input-csp",
+        if use_420 {
+            "i420"
+        } else if !is_rgb {
+            // ISO 21496-1 gain maps are monochrome. Encoding gray through i444
+            // produces a 4:4:4 "pseudo-color" stream that standard decoders
+            // (e.g. Android's gain-map path) refuse to treat as a gain map.
+            "i400"
+        } else {
+            "i444"
+        },
+    );
     xdremux_param_set_basic(param, width as i32, height as i32, 8, 1);
     set_param(param, "fps", "1");
     set_param(param, "crf", if is_rgb { "14" } else { "18" });
@@ -392,17 +445,17 @@ unsafe fn open_encoder(
     set_param(param, "repeat-headers", "0");
     set_param(param, "keyint", "1");
     let prof = CString::new(if use_420 {
-            // Single-frame gain-map tiles: Main Still Picture, matching the
-            // Swift/ImageIO reference. "main" emits a Main-profile SPS that
-            // hvcC extraction then mislabels, which ImageIO rejects.
-            "mainstillpicture"
-        } else if !is_rgb {
-            // Monochrome gain map: Rext/Monochrome profile.
-            "main444-8"
-        } else {
-            "main444-8"
-        })
-        .unwrap();
+        // Single-frame gain-map tiles: Main Still Picture, matching the
+        // Swift/ImageIO reference. "main" emits a Main-profile SPS that
+        // hvcC extraction then mislabels, which ImageIO rejects.
+        "mainstillpicture"
+    } else if !is_rgb {
+        // Monochrome gain map: Rext/Monochrome profile.
+        "main444-8"
+    } else {
+        "main444-8"
+    })
+    .unwrap();
     x265_param_apply_profile(param, prof.as_ptr());
     // Batch path: keep per-frame WPP row parallelism (default thread pool)
     // but disable B-frames / lookahead so frames are emitted strictly in
@@ -432,7 +485,10 @@ unsafe fn open_encoder(
         set_param(param, "aq-mode", "1");
     }
 
-    xlog(&format!("x265 opening {}x{} (rgb={})", width, height, is_rgb));
+    xlog(&format!(
+        "x265 opening {}x{} (rgb={})",
+        width, height, is_rgb
+    ));
     let encoder = x265_encoder_open_216(param);
     if encoder.is_null() {
         xlog("encoder open FAILED");
@@ -479,10 +535,19 @@ fn encode_8bit_tiles(
             return Err(io_err(crate::progress::CANCELLED_MESSAGE));
         }
         unsafe {
-            let (param, encoder) = open_encoder(width, height, pixel_bytes, use_420, oppo_sdr, icc_rgb)?;
+            let (param, encoder) =
+                open_encoder(width, height, pixel_bytes, use_420, oppo_sdr, icc_rgb)?;
             let pic = x265_picture_alloc();
-            let (y, u, v, _stride) =
-                setup_pic_planes(pic, param, tile, width, height, pixel_bytes, use_420, oppo_sdr);
+            let (y, u, v, _stride) = setup_pic_planes(
+                pic,
+                param,
+                tile,
+                width,
+                height,
+                pixel_bytes,
+                use_420,
+                oppo_sdr,
+            );
             let pic_out = x265_picture_alloc();
             let mut nals: *mut x265_nal = std::ptr::null_mut();
             let mut nal_count: u32 = 0;
@@ -602,7 +667,13 @@ unsafe fn do_encode(
     }
 
     // Flush (pass null input to get any buffered output)
-    let ret = x265_encoder_encode(encoder, &mut nals, &mut nal_count, std::ptr::null_mut(), pic_out);
+    let ret = x265_encoder_encode(
+        encoder,
+        &mut nals,
+        &mut nal_count,
+        std::ptr::null_mut(),
+        pic_out,
+    );
     if ret > 0 {
         append_nals(&mut output, nals, nal_count);
     }
@@ -625,16 +696,15 @@ unsafe fn append_nals(output: &mut Vec<u8>, nals: *mut crate::x265_ffi::x265_nal
 }
 
 /// Set a param by name/value strings (with logging on failure).
-unsafe fn set_param(
-    param: *mut crate::x265_ffi::x265_param,
-    name: &str,
-    value: &str,
-) {
+unsafe fn set_param(param: *mut crate::x265_ffi::x265_param, name: &str, value: &str) {
     let n = std::ffi::CString::new(name).unwrap();
     let v = std::ffi::CString::new(value).unwrap();
     let ret = crate::x265_ffi::x265_param_parse(param, n.as_ptr(), v.as_ptr());
     if ret != 0 {
-        xlog(&format!("param_parse FAILED: {}={} ret={}", name, value, ret));
+        xlog(&format!(
+            "param_parse FAILED: {}={} ret={}",
+            name, value, ret
+        ));
     }
 }
 
@@ -679,9 +749,7 @@ fn encode_10bit(
             "10-bit thumbnail: x265 bridge failed (status {status}, {out_len} bytes)"
         )));
     }
-    let stream = unsafe {
-        std::slice::from_raw_parts(out_ptr, out_len as usize).to_vec()
-    };
+    let stream = unsafe { std::slice::from_raw_parts(out_ptr, out_len as usize).to_vec() };
     unsafe { crate::x265_ffi::xdremux_free_stream(out_ptr) };
     Ok(stream)
 }
@@ -689,6 +757,13 @@ fn encode_10bit(
 /// Builds without the 10-bit x265 archive: `main10_available()` is false and
 /// callers take their 8-bit path instead of reaching this.
 #[cfg(not(xdremux_main10))]
-fn encode_10bit(_codes16: &[u16], _width: u32, _height: u32, _color: HevcColor) -> std::io::Result<Vec<u8>> {
-    Err(unsupported("10-bit pictures (no Main10 x265 archive linked)"))
+fn encode_10bit(
+    _codes16: &[u16],
+    _width: u32,
+    _height: u32,
+    _color: HevcColor,
+) -> std::io::Result<Vec<u8>> {
+    Err(unsupported(
+        "10-bit pictures (no Main10 x265 archive linked)",
+    ))
 }

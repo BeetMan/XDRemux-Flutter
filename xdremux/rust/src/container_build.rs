@@ -5,8 +5,8 @@
 //! Two-pass: build meta with placeholder iloc offsets, measure, then patch.
 
 use crate::hevc::{
-    drop_parameter_nals, extract_hvcc_config_with_chroma, hevc_byte_stream_to_length_prefixed,
-    encode_tiles,
+    drop_parameter_nals, encode_tiles, extract_hvcc_config_with_chroma,
+    hevc_byte_stream_to_length_prefixed,
 };
 use crate::isobmff;
 
@@ -58,11 +58,17 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
             }
             let refs: Vec<&[u8]> = vec![&tile_rgb];
             // The frame is the primary image of the test container.
-            let (stream, chroma) =
-                encode_tiles(&refs, TILE, TILE, 3, true, crate::hevc::HevcContent::Primary)
-                    .map_err(|e| format!("tile encode: {e}"))?
-                    .into_single()
-                    .ok_or("tile encode produced no stream")?;
+            let (stream, chroma) = encode_tiles(
+                &refs,
+                TILE,
+                TILE,
+                3,
+                true,
+                crate::hevc::HevcContent::Primary,
+            )
+            .map_err(|e| format!("tile encode: {e}"))?
+            .into_single()
+            .ok_or("tile encode produced no stream")?;
             if hvcc.is_empty() {
                 hvcc = extract_hvcc_config_with_chroma(&stream, chroma)
                     .ok_or("tile hvcC extraction failed")?;
@@ -179,7 +185,8 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
         ispe_tile.as_slice(),
         pixi,
         colr.as_slice(),
-    ].concat();
+    ]
+    .concat();
     let ipco = make_box(b"ipco", &ipco_payload);
     let mut ipma_payload = vec![0u8, 0, 0, 0];
     ipma_payload.extend_from_slice(&(2 + tile_count as u32).to_be_bytes());
@@ -268,8 +275,14 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
     // pass 2: real iloc
     let iloc = mk_iloc(grid_abs, &tile_abs, exif_abs);
     let meta = mk_meta(&iloc);
-    eprintln!("DBG meta_size={} actual={} iloc_size={} iloc_actual={} grid_payload={}",
-        meta_size, meta.len(), iloc_size, iloc.len(), grid_payload.len());
+    eprintln!(
+        "DBG meta_size={} actual={} iloc_size={} iloc_actual={} grid_payload={}",
+        meta_size,
+        meta.len(),
+        iloc_size,
+        iloc.len(),
+        grid_payload.len()
+    );
 
     // ---- mdat ----
     let mut mdat: Vec<u8> = Vec::new();

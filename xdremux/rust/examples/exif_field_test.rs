@@ -32,11 +32,19 @@ fn main() {
     let le = &tiff[0..2] == b"II";
     let u16 = |o: usize| -> u16 {
         let b: [u8; 2] = tiff[o..o + 2].try_into().unwrap();
-        if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+        if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
     };
     let u32 = |o: usize| -> u32 {
         let b: [u8; 4] = tiff[o..o + 4].try_into().unwrap();
-        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
     };
     let ifd0 = u32(4) as usize;
     let n = u16(ifd0) as usize;

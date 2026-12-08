@@ -196,9 +196,7 @@ pub fn validate_iso_meta(meta: &IsoMeta) -> Result<(), String> {
         return Err("ISO gain-map headroom and scale must be finite".into());
     }
     if meta.hdr_capacity_min == meta.hdr_capacity_max {
-        return Err(
-            "ISO gain-map base and alternate headrooms must not be equal".into(),
-        );
+        return Err("ISO gain-map base and alternate headrooms must not be equal".into());
     }
 
     let channel_fields: [(&str, &Vec<f32>); 5] = [
@@ -262,11 +260,7 @@ pub fn build_iso_metadata_from_uhdr(floats: &[f32]) -> Result<IsoMeta, String> {
     let info = parse_oppo_uhdr_info(floats)?;
     validate_uhdr_gain_parameters(&info)?;
 
-    let gain_map_min: Vec<f32> = info
-        .ratio_min
-        .iter()
-        .map(|&v| safe_log2(v))
-        .collect();
+    let gain_map_min: Vec<f32> = info.ratio_min.iter().map(|&v| safe_log2(v)).collect();
     let gain_map_max: Vec<f32> = info.ratio_max.iter().map(|&v| safe_log2(v)).collect();
     let cap_min = safe_log2(info.display_ratio_sdr).max(0.0);
     // Upstream clamps the alternate headroom at unity before the log, so a
@@ -580,8 +574,14 @@ pub fn make_apple_tmap_payload(meta: &IsoMeta) -> Vec<u8> {
 
     let mut out = Vec::with_capacity(62);
     // Header: 6 bytes
-    out.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00,
-        if meta.use_base_color_space { 0x40 } else { 0 }]);
+    out.extend_from_slice(&[
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        if meta.use_base_color_space { 0x40 } else { 0 },
+    ]);
     // 14 × i32be fixed-point values. Base/alternate offset use
     // zero_as_one — writing 1/100000 instead of 0/100000.
     for (i, v) in values.iter().enumerate() {
@@ -687,10 +687,8 @@ pub fn make_clean_tmap_payload(meta: &IsoMeta) -> Vec<u8> {
 /// Returns 3 if any channel-valued field has 3 values and at least one
 /// differs from the first. A 2-element list never triggers multichannel.
 fn channel_count_for_iso_meta(meta: &IsoMeta) -> usize {
-    let check = |v: &[f32]| {
-        v.len() >= 3
-            && ((v[0] - v[1]).abs() > 1e-6 || (v[0] - v[2]).abs() > 1e-6)
-    };
+    let check =
+        |v: &[f32]| v.len() >= 3 && ((v[0] - v[1]).abs() > 1e-6 || (v[0] - v[2]).abs() > 1e-6);
     if check(&meta.gain_map_min)
         || check(&meta.gain_map_max)
         || check(&meta.gamma)
@@ -1018,9 +1016,7 @@ mod tests {
         assert!(validate_iso_meta(&meta).is_err());
         let mut meta = build_iso_metadata(4.0);
         meta.gamma = vec![0.0];
-        assert!(validate_iso_meta(&meta)
-            .unwrap_err()
-            .contains("gamma"));
+        assert!(validate_iso_meta(&meta).unwrap_err().contains("gamma"));
 
         // Equal headrooms are invalid. LHDR scale 1 no longer produces
         // them, so force the pair equal manually.

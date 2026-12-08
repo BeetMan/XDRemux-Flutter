@@ -123,7 +123,9 @@ mod tests {
         assert!(catch_or(false, || true));
         let report = catch_or(ptr::null_mut(), || CString::new("{}").unwrap().into_raw());
         assert!(!report.is_null());
-        unsafe { crate::xdremux_free_string(report); };
+        unsafe {
+            crate::xdremux_free_string(report);
+        };
     }
 
     #[test]
@@ -179,7 +181,9 @@ mod tests {
         assert_eq!(message.to_str(), Ok(PANIC_MESSAGE));
         assert_eq!(progress::current_handle(), 0, "stale progress handle");
         assert_eq!(progress::read_progress_for(handle), None);
-        unsafe { crate::xdremux_free_result(result); };
+        unsafe {
+            crate::xdremux_free_result(result);
+        };
     }
 
     #[test]
@@ -204,7 +208,11 @@ mod tests {
             assert!(!value.has_tag_flags);
             assert_eq!((value.tag_flags, value.unknown_flags), (0, 0));
         }
-        unsafe { crate::xdremux_free_classification_result(result); };
-        unsafe { crate::xdremux_free_classification_result(unreadable); };
+        unsafe {
+            crate::xdremux_free_classification_result(result);
+        };
+        unsafe {
+            crate::xdremux_free_classification_result(unreadable);
+        };
     }
 }

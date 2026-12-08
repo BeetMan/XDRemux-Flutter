@@ -27,7 +27,10 @@ fn normalize_primary_orientation_preserves_every_other_byte() {
                 }
                 let output = normalize_primary_orientation(&input).unwrap();
                 assert_eq!(output, expected);
-                assert_eq!(crate::exif::parse_exif_orientation(&output).unwrap(), crate::exif::ExifOrientation::Normal);
+                assert_eq!(
+                    crate::exif::parse_exif_orientation(&output).unwrap(),
+                    crate::exif::ExifOrientation::Normal
+                );
                 assert_eq!(normalize_primary_orientation(&output).unwrap(), output);
                 bo.put_u32(&mut input[e + 4..e + 8], 2);
                 assert!(normalize_primary_orientation(&input).is_err());
@@ -212,7 +215,10 @@ fn zero_padding_allows_opaque_note_growth_without_payload_relocation() {
         let (entries, _) = read_ifd(&note, bo, 14).unwrap();
         note.splice(68..68, [0; 24]);
         for entry in entries {
-            bo.put_u32(&mut note[entry.value_field_pos..entry.value_field_pos+4], entry.payload_offset.unwrap() + 24);
+            bo.put_u32(
+                &mut note[entry.value_field_pos..entry.value_field_pos + 4],
+                entry.payload_offset.unwrap() + 24,
+            );
         }
         let (original, _) = read_ifd(&note, bo, 14).unwrap();
         let output = merge_styles_note(&note, &build_maker_note()).unwrap();
@@ -222,7 +228,10 @@ fn zero_padding_allows_opaque_note_growth_without_payload_relocation() {
             assert_eq!(old.payload_offset, new.payload_offset);
             assert_eq!(entry_bytes(&note, &old), entry_bytes(&output, new));
         }
-        assert_eq!(merge_styles_note(&output, &build_maker_note()).unwrap(), output);
+        assert_eq!(
+            merge_styles_note(&output, &build_maker_note()).unwrap(),
+            output
+        );
     }
 }
 
@@ -236,10 +245,10 @@ fn self_relative_plist_fields_preserve_bytes_and_unknown_tag_identity() {
         let top = writer.add_dict(&[(key, value)]);
         let plist = writer.finish(top);
         let pos = 28;
-        bo.put_u16(&mut note[pos+2..pos+4], 7);
-        bo.put_u32(&mut note[pos+4..pos+8], plist.len() as u32);
+        bo.put_u16(&mut note[pos + 2..pos + 4], 7);
+        bo.put_u32(&mut note[pos + 4..pos + 8], plist.len() as u32);
         let offset = note.len() as u32;
-        bo.put_u32(&mut note[pos+8..pos+12], offset);
+        bo.put_u32(&mut note[pos + 8..pos + 12], offset);
         note.extend(plist);
         let (old, _) = read_ifd(&note, bo, 14).unwrap();
         let output = merge_styles_note(&note, &build_maker_note()).unwrap();
@@ -277,7 +286,10 @@ fn apple_jpeg_reference_notes_preserve_every_original_tag() {
             assert_eq!((entry.typ, entry.count), (merged.typ, merged.count));
             assert_eq!(entry_bytes(note, &entry), entry_bytes(&output, merged));
         }
-        assert_eq!(merge_styles_note(&output, &build_maker_note()).unwrap(), output);
+        assert_eq!(
+            merge_styles_note(&output, &build_maker_note()).unwrap(),
+            output
+        );
     }
 }
 
@@ -454,10 +466,16 @@ fn inject_maker_note_renames_duplicate_927c_entries() {
         let out_tiff = &injected[prefix..];
         let (_, ifd0) = tiff_header(out_tiff).unwrap();
         let (_, entries, _) = exif_directory(out_tiff, bo, ifd0).unwrap();
-        let apple = entries.iter().find(|e| e.tag == 0x927c).expect("Apple MakerNote");
+        let apple = entries
+            .iter()
+            .find(|e| e.tag == 0x927c)
+            .expect("Apple MakerNote");
         assert_eq!(entry_bytes(out_tiff, apple).unwrap(), b"apple");
         for tag in [0x927du16, 0x927e] {
-            let renamed = entries.iter().find(|e| e.tag == tag).expect("renamed duplicate");
+            let renamed = entries
+                .iter()
+                .find(|e| e.tag == tag)
+                .expect("renamed duplicate");
             assert_eq!(entry_bytes(out_tiff, renamed).unwrap(), b"ven\0data");
         }
     }

@@ -61,7 +61,10 @@ impl PhotoDetails {
             serde_json::Value::Bool(self.apple_portrait),
         );
         if let Some(err) = &self.error_message {
-            map.insert("errorMessage".into(), serde_json::Value::String(err.clone()));
+            map.insert(
+                "errorMessage".into(),
+                serde_json::Value::String(err.clone()),
+            );
         }
         if let Some(v) = &self.make {
             map.insert("make".into(), serde_json::Value::String(v.clone()));
@@ -85,7 +88,10 @@ impl PhotoDetails {
             map.insert("focalLength".into(), serde_json::Value::String(v.clone()));
         }
         if let Some(v) = &self.focal_length_35mm {
-            map.insert("focalLength35mm".into(), serde_json::Value::String(v.clone()));
+            map.insert(
+                "focalLength35mm".into(),
+                serde_json::Value::String(v.clone()),
+            );
         }
         if let Some(v) = &self.exposure_bias {
             map.insert("exposureBias".into(), serde_json::Value::String(v.clone()));
@@ -446,7 +452,10 @@ fn find_tiff_slice(bytes: &[u8]) -> Option<&[u8]> {
             return Some(tiff);
         }
     }
-    if let Some(pos) = bytes.windows(4).position(|w| w == b"II*\0" || w == b"MM\0*") {
+    if let Some(pos) = bytes
+        .windows(4)
+        .position(|w| w == b"II*\0" || w == b"MM\0*")
+    {
         return Some(&bytes[pos..]);
     }
     None
@@ -503,7 +512,8 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
     // 2. HEIF / ISO BMFF path
     else if data.len() >= 12 && &data[4..8] == b"ftyp" {
         details.apple_photographic_styles = crate::verify_photographic_styles(data);
-        details.apple_portrait = crate::verify_portrait_graph(data) || crate::huawei_portrait_output_ok(data);
+        details.apple_portrait =
+            crate::verify_portrait_graph(data) || crate::huawei_portrait_output_ok(data);
         if let Ok(Some(exif_bytes)) = isobmff_write::read_exif_payload(data) {
             if let Some(tiff) = find_tiff_slice(&exif_bytes) {
                 parse_tiff_exif(tiff, &mut details);
@@ -527,14 +537,19 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
         match crate::uhdr_jpeg::parse(data) {
             Ok(Some(info)) if info.gainmap_jpeg != crate::uhdr_jpeg::IDENTITY_GAINMAP_JPEG => {
                 Some(container::ExtractedLhdr {
-                    mode: "uhdr".into(), meta_bytes: Vec::new(),
+                    mode: "uhdr".into(),
+                    meta_bytes: Vec::new(),
                     meta_floats: info.meta_floats,
                     gainmap_use_base_color_space: info.use_base_color_space,
-                    mask_data: None, gainmap_data: Some(info.gainmap_jpeg),
+                    mask_data: None,
+                    gainmap_data: Some(info.gainmap_jpeg),
                     manifest_entries: None,
                 })
             }
-            Err(error) => { details.hdr_parse_error = Some(error); None }
+            Err(error) => {
+                details.hdr_parse_error = Some(error);
+                None
+            }
             _ => None, // Identity metadata for styles is not evidence of HDR.
         }
     } else {
@@ -583,7 +598,10 @@ pub(crate) fn camera_make_model(data: &[u8]) -> (Option<String>, Option<String>)
     let mut offset = 0;
     while offset + 8 <= data.len() {
         let rest = &data[offset..];
-        let Some(found) = rest.windows(4).position(|window| window == b"MM\x00*" || window == b"II*\x00") else {
+        let Some(found) = rest
+            .windows(4)
+            .position(|window| window == b"MM\x00*" || window == b"II*\x00")
+        else {
             break;
         };
         let at = offset + found;
@@ -681,7 +699,11 @@ mod tests {
         let path = r"C:\Users\Beet\Desktop\Find X10\IMG20260910130226.heic";
         if let Ok(data) = fs::read(path) {
             let res = isobmff_write::read_exif_payload(&data);
-            println!("HEIC read_exif_payload res: {:?}", res.as_ref().map(|p| p.as_ref().map(|v| &v[..v.len().min(32)])));
+            println!(
+                "HEIC read_exif_payload res: {:?}",
+                res.as_ref()
+                    .map(|p| p.as_ref().map(|v| &v[..v.len().min(32)]))
+            );
             let details = inspect_photo_details(path).unwrap();
             println!("HEIC details: {:?}", details);
         }

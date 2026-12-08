@@ -7,7 +7,9 @@ use xdremux_core::texture_styles::inject_texture_styles;
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
-    if a.len() != 3 { return Err("usage: attach_native <in> <out>".into()); }
+    if a.len() != 3 {
+        return Err("usage: attach_native <in> <out>".into());
+    }
     let mut data = std::fs::read(&a[1]).map_err(|e| format!("read: {e}"))?;
     // 0. strip the native camera maker note (its signature gates the editor
     //    and the scaffold merge cannot expand it)

@@ -121,9 +121,7 @@ fn read_tiff(tiff: &[u8]) -> Result<TiffModel, String> {
             let type_id = u16(base + 2)?;
             let num = u32(base + 4)? as usize;
             let size = type_size(type_id).ok_or("unsupported TIFF field type")?;
-            let total = num
-                .checked_mul(size)
-                .ok_or("TIFF field size overflow")?;
+            let total = num.checked_mul(size).ok_or("TIFF field size overflow")?;
             let data = if total <= 4 {
                 tiff.get(base + 8..base + 8 + total)
                     .ok_or("TIFF inline value out of range")?
@@ -141,20 +139,17 @@ fn read_tiff(tiff: &[u8]) -> Result<TiffModel, String> {
     let ifd0_off = u32(4)? as usize;
     let ifd0 = read_ifd(ifd0_off)?;
     let find_sub = |entries: &[TiffEntry], tag: u16| -> Option<usize> {
-        entries
-            .iter()
-            .find(|e| e.tag == tag)
-            .and_then(|e| {
-                if e.data.len() == 4 {
-                    Some(if le {
-                        u32::from_le_bytes(e.data.clone().try_into().unwrap())
-                    } else {
-                        u32::from_be_bytes(e.data.clone().try_into().unwrap())
-                    } as usize)
+        entries.iter().find(|e| e.tag == tag).and_then(|e| {
+            if e.data.len() == 4 {
+                Some(if le {
+                    u32::from_le_bytes(e.data.clone().try_into().unwrap())
                 } else {
-                    None
-                }
-            })
+                    u32::from_be_bytes(e.data.clone().try_into().unwrap())
+                } as usize)
+            } else {
+                None
+            }
+        })
     };
     let exif_ifd = match find_sub(&ifd0, 0x8769) {
         Some(off) if off + 2 <= tiff.len() => read_ifd(off)?,
@@ -191,14 +186,17 @@ fn write_tiff(model: &TiffModel) -> Vec<u8> {
     let has_exif = !model.exif_ifd.is_empty();
     let has_gps = !model.gps_ifd.is_empty();
     let ifd0_len = 2 + model.ifd0.len() * 12 + 4;
-    let exif_off = 8 + ifd0_len + model
-        .ifd0
-        .iter()
-        .map(|e| if e.data.len() > 4 { e.data.len() } else { 0 })
-        .sum::<usize>();
+    let exif_off = 8
+        + ifd0_len
+        + model
+            .ifd0
+            .iter()
+            .map(|e| if e.data.len() > 4 { e.data.len() } else { 0 })
+            .sum::<usize>();
     let gps_off = exif_off
         + if has_exif {
-            2 + model.exif_ifd.len() * 12 + 4
+            2 + model.exif_ifd.len() * 12
+                + 4
                 + model
                     .exif_ifd
                     .iter()
@@ -316,21 +314,26 @@ fn pairing_note_for_plain_still(content_identifier: &str) -> Result<Vec<u8>, Str
 /// (u16) + entries (12 bytes each) + next_ifd (u32) + value area. Appending
 /// shifts nothing: existing value offsets stay valid, new entries point into
 /// the appended tail.
-pub fn append_live_photo_entry(
-    note: &[u8],
-    content_identifier: &str,
-) -> Result<Vec<u8>, String> {
+pub fn append_live_photo_entry(note: &[u8], content_identifier: &str) -> Result<Vec<u8>, String> {
     if !note.starts_with(b"Apple iOS\0\0\x01") {
         return Err("MakerNote is not an Apple iOS note".into());
     }
     let le = &note[12..14] == b"II"; // observed notes are MM; support both anyway
     let u16 = |o: usize| -> u16 {
         let b: [u8; 2] = note[o..o + 2].try_into().unwrap();
-        if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+        if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
     };
     let u32 = |o: usize| -> u32 {
         let b: [u8; 4] = note[o..o + 4].try_into().unwrap();
-        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
     };
     let count = u16(14) as usize;
     if count > 64 || note.len() < 16 + count * 12 + 4 {
@@ -418,11 +421,19 @@ fn read_makernote_bytes(tiff: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let le = tiff.len() >= 2 && &tiff[0..2] == b"II";
     let u16v = |t: &[u8], o: usize| -> u16 {
         let b: [u8; 2] = t[o..o + 2].try_into().unwrap();
-        if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+        if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
     };
     let u32v = |t: &[u8], o: usize| -> u32 {
         let b: [u8; 4] = t[o..o + 4].try_into().unwrap();
-        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
     };
     let ifd0 = u32v(tiff, 4) as usize;
     let n = u16v(tiff, ifd0) as usize;
@@ -465,11 +476,19 @@ pub fn patch_makernote_inplace(tiff: &mut [u8], replacement: &[u8]) -> Result<bo
     let le = tiff.len() >= 2 && &tiff[0..2] == b"II";
     let u16v = |t: &[u8], o: usize| -> u16 {
         let b: [u8; 2] = t[o..o + 2].try_into().unwrap();
-        if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+        if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
     };
     let u32v = |t: &[u8], o: usize| -> u32 {
         let b: [u8; 4] = t[o..o + 4].try_into().unwrap();
-        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
     };
     let ifd0 = u32v(tiff, 4) as usize;
     let n = u16v(tiff, ifd0) as usize;
@@ -533,7 +552,12 @@ pub(crate) fn scan_boxes(data: &[u8], start: usize, end: usize) -> Result<Vec<Mo
             data[offset + 2],
             data[offset + 3],
         ]);
-        let kind = [data[offset + 4], data[offset + 5], data[offset + 6], data[offset + 7]];
+        let kind = [
+            data[offset + 4],
+            data[offset + 5],
+            data[offset + 6],
+            data[offset + 7],
+        ];
         let (size, header_size) = if size32 == 1 {
             if offset + 16 > end {
                 return Err("truncated extended box header".into());
@@ -590,7 +614,11 @@ pub(crate) fn full_box(kind: &[u8; 4], version: u8, flags: u32, payload: &[u8]) 
     make_box(kind, &p)
 }
 
-pub(crate) fn direct_child<'a>(data: &[u8], parent: &MovBox, kind: &[u8; 4]) -> Result<MovBox, String> {
+pub(crate) fn direct_child<'a>(
+    data: &[u8],
+    parent: &MovBox,
+    kind: &[u8; 4],
+) -> Result<MovBox, String> {
     scan_boxes(data, parent.payload_offset(), parent.end())?
         .into_iter()
         .find(|b| &b.kind == kind)
@@ -664,8 +692,7 @@ pub(crate) fn sample_pts_seconds(moov: &[u8], track: &MovBox) -> Result<Vec<f64>
     if cursor + 4 > stts.end() {
         return Err("truncated stts".into());
     }
-    let entry_count =
-        u32::from_be_bytes(moov[cursor..cursor + 4].try_into().unwrap()) as usize;
+    let entry_count = u32::from_be_bytes(moov[cursor..cursor + 4].try_into().unwrap()) as usize;
     cursor += 4;
     let mut dts: Vec<u64> = Vec::new();
     let mut clock = 0u64;
@@ -694,16 +721,14 @@ pub(crate) fn sample_pts_seconds(moov: &[u8], track: &MovBox) -> Result<Vec<f64>
     {
         let version = moov[ctts.payload_offset()];
         let mut cursor = ctts.payload_offset() + 4;
-        let entry_count =
-            u32::from_be_bytes(moov[cursor..cursor + 4].try_into().unwrap()) as usize;
+        let entry_count = u32::from_be_bytes(moov[cursor..cursor + 4].try_into().unwrap()) as usize;
         cursor += 4;
         let mut sample_index = 0usize;
         for _ in 0..entry_count {
             if cursor + 8 > ctts.end() {
                 return Err("truncated ctts entry".into());
             }
-            let count =
-                u32::from_be_bytes(moov[cursor..cursor + 4].try_into().unwrap()) as usize;
+            let count = u32::from_be_bytes(moov[cursor..cursor + 4].try_into().unwrap()) as usize;
             let value = if version == 1 {
                 i32::from_be_bytes(moov[cursor + 4..cursor + 8].try_into().unwrap()) as i64
             } else {
@@ -754,7 +779,11 @@ pub fn resolve_still_time(
         .collect();
     let video_tracks: Vec<&MovBox> = tracks
         .iter()
-        .filter(|t| handler_type(moov, t).map(|h| &h == b"vide").unwrap_or(false))
+        .filter(|t| {
+            handler_type(moov, t)
+                .map(|h| &h == b"vide")
+                .unwrap_or(false)
+        })
         .collect();
     let Some(track) = video_tracks.first() else {
         return Err("embedded video contains no video track".into());
@@ -935,14 +964,22 @@ fn metadata_track(
     dimensions: Option<(f32, f32)>,
 ) -> (Vec<u8>, Vec<u8>) {
     let sample = metadata_sample(transform, dimensions);
-    let empty_duration = (still_time_seconds * movie_timescale as f64).round().max(0.0) as u32;
+    let empty_duration = (still_time_seconds * movie_timescale as f64)
+        .round()
+        .max(0.0) as u32;
     let marker_duration = (movie_timescale / METADATA_TIMESCALE).max(1);
     let track_duration = empty_duration + marker_duration;
     assert!(track_duration != 0 || true);
 
     let matrix: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
     let mut tkhd_payload = Vec::new();
-    for v in [timestamp, timestamp, track_id as u64, 0, track_duration as u64] {
+    for v in [
+        timestamp,
+        timestamp,
+        track_id as u64,
+        0,
+        track_duration as u64,
+    ] {
         tkhd_payload.extend_from_slice(&(v as u32).to_be_bytes());
     }
     tkhd_payload.extend_from_slice(&[0u8; 8]);
@@ -1065,7 +1102,10 @@ fn metadata_track(
     let stbl = make_box(b"stbl", &[stsd, stts, stsc, stsz, chunk].concat());
     let minf = make_box(b"minf", &[gmhd, data_handler, dinf, stbl].concat());
     let mdia = make_box(b"mdia", &[mdhd, media_handler, minf].concat());
-    (make_box(b"trak", &[tkhd, tref, edts, mdia].concat()), sample)
+    (
+        make_box(b"trak", &[tkhd, tref, edts, mdia].concat()),
+        sample,
+    )
 }
 
 fn movie_metadata(content_identifier: &str) -> Result<Vec<u8>, String> {
@@ -1128,9 +1168,7 @@ fn rebuild_moov(
         // the Apple still-image-time track. Photos binds the still to the
         // first meta track, so a full-duration vendor track pairs the cover
         // still with time zero. Drop them; the track we append is the marker.
-        if &child.kind == b"trak"
-            && handler_type(original, &child).ok() == Some(*b"meta")
-        {
+        if &child.kind == b"trak" && handler_type(original, &child).ok() == Some(*b"meta") {
             continue;
         }
         let mut raw = original[child.offset..child.end()].to_vec();
@@ -1205,8 +1243,14 @@ pub(crate) fn quicktime_aac_track(trak: &[u8]) -> Result<Option<Vec<u8>>, String
         header_size: 8,
     };
     let path: [&[u8; 4]; 5] = [b"mdia", b"minf", b"stbl", b"stsd", b"mp4a"];
-    Ok(replace_box_at_path(trak, root.payload_offset(), root.end(), &path, &mp4a_v0_to_quicktime)?
-        .map(|payload| make_box(b"trak", &payload)))
+    Ok(replace_box_at_path(
+        trak,
+        root.payload_offset(),
+        root.end(),
+        &path,
+        &mp4a_v0_to_quicktime,
+    )?
+    .map(|payload| make_box(b"trak", &payload)))
 }
 
 fn mp4a_v0_to_quicktime(entry: &[u8]) -> Option<Vec<u8>> {
@@ -1277,7 +1321,11 @@ pub fn write_live_photo_movie(
         .collect();
     let video_track_id = tracks
         .iter()
-        .find(|t| handler_type(original_moov, t).map(|h| &h == b"vide").unwrap_or(false))
+        .find(|t| {
+            handler_type(original_moov, t)
+                .map(|h| &h == b"vide")
+                .unwrap_or(false)
+        })
         .and_then(|t| track_id(original_moov, t).ok())
         .unwrap_or(1);
     let new_track_id = tracks
@@ -1316,7 +1364,12 @@ pub fn write_live_photo_movie(
     );
     let marker_mdat = make_box(b"mdat", &marker_sample);
     let movie_meta = movie_metadata(content_identifier)?;
-    let new_moov = rebuild_moov(original_moov, &metadata_track_bytes, &movie_meta, new_track_id)?;
+    let new_moov = rebuild_moov(
+        original_moov,
+        &metadata_track_bytes,
+        &movie_meta,
+        new_track_id,
+    )?;
 
     let mut out = Vec::with_capacity(source.len() + marker_mdat.len() + new_moov.len());
     for b in &top {
@@ -1373,11 +1426,19 @@ fn replace_makernote(tiff: &[u8], note: &[u8], patched: &[u8]) -> Result<Vec<u8>
     let le = tiff.len() >= 2 && &tiff[0..2] == b"II";
     let u16v = |t: &[u8], o: usize| -> Option<u16> {
         let b: [u8; 2] = t.get(o..o + 2)?.try_into().ok()?;
-        Some(if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+        Some(if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
     };
     let u32v = |t: &[u8], o: usize| -> Option<u32> {
         let b: [u8; 4] = t.get(o..o + 4)?.try_into().ok()?;
-        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Some(if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     };
     let put32 = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
     let bad = || "malformed TIFF while patching the MakerNote".to_string();
@@ -1566,8 +1627,16 @@ mod tests {
             assert_eq!(read_makernote_bytes(&out).unwrap(), Some(patched.clone()));
             // Apart from the MakerNote entry's count/offset, nothing that was
             // there before the note grew moves.
-            let entry = if note_first { 26 + note.len() + 2 } else { 26 + 2 };
-            let keep = if note_first { tiff.len() } else { tiff.len() - note.len() };
+            let entry = if note_first {
+                26 + note.len() + 2
+            } else {
+                26 + 2
+            };
+            let keep = if note_first {
+                tiff.len()
+            } else {
+                tiff.len() - note.len()
+            };
             let (mut a, mut b) = (out[..keep].to_vec(), tiff[..keep].to_vec());
             a[entry + 4..entry + 12].fill(0);
             b[entry + 4..entry + 12].fill(0);
@@ -1588,7 +1657,7 @@ mod tests {
         t.extend_from_slice(&2u16.to_le_bytes());
         t.extend_from_slice(&5u32.to_le_bytes());
         t.extend_from_slice(&34u32.to_le_bytes()); // value offset → 34
-        // tag 0x8769 ExifIFD pointer LONG count 1
+                                                   // tag 0x8769 ExifIFD pointer LONG count 1
         t.extend_from_slice(&0x8769u16.to_le_bytes());
         t.extend_from_slice(&4u16.to_le_bytes());
         t.extend_from_slice(&1u32.to_le_bytes());
@@ -1596,7 +1665,7 @@ mod tests {
         // ExifIFD after that: 43
         t.extend_from_slice(&43u32.to_le_bytes());
         t.extend_from_slice(&0u32.to_le_bytes()); // next IFD
-        // data area at 38
+                                                  // data area at 38
         t.extend_from_slice(b"OPPO\0");
         // ExifIFD at 43: 1 entry (tag 0x9000 ExifVersion UNDEFINED count 4)
         t.extend_from_slice(&1u16.to_le_bytes());
@@ -1636,7 +1705,12 @@ mod tests {
         // reads one MakerNote; leaving the vendor blobs in place hides the
         // content identifier and the still imports as a separate photo.
         let mut model = read_tiff(&minimal_tiff()).unwrap();
-        for blob in [b"AF_C\0".as_slice(), b"9\0\0\0", b"HUAWEI\0\0", b"##**N5022\0"] {
+        for blob in [
+            b"AF_C\0".as_slice(),
+            b"9\0\0\0",
+            b"HUAWEI\0\0",
+            b"##**N5022\0",
+        ] {
             model.exif_ifd.push(TiffEntry {
                 tag: 0x927C,
                 type_id: 7,
@@ -1745,8 +1819,9 @@ mod tests {
         source.extend_from_slice(&mdat);
         source.extend_from_slice(&moov);
 
-        let mov = write_live_photo_movie(&source, "01234567-89AB-4DEF-8DEF-0123456789AB", 0.5, None)
-            .expect("rewrite");
+        let mov =
+            write_live_photo_movie(&source, "01234567-89AB-4DEF-8DEF-0123456789AB", 0.5, None)
+                .expect("rewrite");
         assert_eq!(
             meta_track_count(&mov),
             1,
@@ -1754,7 +1829,9 @@ mod tests {
         );
         let still_key = b"com.apple.quicktime.still-image-time";
         assert_eq!(
-            mov.windows(still_key.len()).filter(|w| *w == still_key).count(),
+            mov.windows(still_key.len())
+                .filter(|w| *w == still_key)
+                .count(),
             1
         );
         assert!(
@@ -1764,14 +1841,19 @@ mod tests {
         );
         assert!(mov.windows(4).any(|window| window == b"qt  "));
         assert!(!mov.windows(4).any(|window| window == b"mp42"));
-        assert!(mov.windows(b"com.apple.quicktime.live-photo.auto".len()).any(
-            |window| window == b"com.apple.quicktime.live-photo.auto"
-        ));
+        assert!(mov
+            .windows(b"com.apple.quicktime.live-photo.auto".len())
+            .any(|window| window == b"com.apple.quicktime.live-photo.auto"));
     }
 
     #[test]
     fn iso_aac_entry_becomes_quicktime_sound_description_v1() {
-        let esds = full_box(b"esds", 0, 0, &[0x03, 0x19, 0, 0, 0, 0x04, 0x11, 0x40, 0x15]);
+        let esds = full_box(
+            b"esds",
+            0,
+            0,
+            &[0x03, 0x19, 0, 0, 0, 0x04, 0x11, 0x40, 0x15],
+        );
         let mut mp4a = vec![0u8; 6];
         mp4a.extend_from_slice(&1u16.to_be_bytes());
         mp4a.extend_from_slice(&[0u8; 8]); // version 0, revision, vendor
@@ -1785,18 +1867,33 @@ mod tests {
         let stbl = make_box(b"stbl", &full_box(b"stsd", 0, 0, &stsd));
         let trak = make_box(
             b"trak",
-            &make_box(b"mdia", &make_box(b"minf", &[make_box(b"smhd", &[0u8; 8]), stbl].concat())),
+            &make_box(
+                b"mdia",
+                &make_box(b"minf", &[make_box(b"smhd", &[0u8; 8]), stbl].concat()),
+            ),
         );
 
-        let fixed = quicktime_aac_track(&trak).unwrap().expect("v0 entry is rewritten");
+        let fixed = quicktime_aac_track(&trak)
+            .unwrap()
+            .expect("v0 entry is rewritten");
         let at = fixed.windows(4).position(|w| w == b"mp4a").unwrap() + 4;
-        assert_eq!(&fixed[at + 8..at + 10], &1u16.to_be_bytes(), "SoundDescription v1");
-        assert_eq!(&fixed[at + 16..at + 18], &1u16.to_be_bytes(), "channels kept");
+        assert_eq!(
+            &fixed[at + 8..at + 10],
+            &1u16.to_be_bytes(),
+            "SoundDescription v1"
+        );
+        assert_eq!(
+            &fixed[at + 16..at + 18],
+            &1u16.to_be_bytes(),
+            "channels kept"
+        );
         assert_eq!(&fixed[at + 20..at + 22], &(-2i16).to_be_bytes());
         assert_eq!(&fixed[at + 24..at + 28], &(48_000u32 << 16).to_be_bytes());
         let wave = fixed.windows(4).position(|w| w == b"wave").unwrap();
         assert_eq!(&fixed[wave + 8..wave + 12], b"frma");
-        assert!(fixed[wave..].windows(esds.len()).any(|w| w == esds.as_slice()));
+        assert!(fixed[wave..]
+            .windows(esds.len())
+            .any(|w| w == esds.as_slice()));
         // Every container size still adds up.
         let top = scan_boxes(&fixed, 0, fixed.len()).unwrap();
         assert_eq!(top.len(), 1);
@@ -1840,7 +1937,11 @@ pub fn read_still_content_identifier(still_heic: &[u8]) -> Option<String> {
     let le = tiff.get(0..2)? == b"II";
     let u16v = |t: &[u8], o: usize| -> Option<u16> {
         let b: [u8; 2] = t.get(o..o + 2)?.try_into().ok()?;
-        Some(if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+        Some(if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
     };
     let u32v = |t: &[u8], o: usize| -> Option<usize> {
         let b: [u8; 4] = t.get(o..o + 4)?.try_into().ok()?;
@@ -1888,7 +1989,11 @@ pub fn read_still_content_identifier(still_heic: &[u8]) -> Option<String> {
         let note_le = note.get(12..14) == Some(b"II");
         let note_u16v = |t: &[u8], o: usize| -> Option<u16> {
             let b: [u8; 2] = t.get(o..o + 2)?.try_into().ok()?;
-            Some(if note_le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+            Some(if note_le {
+                u16::from_le_bytes(b)
+            } else {
+                u16::from_be_bytes(b)
+            })
         };
         let note_u32v = |t: &[u8], o: usize| -> Option<usize> {
             let b: [u8; 4] = t.get(o..o + 4)?.try_into().ok()?;
@@ -1911,7 +2016,9 @@ pub fn read_still_content_identifier(still_heic: &[u8]) -> Option<String> {
             let voff = note_u32v(note, pos + 8)?;
             if tag == 0x0011 && vcnt >= 36 {
                 let v = note.get(voff..voff + vcnt)?;
-                let s = String::from_utf8_lossy(&v[..vcnt.min(36)]).trim().to_string();
+                let s = String::from_utf8_lossy(&v[..vcnt.min(36)])
+                    .trim()
+                    .to_string();
                 if !s.is_empty() {
                     return Some(s);
                 }
@@ -1980,7 +2087,11 @@ pub fn read_movie_content_identifier(mov: &[u8]) -> Option<String> {
             .into_iter()
         {
             if &child.kind == b"data" && child.size >= 16 {
-                let head = u32::from_be_bytes(moov[child.payload_offset()..child.payload_offset() + 4].try_into().unwrap());
+                let head = u32::from_be_bytes(
+                    moov[child.payload_offset()..child.payload_offset() + 4]
+                        .try_into()
+                        .unwrap(),
+                );
                 if head == 1 {
                     let raw = &moov[child.payload_offset() + 8..child.end()];
                     return Some(String::from_utf8_lossy(raw).trim().to_string());
