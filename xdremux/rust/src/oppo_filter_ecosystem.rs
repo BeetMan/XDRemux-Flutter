@@ -1647,6 +1647,8 @@ pub fn inject_oppo_filter_tail(
     let preset_bytes = master_preset.map(OppoMasterPresetInfo::to_bytes);
 
     let mut updates: Vec<(&str, Option<&[u8]>)> = Vec::new();
+    // Clean up any neutralized `xilter.info` left by returned-photo writeback
+    updates.push(("xilter.info", None));
     if embed_src_image_if_missing && !existing.has_src_image {
         updates.push(("src.image", Some(base_media)));
     }

@@ -958,6 +958,8 @@ class PhotoDetailsModel {
   final String? hdrParseError;
   final double? edrScale;
   final double? gainMapMax;
+  final Map<String, dynamic>? oppoFilterInfo;
+  final Map<String, dynamic>? oppoMasterPreset;
 
   const PhotoDetailsModel({
     required this.success,
@@ -977,6 +979,8 @@ class PhotoDetailsModel {
     this.hdrParseError,
     this.edrScale,
     this.gainMapMax,
+    this.oppoFilterInfo,
+    this.oppoMasterPreset,
   });
 
   factory PhotoDetailsModel.fromJson(Map<String, dynamic> json) {
@@ -998,7 +1002,48 @@ class PhotoDetailsModel {
       hdrParseError: json['hdrParseError'] as String?,
       edrScale: (json['edrScale'] as num?)?.toDouble(),
       gainMapMax: (json['gainMapMax'] as num?)?.toDouble(),
+      oppoFilterInfo: json['oppoFilterInfo'] is Map
+          ? Map<String, dynamic>.from(json['oppoFilterInfo'] as Map)
+          : null,
+      oppoMasterPreset: json['oppoMasterPreset'] is Map
+          ? Map<String, dynamic>.from(json['oppoMasterPreset'] as Map)
+          : null,
     );
+  }
+
+  bool get hasOppoFilterOrPreset =>
+      oppoFilterInfo != null || oppoMasterPreset != null;
+
+  String? get oppoFilterSummaryChip {
+    final fi = oppoFilterInfo;
+    if (fi != null) {
+      final isPalette = fi['isPalette'] == true;
+      final filterType = (fi['filterType'] as num?)?.toInt() ?? 0;
+      final filterName = fi['filterName'] as String? ?? '';
+      final softLightType = (fi['softLightType'] as num?)?.toInt() ?? 0;
+      final parts = <String>[];
+      if (isPalette) {
+        parts.add(t('大师调色盘', 'AI Palette'));
+      }
+      if (filterType != 0 && filterName.isNotEmpty) {
+        parts.add(filterName.split(' (').first);
+      }
+      if (softLightType != 0) {
+        final slName = (fi['softLightName'] as String? ?? '').split(' (').first;
+        if (slName.isNotEmpty) parts.add(slName);
+      }
+      if (parts.isNotEmpty) return parts.join(' · ');
+      return t('OPPO 影调元数据', 'OPPO Filter Tail');
+    }
+    final mp = oppoMasterPreset;
+    if (mp != null) {
+      final title = mp['presetTitle'] as String? ?? '';
+      if (title.isNotEmpty) {
+        return ' · ';
+      }
+      return t('OPPO 大师预设', 'OPPO Master Preset');
+    }
+    return null;
   }
 
   String hdrFormatLabel({String? fallbackKind}) {

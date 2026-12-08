@@ -18,6 +18,7 @@ import 'models/app_models.dart';
 import 'l10n/l10n.dart';
 import 'models/checkpoint_model.dart';
 import 'apple_oppo_workflow_page.dart';
+import 'oppo_filter_lab_page.dart';
 import 'organize_page.dart';
 import 'services/foreground_service.dart';
 import 'services/notification_service.dart';
@@ -3006,12 +3007,18 @@ class _HomePageState extends State<HomePage> {
           Platform.isIOS ||
           Platform.isWindows ||
           Platform.isAndroid ||
-          PlatformX.isOhos)
+          PlatformX.isOhos) ...[
         IconButton(
           icon: const Icon(Icons.auto_awesome_motion_outlined),
           tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
           onPressed: _openAppleOppoWorkflow,
         ),
+        IconButton(
+          icon: const Icon(Icons.palette_outlined),
+          tooltip: t('OPPO 滤镜与调色盘工坊', 'OPPO Filter & Palette Studio'),
+          onPressed: _openOppoFilterLab,
+        ),
+      ],
       // 整理页依赖目录递归扫描 + 任意位置复制，Android scoped storage 和
       // iOS/OHOS 沙盒下都不可用。
       if (!Platform.isAndroid && !Platform.isIOS && !PlatformX.isOhos)
@@ -3146,12 +3153,18 @@ class _HomePageState extends State<HomePage> {
                 Platform.isIOS ||
                 Platform.isWindows ||
                 Platform.isAndroid ||
-                PlatformX.isOhos)
+                PlatformX.isOhos) ...[
               IconButton(
                 icon: const Icon(Icons.auto_awesome_motion_outlined),
                 tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
                 onPressed: _openAppleOppoWorkflow,
               ),
+              IconButton(
+                icon: const Icon(Icons.palette_outlined),
+                tooltip: t('OPPO 滤镜与调色盘工坊', 'OPPO Filter & Palette Studio'),
+                onPressed: _openOppoFilterLab,
+              ),
+            ],
             IconButton(
               icon: const Icon(Icons.tune),
               tooltip: t('设置', 'Settings'),
@@ -3229,13 +3242,20 @@ class _HomePageState extends State<HomePage> {
                 Platform.isIOS ||
                 Platform.isWindows ||
                 Platform.isAndroid ||
-                PlatformX.isOhos)
+                PlatformX.isOhos) ...[
               item(
                 Icons.auto_awesome_motion_outlined,
                 '一帧影像，动用两台手机',
                 'One photo, two phones',
                 _openAppleOppoWorkflow,
               ),
+              item(
+                Icons.palette_outlined,
+                'OPPO 滤镜与调色盘工坊',
+                'OPPO Filter & Palette Studio',
+                _openOppoFilterLab,
+              ),
+            ],
             item(Icons.tune, '设置', 'Settings', () => _openSettings(context)),
             SizedBox(
               width: capsuleWidth,
@@ -4076,6 +4096,12 @@ class _HomePageState extends State<HomePage> {
   void _openAppleOppoWorkflow() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const AppleOppoWorkflowPage()),
+    );
+  }
+
+  void _openOppoFilterLab() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const OppoFilterLabPage()),
     );
   }
 }
@@ -6504,6 +6530,12 @@ class PhotoDetailsContent extends StatelessWidget {
                 ],
               ),
 
+              // OPPO Filter & Tone
+              if (details.hasOppoFilterOrPreset) ...[
+                const SizedBox(height: 12),
+                _buildOppoFilterSection(theme),
+              ],
+
               // Motion Photo
               if (item.motionPhoto != null) ...[
                 const SizedBox(height: 12),
@@ -6593,6 +6625,24 @@ class PhotoDetailsContent extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 OutlinedButton.icon(
+                  icon: const Icon(Icons.palette_outlined, size: 16),
+                  label: Text(t('滤镜工坊', 'Filter Studio')),
+                  onPressed: () {
+                    final targetPath = !item.actionUsesInput &&
+                            File(item.outputPath).existsSync()
+                        ? item.outputPath
+                        : item.inputPath;
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => OppoFilterLabPage(
+                          initialPhotoPath: targetPath,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
                   icon: const Icon(Icons.copy, size: 16),
                   label: Text(t('复制全部信息', 'Copy Details')),
                   onPressed: () => _copyDetailsToClipboard(context),
@@ -6638,6 +6688,12 @@ class PhotoDetailsContent extends StatelessWidget {
                     details.hdrFormatLabel(fallbackKind: item.hdrKind),
                     color: details.hdrParseError != null ? Colors.red : Colors.orange,
                   ),
+                if (details.oppoFilterSummaryChip != null)
+                  _chip(
+                    theme,
+                    details.oppoFilterSummaryChip!,
+                    color: Colors.deepPurple,
+                  ),
                 if (item.motionPhoto != null)
                   _chip(theme, t('实况照片', 'Live Photo'), color: Colors.blue),
                 _chip(theme, item.status.displayName, color: _statusColor(item.status)),
@@ -6678,6 +6734,83 @@ class PhotoDetailsContent extends StatelessWidget {
           color: c,
         ),
       ),
+    );
+  }
+
+  Widget _buildOppoFilterSection(ThemeData theme) {
+    final fi = details.oppoFilterInfo;
+    final mp = details.oppoMasterPreset;
+    return _buildSection(
+      theme,
+      icon: Icons.palette_outlined,
+      title: t('OPPO 影调与滤镜 (OPPO Filter & Tone)', 'OPPO Filter & Tone'),
+      children: [
+        if (fi != null) ...[
+          _detailRow(
+            theme,
+            t('色彩模式', 'Color Mode'),
+            fi['isPalette'] == true
+                ? t('大师调色盘 (ColorOS AI Palette)', 'ColorOS AI Palette')
+                : t('大师滤镜 / 胶片滤镜', 'Master / Film Filter'),
+          ),
+          _detailRow(
+            theme,
+            t('滤镜名称', 'Filter Name'),
+            '${fi['filterName'] ?? '-'} (#${fi['filterType'] ?? 0})',
+          ),
+          _detailRow(
+            theme,
+            t('滤镜强度', 'Filter Strength'),
+            '${fi['filterStrength'] ?? 0}%',
+          ),
+          _detailRow(
+            theme,
+            t('大师柔光', 'Soft-Light'),
+            '${fi['softLightName'] ?? '-'} (#${fi['softLightType'] ?? 0})',
+          ),
+          if (fi['isPalette'] == true ||
+              ((fi['paletteTone'] as num?)?.toInt() ?? 0) != 0 ||
+              ((fi['paletteSaturation'] as num?)?.toInt() ?? 0) != 0)
+            _detailRow(
+              theme,
+              t('调色盘偏移', 'Palette Offset'),
+              '${t('影调', 'Tone')} ${fi['paletteTone'] ?? 0} / ${t('饱和度', 'Sat')} ${fi['paletteSaturation'] ?? 0}',
+            ),
+          if (((fi['colorTemperature'] as num?)?.toInt() ?? 0) > 0)
+            _detailRow(
+              theme,
+              t('场景色温 (CCT)', 'Scene CCT'),
+              '${fi['colorTemperature']} K',
+            ),
+          if (fi['luxIndex'] != null)
+            _detailRow(
+              theme,
+              t('环境照度指数 (Lux)', 'Lux Index'),
+              (fi['luxIndex'] as num).toStringAsFixed(1),
+            ),
+          if (fi['sceneAvgLuma'] != null)
+            _detailRow(
+              theme,
+              t('场景亮度分布', 'Scene Luma (Avg/Hi/Lo)'),
+              '${(fi['sceneAvgLuma'] as num).toStringAsFixed(3)} / '
+              '${((fi['sceneBrightLuma'] as num?) ?? 0).toStringAsFixed(3)} / '
+              '${((fi['sceneDarkLuma'] as num?) ?? 0).toStringAsFixed(3)}',
+            ),
+        ],
+        if (mp != null) ...[
+          _detailRow(
+            theme,
+            t('大师模式预设', 'Master Mode Preset'),
+            '${mp['presetTitle'] ?? '-'} (${mp['filterName'] ?? '-'})',
+          ),
+          if (mp['intensity'] != null)
+            _detailRow(
+              theme,
+              t('预设强度', 'Preset Intensity'),
+              '${mp['intensity']}',
+            ),
+        ],
+      ],
     );
   }
 
@@ -6749,6 +6882,22 @@ class PhotoDetailsContent extends StatelessWidget {
     }
     if (details.gainMapMax != null) {
       buffer.writeln('GainMap Max: +${details.gainMapMax!.toStringAsFixed(2)} EV');
+    }
+    if (details.hasOppoFilterOrPreset) {
+      buffer.writeln('--- OPPO 影调与滤镜 ---');
+      final fi = details.oppoFilterInfo;
+      if (fi != null) {
+        buffer.writeln('色彩模式: ${fi['isPalette'] == true ? "大师调色盘 (AI Palette)" : "大师滤镜 / 胶片滤镜"}');
+        buffer.writeln('滤镜名称: ${fi['filterName'] ?? "-"} (#${fi['filterType'] ?? 0})');
+        buffer.writeln('滤镜强度: ${fi['filterStrength'] ?? 0}%');
+        buffer.writeln('大师柔光: ${fi['softLightName'] ?? "-"} (#${fi['softLightType'] ?? 0})');
+        buffer.writeln('调色盘偏移: 影调 ${fi['paletteTone'] ?? 0} / 饱和度 ${fi['paletteSaturation'] ?? 0}');
+        buffer.writeln('场景色温: ${fi['colorTemperature'] ?? 0} K, Lux: ${fi['luxIndex'] ?? "-"}');
+      }
+      final mp = details.oppoMasterPreset;
+      if (mp != null) {
+        buffer.writeln('大师预设: ${mp['presetTitle'] ?? "-"} (${mp['filterName'] ?? "-"}, 强度 ${mp['intensity'] ?? "-"})');
+      }
     }
     if (item.motionPhoto != null) {
       buffer.writeln('--- 实况/动态照片 ---');

@@ -14,6 +14,7 @@ import 'services/motion_photo_service.dart';
 import 'services/picked_file_resolver.dart';
 import 'platform_x.dart';
 import 'l10n/l10n.dart';
+import 'oppo_filter_lab_page.dart';
 
 /// Dedicated Apple/OPPO round-trip workflow.
 ///
@@ -682,6 +683,25 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                   _pathText(_finalPath),
                   const SizedBox(height: 8),
                   _fileActions(_finalPath!),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => OppoFilterLabPage(
+                            initialPhotoPath: _finalPath,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.palette_outlined, size: 18),
+                    label: Text(
+                      t(
+                        '在 OPPO 滤镜工坊中检视 src.image / 附加相册滤镜标签',
+                        'Inspect src.image / Attach Filter Tag in OPPO Filter Studio',
+                      ),
+                    ),
+                  ),
                 ],
               ],
             ),
