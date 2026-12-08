@@ -50,7 +50,7 @@
 | [motion-photo-ui-design.md](app/motion-photo-ui-design.md) | 动态照片四档策略、识别时机、3a/3b 设计记录 |
 | [android-integration.md](app/android-integration.md) | SAF 原则、原生组件、构建锁死项、调试速查 |
 | [apple-integration.md](app/apple-integration.md) | macOS dylib 打包、iOS 静态库、分发现状 |
-| [`apps/apple/README.md`](../apps/apple/README.md) | 原生 SwiftUI 前端（未发布）：目录结构、iOS 模拟器、macOS CLI `xdremux` |
+| [`apps/apple/README.md`](../apps/apple/README.md) | 原生 SwiftUI 前端（0.1.2 预发布）：目录结构、iOS 模拟器、macOS CLI `xdremux` |
 
 ## 测试与运维
 
@@ -62,7 +62,8 @@
 | [operations/releasing.md](operations/releasing.md) | 发版清单、资产命名、鸿蒙本地发布、历史踩坑 |
 | [operations/ci.md](operations/ci.md) | 九个 workflow 剖析（触发规则、runner 矩阵、修改纪律） |
 | [operations/installing.md](operations/installing.md) | 各平台侧载与 macOS 授权步骤 |
-| [operations/current-status.md](operations/current-status.md) | **当前开发状态快照**：发布版本、主线能力、开放 PR 与维护重点；超过约两周即重写，历史快照按日期归档为 `archive/current-status-YYYYMMDD.md`（上一版 [20261124](archive/current-status-20261124.md)） |
+| [operations/current-status.md](operations/current-status.md) | **当前开发状态快照**：发布版本、主线能力、开放 PR 与维护重点；超过约两周即重写，历史快照按日期归档为 `archive/current-status-YYYYMMDD.md`（上一版 [20261128](archive/current-status-20261128.md)） |
+| [screenshots/apple-native-0.1.0/README.md](screenshots/apple-native-0.1.0/README.md) | 原生 Apple 0.1.0 的 macOS、iPad / iPhone 真机与 Duo 模拟器截图证据 |
 | [testing/local-transfer-p30.md](testing/local-transfer-p30.md) 等 `testing/local-transfer-*.md` | 局域网互传各阶段真机记录（P1–P32，20 余篇）：Windows / Android / OHOS 与官方 LocalSend 互通、发现顺序、收件箱对账、崩溃与运行时边界 |
 
 ## 写作与证据规范
@@ -75,6 +76,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [research/README.md](research/README.md) | research 目录说明：研究/反向工程记录的边界与文档类型 |
 | [local-transfer-poc.md](research/local-transfer-poc.md) | 内置传输 P0：固定 LocalSend Rust 核心、Windows/Android 双向保真及平台边界 |
 | [harmonyos-support.md](research/harmonyos-support.md) | 鸿蒙支持研究全记录（已落地为正式平台） |
 | [motion-photo-parser-differential.md](research/motion-photo-parser-differential.md) | Motion Photo 解析器 Swift/Python/Rust 三方差分（12/12） |
@@ -111,8 +113,8 @@
 
 ## 历史文档
 
-- `docs/standards/`：ISO 21496-1 / 23008-12 中译（formats/ 页面的标准依据，仍在引用）
-- `docs/validation/`：平台行为矩阵 + 设备兼容矩阵（**在维护**，排障时对照）
+- [`docs/standards/README.md`](standards/README.md)：ISO 21496-1 / 23008-12 中译目录说明（formats/ 页面的标准依据，仍在引用）
+- [`docs/validation/README.md`](validation/README.md)：平台行为矩阵 + 设备兼容矩阵目录说明（**在维护**，排障时对照）
 - `docs/archive/`：历史阶段计划、交接备忘、已完成清单与一次性验证报告。仅作考古参考，内容可能与现状不符
 
 ## 维护纪律

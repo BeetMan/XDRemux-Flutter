@@ -534,7 +534,7 @@ Flutter 版生成的检查点文件可被原生版读取。
 - 已发布：#90 合入后在 main `555b882` 上用 `XDREMUX_SKIP_CORE=1 XDREMUX_SKIP_TRANSFER=1` 重新打包（内核仍是从 `ce35efd` 建的，
   源码未变，脚本的落后检查通过），标签 `apple-v0.1.0`，`gh release create --prerelease --latest=false`，附 DMG
   （sha256 `bbabdf72…`）、IPA（`58c19be3…`）、SHA256SUMS.txt、BUILD_RECORD.txt；Latest 仍为 v0.4.7，release.yml 未被
-  `apple-*` 标签触发。截图汇总在 `docs/screenshots/apple-native-0.1.0/`（macOS 窗口 + Duo 模拟器 Release 构建）。
+  `apple-*` 标签触发。截图汇总在 `docs/screenshots/apple-native-0.1.0/`（macOS 窗口、iPad / iPhone 真机与 Duo 模拟器 Release 构建）。
 
 
 **列表动作：全部存入照片 / 清除已完成（2026-11-08，分支 `feat/apple-list-actions`）**
@@ -925,6 +925,6 @@ Apple 平台两个前提都不成立：`PhotosPicker` 进程外运行、无需�
 - `docs/architecture/ffi-contract.md`：Dart ↔ Rust FFI 契约（C ABI 单一来源）
 - `docs/architecture/platform-backend.md`、`docs/app/apple-integration.md`：现有 Apple 平台集成与打包
 - `docs/validation/platform-behavior-matrix.md`：平台行为矩阵，P4 对等验收依据
-- `docs/design/rust_swift_conformance.md`、`tests/conformance`：跨实现结构比对方法
+- `docs/archive/rust-swift-conformance-20260716.md`、`tests/conformance`：跨实现结构比对方法（前者为历史方法记录）
 - `feat/harmony-native` 分支 `docs/plans/harmony-native.md`、`apps/harmony/README.md`、`BUILDING.md`
 - 上游 `XDRemux-upstream/apps/macos/XDRemuxApp`：SwiftUI 结构参考（内核不复用）
