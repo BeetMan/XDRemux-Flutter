@@ -8,7 +8,11 @@ import XDRemuxModel
 struct PhotoDetailView: View {
     @Bindable var model: LibraryModel
     let itemID: PhotoItem.ID
-    @State private var showInfo = false
+    @State private var showInfo = true
+    /// The arrangement the page has settled on; `nil` until the first
+    /// measurement. See `settledArrangement`.
+    @State private var settledTwoColumn: Bool?
+    @State private var settleTask: Task<Void, Never>?
 
     private var item: PhotoItem? { model.items.first { $0.id == itemID } }
 
@@ -17,38 +21,59 @@ struct PhotoDetailView: View {
     /// open (~670pt) stacks: split there, the photo got ~340pt. With the
     /// list hidden (~950pt), on an iPad in landscape and on the Mac it splits.
     static let twoColumnMinWidth: CGFloat = 800
-    static let controlsColumnWidth: CGFloat = 300
+
+    /// The list column animating open or closed sweeps the detail width
+    /// across `twoColumnMinWidth`, and a window being dragged does the same
+    /// more slowly. Following the swept value rebuilds the whole page in
+    /// the other arrangement half way through, which reads as a flash, so
+    /// the arrangement only follows a width that has stopped changing.
+    private func settledArrangement(_ twoColumn: Bool) {
+        settleTask?.cancel()
+        settleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            settledTwoColumn = twoColumn
+        }
+    }
 
     var body: some View {
         if let item {
             GeometryReader { geo in
-                if geo.size.width >= Self.twoColumnMinWidth {
-                    HStack(alignment: .top, spacing: 16) {
-                        PreviewCard(item: item, fillsHeight: true, onOpenViewer: { model.photoViewer = $0 })
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                let twoColumn = geo.size.width >= Self.twoColumnMinWidth
+                Group {
+                    if settledTwoColumn ?? twoColumn {
+                        HStack(alignment: .top, spacing: Layout.columnSpacing) {
+                            PreviewCard(item: item, fillsHeight: true, onOpenViewer: { model.photoViewer = $0 })
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 20) { sections(item) }
+                            }
+                            .frame(width: Layout.controlsColumnWidth)
+                            // Label-over-value rows: two columns of text do not
+                            // fit a 300pt column without wrapping every value.
+                            .environment(\.infoRowsStacked, true)
+                        }
+                        .padding(Layout.pagePadding)
+                    } else {
+                        // The column and the photo are sized from the same
+                        // width, or the photo would be laid out wider than
+                        // the column that holds it.
+                        let columnWidth = max(1, min(geo.size.width - Layout.pagePadding * 2,
+                                                    Layout.stackedColumnWidth))
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 20) { sections(item) }
+                            VStack(alignment: .leading, spacing: 20) {
+                                PreviewCard(item: item,
+                                            stackedSpace: CGSize(width: columnWidth, height: geo.size.height),
+                                            onOpenViewer: { model.photoViewer = $0 })
+                                sections(item)
+                            }
+                            .frame(width: columnWidth, alignment: .leading)
+                            .padding(Layout.pagePadding)
+                            .frame(maxWidth: .infinity)
                         }
-                        .frame(width: Self.controlsColumnWidth)
-                        // Label-over-value rows: two columns of text do not
-                        // fit a 300pt column without wrapping every value.
-                        .environment(\.infoRowsStacked, true)
-                    }
-                    .padding()
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            // 16pt page padding on both sides, 720pt column cap below.
-                            PreviewCard(item: item, stackedSpace: CGSize(
-                                width: min(geo.size.width - 32, 720), height: geo.size.height),
-                                        onOpenViewer: { model.photoViewer = $0 })
-                            sections(item)
-                        }
-                        .padding()
-                        .frame(maxWidth: 720, alignment: .leading)
-                        .frame(maxWidth: .infinity)
                     }
                 }
+                .onChange(of: twoColumn) { _, newValue in settledArrangement(newValue) }
             }
             .navigationTitle(item.sourceName)
             #if os(iOS)
@@ -68,15 +93,18 @@ struct PhotoDetailView: View {
     /// the page) or the result, then the metadata folded away.
     @ViewBuilder
     private func sections(_ item: PhotoItem) -> some View {
-        statusSection(item)
-        if item.canConfigureOptions, item.product == nil {
-            if item.isMotionPhoto { motionSection(item) }
-            optionsSection(item)
+        Group {
+            statusSection(item)
+            if item.canConfigureOptions, item.product == nil {
+                if item.isMotionPhoto { motionSection(item) }
+                optionsSection(item)
+            }
+            if let product = item.product {
+                ResultSection(model: model, item: item, product: product)
+            }
+            infoSection(item)
         }
-        if let product = item.product {
-            ResultSection(model: model, item: item, product: product)
-        }
-        infoSection(item)
+        .groupBoxStyle(PanelGroupBoxStyle())
     }
 
     @ViewBuilder
@@ -93,7 +121,7 @@ struct PhotoDetailView: View {
                 }
             }
         case .failed(let message):
-            GroupBox {
+            PanelCard {
                 HStack {
                     Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     Spacer()
@@ -101,7 +129,7 @@ struct PhotoDetailView: View {
                 }
             }
         case .ready where !item.isConvertible:
-            GroupBox {
+            PanelCard {
                 Label(item.statusText, systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
@@ -119,9 +147,8 @@ struct PhotoDetailView: View {
                         PrivateVendorPanel(block: block)
                     }
                 }
-                .padding(.top, 8)
             } label: {
-                Text("照片信息").font(.headline)
+                Text("照片信息")
             }
             // A section header, not a link: keep the accent off the label.
             .tint(.primary)
@@ -187,7 +214,7 @@ struct PhotoDetailView: View {
     }
 
     private func motionSection(_ item: PhotoItem) -> some View {
-        GroupBox("动态照片处理") {
+        GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Picker("处理方式", selection: Binding(
                     get: { item.motionMode ?? model.config.motionPhotoDefaultMode },
@@ -200,7 +227,8 @@ struct PhotoDetailView: View {
                 Text(motionHint(item.motionMode ?? model.config.motionPhotoDefaultMode))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.top, 4)
+        } label: {
+            Text("动态照片处理")
         }
     }
 
@@ -261,10 +289,9 @@ struct PhotoDetailView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .controlSize(Layout.primaryControlSize)
                 .disabled(item.state.isBusy || !item.isConvertible)
             }
-            .padding(.top, 4)
         } label: {
             HStack {
                 Text("转换选项")
@@ -342,8 +369,8 @@ struct PreviewCard: View {
     /// that stayed longer than `tapLimit` was a hold, not a tap.
     @State private var pressStart: Date?
     private static let tapLimit: TimeInterval = 0.3
-    /// Which photo the decoded images belong to; a card reused for another
-    /// photo must not show the previous one while the new one decodes.
+    /// Which photo the image on screen belongs to; a decode that fails for
+    /// another photo must not leave the previous one up.
     @State private var loadedItem: PhotoItem.ID?
 
     /// Stacked layout sizes. The photo keeps its aspect ratio at the full
@@ -438,16 +465,16 @@ struct PreviewCard: View {
         ZStack {
             // In the two-column layout the column is far taller than the
             // photo, so the grey plate would frame mostly empty space.
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: Layout.cardCornerRadius)
                 .fill(.quaternary)
                 .opacity(fillsHeight && hdrImage != nil ? 0 : 1)
-            if let hdrImage, loadedItem == item.id {
+            if let hdrImage {
                 let showSDR = hasHDR && comparingSDR && sdrImage != nil
                 previewImage(showSDR ? sdrImage! : hdrImage)
                     .resizable()
                     .scaledToFit()
                     .allowedDynamicRange(hasHDR && !showSDR ? .high : .standard)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .clipShape(RoundedRectangle(cornerRadius: Layout.cardCornerRadius))
                     .overlay(alignment: .topLeading) { badge(badgeText) }
                     // Bottom corner, where Photos puts its own state marks.
                     // It covers the right end of an OPPO watermark strip;
@@ -465,13 +492,13 @@ struct PreviewCard: View {
                     .accessibilityHint(hasHDR ? "轻点全屏查看，按住显示 SDR 效果" : "轻点全屏查看")
                     .accessibilityAddTraits([.isImage, .isButton])
                     .accessibilityAction { openViewer() }
-                    .help(hasHDR ? "点击全屏查看；按住查看没有 HDR 时这张照片的样子" : "点击全屏查看")
+                    .help("全屏查看")
             } else if let thumb = item.thumbnail {
                 // Only until the first decode lands.
                 Image(decorative: thumb, scale: 1)
                     .resizable()
                     .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .clipShape(RoundedRectangle(cornerRadius: Layout.cardCornerRadius))
                     .overlay(alignment: .topLeading) { badge("原图预览") }
                     .overlay(alignment: .bottomTrailing) { renderingNote }
             } else {
@@ -482,28 +509,37 @@ struct PreviewCard: View {
         .frame(maxWidth: .infinity)
         .frame(minHeight: layout == nil ? 220 : nil, maxHeight: layout == nil ? .infinity : nil)
         .task(id: LoadKey(url: displayURL, placeholder: sourceIsPlaceholder)) {
-            // The same photo moving on (source → preview → output) keeps
-            // what is on screen until the next image is decoded; another
-            // photo starts clean.
-            if loadedItem != item.id {
-                hdrImage = nil
-                loadedItem = item.id
-            }
+            // What is on screen stays until the next image is decoded — also
+            // when another photo is selected, which would otherwise flash the
+            // grey plate and the thumbnail before the decode lands.
             sdrImage = nil
             pressingChanged(false)
             let url = displayURL
             if showing == .source {
                 if sourceIsPlaceholder {
                     sourceHasHDR = false
-                    hdrImage = await Self.reduced(url) ?? hdrImage
+                    show(await Self.reduced(url))
                     return
                 }
                 sourceHasHDR = await Task.detached(priority: .userInitiated) { ImageLoading.hasGainMap(at: url) }.value
             }
             let wantsHDR = hasHDR
-            hdrImage = await Self.decode(url, hdr: wantsHDR) ?? hdrImage
+            show(await Self.decode(url, hdr: wantsHDR))
             // Decoded up front so the hold shows SDR without a visible delay.
-            if wantsHDR { sdrImage = await Self.decode(url, hdr: false) }
+            if wantsHDR, !Task.isCancelled { sdrImage = await Self.decode(url, hdr: false) }
+        }
+    }
+
+    /// Puts a decode on screen, and remembers which photo it belongs to: a
+    /// decode that fails for another photo falls back to that photo's
+    /// thumbnail instead of leaving the previous photo up.
+    private func show(_ image: PreviewImage?) {
+        guard !Task.isCancelled else { return }
+        if let image {
+            hdrImage = image
+            loadedItem = item.id
+        } else if loadedItem != item.id {
+            hdrImage = nil
         }
     }
 
@@ -595,7 +631,7 @@ struct ResultSection: View {
     let product: ConversionProduct
 
     var body: some View {
-        GroupBox("转换结果") {
+        GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 InfoGrid {
                     InfoRow("输出模式", product.config.outputMode == .oppo ? L("OPPO 兼容") : L("Apple 标准"))
@@ -615,10 +651,13 @@ struct ResultSection: View {
                     model.reconvert(item.id)
                 } label: {
                     Label("重新转换", systemImage: "arrow.counterclockwise")
+                        .frame(maxWidth: .infinity)
                 }
-                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .controlSize(Layout.primaryControlSize)
             }
-            .padding(.top, 4)
+        } label: {
+            Text("转换结果")
         }
     }
 }
@@ -630,12 +669,18 @@ private struct PrivateVendorPanel: View {
 
     var body: some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 6) {
+            // A grid rather than a fixed-width label column: the label column
+            // takes the width of the longest label, so a long one cannot
+            // spill out to the left of the others.
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 ForEach(block.rows) { row in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    GridRow {
                         Text(row.label)
                             .foregroundStyle(.secondary)
-                            .frame(width: 88, alignment: .trailing)
+                            .gridColumnAlignment(.trailing)
+                            // Beside a value that wraps to several lines the
+                            // label stays on the first line.
+                            .gridCellAnchor(.top)
                         Text(row.value)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)

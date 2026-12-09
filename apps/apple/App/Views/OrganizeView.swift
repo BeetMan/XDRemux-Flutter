@@ -56,7 +56,7 @@ struct OrganizeView: View {
                     }
                 }
             }
-            .padding()
+            .padding(Layout.pagePadding)
             .navigationTitle("批量整理")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -75,7 +75,7 @@ struct OrganizeView: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 620, minHeight: 520)
+        .frame(minWidth: 760, minHeight: 580)
         #endif
         .onDisappear { model.releaseAccess() }
     }

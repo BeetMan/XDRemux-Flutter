@@ -149,7 +149,7 @@ struct PhotoViewer: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.body.weight(.semibold))
-                            .frame(width: 36, height: 36)
+                            .frame(width: Layout.viewerButtonSize, height: Layout.viewerButtonSize)
                             .background(.ultraThinMaterial, in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -160,23 +160,34 @@ struct PhotoViewer: View {
             }
             Spacer()
             #if os(macOS)
-            // No swipe on a Mac: arrows, also on the arrow keys.
+            // No swipe on a Mac: arrows, also on the arrow keys. They get the
+            // same plate as the close button, or a plain button on a black
+            // photo shows no clickable area at all.
             if items.count > 1 {
                 HStack {
-                    Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 36, height: 36) }
+                    Button { step(-1) } label: {
+                        Image(systemName: "chevron.left")
+                            .frame(width: Layout.viewerButtonSize, height: Layout.viewerButtonSize)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
                         .keyboardShortcut(.leftArrow, modifiers: [])
                         .disabled(index == 0)
+                        .help("上一张")
                     Spacer()
-                    Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 36, height: 36) }
+                    Button { step(1) } label: {
+                        Image(systemName: "chevron.right")
+                            .frame(width: Layout.viewerButtonSize, height: Layout.viewerButtonSize)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
                         .keyboardShortcut(.rightArrow, modifiers: [])
                         .disabled(index >= items.count - 1)
+                        .help("下一张")
                 }
                 .buttonStyle(.plain)
-                .background(.clear)
             }
             #endif
         }
-        .padding(16)
+        .padding(Layout.pagePadding)
         .environment(\.colorScheme, .dark)
         .opacity(controlsHidden ? 0 : 1)
         .allowsHitTesting(!controlsHidden)

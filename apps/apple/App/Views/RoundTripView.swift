@@ -81,7 +81,7 @@ struct RoundTripView: View {
                         Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     }
                 }
-                .padding()
+                .padding(Layout.pagePadding)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
@@ -103,7 +103,7 @@ struct RoundTripView: View {
             #endif
         }
         #if os(macOS)
-        .frame(minWidth: 560, minHeight: 640)
+        .frame(minWidth: 680, minHeight: 720)
         #endif
     }
 }
@@ -199,7 +199,7 @@ struct StepCard<Actions: View>: View {
     @ViewBuilder let actions: Actions
 
     var body: some View {
-        GroupBox {
+        PanelCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text("\(step)")
@@ -217,8 +217,6 @@ struct StepCard<Actions: View>: View {
                 }
                 actions
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 2)
         }
     }
 }

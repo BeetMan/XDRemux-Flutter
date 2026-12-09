@@ -14,7 +14,7 @@ struct ExportButtons: View {
 
     var body: some View {
         FileExportButtons(files: product.allFiles, livePhoto: product.isLivePhoto,
-                          alreadySaved: item.savedToPhotos,
+                          alreadySaved: item.savedToPhotos, fillsWidth: true,
                           onSavedToPhotos: { model.markSavedToPhotos(item.id) })
     }
 }
@@ -25,6 +25,9 @@ struct FileExportButtons: View {
     let files: [URL]
     var livePhoto = false
     var alreadySaved = false
+    /// Stretch the buttons to the width of the container. Set where the
+    /// container is a narrow column that cannot hold all three in one row.
+    var fillsWidth = false
     var onSavedToPhotos: (() -> Void)?
     @State private var message: String?
 
@@ -32,8 +35,8 @@ struct FileExportButtons: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            #if os(iOS)
             HStack {
-                #if os(iOS)
                 Button {
                     Task { await saveToPhotos() }
                 } label: {
@@ -45,30 +48,60 @@ struct FileExportButtons: View {
                     Label("分享", systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.bordered)
-                #else
-                Button {
-                    saveCopy()
-                } label: {
-                    Label("存储副本…", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.borderedProminent)
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting(files)
-                } label: {
-                    Label("在访达中显示", systemImage: "folder")
-                }
-                .buttonStyle(.bordered)
-                ShareLink(items: files) {
-                    Label("分享", systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(.bordered)
-                #endif
             }
+            #else
+            if fillsWidth {
+                // One row of three truncates the longest label in a narrow
+                // column, so the primary action takes its own row and the
+                // other two split the next one.
+                saveCopyButton
+                HStack(spacing: 8) {
+                    revealButton
+                    shareButton
+                }
+            } else {
+                HStack {
+                    saveCopyButton
+                    revealButton
+                    shareButton
+                }
+            }
+            #endif
             if let message {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
+
+    #if os(macOS)
+    private var saveCopyButton: some View {
+        Button {
+            saveCopy()
+        } label: {
+            Label("存储副本…", systemImage: "square.and.arrow.down")
+                .frame(maxWidth: fillsWidth ? .infinity : nil)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+
+    private var revealButton: some View {
+        Button {
+            NSWorkspace.shared.activateFileViewerSelecting(files)
+        } label: {
+            Label("在访达中显示", systemImage: "folder")
+                .frame(maxWidth: fillsWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private var shareButton: some View {
+        ShareLink(items: files) {
+            Label("分享", systemImage: "square.and.arrow.up")
+                .frame(maxWidth: fillsWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+    }
+    #endif
 
     #if os(iOS)
     private func saveToPhotos() async {
