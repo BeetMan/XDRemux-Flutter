@@ -36,9 +36,26 @@
 
 ## 脚本接口
 
-- `xdremux/rust/build_apple.sh`：已有 `XDREMUX_APPLE_ARCHS`，支持 `arm64`、`x86_64` 或 `arm64 x86_64`。
-- `tools/apple/build_transfer_xcframework.sh`：`XDREMUX_TRANSFER_MACOS_ARCHS` 控制 macOS slice 架构。
+- `xdremux/rust/build_apple.sh`：已有 `XDREMUX_APPLE_ARCHS`，支持 `arm64`、`x86_64` 或 `arm64 x86_64`；新增 `XDREMUX_APPLE_SIM_ARCHS`（默认沿用 `XDREMUX_APPLE_ARCHS`）单独控制 `ios-sim` slice。
+- `tools/apple/build_transfer_xcframework.sh`：`XDREMUX_TRANSFER_MACOS_ARCHS` 控制 macOS slice 架构（模拟器 slice 始终 arm64）。
 - `tools/apple/package_release.sh`：`XDREMUX_MACOS_ARCH=arm64` 保持现有行为；`XDREMUX_MACOS_ARCH=x86_64` 构建 Intel macOS DMG，iOS 仍按 arm64 打包。
+
+## 打包脚本的两个架构耦合（已修复，2026-12-09）
+
+PR #154 的 Devin Review 指出两处会互相踩踏的问题，均已修复：
+
+1. **默认输出目录按架构隔离**。原来两次运行都写 `apps/apple/build/release/<version>/` 并在开头 `rm -rf`，先 arm64 后 x86_64 会删掉 Apple Silicon 的 DMG、校验和与 `BUILD_RECORD.txt`。现在 x86_64 默认写 `<version>-x86_64/`，`XDREMUX_RELEASE_OUT` 仍是显式覆盖。默认目录由 `tools/apple/release_paths.sh` 的 `release_out_dir()` 决定，`tools/apple/test_package_release.py` 覆盖「arm64 保持旧目录 / 其他架构独立目录 / 两者不共用路径」。
+2. **模拟器 slice 固定 arm64**。原来 `XDREMUX_APPLE_ARCHS=x86_64` 会同时作用于 `ios-sim`，core 只剩 `ios-x86_64-simulator`，而 transfer 仍是 `ios-arm64-simulator`、app 的模拟器 target 又排除 x86_64，于是 Intel 打包后模拟器构建失效；未签名设备包不选模拟器 slice，发版流程发现不了。现在打包固定传 `XDREMUX_APPLE_SIM_ARCHS=arm64`，并在打包脚本里把 `ios-arm64-simulator` 加入两个 xcframework 的 slice 校验。
+
+验证（已实测，2026-12-09，Apple Silicon，仅 `ios-sim` slice、VideoToolbox 内核，输出到临时目录）：
+
+| 调用 | 产物 slice |
+|---|---|
+| `XDREMUX_APPLE_ARCHS=x86_64 XDREMUX_APPLE_SIM_ARCHS=arm64` | `ios-arm64-simulator`（`lipo -info` 为 arm64） |
+| 默认（`XDREMUX_APPLE_ARCHS=arm64`，不传覆盖） | `ios-arm64-simulator`（CI 路径不回归） |
+| `XDREMUX_APPLE_ARCHS=x86_64`，不传覆盖 | `ios-x86_64-simulator`（复现原问题） |
+
+`python3 -m unittest tools.apple.test_package_release` 13 项通过；`shellcheck` 对三个脚本只报改动前就存在的 SC2337 / SC1091。尚未验证：完整 `XDREMUX_MACOS_ARCH=x86_64` 打包（vt+x265 内核 + xcodebuild + DMG），因此「顺序打两个架构后两份产物都在」目前只由 `release_out_dir()` 的单元测试保证，没有端到端跑过。
 
 ## Intel Mac 验收清单
 

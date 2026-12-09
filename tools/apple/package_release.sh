@@ -8,6 +8,9 @@
 #     ├── BUILD_RECORD.txt                             commits, core / transfer records, signing, hashes
 #     └── SHA256SUMS.txt
 #
+# An x86_64 run writes to apps/apple/build/release/<version>-x86_64/ instead, so
+# packaging both architectures of one version keeps both sets of artefacts.
+#
 # Like the HarmonyOS native app, this is run on a developer Mac and uploaded by
 # hand under its own tag (apple-v<version>); it never touches the Flutter
 # release workflow or the Latest release.
@@ -35,9 +38,13 @@
 #                             check; BUILD_RECORD.txt's hevc_backend= line is
 #                             not compared yet.
 #   XDREMUX_SKIP_TRANSFER=1   reuse the existing XDRemuxTransferCore.xcframework
-#   XDREMUX_RELEASE_OUT       output dir (default apps/apple/build/release/<version>)
+#   XDREMUX_RELEASE_OUT       output dir (default apps/apple/build/release/<version>;
+#                             non-arm64 runs default to <version>-<arch> so both
+#                             architectures of one version can coexist)
 #   XDREMUX_MACOS_ARCH        arm64 (default) or x86_64. x86_64 produces an
-#                             experimental Intel macOS DMG; iOS remains arm64-only.
+#                             experimental Intel macOS DMG; iOS stays arm64-only,
+#                             including the simulator slice both xcframeworks
+#                             must keep.
 #   XDREMUX_TEAM_ID           developer team (default W94G5B6VGC; "" disables team filter)
 #   XDREMUX_MACOS_SIGN        auto (default) | developer-id | ad-hoc
 #   XDREMUX_DEVELOPER_ID      explicit "Developer ID Application: ..." identity or SHA-1
@@ -55,6 +62,8 @@ cd "$APP_DIR"
 
 # shellcheck source=tools/apple/macos_release_signing.sh
 source "$ROOT/tools/apple/macos_release_signing.sh"
+# shellcheck source=tools/apple/release_paths.sh
+source "$ROOT/tools/apple/release_paths.sh"
 
 VERSION="$(sed -nE 's/^[[:space:]]*CFBundleShortVersionString:[[:space:]]*"([^"]+)".*/\1/p' project.yml | head -n1)"
 MACOS_ARCH="${XDREMUX_MACOS_ARCH:-arm64}"
@@ -62,7 +71,7 @@ case "$MACOS_ARCH" in arm64|x86_64) ;; *) echo "XDREMUX_MACOS_ARCH must be arm64
 BUILD_NO="$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"([^"]+)".*/\1/p' project.yml | head -n1)"
 [[ "$BUILD_NO" =~ ^[0-9]+$ ]] || { echo "bad CURRENT_PROJECT_VERSION in project.yml: '$BUILD_NO'" >&2; exit 1; }
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad CFBundleShortVersionString in project.yml: '$VERSION'" >&2; exit 1; }
-OUT="${XDREMUX_RELEASE_OUT:-$APP_DIR/build/release/$VERSION}"
+OUT="${XDREMUX_RELEASE_OUT:-$(release_out_dir "$APP_DIR" "$VERSION" "$MACOS_ARCH")}"
 DD="$APP_DIR/build/release/DerivedData"
 HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)"
 
@@ -78,8 +87,8 @@ mkdir -p "$OUT"
 
 # ---------------------------------------------------------------- 1. cores
 if [ "${XDREMUX_SKIP_CORE:-0}" != 1 ]; then
-  echo "==> XDRemuxCore.xcframework (macos ios ios-sim, macOS arch $MACOS_ARCH, VideoToolbox + x265)"
-  XDREMUX_APPLE_SLICES="macos ios ios-sim" XDREMUX_APPLE_ARCHS="$MACOS_ARCH" XDREMUX_APPLE_HEVC=vt+x265 \
+  echo "==> XDRemuxCore.xcframework (macos ios ios-sim, macOS arch $MACOS_ARCH, simulator arm64, VideoToolbox + x265)"
+  XDREMUX_APPLE_SLICES="macos ios ios-sim" XDREMUX_APPLE_ARCHS="$MACOS_ARCH" XDREMUX_APPLE_SIM_ARCHS=arm64 XDREMUX_APPLE_HEVC=vt+x265 \
     "$ROOT/xdremux/rust/build_apple.sh"
 fi
 if [ "${XDREMUX_SKIP_TRANSFER:-0}" != 1 ]; then
@@ -101,7 +110,7 @@ fi
 if ! git -C "$ROOT" diff --quiet "$xfer_commit" HEAD -- crates/xdremux-transfer crates/xdremux-transfer-ffi ':!*Cargo.lock'; then
   echo "XDRemuxTransferCore.xcframework was built from $xfer_commit but the transfer crates changed since; rebuild it" >&2; exit 1
 fi
-for slice in "macos-$MACOS_ARCH" ios-arm64; do
+for slice in "macos-$MACOS_ARCH" ios-arm64 ios-arm64-simulator; do
   [ -f "$APP_DIR/Frameworks/XDRemuxCore.xcframework/$slice/libXDRemuxCore.a" ] || { echo "core is missing the $slice slice" >&2; exit 1; }
   [ -d "$APP_DIR/Frameworks/XDRemuxTransferCore.xcframework/$slice/XDRemuxTransferCore.framework" ] || { echo "transfer core is missing the $slice slice" >&2; exit 1; }
 done

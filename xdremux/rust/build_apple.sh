@@ -24,9 +24,15 @@
 #
 # Env:
 #   XDREMUX_APPLE_SLICES   space-separated subset of: macos ios ios-sim (default: all)
-#   XDREMUX_APPLE_ARCHS    architectures for macos / ios-sim: "arm64" (default;
-#                          Intel Macs are not supported) or "arm64 x86_64"
+#   XDREMUX_APPLE_ARCHS    architectures for macos: "arm64" (default; Intel
+#                          Macs are not supported) or "arm64 x86_64"
 #                          (device iOS is always arm64 only)
+#   XDREMUX_APPLE_SIM_ARCHS
+#                          architectures for ios-sim (default: XDREMUX_APPLE_ARCHS).
+#                          The app's simulator target excludes x86_64, so an
+#                          x86_64 macOS build must keep the simulator slice on
+#                          arm64 to stay usable next to the arm64 transfer
+#                          framework.
 #   XDREMUX_APPLE_HEVC     HEVC encoder(s) in the core: vt (default,
 #                          VideoToolbox only), vt+x265 (both, chosen at run
 #                          time, VideoToolbox by default), or x265 (x265 only)
@@ -43,6 +49,7 @@ cd "$(dirname "$0")"   # -> xdremux/rust
 
 SLICES="${XDREMUX_APPLE_SLICES:-macos ios ios-sim}"
 ARCHS="${XDREMUX_APPLE_ARCHS:-arm64}"
+SIM_ARCHS="${XDREMUX_APPLE_SIM_ARCHS:-$ARCHS}"
 OUT="${XDREMUX_APPLE_OUT:-../../apps/apple/Frameworks}"
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
@@ -149,7 +156,7 @@ for s in $SLICES; do
         -DCMAKE_OSX_SYSROOT="$(xcrun --sdk iphoneos --show-sdk-path)" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" ;;
     ios-sim)
-      slice ios-ARCH-simulator "$ARCHS" \
+      slice ios-ARCH-simulator "$SIM_ARCHS" \
         vendor/x265/build_ios_sim vendor/x265/build_ios_sim_10bit \
         aarch64-apple-ios-sim x86_64-apple-ios \
         -DCMAKE_SYSTEM_NAME=iOS \

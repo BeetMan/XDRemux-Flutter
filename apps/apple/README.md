@@ -170,6 +170,13 @@ transfer framework / Share Extension, then writes `apps/apple/build/release/<ver
 `XDRemux-Apple-macOS-<version>.dmg`, `XDRemux-Apple-iOS-<version>-unsigned.ipa`, `BUILD_RECORD.txt`
 and `SHA256SUMS.txt`.
 
+`XDREMUX_MACOS_ARCH=x86_64` packages the experimental Intel macOS DMG
+(`XDRemux-Apple-macOS-x86_64-<version>.dmg`) into `apps/apple/build/release/<version>-x86_64/`, so
+both architectures of one version can be packaged without one run deleting the other's artefacts
+(`XDREMUX_RELEASE_OUT` still overrides the directory). iOS stays arm64-only, and the packaging run
+keeps the `ios-arm64-simulator` slice in both xcframeworks so simulator builds keep working after an
+Intel package.
+
 macOS signing & notarization (`XDREMUX_MACOS_SIGN=auto` by default):
 
 - If a `Developer ID Application` certificate for `XDREMUX_TEAM_ID` (default `W94G5B6VGC`, or set
