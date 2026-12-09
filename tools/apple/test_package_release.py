@@ -325,5 +325,34 @@ fi
             self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
 
 
+@unittest.skipUnless(os.name == "posix", "requires Bash")
+class ReleaseOutDirTest(unittest.TestCase):
+    def _out_dir(self, arch, version="0.1.2", app_dir="/tmp/app"):
+        helper = APPLE_TOOLS_DIR / "release_paths.sh"
+        res = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail; source "{helper}"; '
+                f'release_out_dir "{app_dir}" "{version}" "{arch}"',
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout.strip()
+
+    def test_arm64_keeps_the_version_directory(self):
+        self.assertEqual(self._out_dir("arm64"), "/tmp/app/build/release/0.1.2")
+
+    def test_other_architectures_get_their_own_directory(self):
+        self.assertEqual(self._out_dir("x86_64"), "/tmp/app/build/release/0.1.2-x86_64")
+
+    def test_sequential_runs_do_not_share_an_output_directory(self):
+        # package_release.sh wipes its output dir before building, so both
+        # architectures of one version must not resolve to the same path.
+        self.assertNotEqual(self._out_dir("arm64"), self._out_dir("x86_64"))
+
+
 if __name__ == "__main__":
     unittest.main()

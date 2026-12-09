@@ -106,6 +106,7 @@
 - [`docs/plans/apple-native.md`](plans/apple-native.md)：原生 Apple（SwiftUI）前端计划与 P0–P3 执行记录（进行中）
 - [`docs/plans/harmony-native.md`](plans/harmony-native.md)：鸿蒙 ArkUI 原生版开发阶段与验证记录（0.5.5 已发布，工程在 `apps/harmony/`）
 - [`docs/plans/apple-drop-x265.md`](plans/apple-drop-x265.md)：原生 Apple 版去掉 x265、改用 VideoToolbox 的开发计划（2026-11-12 计划稿，11-17 更新；本地默认使用 VideoToolbox，发布包仍含 x265）
+- [`docs/plans/apple-intel-mac.md`](plans/apple-intel-mac.md)：原生 Apple macOS Intel（x86_64）experimental 支持计划与真机验收清单（交叉编译 spike 已通过，未真机验收）
 - [内置局域网文件传输开发计划](plans/local-transfer-plan.md)：LocalSend 互操作、独立 Rust 服务、Flutter 收发及照片资源分组（2026-10-17，P0 Windows/Android 验证通过，P1 待开发）。
 - [`docs/plans/v0.4-roadmap.md`](plans/v0.4-roadmap.md)：当前版本路线图（Phase 1 质量闭环 ✅ → Phase 2 ReverseKey1 评估关闭 → Phase 3 动态照片 ✅ → Phase 4 性能与分发）
 - [`docs/plans/huawei-to-apple-plan.md`](plans/huawei-to-apple-plan.md)：Mate 70 原生 HDR 识别、XMAGE 风格、人像与 Live Photo 研究计划（普通 HDR 无需转换）

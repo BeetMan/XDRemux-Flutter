@@ -18,7 +18,8 @@
 #
 # Env: XDREMUX_TRANSFER_TOOLCHAIN (default 1.97.1), XDREMUX_APPLE_TRANSFER_OUT
 #      (default apps/apple/Frameworks), XDREMUX_TRANSFER_SLICES
-#      (subset of "ios ios-sim macos", default all).
+#      (subset of "ios ios-sim macos", default all), XDREMUX_TRANSFER_MACOS_ARCHS
+#      ("arm64" default, or "x86_64" / "arm64 x86_64" for the macos slice).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CRATE="$ROOT/crates/xdremux-transfer-ffi"
@@ -27,6 +28,7 @@ TARGET_DIR="$CRATE/target"
 TOOLCHAIN="${XDREMUX_TRANSFER_TOOLCHAIN:-1.97.1}"
 OUT="${XDREMUX_APPLE_TRANSFER_OUT:-$ROOT/apps/apple/Frameworks}"
 SLICES="${XDREMUX_TRANSFER_SLICES:-ios ios-sim macos}"
+MACOS_ARCHS="${XDREMUX_TRANSFER_MACOS_ARCHS:-arm64}"
 FW=XDRemuxTransferCore
 LIB=libxdremux_transfer.dylib
 STAGE="$TARGET_DIR/apple-xcframework"
@@ -115,7 +117,17 @@ for s in $SLICES; do
       dyld_check "$STAGE/ios-sim/$FW.framework/$FW"
       ARGS+=(-framework "$STAGE/ios-sim/$FW.framework") ;;
     macos)
-      dylib="$(build_slice aarch64-apple-darwin "@rpath/$FW.framework/Versions/A/$FW")"
+      macos_libs=()
+      for arch in $MACOS_ARCHS; do
+        case "$arch" in
+          arm64) triple=aarch64-apple-darwin ;;
+          x86_64) triple=x86_64-apple-darwin ;;
+          *) echo "unknown macos arch: $arch" >&2; exit 2 ;;
+        esac
+        macos_libs+=("$(build_slice "$triple" "@rpath/$FW.framework/Versions/A/$FW")")
+      done
+      dylib="$STAGE/libxdremux_transfer_macos.dylib"
+      lipo -create "${macos_libs[@]}" -output "$dylib"
       versioned_framework "$dylib" "$STAGE/macos"
       dyld_check "$STAGE/macos/$FW.framework/Versions/A/$FW"
       ARGS+=(-framework "$STAGE/macos/$FW.framework") ;;
@@ -130,5 +142,6 @@ xcodebuild -create-xcframework "${ARGS[@]}" -output "$OUT/$FW.xcframework" >/dev
   echo "transfer_ffi_commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "toolchain=$TOOLCHAIN"
   echo "slices=$SLICES"
+  echo "macos_archs=$MACOS_ARCHS"
 } > "$OUT/$FW.xcframework/BUILD_RECORD.txt"
 echo "done: $OUT/$FW.xcframework"
