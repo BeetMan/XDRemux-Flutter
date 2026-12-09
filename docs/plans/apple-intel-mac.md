@@ -18,6 +18,22 @@
 
 这些结果只证明可编译、可链接，不证明 Intel Mac 上能运行或 VideoToolbox 可用。
 
+## WSM 环境 smoke（已实测，2026-12-08；不是 Intel Mac 真机）
+
+测试环境为 WSM，具体实现/虚拟化边界待补；不能据此推断真实 Intel Mac 硬件能力，尤其不能把 VideoToolbox 结果当作硬件验收。
+
+| 项目 | 结果 |
+|---|---|
+| App 启动 | OK |
+| 导入 | OK |
+| 静帧转换 | OK |
+| Live Photo | 未测 |
+| VideoToolbox | OK |
+| x265 | OK |
+| 保存输出 | OK |
+
+结论：x86_64 experimental DMG 在 WSM 中已完成首次功能 smoke。下一阶段仍需 Intel Mac 真机验证启动、VideoToolbox、x265、Live Photo、照片保存与性能；在此之前发布只能标 experimental。
+
 ## 脚本接口
 
 - `xdremux/rust/build_apple.sh`：已有 `XDREMUX_APPLE_ARCHS`，支持 `arm64`、`x86_64` 或 `arm64 x86_64`。
