@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// Platform-aware layout metrics for the views shared by iOS and macOS.
 /// A Mac window has room for wider margins and columns than the phone and
@@ -71,6 +74,17 @@ enum Layout {
 
     /// Widest the stacked page's column may get.
     static let stackedColumnWidth: CGFloat = 720
+
+    /// Height below which the Mac window cannot go. The sheets are laid out
+    /// for 820pt, but a display shorter than that gets what fits on it: a
+    /// window taller than the screen cannot be scrolled to.
+    static var windowMinHeight: CGFloat {
+        #if os(macOS)
+        min(820, (NSScreen.main?.visibleFrame.height ?? 820) - 40)
+        #else
+        0
+        #endif
+    }
 
     /// Corner radius of the cards of a page: the preview and every panel
     /// are drawn with this one, so a page reads as a single set.

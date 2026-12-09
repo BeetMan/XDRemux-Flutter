@@ -141,8 +141,9 @@ struct ContentView: View {
         .toolbar { toolbarContent }
         // The sheets below are laid out for at least 900×800 (the viewer and
         // the round-trip flow are the tallest); a smaller window clips them
-        // instead of shrinking them, so the window cannot go below this.
-        .frame(minWidth: 960, minHeight: 820)
+        // instead of shrinking them, so the window cannot go below this —
+        // unless the display itself is shorter.
+        .frame(minWidth: 960, minHeight: Layout.windowMinHeight)
         #else
         .photosImport(isPresented: $showPhotosPicker, model: model)
         #endif

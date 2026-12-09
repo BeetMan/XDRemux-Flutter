@@ -437,11 +437,14 @@ struct PreviewCard: View {
         openViewer()
     }
 
+    /// The viewer only takes the card's images when they are this photo's:
+    /// while the card still shows the previous photo, the viewer has to
+    /// decode the selected one itself.
     private func openViewer() {
-        guard let hdrImage else { return }
-        onOpenViewer(PhotoViewerRequest(
-            start: item.id,
-            opening: .init(image: hdrImage, sdrImage: hasHDR ? sdrImage : nil, isHDR: hasHDR)))
+        let opening: PhotoViewer.Loaded? = loadedItem == item.id
+            ? hdrImage.map { .init(image: $0, sdrImage: hasHDR ? sdrImage : nil, isHDR: hasHDR) }
+            : nil
+        onOpenViewer(PhotoViewerRequest(start: item.id, opening: opening))
     }
 
     /// What the viewer shows for a photo it pages to: the same choice of

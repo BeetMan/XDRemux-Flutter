@@ -103,7 +103,7 @@ struct RoundTripView: View {
             #endif
         }
         #if os(macOS)
-        .frame(minWidth: 680, minHeight: 720)
+        .frame(minWidth: 680, minHeight: min(720, Layout.windowMinHeight))
         #endif
     }
 }

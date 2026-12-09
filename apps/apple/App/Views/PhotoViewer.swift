@@ -71,7 +71,8 @@ struct PhotoViewer: View {
         .statusBarHidden(controlsHidden)
         .persistentSystemOverlays(controlsHidden ? .hidden : .automatic)
         #else
-        .frame(minWidth: 900, idealWidth: 1200, minHeight: 640, idealHeight: 800)
+        .frame(minWidth: 900, idealWidth: 1200,
+               minHeight: min(640, Layout.windowMinHeight), idealHeight: 800)
         #endif
     }
 
