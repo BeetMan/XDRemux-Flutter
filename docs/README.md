@@ -62,7 +62,7 @@
 | [operations/releasing.md](operations/releasing.md) | 发版清单、资产命名、鸿蒙本地发布、历史踩坑 |
 | [operations/ci.md](operations/ci.md) | 九个 workflow 剖析（触发规则、runner 矩阵、修改纪律） |
 | [operations/installing.md](operations/installing.md) | 各平台侧载与 macOS 授权步骤 |
-| [operations/current-status.md](operations/current-status.md) | **当前开发状态快照**：发布版本、主线能力、开放 PR 与维护重点；超过约两周即重写，历史快照按日期归档为 `archive/current-status-YYYYMMDD.md`（上一版 [20261128](archive/current-status-20261128.md)） |
+| [operations/current-status.md](operations/current-status.md) | **当前开发状态快照**：发布版本、主线能力、开放 PR 与维护重点；超过约两周即重写，历史快照按日期归档为 `archive/current-status-YYYYMMDD.md`（上一版 [20261208](archive/current-status-20261208.md)） |
 | [screenshots/apple-native-0.1.0/README.md](screenshots/apple-native-0.1.0/README.md) | 原生 Apple 0.1.0 的 macOS、iPad / iPhone 真机与 Duo 模拟器截图证据 |
 | [testing/local-transfer-p30.md](testing/local-transfer-p30.md) 等 `testing/local-transfer-*.md` | 局域网互传各阶段真机记录（P1–P32，20 余篇）：Windows / Android / OHOS 与官方 LocalSend 互通、发现顺序、收件箱对账、崩溃与运行时边界 |
 
