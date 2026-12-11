@@ -120,12 +120,10 @@ struct SettingsView: View {
                 #if os(macOS)
                 Section {
                     Button("导入 Flutter 检查点…") { importingCheckpoint = true }
-                        .help("读取 Flutter 版的 xdremux_checkpoint.jsonl，把它的队列接着转")
                     Button("导出 Flutter 检查点…") {
                         checkpointDocument = TextFileDocument(text: model.exportCheckpointJSONL())
                         exportingCheckpoint = true
                     }
-                    .help("把当前队列写成 Flutter 版能读取的 xdremux_checkpoint.jsonl")
                 } header: {
                     Text("Flutter 版")
                 } footer: {
@@ -160,7 +158,7 @@ struct SettingsView: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 460, minHeight: 520)
+        .frame(minWidth: 560, minHeight: 600)
         #endif
     }
 

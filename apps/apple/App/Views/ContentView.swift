@@ -76,10 +76,12 @@ struct ContentView: View {
             } else {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     PhotoListView(model: model, pushesDetail: false)
-                        // Capped so an unfolded phone keeps room for the
-                        // two-column detail; without a max the balanced
+                        // Capped on iOS so an unfolded phone keeps room for
+                        // the two-column detail; without a max the balanced
                         // style hands the sidebar half the screen.
-                        .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 300)
+                        .navigationSplitViewColumnWidth(min: Layout.sidebarMinWidth,
+                                                        ideal: Layout.sidebarIdealWidth,
+                                                        max: Layout.sidebarMaxWidth)
                         #if os(iOS)
                         .toolbar { toolbarContent }
                         #endif
@@ -137,6 +139,11 @@ struct ContentView: View {
         }
         #if os(macOS)
         .toolbar { toolbarContent }
+        // The sheets below are laid out for at least 900×800 (the viewer and
+        // the round-trip flow are the tallest); a smaller window clips them
+        // instead of shrinking them, so the window cannot go below this —
+        // unless the display itself is shorter.
+        .frame(minWidth: 960, minHeight: Layout.windowMinHeight)
         #else
         .photosImport(isPresented: $showPhotosPicker, model: model)
         #endif
@@ -255,6 +262,14 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            #if os(macOS)
+            // In a `.secondaryAction` group of their own these are laid out
+            // between the title and the trailing items, and the sidebar
+            // animating open re-spaces them on the way; in the trailing
+            // group they stay where they are.
+            clearFinishedButton
+            clearAllButton
+            #endif
             #if os(iOS)
             Menu {
                 Button {
@@ -276,7 +291,7 @@ struct ContentView: View {
             } label: {
                 Label("导入", systemImage: "plus")
             }
-            .help("从文件导入 OPPO 原始照片（也可以拖到窗口里）")
+            .help("导入")
             #endif
             // Next to import on every device: photos coming in, going out.
             transferButton
@@ -285,6 +300,11 @@ struct ContentView: View {
                 clearMenu
                 settingsButton
             }
+            #if os(macOS)
+            roundTripButton
+            organizeButton
+            settingsButton
+            #endif
         }
         #if os(iOS)
         ToolbarItemGroup(placement: batchPlacement) {
@@ -305,28 +325,38 @@ struct ContentView: View {
             batchActionButton
         }
         #endif
+        #if os(iOS)
         ToolbarItemGroup(placement: .secondaryAction) {
             if !hasSideRail {
                 saveAllMenuButton
                 clearFinishedButton
                 clearAllButton
             }
-            Button {
-                showRoundTrip = true
-            } label: {
-                Label("一帧影像，动用两台手机", systemImage: "arrow.triangle.2.circlepath.camera")
-            }
-            .help("OPPO 原始照片 → Apple 编辑副本 → iPhone 编辑 → 写回原机水印与元数据")
-            Button {
-                showOrganize = true
-            } label: {
-                Label("批量整理", systemImage: "folder.badge.gearshape")
-            }
-            .help("按拍摄模式把原始照片复制到分类文件夹，不做转换")
+            roundTripButton
+            organizeButton
             if !hasSideRail {
                 settingsButton
             }
         }
+        #endif
+    }
+
+    private var roundTripButton: some View {
+        Button {
+            showRoundTrip = true
+        } label: {
+            Label("一帧影像，动用两台手机", systemImage: "arrow.triangle.2.circlepath.camera")
+        }
+        .help("一帧影像，动用两台手机")
+    }
+
+    private var organizeButton: some View {
+        Button {
+            showOrganize = true
+        } label: {
+            Label("批量整理", systemImage: "folder.badge.gearshape")
+        }
+        .help("批量整理")
     }
 
     /// A phone held upright whose status area is on the trailing side (a
@@ -349,7 +379,7 @@ struct ContentView: View {
         } label: {
             Label("局域网传输", systemImage: "wifi")
         }
-        .help("与同一局域网内的 XDRemux / LocalSend 设备互传照片")
+        .help("局域网传输")
     }
 
     /// iOS only; macOS writes outputs to a folder and has nothing to save.
@@ -389,7 +419,7 @@ struct ContentView: View {
             Label("清除已完成", systemImage: "checklist")
         }
         .disabled(model.finishedCount == 0)
-        .help("把已转换的照片移出列表；输出文件保留")
+        .help("清除已完成")
     }
 
     private var clearAllButton: some View {
@@ -399,7 +429,7 @@ struct ContentView: View {
             Label("清除全部", systemImage: "trash")
         }
         .disabled(model.clearableCount == 0)
-        .help("把列表里的照片全部移出；输出文件保留")
+        .help("清除全部")
     }
 
     private var settingsButton: some View {
@@ -408,6 +438,7 @@ struct ContentView: View {
         } label: {
             Label("设置", systemImage: "slider.horizontal.3")
         }
+        .help("设置")
     }
 
     /// iOS: the bottom bar of the list column, where the thumb is on a
@@ -481,7 +512,7 @@ struct ContentView: View {
                     Label("停止转换", systemImage: "stop.fill")
                 }
             }
-            .help("停止队列并取消正在进行的转换；已完成的不受影响")
+            .help("停止转换")
         } else {
             Button {
                 model.convertAll()
@@ -497,6 +528,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.convertibleCount == 0)
+            .help("全部转换")
         }
     }
 }
@@ -601,7 +633,6 @@ struct PhotoRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             ThumbnailView(image: item.thumbnail)
-                .frame(width: 60, height: 60)
             // Three lines at body / caption / caption; the spacing keeps
             // them readable as separate lines without outgrowing the thumb.
             VStack(alignment: .leading, spacing: 4) {
@@ -645,6 +676,7 @@ struct PhotoRow: View {
 
 struct ThumbnailView: View {
     let image: CGImage?
+    static let side: CGFloat = 60
 
     var body: some View {
         ZStack {
@@ -653,10 +685,14 @@ struct ThumbnailView: View {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFill()
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
                 Image(systemName: "photo").foregroundStyle(.secondary)
             }
         }
+        // The clip comes after the square: `scaledToFill` lets a photo that
+        // is not square draw past the 60×60 bounds, and clipping the image
+        // itself would leave the corners it rounds outside the visible square.
+        .frame(width: Self.side, height: Self.side)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }

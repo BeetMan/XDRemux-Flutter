@@ -397,22 +397,6 @@
         }
       }
     },
-    "OPPO 原始照片 → Apple 编辑副本 → iPhone 编辑 → 写回原机水印与元数据": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPPO original → Apple edit copy → edit on iPhone → write the watermark and metadata back"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPPO 原始照片 → Apple 编辑副本 → iPhone 编辑 → 写回原机水印与元数据"
-          }
-        }
-      }
-    },
     "OPPO 条目": {
       "localizations": {
         "en": {
@@ -576,22 +560,6 @@
         }
       }
     },
-    "与同一局域网内的 XDRemux / LocalSend 设备互传照片": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send photos to and receive them from XDRemux or LocalSend on the same network"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "与同一局域网内的 XDRemux / LocalSend 设备互传照片"
-          }
-        }
-      }
-    },
     "专业模式": {
       "localizations": {
         "en": {
@@ -684,22 +652,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "从文件导入"
-          }
-        }
-      }
-    },
-    "从文件导入 OPPO 原始照片（也可以拖到窗口里）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Import OPPO originals from Files, or drop them onto the window"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从文件导入 OPPO 原始照片（也可以拖到窗口里）"
           }
         }
       }
@@ -940,22 +892,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "停止转换"
-          }
-        }
-      }
-    },
-    "停止队列并取消正在进行的转换；已完成的不受影响": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stops the queue and cancels conversions in progress. Finished photos are kept."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "停止队列并取消正在进行的转换；已完成的不受影响"
           }
         }
       }
@@ -2608,22 +2544,6 @@
         }
       }
     },
-    "把当前队列写成 Flutter 版能读取的 xdremux_checkpoint.jsonl": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Writes the current queue as an xdremux_checkpoint.jsonl the Flutter app can read"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "把当前队列写成 Flutter 版能读取的 xdremux_checkpoint.jsonl"
-          }
-        }
-      }
-    },
     "拍摄时间": {
       "localizations": {
         "en": {
@@ -2732,22 +2652,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "按住查看没有 HDR 时这张照片的样子"
-          }
-        }
-      }
-    },
-    "按拍摄模式把原始照片复制到分类文件夹，不做转换": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copies originals into one folder per capture mode without converting them"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "按拍摄模式把原始照片复制到分类文件夹，不做转换"
           }
         }
       }
@@ -3852,22 +3756,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "请输入对方的 IP:端口，例如 192.168.1.20:53317"
-          }
-        }
-      }
-    },
-    "读取 Flutter 版的 xdremux_checkpoint.jsonl，把它的队列接着转": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reads the Flutter app's xdremux_checkpoint.jsonl and continues its queue"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "读取 Flutter 版的 xdremux_checkpoint.jsonl，把它的队列接着转"
           }
         }
       }
@@ -5312,22 +5200,6 @@
         }
       }
     },
-    "把列表里的照片全部移出；输出文件保留": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove every photo from the list; output files are kept"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "把列表里的照片全部移出；输出文件保留"
-          }
-        }
-      }
-    },
     "从列表移出全部 %lld 张照片并删除导入的副本；已转换的输出文件保留。": {
       "localizations": {
         "en": {
@@ -5424,22 +5296,6 @@
         }
       }
     },
-    "点击全屏查看；按住查看没有 HDR 时这张照片的样子": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Click to view full screen; press and hold to see this photo without HDR"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "点击全屏查看；按住查看没有 HDR 时这张照片的样子"
-          }
-        }
-      }
-    },
     "点击全屏查看": {
       "localizations": {
         "en": {
@@ -5488,22 +5344,6 @@
         }
       }
     },
-    "把已转换的照片移出列表；输出文件保留": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Removes the converted photos from the list; the output files stay"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "把已转换的照片移出列表；输出文件保留"
-          }
-        }
-      }
-    },
     "已存入照片 %lld 张": {
       "localizations": {
         "en": {
@@ -5548,6 +5388,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "其中 %lld 张尚未存入照片。"
+          }
+        }
+      }
+    },
+    "全屏查看": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Full Screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全屏查看"
           }
         }
       }

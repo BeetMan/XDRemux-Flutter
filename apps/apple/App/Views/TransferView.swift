@@ -97,7 +97,7 @@ struct TransferView: View {
             Text("删除收件箱里的 \(model.inbox.count) 个文件。已存入照片或加入列表的副本不受影响。")
         }
         #if os(macOS)
-        .frame(minWidth: 520, minHeight: 560)
+        .frame(minWidth: 640, minHeight: 640)
         #endif
     }
 
