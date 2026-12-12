@@ -39,19 +39,33 @@ impl From<&str> for IsoParseError {
     }
 }
 
-pub(crate) fn validate(f: &[f32]) -> Result<(), String> {
+fn validate_floats(f: &[f32], allow_negative_offsets: bool) -> Result<(), String> {
     if f.len() != 20 || f.iter().any(|v| !v.is_finite()) {
         return Err("gain-map metadata must contain 20 finite values".into());
     }
     for c in 0..3 {
-        if f[c] <= 0.0 || f[4 + c] < f[c] || f[7 + c] <= 0.0 || f[10 + c] < 0.0 || f[13 + c] < 0.0 {
-            return Err("gain-map metadata has invalid boost, gamma or offset".into());
+        if f[c] <= 0.0 || f[4 + c] < f[c] || f[7 + c] <= 0.0 {
+            return Err("gain-map metadata has invalid boost or gamma".into());
+        }
+        if !allow_negative_offsets && (f[10 + c] < 0.0 || f[13 + c] < 0.0) {
+            return Err("gain-map metadata has invalid offset".into());
         }
     }
     if f[16] < 1.0 || f[17] < f[16] || f[18] <= 0.0 {
         return Err("gain-map metadata has invalid HDR capacity".into());
     }
     Ok(())
+}
+
+pub(crate) fn validate(f: &[f32]) -> Result<(), String> {
+    validate_floats(f, false)
+}
+
+/// ISO 21496-1 stores both offsets as signed rationals. Unlike the legacy
+/// Adobe fallback accepted by this module, negative ISO offsets are valid and
+/// must survive a JPEG remux.
+fn validate_iso_floats(f: &[f32]) -> Result<(), String> {
+    validate_floats(f, true)
 }
 
 struct Cursor<'a> {
@@ -74,50 +88,68 @@ impl Cursor<'_> {
     fn u32(&mut self) -> Result<u32, String> {
         Ok(u32::from_be_bytes(self.take()?))
     }
-    fn rational(&mut self, signed: bool, common: Option<u32>) -> Result<f32, String> {
+    fn rational(&mut self, signed: bool) -> Result<(i64, u32), String> {
         let n = self.take::<4>()?;
         let numerator = if signed {
-            i32::from_be_bytes(n) as f64
+            i64::from(i32::from_be_bytes(n))
         } else {
-            u32::from_be_bytes(n) as f64
+            i64::from(u32::from_be_bytes(n))
         };
-        let denominator = match common {
-            Some(d) => d,
-            None => self.u32()?,
-        };
+        let denominator = self.u32()?;
         if denominator == 0 {
             return Err("ISO gain-map denominator is zero".into());
         }
-        Ok((numerator / denominator as f64) as f32)
+        Ok((numerator, denominator))
     }
+}
+
+fn rational_float((numerator, denominator): (i64, u32)) -> f32 {
+    (numerator as f64 / f64::from(denominator)) as f32
 }
 
 pub(crate) fn parse_iso(data: &[u8]) -> Result<Metadata, IsoParseError> {
     let mut r = Cursor { data, pos: 0 };
     let min_version = u16::from_be_bytes(r.take()?);
-    let writer_version = u16::from_be_bytes(r.take()?);
+    let _writer_version = u16::from_be_bytes(r.take()?);
     let flags = r.take::<1>()?[0];
     if min_version != 0 {
         return Err(IsoParseError::UnsupportedVersion(min_version));
     }
-    if flags & 4 != 0 {
-        return Err("HDR-base ISO JPEG gain maps are not supported".into());
-    }
-    if flags & 0x33 != 0 {
-        return Err("unsupported ISO JPEG gain-map flags".into());
+    if flags & 0x3f != 0 {
+        return Err(format!("nonzero reserved ISO JPEG gain-map flags 0x{flags:02x}").into());
     }
     let channels = if flags & 0x80 != 0 { 3 } else { 1 };
-    let common = if flags & 8 != 0 { Some(r.u32()?) } else { None };
+    let base_headroom = r.rational(false)?;
+    let alternate_headroom = r.rational(false)?;
+    let base_cross = base_headroom.0 as u128 * u128::from(alternate_headroom.1);
+    let alternate_cross = alternate_headroom.0 as u128 * u128::from(base_headroom.1);
+    if base_cross == alternate_cross {
+        return Err("ISO gain-map base and alternate headrooms must differ".into());
+    }
+    if base_cross > alternate_cross {
+        return Err("HDR-base ISO JPEG gain maps are not supported".into());
+    }
     let mut f = vec![0.0; 20];
-    f[16] = r.rational(false, common)?.exp2();
-    f[17] = r.rational(false, common)?.exp2();
+    f[16] = rational_float(base_headroom).exp2();
+    f[17] = rational_float(alternate_headroom).exp2();
     f[18] = f[17];
     for c in 0..channels {
-        f[c] = r.rational(true, common)?.exp2();
-        f[4 + c] = r.rational(true, common)?.exp2();
-        f[7 + c] = r.rational(false, common)?;
-        f[10 + c] = r.rational(true, common)?;
-        f[13 + c] = r.rational(true, common)?;
+        let minimum = r.rational(true)?;
+        let maximum = r.rational(true)?;
+        if i128::from(minimum.0) * i128::from(maximum.1)
+            > i128::from(maximum.0) * i128::from(minimum.1)
+        {
+            return Err(format!("ISO gain-map minimum exceeds maximum for channel {c}").into());
+        }
+        let gamma = r.rational(false)?;
+        if gamma.0 == 0 {
+            return Err(format!("ISO gain-map gamma is zero for channel {c}").into());
+        }
+        f[c] = rational_float(minimum).exp2();
+        f[4 + c] = rational_float(maximum).exp2();
+        f[7 + c] = rational_float(gamma);
+        f[10 + c] = rational_float(r.rational(true)?);
+        f[13 + c] = rational_float(r.rational(true)?);
     }
     if channels == 1 {
         for start in [0, 4, 7, 10, 13] {
@@ -125,10 +157,7 @@ pub(crate) fn parse_iso(data: &[u8]) -> Result<Metadata, IsoParseError> {
             f[start + 2] = f[start];
         }
     }
-    if writer_version == 0 && r.pos != data.len() {
-        return Err("unexpected trailing ISO JPEG metadata bytes".into());
-    }
-    validate(&f)?;
+    validate_iso_floats(&f)?;
     Ok(Metadata {
         floats: f,
         use_base_color_space: flags & 0x40 != 0,
@@ -218,7 +247,7 @@ pub(crate) fn parse_adobe_fallback(xmp: &[u8]) -> Result<Metadata, String> {
                 }
             }
             Event::DocType(_) | Event::CData(_) | Event::GeneralRef(_) => {
-                return Err("unsupported Adobe XMP content".into())
+                return Err("unsupported Adobe XMP content".into());
             }
             Event::Eof => break,
             _ => (),
@@ -533,23 +562,12 @@ mod tests {
         }
     }
 
-    fn iso(common: bool, multichannel: bool) -> Vec<u8> {
-        let mut bytes = vec![
-            0,
-            0,
-            0,
-            0,
-            0x40 | if common { 8 } else { 0 } | if multichannel { 0x80 } else { 0 },
-        ];
+    fn iso(multichannel: bool) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0, 0, 0x40 | if multichannel { 0x80 } else { 0 }];
         let d = 100u32;
-        if common {
-            bytes.extend(d.to_be_bytes());
-        }
         let mut rational = |n: i32| {
             bytes.extend(n.to_be_bytes());
-            if !common {
-                bytes.extend(d.to_be_bytes());
-            }
+            bytes.extend(d.to_be_bytes());
         };
         rational(0);
         rational(300);
@@ -561,36 +579,93 @@ mod tests {
         bytes
     }
     #[test]
-    fn iso_scalar_common_and_individual_denominators_agree() {
-        let a = parse_iso(&iso(true, false)).unwrap();
-        let b = parse_iso(&iso(false, false)).unwrap();
-        assert_eq!(a.floats, b.floats);
-        assert_eq!(&a.floats[..3], &[0.5; 3]);
-        assert_eq!(&a.floats[4..7], &[8.0; 3]);
-        assert!(a.use_base_color_space);
+    fn iso_scalar_values_decode() {
+        let metadata = parse_iso(&iso(false)).unwrap();
+        assert_eq!(&metadata.floats[..3], &[0.5; 3]);
+        assert_eq!(&metadata.floats[4..7], &[8.0; 3]);
+        assert!(metadata.use_base_color_space);
     }
     #[test]
     fn iso_keeps_distinct_channels_and_application_color_space() {
-        let mut bytes = iso(false, true);
+        let mut bytes = iso(true);
         bytes[4] &= !0x40;
         let metadata = parse_iso(&bytes).unwrap();
         assert_eq!(&metadata.floats[4..7], &[8.0, 16.0, 32.0]);
         assert!(!metadata.use_base_color_space);
     }
+
+    #[test]
+    fn iso_final_layout_rejects_draft_flags_and_accepts_trailing_bytes() {
+        let mut draft_common_denominator = iso(false);
+        draft_common_denominator[4] |= 0x08;
+        assert!(parse_iso(&draft_common_denominator).is_err());
+
+        let mut future = iso(false);
+        future[3] = 1; // higher backwards-compatible writer version
+        future.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
+        let metadata = parse_iso(&future).unwrap();
+        assert_eq!(&metadata.floats[4..7], &[8.0; 3]);
+
+        let mut version_zero_trailing = iso(false);
+        version_zero_trailing.push(0);
+        assert!(parse_iso(&version_zero_trailing).is_ok());
+    }
+
+    #[test]
+    fn iso_headroom_equality_uses_exact_rationals() {
+        let mut close = iso(false);
+        close[5..9].copy_from_slice(&1u32.to_be_bytes());
+        close[9..13].copy_from_slice(&1u32.to_be_bytes());
+        close[13..17].copy_from_slice(&16_777_217u32.to_be_bytes());
+        close[17..21].copy_from_slice(&16_777_216u32.to_be_bytes());
+        assert!(parse_iso(&close).is_ok());
+
+        let mut equal = close.clone();
+        equal[13..17].copy_from_slice(&1u32.to_be_bytes());
+        equal[17..21].copy_from_slice(&1u32.to_be_bytes());
+        let error = match parse_iso(&equal) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("equal headrooms must be rejected"),
+        };
+        assert!(error.contains("headrooms must differ"), "{error}");
+
+        let mut downward = close;
+        downward[5..9].copy_from_slice(&16_777_217u32.to_be_bytes());
+        downward[9..13].copy_from_slice(&16_777_216u32.to_be_bytes());
+        downward[13..17].copy_from_slice(&1u32.to_be_bytes());
+        downward[17..21].copy_from_slice(&1u32.to_be_bytes());
+        let error = match parse_iso(&downward) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("HDR-base headrooms must be rejected"),
+        };
+        assert!(error.contains("HDR-base"), "{error}");
+    }
+
+    #[test]
+    fn iso_accepts_signed_negative_offsets() {
+        let mut bytes = iso(false);
+        // First channel baseOffset and alternateOffset are the final two
+        // rationals in the single-channel payload.
+        bytes[45..49].copy_from_slice(&(-25_i32).to_be_bytes());
+        bytes[49..53].copy_from_slice(&100_u32.to_be_bytes());
+        bytes[53..57].copy_from_slice(&(-50_i32).to_be_bytes());
+        bytes[57..61].copy_from_slice(&100_u32.to_be_bytes());
+        let metadata = parse_iso(&bytes).unwrap();
+        assert_eq!(&metadata.floats[10..13], &[-0.25; 3]);
+        assert_eq!(&metadata.floats[13..16], &[-0.5; 3]);
+    }
     #[test]
     fn iso_rejects_every_truncated_prefix() {
-        for common in [false, true] {
-            for multi in [false, true] {
-                let data = iso(common, multi);
-                for len in 0..data.len() {
-                    assert!(parse_iso(&data[..len]).is_err(), "prefix {len}");
-                }
+        for multi in [false, true] {
+            let data = iso(multi);
+            for len in 0..data.len() {
+                assert!(parse_iso(&data[..len]).is_err(), "prefix {len}");
             }
         }
     }
     #[test]
     fn iso_rejects_bad_version_flags_denominators_and_overflow() {
-        let mut data = iso(true, false);
+        let mut data = iso(false);
         data[1] = 1;
         assert!(parse_iso(&data).is_err());
         data[1] = 0;
@@ -600,16 +675,10 @@ mod tests {
         data[4] |= 1;
         assert!(parse_iso(&data).is_err());
         data[4] &= !1;
-        data[5..9].fill(0);
-        assert!(parse_iso(&data).is_err());
-        let mut data = iso(false, false);
         data[9..13].fill(0);
         assert!(parse_iso(&data).is_err());
-        let mut data = iso(true, false);
+        let mut data = iso(false);
         data[13..17].copy_from_slice(&u32::MAX.to_be_bytes());
-        assert!(parse_iso(&data).is_err());
-        let mut data = iso(true, false);
-        data.push(0);
         assert!(parse_iso(&data).is_err());
     }
     fn apple_xmp(fields: &str) -> Vec<u8> {
@@ -617,7 +686,9 @@ mod tests {
     }
     #[test]
     fn apple_xmp_headroom_is_log2_and_namespace_alias_independent() {
-        let xmp = apple_xmp("<h:HDRGainMapVersion>131072</h:HDRGainMapVersion><h:HDRGainMapHeadroom>3</h:HDRGainMapHeadroom>");
+        let xmp = apple_xmp(
+            "<h:HDRGainMapVersion>131072</h:HDRGainMapVersion><h:HDRGainMapHeadroom>3</h:HDRGainMapHeadroom>",
+        );
         let metadata = parse_apple(&xmp, None).unwrap().unwrap();
         assert_eq!(&metadata.floats[4..7], &[8.0; 3]);
         assert!(!metadata.use_base_color_space);
@@ -641,7 +712,9 @@ mod tests {
         )
         .is_err());
         for value in ["NaN", "inf", "-1", "nonsense"] {
-            let fields = format!("<h:HDRGainMapVersion>131072</h:HDRGainMapVersion><h:HDRGainMapHeadroom>{value}</h:HDRGainMapHeadroom>");
+            let fields = format!(
+                "<h:HDRGainMapVersion>131072</h:HDRGainMapVersion><h:HDRGainMapHeadroom>{value}</h:HDRGainMapHeadroom>"
+            );
             assert!(parse_apple(&apple_xmp(&fields), None).is_err());
         }
     }
@@ -696,7 +769,7 @@ mod tests {
     }
     #[test]
     fn metadata_validation_rejects_nonfinite_and_inverted_ranges() {
-        let original = parse_iso(&iso(false, false)).unwrap().floats;
+        let original = parse_iso(&iso(false)).unwrap().floats;
         for (index, value) in [(7, 0.0), (10, -1.0), (4, 0.1), (17, 0.5), (0, f32::NAN)] {
             let mut f = original.clone();
             f[index] = value;
