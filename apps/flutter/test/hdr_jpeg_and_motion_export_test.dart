@@ -127,7 +127,7 @@ void main() {
   });
 
   group('Task A & B FFI integration (local sample gate)', () {
-    const sampleDir = '/Volumes/MacData/XDRemux/test-media/p0-2-verify';
+    const sampleDir = '../../../test-media/p0-2-verify';
     final oppoSample = File('$sampleDir/IMG20260807144352.heic');
     final liveStill = File('$sampleDir/IMG_3715.HEIC');
     final liveMovie = File('$sampleDir/IMG_3715.mov');
