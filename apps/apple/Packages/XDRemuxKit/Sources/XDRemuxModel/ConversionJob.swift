@@ -51,8 +51,7 @@ public struct PipelineOutcome: Equatable, Sendable {
     }
 }
 
-/// Photographic Styles 3 post-processing (`xdremux_inject_texture_styles` +
-/// `xdremux_inject_semantic_mattes`); optional on a backend.
+/// Photographic Styles 3 post-processing (`xdremux_apply_styles3`); optional on a backend.
 public protocol Styles3Backend: Sendable {
     /// Rewrites `path` in place. Throws when either injection fails.
     func injectStyles3(path: String, grainSeed: UInt64) async throws

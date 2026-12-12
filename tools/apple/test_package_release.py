@@ -210,6 +210,65 @@ esac
             self.assertIn("--options runtime", lines[1])
             self.assertIn(f"--entitlements {ent}", lines[1])
 
+    def test_sign_and_verify_includes_texture_adapter_helper(self):
+        helper_script = APPLE_TOOLS_DIR / "macos_release_signing.sh"
+        with tempfile.TemporaryDirectory(prefix="xdremux-helper-sig-") as tmp:
+            root = Path(tmp)
+            app = root / "XDRemux.app"
+            fw = app / "Contents/Frameworks/XDRemuxTransferCore.framework"
+            fw.mkdir(parents=True)
+            helper_bin = app / "Contents/Helpers/xdremux-texture-adapter"
+            helper_bin.parent.mkdir(parents=True)
+            helper_bin.write_bytes(b"#!/bin/sh\n")
+            helper_bin.chmod(0o755)
+            ent = root / "app.entitlements"
+            ent.write_text("<plist/>")
+            helper_ent = root / "helper.entitlements"
+            helper_ent.write_text("<plist/>")
+            log = root / "codesign.log"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            cs = bin_dir / "codesign"
+            cs.write_text(f"""#!/bin/sh
+echo "$*" >> "{log}"
+case "$1" in
+  -dvv)
+    case "$2" in
+      *XDRemuxTransferCore.framework)
+        echo "Authority=Developer ID Application: Beet Man (W94G5B6VGC)" >&2
+        echo "Timestamp=2026-11-26 21:00:00 +0000" >&2
+        ;;
+      *)
+        echo "Authority=Developer ID Application: Beet Man (W94G5B6VGC)" >&2
+        echo "flags=0x10000(runtime)" >&2
+        echo "Timestamp=2026-11-26 21:00:00 +0000" >&2
+        ;;
+    esac
+    ;;
+esac
+""")
+            cs.chmod(0o755)
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+            res = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'set -euo pipefail; source "{helper_script}"; '
+                    f'sign_macos_bundle_developer_id "{app}" "Developer ID Application: Beet Man (W94G5B6VGC)" "{ent}" "{helper_ent}"; '
+                    f'verify_macos_developer_id_signature "{app}"',
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            lines = log.read_text().splitlines()
+            self.assertIn("XDRemuxTransferCore.framework", lines[0])
+            self.assertIn("xdremux-texture-adapter", lines[1])
+            self.assertIn(f"--entitlements {helper_ent}", lines[1])
+            self.assertIn("--options runtime", lines[1])
+            self.assertIn(f"--entitlements {ent}", lines[2])
+
     def test_verify_rejects_missing_runtime_or_timestamp(self):
         helper = APPLE_TOOLS_DIR / "macos_release_signing.sh"
         with tempfile.TemporaryDirectory(prefix="xdremux-bad-sig-") as tmp:
@@ -352,6 +411,62 @@ class ReleaseOutDirTest(unittest.TestCase):
         # package_release.sh wipes its output dir before building, so both
         # architectures of one version must not resolve to the same path.
         self.assertNotEqual(self._out_dir("arm64"), self._out_dir("x86_64"))
+
+
+@unittest.skipUnless(os.name == "posix", "requires Bash")
+class TextureAdapterEmbedTest(unittest.TestCase):
+    def _run_embed(self, target_dir, env_overrides=None, mock_swift=None):
+        script = APPLE_TOOLS_DIR / "embed_texture_adapter.sh"
+        env = dict(os.environ)
+        for key in (
+            "XDREMUX_MACOS_ARCH",
+            "ARCHS",
+            "PLATFORM_NAME",
+            "XDREMUX_SKIP_ADAPTER_BUILD",
+            "XDREMUX_HELPER_ENTITLEMENTS",
+        ):
+            env.pop(key, None)
+        env["TARGET_BUILD_DIR"] = str(target_dir)
+        env["CONTENTS_FOLDER_PATH"] = "XDRemux.app/Contents"
+        env["CODE_SIGNING_ALLOWED"] = "NO"
+        if mock_swift is not None:
+            bin_dir = target_dir / "mock_bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            swift_bin = bin_dir / "swift"
+            swift_bin.write_text(mock_swift)
+            swift_bin.chmod(0o755)
+            env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+        if env_overrides:
+            env.update(env_overrides)
+        return subprocess.run(
+            ["bash", str(script)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_x86_64_skips_adapter_without_invoking_swift(self):
+        with tempfile.TemporaryDirectory(prefix="xdremux-embed-intel-") as tmp:
+            root = Path(tmp)
+            helper_dest = root / "out/XDRemux.app/Contents/Helpers/xdremux-texture-adapter"
+            helper_dest.parent.mkdir(parents=True, exist_ok=True)
+            helper_dest.write_text("stale")
+            swift_fail = "#!/bin/sh\necho 'swift should not run for x86_64' >&2\nexit 99\n"
+
+            for extra_env in (
+                {"XDREMUX_MACOS_ARCH": "x86_64", "ARCHS": "x86_64"},
+                {"XDREMUX_MACOS_ARCH": "x86_64"},
+                {"ARCHS": "x86_64"},
+            ):
+                helper_dest.write_text("stale")
+                res = self._run_embed(root / "out", extra_env, mock_swift=swift_fail)
+                self.assertEqual(res.returncode, 0, f"{extra_env}: {res.stderr}")
+                self.assertFalse(helper_dest.exists(), f"{extra_env} left helper behind")
+
+    def test_package_release_gates_helper_check_on_arm64(self):
+        pkg_sh = (APPLE_TOOLS_DIR / "package_release.sh").read_text()
+        self.assertIn('if [ "$MACOS_ARCH" = arm64 ]; then', pkg_sh)
+        self.assertIn('test ! -e "$MAC_APP/Contents/Helpers/xdremux-texture-adapter"', pkg_sh)
 
 
 if __name__ == "__main__":

@@ -622,6 +622,9 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal
           bash tools/native/build-transfer.sh macos
 
+      - name: Build Apple texture adapter
+        run: swift build --package-path xdremux/apple-texture-adapter -c release --arch arm64
+
       - name: Install Dart dependencies
         working-directory: apps/flutter
         run: flutter pub get --enforce-lockfile
@@ -643,6 +646,8 @@ jobs:
           test -x "$DY" || { echo "Rust dylib is not executable" >&2; exit 1; }
           test -f "$APP/Contents/Frameworks/libxdremux_transfer.dylib" || {
             echo "Local transfer dylib missing from the bundle" >&2; exit 1; }
+          test -x "$APP/Contents/Helpers/xdremux-texture-adapter" || {
+            echo "xdremux-texture-adapter helper missing or not executable in the bundle" >&2; exit 1; }
           # Both HEVC encoders: VideoToolbox linked, x265 compiled in.
           # (Captured first: grep -q closing a pipe early fails under pipefail.)
           links="$(otool -L "$DY")"

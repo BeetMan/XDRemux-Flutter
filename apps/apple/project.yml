@@ -97,6 +97,7 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: true
         LOCALIZATION_PREFERS_STRING_CATALOGS: true
         ENABLE_USER_SCRIPT_SANDBOXING: true
+        "ENABLE_USER_SCRIPT_SANDBOXING[sdk=macosx*]": false
         GENERATE_INFOPLIST_FILE: false
         # The transfer core is a dynamic framework embedded in the bundle;
         # without these dyld only searches /usr/lib/swift and PackageFrameworks
@@ -114,6 +115,12 @@ targets:
           CODE_SIGN_IDENTITY: "-"
         Release:
           CODE_SIGN_IDENTITY: "-"
+    postBuildScripts:
+      - name: Embed Texture Adapter
+        basedOnDependencyAnalysis: false
+        script: |
+          XDREMUX_HELPER_ENTITLEMENTS="${SRCROOT}/App/XDRemux-Helper.entitlements" \
+            "${SRCROOT}/../../tools/apple/embed_texture_adapter.sh"
 
   XDRemuxShare:
     type: app-extension

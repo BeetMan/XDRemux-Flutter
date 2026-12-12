@@ -142,7 +142,7 @@ set -e
 MAC_APP="$DD/Build/Products/Release/XDRemux.app"
 [ -d "$MAC_APP" ] || { echo "macOS build produced no app" >&2; exit 1; }
 if [ "$MACOS_SIGN_MODE" = "developer-id" ]; then
-  sign_macos_bundle_developer_id "$MAC_APP" "$MACOS_SIGN_IDENTITY" "$APP_DIR/App/XDRemux-macOS.entitlements"
+  sign_macos_bundle_developer_id "$MAC_APP" "$MACOS_SIGN_IDENTITY" "$APP_DIR/App/XDRemux-macOS.entitlements" "$APP_DIR/App/XDRemux-Helper.entitlements"
 fi
 
 echo "==> iOS Release archive (unsigned)"
@@ -177,6 +177,12 @@ for bin in "$MAC_APP/Contents/MacOS/XDRemux" "$IOS_APP/XDRemux"; do
 done
 nm -U "$MAC_APP/Contents/MacOS/XDRemux" | /usr/bin/grep -q " T _xdremux_version$" || { echo "macOS binary lacks _xdremux_version" >&2; exit 1; }
 test -f "$MAC_APP/Contents/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore" || { echo "macOS bundle lacks the transfer framework" >&2; exit 1; }
+if [ "$MACOS_ARCH" = arm64 ]; then
+  test -x "$MAC_APP/Contents/Helpers/xdremux-texture-adapter" || { echo "macOS bundle lacks xdremux-texture-adapter helper" >&2; exit 1; }
+  codesign -d --entitlements - "$MAC_APP/Contents/Helpers/xdremux-texture-adapter" 2>/dev/null | /usr/bin/grep -q 'com.apple.security.inherit' || { echo "xdremux-texture-adapter helper lost sandbox inherit entitlement" >&2; exit 1; }
+else
+  test ! -e "$MAC_APP/Contents/Helpers/xdremux-texture-adapter" || { echo "non-arm64 macOS bundle must not embed arm64 xdremux-texture-adapter helper" >&2; exit 1; }
+fi
 test -f "$IOS_APP/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore" || { echo "iOS bundle lacks the transfer framework" >&2; exit 1; }
 test -d "$IOS_APP/PlugIns/XDRemuxShare.appex" || { echo "iOS bundle lacks the Share Extension" >&2; exit 1; }
 test -z "$(find "$MAC_APP" -name '*.appex')" || { echo "macOS bundle must not embed the iOS Share Extension" >&2; exit 1; }

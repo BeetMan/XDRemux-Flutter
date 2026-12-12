@@ -4,17 +4,50 @@ import 'background_ffi.dart';
 import 'motion_photo_service.dart';
 import 'xdremux_service.dart';
 
+/// The layers the current settings add to a photo.
+class RequestedLayers {
+  const RequestedLayers({
+    this.styles = false,
+    this.styles3 = false,
+    this.portrait = false,
+  });
+
+  /// What [config] asks a conversion to add. Styles 3 is built on Styles 2,
+  /// so asking for it asks for both.
+  factory RequestedLayers.of(ConversionConfig config) => RequestedLayers(
+        styles: config.applePhotographicStyles ||
+            config.applePhotographicStyles3,
+        styles3: config.applePhotographicStyles3,
+        portrait: config.applePortrait,
+      );
+
+  /// Photographic Styles (the 2023 styles item), alone or with Styles 3.
+  final bool styles;
+
+  /// Photographic Styles 3: the texture styles item and semantic mattes.
+  final bool styles3;
+
+  /// Apple Portrait.
+  final bool portrait;
+}
+
 /// Metadata the queue needs for one input photo, read off the UI isolate.
 class ImportProbeResult {
   const ImportProbeResult({
-    required this.isConvertedOutput,
+    required this.isIsoOutput,
+    required this.isRequestedOutput,
     required this.classification,
     required this.huaweiReport,
     this.motionReport,
   });
 
-  /// The input already is an XDRemux ISO gain-map output.
-  final bool isConvertedOutput;
+  /// The input is a complete ISO gain-map file, so it reads as one of this
+  /// app's outputs. An iPhone original is one as well.
+  final bool isIsoOutput;
+
+  /// The input already is the result the current settings ask for: either
+  /// they add no layer, or every layer they add is already in the file.
+  final bool isRequestedOutput;
 
   /// [XdRemuxService.classify] fields (capture mode, HDR kind, family).
   final Map<String, dynamic> classification;
@@ -45,14 +78,21 @@ class ImportProbeResult {
 class ImportProbe {
   ImportProbe._();
 
-  /// Probe [path]. [checkConverted] skips the converted-output check, e.g.
-  /// for an original donor resolved from a converted file.
+  /// Probe [path]. [checkConverted] skips the output checks, e.g. for an
+  /// original donor resolved from a converted file. [layers] is what the
+  /// current settings add; it decides whether the file already is their
+  /// result.
   static Future<ImportProbeResult> run(
     String path, {
     bool checkConverted = true,
+    RequestedLayers layers = const RequestedLayers(),
   }) {
     return BackgroundFfi.run(
-      () => probeSync(path, checkConverted: checkConverted),
+      () => probeSync(
+        path,
+        checkConverted: checkConverted,
+        layers: layers,
+      ),
       label: 'import-probe',
     );
   }
@@ -62,8 +102,19 @@ class ImportProbe {
   static ImportProbeResult probeSync(
     String path, {
     bool checkConverted = true,
+    RequestedLayers layers = const RequestedLayers(),
   }) {
-    final converted = checkConverted && XdRemuxFFI.verifyOutput(path);
+    // Reading a file as an output does not make it the requested result. An
+    // iPhone original reads as one and still lacks the Styles a request asks
+    // for; such a photo is queued, and the run adds what is missing.
+    final isoOutput = checkConverted && XdRemuxFFI.verifyOutput(path);
+    final requestedOutput = isoOutput &&
+        XdRemuxFFI.carriesRequestedOutput(
+          path,
+          applePhotographicStyles: layers.styles,
+          applePhotographicStyles3: layers.styles3,
+          applePortrait: layers.portrait,
+        );
     final classification = XdRemuxService.classifySync(path);
     final lower = path.toLowerCase();
     final isHeic = lower.endsWith('.heic') || lower.endsWith('.heif');
@@ -78,7 +129,8 @@ class ImportProbe {
       // leaves the item a static photo.
     }
     return ImportProbeResult(
-      isConvertedOutput: converted,
+      isIsoOutput: isoOutput,
+      isRequestedOutput: requestedOutput,
       classification: classification,
       huaweiReport: huaweiReport,
       motionReport: motionReport,

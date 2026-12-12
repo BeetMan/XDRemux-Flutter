@@ -15,6 +15,9 @@ public struct PipelineReport: Decodable, Equatable, Sendable {
     public var outputValid: Bool?
     public var verified: [String]?
     public var styles3Applied: Bool?
+    public var styles3Inference: String?
+    public var styles3PeopleCount: Int?
+    public var styles3InstanceKeys: [String]?
     public var grainSeed: UInt64?
 }
 
