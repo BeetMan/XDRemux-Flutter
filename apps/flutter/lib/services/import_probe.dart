@@ -1,6 +1,7 @@
 import '../ffi/xdremux_ffi.dart';
 import '../models/app_models.dart';
 import 'background_ffi.dart';
+import 'conversion_backend.dart';
 import 'motion_photo_service.dart';
 import 'xdremux_service.dart';
 
@@ -10,6 +11,9 @@ class RequestedLayers {
     this.styles = false,
     this.styles3 = false,
     this.portrait = false,
+    this.outputMode = 'apple',
+    this.oppoCompat = 0,
+    this.oppoCameraTail = 0,
   });
 
   /// What [config] asks a conversion to add. Styles 3 is built on Styles 2,
@@ -19,6 +23,9 @@ class RequestedLayers {
             config.applePhotographicStyles3,
         styles3: config.applePhotographicStyles3,
         portrait: config.applePortrait,
+        outputMode: config.outputMode == OutputMode.apple ? 'apple' : 'oppo',
+        oppoCompat: config.oppoCompatibility.rustValue,
+        oppoCameraTail: config.oppoCameraTail.rustValue,
       );
 
   /// Photographic Styles (the 2023 styles item), alone or with Styles 3.
@@ -29,6 +36,32 @@ class RequestedLayers {
 
   /// Apple Portrait.
   final bool portrait;
+
+  /// Output mode and the OPPO routing and camera-tail options, as a run
+  /// would use them. Apple output ignores the two OPPO options.
+  final String outputMode;
+  final int oppoCompat;
+  final int oppoCameraTail;
+
+  /// The core's read-only plan for [path] under these settings: whether a run
+  /// converts it and, if not, why. Empty when the core cannot report one.
+  Map<String, dynamic> planOf(String path) {
+    final oppo = outputMode != 'apple';
+    try {
+      return XdRemuxFFI.planOutput(
+        path,
+        outputMode: outputMode,
+        oppoCompatibility: RustConversionBackend.oppoCompatName(oppo ? oppoCompat : 0),
+        oppoCameraTail: RustConversionBackend.oppoCameraTailName(oppo ? oppoCameraTail : 0),
+        applePhotographicStyles: styles,
+        applePhotographicStyles3: styles3,
+        applePortrait: portrait,
+      );
+    } catch (_) {
+      // A core without the plan entry keeps the previous admission.
+      return <String, dynamic>{};
+    }
+  }
 }
 
 /// Metadata the queue needs for one input photo, read off the UI isolate.
@@ -39,6 +72,7 @@ class ImportProbeResult {
     required this.classification,
     required this.huaweiReport,
     this.motionReport,
+    this.plan,
   });
 
   /// The input is a complete ISO gain-map file, so it reads as one of this
@@ -57,6 +91,9 @@ class ImportProbeResult {
 
   /// Raw Motion Photo report, or null when inspection failed.
   final Map<String, dynamic>? motionReport;
+
+  /// The core's plan under the probed settings (see [RequestedLayers.planOf]).
+  final Map<String, dynamic>? plan;
 
   /// Motion Photo summary, or null for a still photo or a failed inspection.
   MotionPhotoSummary? get motionPhoto {
@@ -134,6 +171,7 @@ class ImportProbe {
       classification: classification,
       huaweiReport: huaweiReport,
       motionReport: motionReport,
+      plan: layers.planOf(path),
     );
   }
 }

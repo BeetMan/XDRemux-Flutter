@@ -39,6 +39,7 @@ import 'services/motion_photo_service.dart';
 import 'services/huawei_photo_policy.dart';
 import 'services/huawei_staged_convert.dart';
 import 'services/import_probe.dart';
+import 'services/plan_admission.dart';
 import 'services/background_ffi.dart';
 import 'services/photo_details_service.dart';
 import 'services/conversion_backend.dart';
@@ -1324,7 +1325,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.policyReason = null;
       }
     }
-    if (portrait) {
+    // The core's plan refuses exactly what a run would refuse for a
+    // standard HDR file, so the reason is known before conversion starts.
+    final refusal = planRefusal(probe.plan);
+    if (refusal != null) {
+      item.status = QueueItemStatus.failed;
+      item.errorMessage = refusal.message;
+    } else if (portrait) {
       final reason = await _portraitRejection(item);
       if (reason != null) {
         item.status = QueueItemStatus.failed;
@@ -1397,6 +1404,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     int skipped = 0;
     int skippedExisting = 0;
     final unsupportedPortraitFiles = <QueueItem>[];
+    final planRefusedFiles = <(QueueItem, PlanRefusal)>[];
     String? firstError;
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
@@ -1438,7 +1446,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               '[XDRemux][reconvert] Auto-resolved converted file $path to donor $donor',
             );
             effectivePath = donor;
-            probe = await ImportProbe.run(donor, checkConverted: false);
+            probe = await ImportProbe.run(donor, checkConverted: false, layers: layers);
           } else if (_config.skipExisting && probe.isRequestedOutput) {
             // Already the result the current settings ask for. A file that
             // only lacks a requested layer is queued below, like any other.
@@ -1453,7 +1461,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fallbackDir: _androidOutputDir,
         );
         if (item.status == QueueItemStatus.failed) {
-          unsupportedPortraitFiles.add(item);
+          final refusal = planRefusal(probe.plan);
+          if (refusal != null) {
+            planRefusedFiles.add((item, refusal));
+          } else {
+            unsupportedPortraitFiles.add(item);
+          }
         }
         _queue.add(item);
         existing.add(effectivePath);
@@ -1493,6 +1506,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (added > 0) parts.add(t('已添加 $added 个文件', 'Added $added files'));
       if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
       if (skipped > 0) parts.add(t('$skipped 个无法读取', '$skipped unreadable'));
+      if (planRefusedFiles.isNotEmpty) {
+        parts.add(t('${planRefusedFiles.length} 个无法转换', '${planRefusedFiles.length} cannot be converted'));
+      }
       if (firstError != null) parts.add(firstError);
       _currentFileName = parts.isEmpty
           ? t('未添加新文件', 'No new files added')
@@ -1500,6 +1516,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
     if (unsupportedPortraitFiles.isNotEmpty && mounted) {
       await _showPortraitImportRejection(unsupportedPortraitFiles);
+    }
+    if (planRefusedFiles.isNotEmpty && mounted) {
+      await _showPlanRefusal(planRefusedFiles);
     }
     if (skippedExisting > 0 && mounted) {
       ScaffoldMessenger.of(context)
@@ -1531,6 +1550,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       _ => null,
     };
+  }
+
+  /// Names the photos the core will not convert and why. They stay in the
+  /// queue as failed, so a retry after changing the settings converts them.
+  Future<void> _showPlanRefusal(List<(QueueItem, PlanRefusal)> items) async {
+    if (!mounted) return;
+    final shown = items
+        .take(8)
+        .map((entry) => '${entry.$1.fileName}\n${entry.$2.message}');
+    final more = items.length - 8;
+    final settingsMayHelp = items.any(
+      (entry) => entry.$2.kind == PlanRefusalKind.request,
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(t('以下照片不会转换', 'These photos will not be converted')),
+        content: Text([
+          ...shown,
+          if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+          if (settingsMayHelp)
+            t('它们已保留在队列中，调整设置后可以重试。', 'They stay in the queue; retry after changing the settings.'),
+        ].join('\n\n')),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(t('知道了', 'Got it')),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showPortraitImportRejection(List<QueueItem> items) async {
@@ -2782,6 +2833,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     int added = 0;
     int skippedExisting = 0;
     final unsupportedPortraitFiles = <QueueItem>[];
+    final planRefusedFiles = <(QueueItem, PlanRefusal)>[];
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
 
@@ -2837,7 +2889,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               '[XDRemux][reconvert] Auto-resolved converted file $path to donor $donor',
             );
             effectivePath = donor;
-            probe = await ImportProbe.run(donor, checkConverted: false);
+            probe = await ImportProbe.run(donor, checkConverted: false, layers: layers);
           } else if (_config.skipExisting && probe.isRequestedOutput) {
             skippedExisting++;
             continue;
@@ -2850,7 +2902,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fallbackDir: transferInput?.outputDirectory ?? _androidOutputDir,
         );
         if (item.status == QueueItemStatus.failed) {
-          unsupportedPortraitFiles.add(item);
+          final refusal = planRefusal(probe.plan);
+          if (refusal != null) {
+            planRefusedFiles.add((item, refusal));
+          } else {
+            unsupportedPortraitFiles.add(item);
+          }
         }
         _queue.add(item);
         existing.add(effectivePath);
@@ -2884,12 +2941,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (added > 0) parts.add(t('已$verb $added 个文件', '$verb $added files'));
     if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
     if (ignored > 0) parts.add(t('忽略 $ignored 个非 HEIC', 'Ignored $ignored non-HEIC'));
+    if (planRefusedFiles.isNotEmpty) {
+      parts.add(t('${planRefusedFiles.length} 个无法转换', '${planRefusedFiles.length} cannot be converted'));
+    }
     final summary = parts.isEmpty
         ? t('未添加新文件', 'No new files added')
         : parts.join(t('，', ', '));
     setState(() => _currentFileName = summary);
     if (unsupportedPortraitFiles.isNotEmpty && mounted) {
       await _showPortraitImportRejection(unsupportedPortraitFiles);
+    }
+    if (planRefusedFiles.isNotEmpty && mounted) {
+      await _showPlanRefusal(planRefusedFiles);
     }
     if (ignored > 0 ||
         skippedExisting > 0 ||

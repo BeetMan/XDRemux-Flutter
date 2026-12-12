@@ -469,97 +469,108 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         }
     };
     let classification = crate::categorize::classify_bytes(&data);
-    let (hdr_kind, family, convertible, convert_error) = match crate::iso_source::classify(&data) {
-        // A standard ISO HDR HEIC goes by the same admission and the same
-        // request rules as the conversion entry, so what the plan accepts is
-        // exactly what a run does with it.
-        crate::iso_source::IsoSource::Hdr(ref meta) => {
-            let config = cfg.convert_config();
-            let styles = config.apple_photographic_styles;
-            let mut refused: Option<String> = crate::iso_source::action(
-                &data,
-                meta,
-                styles != 0,
-                styles >= 2,
-                config.apple_portrait != 0,
-                crate::exif::OppoCompat::from_u8(config.oppo_compat),
-            )
-            .err()
-            .map(str::to_string);
-            // Plan 0.5.0联调： a Styles request the MakerNote merge cannot
-            // serve (e.g. IMG_0015's unknown out-of-line UNDEFINED payload
-            // with no room to grow the directory) must be refused at plan
-            // time with the same reason execution would give — not planned
-            // convertible and failed mid-conversion.
-            if refused.is_none() && styles != 0 {
-                // Shared "new thumbnail needed?" judgement (acceptance
-                // 0.5.0-C/D返修）: a file that already carries Styles reuses
-                // its existing linear thumbnail on upgrade, so no gain
-                // decode is needed — skip the gain probe (a 4:4:4-coded
-                // gain map must not block a Styles 2→3 upgrade) but keep
-                // the linkage and MakerNote checks execution will run.
-                // A fresh Styles request mirrors execution order
-                // (preserved-HDR path decodes the gain map before
-                // scaffolding): statically unsupported gain layouts refuse.
-                let already_styled = crate::photographic_styles_item(meta).is_some();
-                if already_styled {
-                    if let Err(e) = crate::verify_styles_linkage(&data, meta) {
+    // `refusal_kind` tells a front-end whether a refused plan is a damaged
+    // file ("unusable") or a request the file cannot serve ("request").
+    let (hdr_kind, family, convertible, convert_error, refusal_kind) =
+        match crate::iso_source::classify(&data) {
+            // A standard ISO HDR HEIC goes by the same admission and the same
+            // request rules as the conversion entry, so what the plan accepts is
+            // exactly what a run does with it.
+            crate::iso_source::IsoSource::Hdr(ref meta) => {
+                let config = cfg.convert_config();
+                let styles = config.apple_photographic_styles;
+                let mut refused: Option<String> = crate::iso_source::action(
+                    &data,
+                    meta,
+                    styles != 0,
+                    styles >= 2,
+                    config.apple_portrait != 0,
+                    crate::exif::OppoCompat::from_u8(config.oppo_compat),
+                )
+                .err()
+                .map(str::to_string);
+                // Plan 0.5.0联调： a Styles request the MakerNote merge cannot
+                // serve (e.g. IMG_0015's unknown out-of-line UNDEFINED payload
+                // with no room to grow the directory) must be refused at plan
+                // time with the same reason execution would give — not planned
+                // convertible and failed mid-conversion.
+                if refused.is_none() && styles != 0 {
+                    // Shared "new thumbnail needed?" judgement (acceptance
+                    // 0.5.0-C/D返修）: a file that already carries Styles reuses
+                    // its existing linear thumbnail on upgrade, so no gain
+                    // decode is needed — skip the gain probe (a 4:4:4-coded
+                    // gain map must not block a Styles 2→3 upgrade) but keep
+                    // the linkage and MakerNote checks execution will run.
+                    // A fresh Styles request mirrors execution order
+                    // (preserved-HDR path decodes the gain map before
+                    // scaffolding): statically unsupported gain layouts refuse.
+                    let already_styled = crate::photographic_styles_item(meta).is_some();
+                    if already_styled {
+                        if let Err(e) = crate::verify_styles_linkage(&data, meta) {
+                            refused = Some(e);
+                        } else if let Err(e) =
+                            crate::styles_scaffold::maker_note_merge_probe(&data, true)
+                        {
+                            refused = Some(e);
+                        }
+                    } else if let Err(e) = crate::linear_thumbnail::iso_gain_map_probe(&data, meta)
+                    {
                         refused = Some(e);
                     } else if let Err(e) =
-                        crate::styles_scaffold::maker_note_merge_probe(&data, true)
+                        crate::styles_scaffold::maker_note_merge_probe(&data, false)
                     {
                         refused = Some(e);
                     }
-                } else if let Err(e) = crate::linear_thumbnail::iso_gain_map_probe(&data, meta) {
-                    refused = Some(e);
-                } else if let Err(e) = crate::styles_scaffold::maker_note_merge_probe(&data, false)
-                {
-                    refused = Some(e);
                 }
+                (
+                    Some("iso".to_string()),
+                    refused.is_none().then(|| "iso".to_string()),
+                    refused.is_none(),
+                    refused,
+                    Some("request"),
+                )
             }
-            (
+            crate::iso_source::IsoSource::Unusable(reason) => (
                 Some("iso".to_string()),
-                refused.is_none().then(|| "iso".to_string()),
-                refused.is_none(),
-                refused,
-            )
-        }
-        crate::iso_source::IsoSource::Unusable(reason) => {
-            (Some("iso".to_string()), None, false, Some(reason))
-        }
-        crate::iso_source::IsoSource::Other => {
-            match crate::extract_lhdr_or_uhdr_from_bytes(&data) {
-                Ok(extracted) => {
-                    let fam = if extracted.mode == "uhdr"
-                        || extracted
-                            .meta_floats
-                            .first()
-                            .map(|v| *v >= 3.0)
-                            .unwrap_or(false)
-                    {
-                        "x7"
-                    } else {
-                        "x6"
-                    };
-                    let refusal = if cfg.wants_portrait() {
-                        crate::portrait_depth::oppo_portrait_rejection(
-                            &data,
-                            &crate::container::tail_entry_names(&data),
+                None,
+                false,
+                Some(reason),
+                Some("unusable"),
+            ),
+            crate::iso_source::IsoSource::Other => {
+                match crate::extract_lhdr_or_uhdr_from_bytes(&data) {
+                    Ok(extracted) => {
+                        let fam = if extracted.mode == "uhdr"
+                            || extracted
+                                .meta_floats
+                                .first()
+                                .map(|v| *v >= 3.0)
+                                .unwrap_or(false)
+                        {
+                            "x7"
+                        } else {
+                            "x6"
+                        };
+                        let refusal = if cfg.wants_portrait() {
+                            crate::portrait_depth::oppo_portrait_rejection(
+                                &data,
+                                &crate::container::tail_entry_names(&data),
+                            )
+                        } else {
+                            None
+                        };
+                        (
+                            Some(extracted.mode.clone()),
+                            Some(fam.to_string()),
+                            refusal.is_none(),
+                            refusal.map(|reason| reason.message.to_string()),
+                            None,
                         )
-                    } else {
-                        None
-                    };
-                    (
-                        Some(extracted.mode.clone()),
-                        Some(fam.to_string()),
-                        refusal.is_none(),
-                        refusal.map(|reason| reason.message.to_string()),
-                    )
+                    }
+                    Err(e) => (None, None, false, Some(e), None),
                 }
-                Err(e) => (None, None, false, Some(e)),
             }
-        }
-    };
+        };
     let is_heic = {
         let lower = input.to_ascii_lowercase();
         lower.ends_with(".heic") || lower.ends_with(".heif")
@@ -612,6 +623,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         "inputName": file_name(input),
         "convertible": convertible,
         "convertError": convert_error,
+        "refusalKind": if convertible { None } else { refusal_kind },
         "classification": {
             "modeKey": classification.mode.map(|m| m.key()),
             "folderName": capture_folder,
@@ -715,6 +727,8 @@ mod tests {
         );
         assert_eq!(plan["success"], true);
         assert_eq!(plan["convertible"], false);
+        // Not a standard HDR file, so a front-end keeps its own admission.
+        assert!(plan["refusalKind"].is_null());
         assert_eq!(plan["policy"]["admitted"], true);
         assert_eq!(plan["output"]["fileName"], "garbage_hdr.heic");
         assert_eq!(plan["output"]["outputModeFolder"], "Apple 标准");

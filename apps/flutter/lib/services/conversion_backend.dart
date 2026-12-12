@@ -158,6 +158,11 @@ class RustConversionBackend implements ConversionBackendAdapter {
   final Set<String> _cancelledRequests = <String>{};
   final Map<String, int> _activeHandles = <String, int>{};
 
+  /// The option names the core's pipeline and plan share.
+  static String oppoCompatName(int value) => _oppoCompatName(value);
+
+  static String oppoCameraTailName(int value) => _oppoCameraTailName(value);
+
   static String _oppoCompatName(int value) => switch (value.clamp(0, 6)) {
     0 => 'off',
     1 => 'auto',

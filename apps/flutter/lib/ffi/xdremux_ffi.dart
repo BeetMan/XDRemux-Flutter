@@ -411,6 +411,11 @@ class XdRemuxFFI {
         int,
       )>('xdremux_convert_pipeline');
 
+  static final _planOutput = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
+          'xdremux_plan_output');
+
   static final _applyStyles3 = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(
         ffi.Pointer<Utf8>,
@@ -1083,6 +1088,47 @@ class XdRemuxFFI {
       if (report != ffi.nullptr) _freeString(report);
       calloc.free(inPtr);
       calloc.free(outPtr);
+      calloc.free(cfgJson);
+    }
+  }
+
+  /// Read-only plan of the unified Rust pipeline (`xdremux_plan_output`) for
+  /// one input under the given settings: whether a run would convert it and,
+  /// if not, why. Never writes anything.
+  static Map<String, dynamic> planOutput(
+    String inputPath, {
+    required String outputMode,
+    required String oppoCompatibility,
+    required String oppoCameraTail,
+    bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
+    bool applePortrait = false,
+  }) {
+    final inPtr = inputPath.toNativeUtf8();
+    final cfgJson = jsonEncode(<String, dynamic>{
+      'outputMode': outputMode,
+      'oppoCompatibility': oppoCompatibility,
+      'oppoCameraTail': oppoCameraTail,
+      'applePhotographicStyles': applePhotographicStyles,
+      'applePhotographicStyles3': applePhotographicStyles3,
+      'applePortrait': applePortrait,
+    }).toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _planOutput(inPtr, cfgJson);
+      if (report == ffi.nullptr) {
+        return <String, dynamic>{'success': false, 'errorMessage': 'Rust plan returned null report'};
+      }
+      final decoded = jsonDecode(report.toDartString());
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+      return <String, dynamic>{'success': false, 'errorMessage': 'Rust plan returned malformed JSON report'};
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'errorMessage': '$e'};
+    } finally {
+      if (report != ffi.nullptr) _freeString(report);
+      calloc.free(inPtr);
       calloc.free(cfgJson);
     }
   }
