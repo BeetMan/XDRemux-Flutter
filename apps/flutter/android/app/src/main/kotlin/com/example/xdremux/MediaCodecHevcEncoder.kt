@@ -3,10 +3,12 @@ package com.example.xdremux
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
 import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 
 /**
  * Hardware HEVC encoding for gain-map tiles via MediaCodec.
@@ -14,33 +16,146 @@ import java.io.ByteArrayOutputStream
  * The Rust core tiles each gain map into 512×512 YUV420 (I420) buffers and
  * hands them to Dart; Dart funnels each buffer here, and we encode a single
  * frame to an Annex-B HEVC byte stream (VPS/SPS/PPS + IDR) that is handed
- * back to Rust for ISOBMFF assembly. Any failure returns null so the caller
- * can fall back to the x265 software path.
+ * back to Rust for ISOBMFF assembly.
+ *
+ * Prefers a hardware-accelerated constant-quality (`BITRATE_MODE_CQ`) HEVC
+ * encoder when the device exposes one supporting the tile dimensions (for
+ * example Qualcomm `c2.qti.hevc.encoder.cq`, built specifically for 128–512
+ * HEIC tiles), and falls back transparently to the default VBR encoder (and
+ * ultimately to Rust x265 on `null`).
  */
 object MediaCodecHevcEncoder {
 
     private const val TAG = "XdRemuxHW"
     private const val MIME = MediaFormat.MIMETYPE_VIDEO_HEVC
+    private const val PROBE_TILE_SIZE = 512
+    private const val CQ_QUALITY_PERCENT = 90
 
-    /**
-     * Whether this device can actually drive a 4:2:0 HEVC encoder. Ground
-     * truth is a real configure attempt — advertised formats alone over-report
-     * support, and configure() does not validate color formats. A 64×64
-     * YUV420Flexible config succeeding means the hardware path is viable.
-     */
-    fun canEncode420(): Boolean {
+    private data class CqEncoderSpec(
+        val name: String,
+        val minQuality: Int,
+        val maxQuality: Int,
+        val videoCapabilities: MediaCodecInfo.VideoCapabilities?,
+    ) {
+        fun supportsSize(width: Int, height: Int): Boolean =
+            videoCapabilities?.isSizeSupported(width, height) ?: true
+
+        fun qualityForPercent(percent: Int): Int {
+            if (maxQuality <= minQuality) return minQuality
+            val p = percent.coerceIn(0, 100) / 100.0
+            return (minQuality + (maxQuality - minQuality) * p)
+                .roundToInt()
+                .coerceIn(minQuality, maxQuality)
+        }
+    }
+
+    @Volatile
+    private var cachedCqEncoders: List<CqEncoderSpec>? = null
+
+    private fun isHardwareEncoder(info: MediaCodecInfo): Boolean {
+        if (!info.isEncoder) return false
+        if (Build.VERSION.SDK_INT >= 29) {
+            return info.isHardwareAccelerated && !info.isSoftwareOnly
+        }
+        val lower = info.name.lowercase()
+        return !lower.startsWith("omx.google.") &&
+            !lower.startsWith("c2.android.") &&
+            !lower.startsWith("c2.google.")
+    }
+
+    private fun discoverCqEncoders(): List<CqEncoderSpec> {
+        cachedCqEncoders?.let { return it }
+        val found = mutableListOf<CqEncoderSpec>()
+        try {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            for (info in list.codecInfos) {
+                if (!isHardwareEncoder(info)) continue
+                val matchedType = info.supportedTypes.firstOrNull {
+                    it.equals(MIME, ignoreCase = true)
+                } ?: continue
+                val caps = try {
+                    info.getCapabilitiesForType(matchedType)
+                } catch (_: Exception) {
+                    continue
+                }
+                val hasYuv420 = caps.colorFormats.contains(
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+                )
+                if (!hasYuv420) continue
+                val encCaps = caps.encoderCapabilities ?: continue
+                if (!encCaps.isBitrateModeSupported(
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ,
+                    )
+                ) {
+                    continue
+                }
+                val range = encCaps.qualityRange ?: continue
+                found.add(
+                    CqEncoderSpec(
+                        name = info.name,
+                        minQuality = range.lower,
+                        maxQuality = range.upper,
+                        videoCapabilities = caps.videoCapabilities,
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "CQ encoder discovery failed: ${e.message}")
+        }
+        // Prefer explicitly named CQ tile encoders (e.g. c2.qti.hevc.encoder.cq)
+        // ahead of general encoders that happen to advertise CQ.
+        val sorted = found.sortedByDescending { it.name.lowercase().contains(".cq") }
+        cachedCqEncoders = sorted
+        return sorted
+    }
+
+    private fun findCqEncoder(width: Int, height: Int): CqEncoderSpec? =
+        discoverCqEncoders().firstOrNull { it.supportsSize(width, height) }
+
+    private fun buildBaseFormat(width: Int, height: Int): MediaFormat {
+        val format = MediaFormat.createVideoFormat(MIME, width, height)
+        format.setInteger(
+            MediaFormat.KEY_COLOR_FORMAT,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+        )
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, 1)
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        // 8-bit Main profile; without this some encoders pick Main10 and
+        // produce a 10-bit SPS that breaks hvcC extraction.
+        format.setInteger(
+            MediaFormat.KEY_PROFILE,
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        )
+        // Match the x265 full-range encoding so decoded gain values are
+        // identical. Honors only on API 29+; older devices fall back.
+        if (Build.VERSION.SDK_INT >= 29) {
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+        }
+        return format
+    }
+
+    private fun buildCqFormat(width: Int, height: Int, spec: CqEncoderSpec): MediaFormat =
+        buildBaseFormat(width, height).apply {
+            setInteger(
+                MediaFormat.KEY_BITRATE_MODE,
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ,
+            )
+            setInteger(
+                MediaFormat.KEY_QUALITY,
+                spec.qualityForPercent(CQ_QUALITY_PERCENT),
+            )
+        }
+
+    private fun buildVbrFormat(width: Int, height: Int): MediaFormat =
+        buildBaseFormat(width, height).apply {
+            setInteger(MediaFormat.KEY_BIT_RATE, 1_500_000)
+        }
+
+    private fun probeConfigure(createCodec: () -> MediaCodec, format: MediaFormat): Boolean {
         var codec: MediaCodec? = null
         return try {
-            val f = MediaFormat.createVideoFormat(MIME, 64, 64)
-            f.setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-            )
-            f.setInteger(MediaFormat.KEY_BIT_RATE, 200_000)
-            f.setInteger(MediaFormat.KEY_FRAME_RATE, 1)
-            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            codec = MediaCodec.createEncoderByType(MIME)
-            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec = createCodec()
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             true
         } catch (_: Exception) {
             false
@@ -53,8 +168,32 @@ object MediaCodecHevcEncoder {
     }
 
     /**
+     * Whether this device can actually drive a 4:2:0 HEVC encoder. Ground
+     * truth is a real configure attempt — advertised formats alone over-report
+     * support, and configure() does not validate color formats. Probes at the
+     * real 512×512 tile size (preferring CQ tile encoders whose minimum size
+     * can be 128×128), then falls back to the default encoder.
+     */
+    fun canEncode420(): Boolean {
+        val cq = findCqEncoder(PROBE_TILE_SIZE, PROBE_TILE_SIZE)
+        if (cq != null && probeConfigure(
+                { MediaCodec.createByCodecName(cq.name) },
+                buildCqFormat(PROBE_TILE_SIZE, PROBE_TILE_SIZE, cq),
+            )
+        ) {
+            Log.i(TAG, "hardware HEVC probe ok via CQ encoder ${cq.name}")
+            return true
+        }
+        return probeConfigure(
+            { MediaCodec.createEncoderByType(MIME) },
+            buildVbrFormat(PROBE_TILE_SIZE, PROBE_TILE_SIZE),
+        )
+    }
+
+    /**
      * Encode one I420 frame of `width`×`height` into an Annex-B HEVC stream.
      * `yuv` layout: Y (width*height), then U ((w/2)*(h/2)), then V.
+     * Prefers a hardware CQ encoder when supported, falling back to default VBR.
      * Returns null on any error.
      */
     fun encodeTile(yuv: ByteArray, width: Int, height: Int): ByteArray? {
@@ -65,36 +204,59 @@ object MediaCodecHevcEncoder {
             Log.e(TAG, "YUV buffer too small: ${yuv.size} < $frameSize")
             return null
         }
+
+        val cq = findCqEncoder(width, height)
+        if (cq != null) {
+            val quality = cq.qualityForPercent(CQ_QUALITY_PERCENT)
+            val encoded = encodeWithCodec(
+                label = "${cq.name} (CQ=$quality)",
+                createCodec = { MediaCodec.createByCodecName(cq.name) },
+                format = buildCqFormat(width, height, cq),
+                yuv = yuv,
+                width = width,
+                height = height,
+                ySize = ySize,
+                cSize = cSize,
+                frameSize = frameSize,
+            )
+            if (encoded != null) return encoded
+            Log.w(TAG, "CQ encoder ${cq.name} failed for ${width}x$height, falling back to default VBR")
+        }
+
+        return encodeWithCodec(
+            label = "default-vbr",
+            createCodec = { MediaCodec.createEncoderByType(MIME) },
+            format = buildVbrFormat(width, height),
+            yuv = yuv,
+            width = width,
+            height = height,
+            ySize = ySize,
+            cSize = cSize,
+            frameSize = frameSize,
+        )
+    }
+
+    private fun encodeWithCodec(
+        label: String,
+        createCodec: () -> MediaCodec,
+        format: MediaFormat,
+        yuv: ByteArray,
+        width: Int,
+        height: Int,
+        ySize: Int,
+        cSize: Int,
+        frameSize: Int,
+    ): ByteArray? {
         var codec: MediaCodec? = null
         try {
-            val format = MediaFormat.createVideoFormat(MIME, width, height)
-            format.setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-            )
-            format.setInteger(MediaFormat.KEY_BIT_RATE, 1_500_000)
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, 1)
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            // 8-bit Main profile; without this some encoders pick Main10 and
-            // produce a 10-bit SPS that breaks hvcC extraction.
-            format.setInteger(
-                MediaFormat.KEY_PROFILE,
-                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
-            )
-            // Match the x265 full-range encoding so decoded gain values are
-            // identical. Honors only on API 29+; older devices fall back.
-            if (Build.VERSION.SDK_INT >= 29) {
-                format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
-            }
-
-            codec = MediaCodec.createEncoderByType(MIME)
+            codec = createCodec()
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
 
             // 1. Queue the single frame.
             val inIdx = codec.dequeueInputBuffer(10_000)
             if (inIdx < 0) {
-                Log.e(TAG, "dequeueInputBuffer timed out")
+                Log.e(TAG, "[$label] dequeueInputBuffer timed out")
                 return null
             }
             val image = codec.getInputImage(inIdx)
@@ -128,7 +290,7 @@ object MediaCodecHevcEncoder {
                     outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         attempts++
                         if (attempts > 100) {
-                            Log.e(TAG, "encoder stalled waiting for output")
+                            Log.e(TAG, "[$label] encoder stalled waiting for output")
                             break
                         }
                         continue
@@ -154,13 +316,13 @@ object MediaCodecHevcEncoder {
 
             val result = out.toByteArray()
             if (result.isEmpty()) {
-                Log.e(TAG, "encoder produced no output")
+                Log.e(TAG, "[$label] encoder produced no output")
                 return null
             }
-            Log.i(TAG, "encoded ${width}x$height -> ${result.size} bytes")
+            Log.i(TAG, "[$label] encoded ${width}x$height -> ${result.size} bytes")
             return result
         } catch (e: Exception) {
-            Log.e(TAG, "encodeTile failed: ${e.message}", e)
+            Log.e(TAG, "[$label] encodeTile failed: ${e.message}", e)
             return null
         } finally {
             try {
