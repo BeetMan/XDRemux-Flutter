@@ -911,6 +911,38 @@ mod tests {
     }
 
     #[test]
+    fn container_transform_states_each_orientation() {
+        use crate::heif_item_decode::{transform_chain_orientation, ItemTransform};
+        for value in 1..=8u16 {
+            let orientation = ExifOrientation::from_u16(value).unwrap();
+            let (mirror, turns) = orientation.container_transform();
+            let mut chain = Vec::new();
+            if let Some(axis) = mirror {
+                chain.push(ItemTransform::Mirror(axis));
+            }
+            chain.push(ItemTransform::Rotation(turns));
+            // A reader that applies the chain, and nothing else, shows the
+            // picture the way the Exif tag asks for.
+            assert_eq!(
+                transform_chain_orientation(&chain).unwrap(),
+                orientation,
+                "EXIF {value}"
+            );
+        }
+        // The mirrored orientations lose their mirror when only the rotation
+        // is written: each then reads as a different picture.
+        for value in [2u16, 4, 5, 7] {
+            let orientation = ExifOrientation::from_u16(value).unwrap();
+            let (_, turns) = orientation.container_transform();
+            assert_ne!(
+                transform_chain_orientation(&[ItemTransform::Rotation(turns)]).unwrap(),
+                orientation,
+                "EXIF {value} without its mirror"
+            );
+        }
+    }
+
+    #[test]
     fn heif_exif_orientation_reads_ifd0_tag() {
         let blob = heif_exif_blob(Some(6));
         assert_eq!(
