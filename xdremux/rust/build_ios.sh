@@ -24,15 +24,31 @@ export XDREMUX_HEVC_BACKEND="${XDREMUX_HEVC_BACKEND:-videotoolbox+x265}"
 DEST="../../apps/flutter/ios/Runner/Frameworks"
 mkdir -p "$DEST"
 
-echo "==> x265 (iOS arm64, no assembly)"
-X265_SDK="${IPHONEOS_SDK:-/Applications/Xcode-beta.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.0.sdk}"
-if [ ! -f vendor/x265/build_ios/libx265.a ]; then
+X265_SDK="${IPHONEOS_SDK:-$(xcrun --sdk iphoneos --show-sdk-path)}"
+X265_IOS_TARGET="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}"
+# Plain NEON only: x265 has no run-time CPU detection under CMAKE_SYSTEM_NAME=iOS,
+# and its custom .S assembly command omits --target (defaulting to macOS).
+X265_IOS_ASM_FLAGS=(
+  -DENABLE_ASSEMBLY=ON
+  -DENABLE_NEON_DOTPROD=OFF -DENABLE_NEON_I8MM=OFF
+  -DENABLE_SVE=OFF -DENABLE_SVE2=OFF -DENABLE_SVE2_BITPERM=OFF
+  "-DASM_FLAGS=--target=${X265_IOS_TARGET};-isysroot;${X265_SDK}"
+)
+x265_needs_configure() {
+  [ ! -f "$1/libx265.a" ] ||
+    ! grep -q '^ENABLE_ASSEMBLY:BOOL=ON$' "$1/CMakeCache.txt" 2>/dev/null ||
+    ! grep -q "ASM_FLAGS:.*--target=${X265_IOS_TARGET}" "$1/CMakeCache.txt" 2>/dev/null
+}
+
+echo "==> x265 (iOS arm64, baseline NEON)"
+if x265_needs_configure vendor/x265/build_ios; then
+  rm -rf vendor/x265/build_ios
   cmake -S vendor/x265/source -B vendor/x265/build_ios \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT="$X265_SDK" \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-    -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+    -DENABLE_SHARED=OFF -DENABLE_CLI=OFF "${X265_IOS_ASM_FLAGS[@]}" \
     -DCMAKE_BUILD_TYPE=Release
 fi
 cmake --build vendor/x265/build_ios --target x265-static -j8
@@ -41,14 +57,15 @@ cmake --build vendor/x265/build_ios --target x265-static -j8
 # to skip). EXPORT_C_API=OFF puts the objects in namespace x265_10bit; build.rs
 # bundles this archive into libxdremux_core.a, so nothing extra is staged.
 if [ "${XDREMUX_MAIN10:-1}" != "0" ]; then
-  echo "==> x265 10-bit (iOS arm64, no assembly)"
-  if [ ! -f vendor/x265/build_ios_10bit/libx265.a ]; then
+  echo "==> x265 10-bit (iOS arm64, baseline NEON)"
+  if x265_needs_configure vendor/x265/build_ios_10bit; then
+    rm -rf vendor/x265/build_ios_10bit
     cmake -S vendor/x265/source -B vendor/x265/build_ios_10bit \
       -DCMAKE_SYSTEM_NAME=iOS \
       -DCMAKE_OSX_SYSROOT="$X265_SDK" \
       -DCMAKE_OSX_ARCHITECTURES=arm64 \
-      -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF "${X265_IOS_ASM_FLAGS[@]}" \
       -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF \
       -DCMAKE_BUILD_TYPE=Release
   fi

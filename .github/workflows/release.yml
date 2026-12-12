@@ -566,9 +566,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: xdremux/rust/vendor/x265
-          key: x265-macos-${{ env.X265_TAG }}
-          restore-keys: |
-            x265-macos-${{ env.X265_TAG }}
+          key: x265-macos-neon-${{ env.X265_TAG }}
 
       - name: Build x265
         if: steps.x265-cache.outputs.cache-hit != 'true'
@@ -580,9 +578,13 @@ jobs:
           mkdir -p xdremux/rust/vendor/x265/include
           cp xdremux/rust/vendor/x265/source/x265.h \
             xdremux/rust/vendor/x265/include/x265.h
-          # macos-latest is arm64; x265's NASM assembly is x86-only.
+          # macos-latest is Apple Silicon arm64; x265's ARM64 NEON assembly uses
+          # clang directly (no NASM) with run-time CPU detection (1.3-2.1x faster).
+          # Pin deployment target on both C++ and .S files to avoid host-SDK minos.
           cmake -S xdremux/rust/vendor/x265/source -B xdremux/rust/vendor/x265/build_desktop \
-            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=ON \
+            "-DASM_FLAGS=--target=arm64-apple-macos14.0" \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build xdremux/rust/vendor/x265/build_desktop --target x265-static -j4
           cp xdremux/rust/vendor/x265/build_desktop/x265_config.h \
@@ -727,8 +729,8 @@ jobs:
         with:
           path: xdremux/rust/vendor/x265
           # SDK-specific cache: do not reuse Xcode 26 object files.
-          # -main10: the cached tree now also holds build_ios_10bit.
-          key: x265-ios-sdk27.1-main10-${{ env.X265_TAG }}
+          # -main10-neon: includes build_ios_10bit and baseline ARM64 NEON assembly.
+          key: x265-ios-sdk27.1-main10-neon-${{ env.X265_TAG }}
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -749,13 +751,17 @@ jobs:
               xdremux/rust/vendor/x265/include/x265.h
           fi
           # build.rs needs include/x265_config.h before compiling the helper;
-          # a configure-only pass generates it without building the library.
+          # configure with the same baseline NEON flags build_ios.sh uses.
           cmake -S xdremux/rust/vendor/x265/source -B xdremux/rust/vendor/x265/build_ios \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT="$IPHONEOS_SDK" \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
+            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
+            -DENABLE_ASSEMBLY=ON \
+            -DENABLE_NEON_DOTPROD=OFF -DENABLE_NEON_I8MM=OFF \
+            -DENABLE_SVE=OFF -DENABLE_SVE2=OFF -DENABLE_SVE2_BITPERM=OFF \
+            "-DASM_FLAGS=--target=arm64-apple-ios15.0;-isysroot;${IPHONEOS_SDK}" \
             -DCMAKE_BUILD_TYPE=Release
           cp xdremux/rust/vendor/x265/build_ios/x265_config.h \
             xdremux/rust/vendor/x265/include/x265_config.h

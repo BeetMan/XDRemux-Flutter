@@ -17,6 +17,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"   # -> xdremux/rust
 
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+
 # Both HEVC encoders: VideoToolbox (the GPU hardware encoding switch) and x265
 # (the default). The app picks one at run time through xdremux_set_hevc_encoder.
 export XDREMUX_HEVC_BACKEND="${XDREMUX_HEVC_BACKEND:-videotoolbox+x265}"
@@ -24,29 +26,44 @@ export XDREMUX_HEVC_BACKEND="${XDREMUX_HEVC_BACKEND:-videotoolbox+x265}"
 DEST="../../apps/flutter/ios/Runner/Frameworks"
 mkdir -p "$DEST"
 
-echo "==> x265 (iOS simulator arm64, no assembly)"
 X265_SDK="${IPHONESIMULATOR_SDK:-$(xcrun --sdk iphonesimulator --show-sdk-path)}"
-if [ ! -f vendor/x265/build_ios_sim/libx265.a ]; then
+X265_SIM_TARGET="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}-simulator"
+X265_SIM_ASM_FLAGS=(
+  -DENABLE_ASSEMBLY=ON
+  -DENABLE_NEON_DOTPROD=OFF -DENABLE_NEON_I8MM=OFF
+  -DENABLE_SVE=OFF -DENABLE_SVE2=OFF -DENABLE_SVE2_BITPERM=OFF
+  "-DASM_FLAGS=--target=${X265_SIM_TARGET};-isysroot;${X265_SDK}"
+)
+x265_needs_configure() {
+  [ ! -f "$1/libx265.a" ] ||
+    ! grep -q '^ENABLE_ASSEMBLY:BOOL=ON$' "$1/CMakeCache.txt" 2>/dev/null ||
+    ! grep -q "ASM_FLAGS:.*--target=${X265_SIM_TARGET}" "$1/CMakeCache.txt" 2>/dev/null
+}
+
+echo "==> x265 (iOS simulator arm64, baseline NEON)"
+if x265_needs_configure vendor/x265/build_ios_sim; then
+  rm -rf vendor/x265/build_ios_sim
   cmake -S vendor/x265/source -B vendor/x265/build_ios_sim \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT="$X265_SDK" \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-    -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+    -DENABLE_SHARED=OFF -DENABLE_CLI=OFF "${X265_SIM_ASM_FLAGS[@]}" \
     -DCMAKE_BUILD_TYPE=Release
 fi
 cmake --build vendor/x265/build_ios_sim --target x265-static -j8
 
 # Optional Main10 encoder (set XDREMUX_MAIN10=0 to skip); see build_ios.sh.
 if [ "${XDREMUX_MAIN10:-1}" != "0" ]; then
-  echo "==> x265 10-bit (iOS simulator arm64, no assembly)"
-  if [ ! -f vendor/x265/build_ios_sim_10bit/libx265.a ]; then
+  echo "==> x265 10-bit (iOS simulator arm64, baseline NEON)"
+  if x265_needs_configure vendor/x265/build_ios_sim_10bit; then
+    rm -rf vendor/x265/build_ios_sim_10bit
     cmake -S vendor/x265/source -B vendor/x265/build_ios_sim_10bit \
       -DCMAKE_SYSTEM_NAME=iOS \
       -DCMAKE_OSX_SYSROOT="$X265_SDK" \
       -DCMAKE_OSX_ARCHITECTURES=arm64 \
-      -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF "${X265_SIM_ASM_FLAGS[@]}" \
       -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF \
       -DCMAKE_BUILD_TYPE=Release
   fi

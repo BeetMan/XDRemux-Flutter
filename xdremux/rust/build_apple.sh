@@ -69,23 +69,37 @@ TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
 STAGE="$TARGET_DIR/apple-xcframework"
 rm -rf "$STAGE"; mkdir -p "$STAGE"
 
-# build_x265 <build_dir> <cmake system args...>
+# build_x265 <build_dir> <asm_on:0|1> <expected_asm_target_or_empty> <cmake system args...>
+# Reconfigures if the directory is missing or was configured without matching
+# assembly/target flags (e.g. an older ENABLE_ASSEMBLY=OFF build).
 build_x265() {
-  local dir="$1"; shift
+  local dir="$1" asm_on="$2" asm_target="$3"; shift 3
+  local needs_cfg=0
   if [ ! -f "$dir/libx265.a" ]; then
-    cmake -S vendor/x265/source -B "$dir" "$@" \
-      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
-      -DCMAKE_BUILD_TYPE=Release >/dev/null
-    cmake --build "$dir" --target x265-static -j"$JOBS"
+    needs_cfg=1
+  elif [ "$asm_on" = "1" ]; then
+    if ! grep -q '^ENABLE_ASSEMBLY:BOOL=ON$' "$dir/CMakeCache.txt" 2>/dev/null; then
+      needs_cfg=1
+    elif [ -n "$asm_target" ] &&
+      ! grep -q "ASM_FLAGS:.*--target=$asm_target" "$dir/CMakeCache.txt" 2>/dev/null; then
+      needs_cfg=1
+    fi
   fi
+  if [ "$needs_cfg" = "1" ]; then
+    rm -rf "$dir"
+    cmake -S vendor/x265/source -B "$dir" "$@" \
+      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
+      -DCMAKE_BUILD_TYPE=Release >/dev/null
+  fi
+  cmake --build "$dir" --target x265-static -j"$JOBS"
 }
 
-# arch_lib <arch> <rust_target> <x265_dir> <x265_10bit_dir> <cmake system args...>
+# arch_lib <slice_kind> <arch> <rust_target> <x265_dir> <x265_10bit_dir> <cmake system args...>
 # Builds x265 + the Rust staticlib for one architecture and prints the merged
 # archive path. The x265 dirs are the arm64 names; x86_64 gets a "_x86_64"
 # suffix so both can live in vendor/x265 side by side.
 arch_lib() {
-  local arch="$1" rust_target="$2" x265_dir="$3" x265_10bit_dir="$4"; shift 4
+  local slice_kind="$1" arch="$2" rust_target="$3" x265_dir="$4" x265_10bit_dir="$5"; shift 5
   local out="$STAGE/arch-$rust_target.a"
   if [ "$HEVC" = "vt" ]; then
     echo "==> Rust staticlib ($rust_target, VideoToolbox only)" >&2
@@ -97,12 +111,54 @@ arch_lib() {
   if [ "$arch" = "x86_64" ]; then
     x265_dir="${x265_dir}_x86_64"; x265_10bit_dir="${x265_10bit_dir}_x86_64"
   fi
+  local asm_on=0 asm_target="" asm_flags=()
+  if [ "$arch" = "arm64" ]; then
+    asm_on=1
+    case "$slice_kind" in
+      macos)
+        # macOS arm64 has x265 run-time CPU detection (NEON/DotProd/I8MM).
+        # Pin the macOS target triple on .S files so LC_BUILD_VERSION minos
+        # matches MACOSX_DEPLOYMENT_TARGET instead of the host SDK version.
+        asm_target="arm64-apple-macos${MACOSX_DEPLOYMENT_TARGET}"
+        asm_flags=(
+          -DENABLE_ASSEMBLY=ON
+          "-DASM_FLAGS=--target=${asm_target}"
+        )
+        ;;
+      ios)
+        # iOS lacks x265 run-time CPU detection and x265's custom .S command
+        # omits --target; pin baseline NEON and explicit iOS target triple.
+        local ios_sdk
+        ios_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+        asm_target="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}"
+        asm_flags=(
+          -DENABLE_ASSEMBLY=ON
+          -DENABLE_NEON_DOTPROD=OFF -DENABLE_NEON_I8MM=OFF
+          -DENABLE_SVE=OFF -DENABLE_SVE2=OFF -DENABLE_SVE2_BITPERM=OFF
+          "-DASM_FLAGS=--target=${asm_target};-isysroot;${ios_sdk}"
+        )
+        ;;
+      ios-sim)
+        local sim_sdk
+        sim_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+        asm_target="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}-simulator"
+        asm_flags=(
+          -DENABLE_ASSEMBLY=ON
+          -DENABLE_NEON_DOTPROD=OFF -DENABLE_NEON_I8MM=OFF
+          -DENABLE_SVE=OFF -DENABLE_SVE2=OFF -DENABLE_SVE2_BITPERM=OFF
+          "-DASM_FLAGS=--target=${asm_target};-isysroot;${sim_sdk}"
+        )
+        ;;
+    esac
+  else
+    asm_flags=(-DENABLE_ASSEMBLY=OFF)
+  fi
   echo "==> x265 ($rust_target)" >&2
-  build_x265 "$x265_dir" "$@" -DCMAKE_OSX_ARCHITECTURES="$arch" >&2
+  build_x265 "$x265_dir" "$asm_on" "$asm_target" "$@" -DCMAKE_OSX_ARCHITECTURES="$arch" "${asm_flags[@]}" >&2
   local main10_dir=""
   if [ "${XDREMUX_MAIN10:-1}" != "0" ]; then
     echo "==> x265 Main10 ($rust_target)" >&2
-    build_x265 "$x265_10bit_dir" "$@" -DCMAKE_OSX_ARCHITECTURES="$arch" \
+    build_x265 "$x265_10bit_dir" "$asm_on" "$asm_target" "$@" -DCMAKE_OSX_ARCHITECTURES="$arch" "${asm_flags[@]}" \
       -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF >&2
     main10_dir="$(cd "$x265_10bit_dir" && pwd)"
   fi
@@ -115,15 +171,15 @@ arch_lib() {
   echo "$out"
 }
 
-# slice <name-with-ARCH> <archs> <x265_dir> <x265_10bit_dir> <rust_arm64> <rust_x86_64> <cmake args...>
+# slice <slice_kind> <name-with-ARCH> <archs> <x265_dir> <x265_10bit_dir> <rust_arm64> <rust_x86_64> <cmake args...>
 slice() {
-  local name="$1" archs="$2" x265_dir="$3" x265_10bit_dir="$4" rt_arm="$5" rt_x86="$6"; shift 6
+  local slice_kind="$1" name="$2" archs="$3" x265_dir="$4" x265_10bit_dir="$5" rt_arm="$6" rt_x86="$7"; shift 7
   local libs=() built=()
   for a in $archs; do
     case "$a" in
-      arm64) libs+=("$(arch_lib arm64 "$rt_arm" "$x265_dir" "$x265_10bit_dir" "$@")"); built+=(arm64) ;;
+      arm64) libs+=("$(arch_lib "$slice_kind" arm64 "$rt_arm" "$x265_dir" "$x265_10bit_dir" "$@")"); built+=(arm64) ;;
       x86_64) [ -n "$rt_x86" ] || continue
-              libs+=("$(arch_lib x86_64 "$rt_x86" "$x265_dir" "$x265_10bit_dir" "$@")"); built+=(x86_64) ;;
+              libs+=("$(arch_lib "$slice_kind" x86_64 "$rt_x86" "$x265_dir" "$x265_10bit_dir" "$@")"); built+=(x86_64) ;;
       *) echo "unknown arch: $a" >&2; exit 2 ;;
     esac
   done
@@ -144,19 +200,19 @@ slice() {
 for s in $SLICES; do
   case "$s" in
     macos)
-      slice macos-ARCH "$ARCHS" \
+      slice macos macos-ARCH "$ARCHS" \
         vendor/x265/build_desktop vendor/x265/build_desktop_10bit \
         aarch64-apple-darwin x86_64-apple-darwin \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" ;;
     ios)
-      slice ios-ARCH arm64 \
+      slice ios ios-ARCH arm64 \
         vendor/x265/build_ios vendor/x265/build_ios_10bit \
         aarch64-apple-ios "" \
         -DCMAKE_SYSTEM_NAME=iOS \
         -DCMAKE_OSX_SYSROOT="$(xcrun --sdk iphoneos --show-sdk-path)" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" ;;
     ios-sim)
-      slice ios-ARCH-simulator "$SIM_ARCHS" \
+      slice ios-sim ios-ARCH-simulator "$SIM_ARCHS" \
         vendor/x265/build_ios_sim vendor/x265/build_ios_sim_10bit \
         aarch64-apple-ios-sim x86_64-apple-ios \
         -DCMAKE_SYSTEM_NAME=iOS \
