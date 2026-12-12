@@ -385,7 +385,22 @@ pub fn scaffold(standard: &[u8], preserve_hdr_properties: bool) -> Result<Vec<u8
         )
     };
 
-    let mut placeholder_iloc = std_meta.iloc_entries.clone();
+    let mut placeholder_iloc: Vec<IlocEntry> = std_meta
+        .iloc_entries
+        .iter()
+        .map(|entry| IlocEntry {
+            // The Exif item is rewritten below as one extent; every other
+            // item keeps its extents. The placeholder must have exactly the
+            // size of the final `iloc`, or every payload offset after the
+            // `meta` box would be computed against the wrong position.
+            extents: if entry.item_id == exif_item.item_id {
+                vec![(0, 0)]
+            } else {
+                entry.extents.clone()
+            },
+            ..entry.clone()
+        })
+        .collect();
     for id in [matte_id, matte_xmp_id, dates_xmp_id] {
         placeholder_iloc.push(IlocEntry {
             item_id: id,
@@ -502,8 +517,13 @@ fn item_payload(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Option<Vec<u8>>
     if entry.construction_method != 0 {
         return None; // idat items not needed here
     }
-    let &(off, len) = entry.extents.first()?;
-    Some(data[off as usize..(off + len) as usize].to_vec())
+    // A payload may be stored in several extents; read all of them.
+    let mut payload = Vec::new();
+    for &(off, len) in &entry.extents {
+        let end = off.checked_add(len)?;
+        payload.extend_from_slice(data.get(off as usize..end as usize)?);
+    }
+    Some(payload)
 }
 
 fn make_auxc_sky_box() -> Vec<u8> {
@@ -549,21 +569,86 @@ fn build_matte_xmp() -> Vec<u8> {
         .to_vec()
 }
 
+/// Required SmartStyle keys (MakerNote tag 84) for a newly generated
+/// Styles state, with their zero-edit integer values.
+///
+/// Basis (plan 0.5.0-D1.2): the upstream Standard state is keys 0–12 =
+/// `[1,0,0,1,1,1,4,0,1,1,0,0,1]`. Our previous golden template carried
+/// only keys 0–7 (values identical for those keys). Native samples in
+/// `test-media/sources/iphone-styles-native/` carry keys 0–5 or 0–7 with
+/// real-valued user adjustments under keys 1/2 — merges preserve such
+/// values and only add missing keys from this table. No locally available
+/// native Styles 3 sample shows a level-specific key, so the same
+/// required set is used for both levels; Styles 3 verification keys off
+/// the texture items instead. [未验证] on-device acceptance of keys 8–12
+/// on files Photos re-edits.
+pub(crate) const SMART_STYLE_REQUIRED_KEYS: [&str; 13] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+];
+
+/// Zero-edit SmartStyle state for a newly generated file.
+pub(crate) fn smart_style_default_flags() -> Vec<(String, crate::styles_bplist::PlistValue)> {
+    const VALUES: [u64; 13] = [1, 0, 0, 1, 1, 1, 4, 0, 1, 1, 0, 0, 1];
+    SMART_STYLE_REQUIRED_KEYS
+        .iter()
+        .zip(VALUES)
+        .map(|(key, value)| {
+            (
+                key.to_string(),
+                crate::styles_bplist::PlistValue::Int(value),
+            )
+        })
+        .collect()
+}
+
+/// Serialize a SmartStyle dictionary (tag-84 payload).
+pub(crate) fn build_tag84_bplist(
+    entries: &[(String, crate::styles_bplist::PlistValue)],
+) -> Vec<u8> {
+    let mut writer = crate::styles_bplist::BplistWriter::new();
+    let refs: Vec<(usize, usize)> = entries
+        .iter()
+        .map(|(key, value)| {
+            let key_ref = writer.add_str(key);
+            let value_ref = writer.add_value(value);
+            (key_ref, value_ref)
+        })
+        .collect();
+    let top = writer.add_dict(&refs);
+    writer.finish(top)
+}
+
+/// True when every required SmartStyle key is present (values of any type —
+/// native edited states legitimately store reals under keys 1/2).
+pub(crate) fn tag84_has_required_keys(
+    entries: &[(String, crate::styles_bplist::PlistValue)],
+) -> bool {
+    SMART_STYLE_REQUIRED_KEYS
+        .iter()
+        .all(|key| entries.iter().any(|(k, _)| k == key))
+}
+
+/// Merge a parsed tag-84 dictionary with the required defaults: existing
+/// entries (including user adjustments) keep their values and order;
+/// only missing required keys are appended. Serialize the result.
+pub(crate) fn merge_tag84_flags(
+    existing: &[(String, crate::styles_bplist::PlistValue)],
+) -> Vec<(String, crate::styles_bplist::PlistValue)> {
+    let mut merged = existing.to_vec();
+    for (key, value) in smart_style_default_flags() {
+        if !merged.iter().any(|(k, _)| *k == key) {
+            merged.push((key, value));
+        }
+    }
+    merged
+}
+
 /// The Apple MakerNote observed in the golden scaffold:
 /// "Apple iOS\0\0\x01" + MM magic(2) + entries (tag 43 UUID, tag 84 flags
 /// bplist) + zero terminator. Offsets are relative to the MakerNote start.
 pub(crate) fn build_maker_note() -> Vec<u8> {
     let uuid = uuid_v4_upper();
-    // 91 bytes, copied verbatim from the golden scaffold (keys '0'..'7').
-    let flags_bplist: &[u8] = &[
-        0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
-        0x07, 0x08, 0x09, 0x0a, 0x0a, 0x0a, 0x0a, 0x09, 0x0b, 0x09, 0x51, 0x37, 0x51, 0x33, 0x51,
-        0x34, 0x51, 0x30, 0x51, 0x35, 0x51, 0x31, 0x51, 0x36, 0x51, 0x32, 0x10, 0x00, 0x10, 0x01,
-        0x10, 0x04, 0x08, 0x19, 0x1b, 0x1d, 0x1f, 0x21, 0x23, 0x25, 0x27, 0x29, 0x2b, 0x2d, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x2f,
-    ];
+    let flags_bplist = build_tag84_bplist(&smart_style_default_flags());
     let uuid_bytes = {
         let mut u = uuid.into_bytes();
         u.push(0);
@@ -593,13 +678,20 @@ pub(crate) fn build_maker_note() -> Vec<u8> {
     debug_assert_eq!(out.len(), uuid_off as usize);
     out.extend_from_slice(&uuid_bytes);
     debug_assert_eq!(out.len(), bplist_off as usize);
-    out.extend_from_slice(flags_bplist);
+    out.extend_from_slice(&flags_bplist);
     out
 }
 
 /// Apple offsets are relative to the note, not the enclosing TIFF. The common
 /// portrait template already has both Styles fields: keep that note byte-exact.
 pub fn compose_styles_maker_note(exif: &[u8]) -> Result<Vec<u8>, String> {
+    compose_styles_maker_note_inner(exif, false)
+}
+
+fn compose_styles_maker_note_inner(
+    exif: &[u8],
+    force_key_completion: bool,
+) -> Result<Vec<u8>, String> {
     let styles = build_maker_note();
     let prefix = exif_prefix_len(exif)?;
     let tiff = &exif[prefix..];
@@ -612,10 +704,112 @@ pub fn compose_styles_maker_note(exif: &[u8]) -> Result<Vec<u8>, String> {
     if !note.starts_with(b"Apple iOS") {
         return Ok(styles);
     }
-    merge_styles_note(note, &styles)
+    merge_styles_note_inner(note, &styles, force_key_completion)
+}
+
+/// The Apple MakerNote bytes of an Exif payload, when present and Apple-branded.
+fn apple_maker_note_of_exif(exif: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let prefix = exif_prefix_len(exif)?;
+    let tiff = &exif[prefix..];
+    let (bo, ifd0) = tiff_header(tiff).ok_or("bad TIFF header")?;
+    let (_, entries, _) = exif_directory(tiff, bo, ifd0)?;
+    let Some(entry) = entries.iter().find(|e| e.tag == 0x927c) else {
+        return Ok(None);
+    };
+    let note = entry_bytes(tiff, entry).ok_or("invalid MakerNote bounds/type")?;
+    if !note.starts_with(b"Apple iOS") {
+        return Ok(None);
+    }
+    Ok(Some(note.to_vec()))
+}
+
+/// Read and parse MakerNote tag 84 (SmartStyle flags) from an Exif payload.
+/// Missing dictionary and unparseable dictionary are distinct results:
+/// `Ok(None)` = no Apple tag 84, `Err` = present but unreadable.
+pub fn read_tag84_from_exif(
+    exif: &[u8],
+) -> Result<Option<Vec<(String, crate::styles_bplist::PlistValue)>>, String> {
+    let Some(note) = apple_maker_note_of_exif(exif)? else {
+        return Ok(None);
+    };
+    let bo = match note.get(12..14) {
+        Some(b"MM") => Bo(true),
+        Some(b"II") => Bo(false),
+        _ => return Err("invalid Apple MakerNote byte order".into()),
+    };
+    let (entries, _) = read_ifd(&note, bo, 14).ok_or("invalid Apple MakerNote IFD")?;
+    let Some(entry) = entries.iter().find(|e| e.tag == 84) else {
+        return Ok(None);
+    };
+    let bytes = entry_bytes(&note, entry).ok_or("invalid tag 84 bounds")?;
+    crate::styles_bplist::read_dict(bytes)
+        .map(Some)
+        .map_err(|e| format!("tag 84 parse: {e}"))
+}
+
+/// Read tag 84 from a HEIC container's Exif item (final-file readback,
+/// plan 0.5.0-D2 — never the in-memory dictionary used to build the file).
+pub fn smart_style_flags_of_heic(
+    data: &[u8],
+) -> Result<Option<Vec<(String, crate::styles_bplist::PlistValue)>>, String> {
+    let Some(exif) = crate::isobmff_write::read_exif_payload(data)? else {
+        return Ok(None);
+    };
+    read_tag84_from_exif(&exif)
+}
+
+/// Planning probe (plan 0.5.0联调）: would adding Styles to this HEIC be
+/// able to merge its MakerNote? Runs the same compose the scaffold will
+/// run, on the source Exif, without writing anything. `Ok(())` when there
+/// is no Exif item or no Apple MakerNote to merge.
+pub(crate) fn maker_note_merge_probe(data: &[u8], forced: bool) -> Result<(), String> {
+    let Some(exif) = crate::isobmff_write::read_exif_payload(data)? else {
+        return Ok(());
+    };
+    compose_styles_maker_note_inner(&exif, forced).map(|_| ())
+}
+
+/// Ensure a finished HEIC carries the full required SmartStyle key set:
+/// read its Exif, merge the MakerNote with key completion forced, and
+/// rewrite the Exif item only when the note actually changes. This is the
+/// Styles 2 → 3 upgrade adjustment (existing user values and UUID are
+/// preserved; only missing keys are appended).
+pub fn ensure_smart_style_flags(data: &[u8]) -> Result<Vec<u8>, String> {
+    let Some(exif) = crate::isobmff_write::read_exif_payload(data)? else {
+        return Err("ensure SmartStyle flags: no Exif item".into());
+    };
+    let composed = compose_styles_maker_note_inner(&exif, true)
+        .map_err(|e| format!("ensure SmartStyle flags: {e}"))?;
+    if let Some(existing) = apple_maker_note_of_exif(&exif)? {
+        if existing == composed {
+            return Ok(data.to_vec());
+        }
+    }
+    let new_exif =
+        inject_maker_note(&exif, &composed).map_err(|e| format!("ensure SmartStyle flags: {e}"))?;
+    let meta = isobmff::parse_source_meta(data)
+        .map_err(|e| format!("ensure SmartStyle flags: meta parse: {e}"))?;
+    let exif_id = meta
+        .items
+        .iter()
+        .find(|item| item.itype == "Exif")
+        .map(|item| item.item_id)
+        .ok_or("ensure SmartStyle flags: no Exif item")?;
+    let mut out = data.to_vec();
+    crate::isobmff_write::replace_item_payload(&mut out, exif_id, None, &new_exif)
+        .map_err(|e| format!("ensure SmartStyle flags: {e}"))?;
+    Ok(out)
 }
 
 fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
+    merge_styles_note_inner(note, styles, false)
+}
+
+fn merge_styles_note_inner(
+    note: &[u8],
+    styles: &[u8],
+    force_key_completion: bool,
+) -> Result<Vec<u8>, String> {
     if note.get(..12) != Some(b"Apple iOS\0\0\x01") {
         return Err("unsupported Apple MakerNote header".into());
     }
@@ -646,14 +840,36 @@ fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
             return Err("invalid Apple photo UUID".into());
         }
     }
-    let complete = required.iter().all(|r| {
-        entries.iter().any(|e| {
-            e.tag == r.tag
-                && e.typ == r.typ
-                && (r.tag == 43 || entry_bytes(note, e) == entry_bytes(styles, r))
-        })
-    });
-    if complete {
+    // Tag 84 merges at the dictionary level (plan 0.5.0-D1.2): an existing
+    // dictionary keeps every value (user adjustments included); only
+    // missing required keys are appended when the dictionary is rewritten
+    // anyway. A dictionary that does not parse is never overwritten with
+    // the template. A *complete* note (valid UUID + parseable tag 84) is
+    // kept byte-exact — that covers native edited notes and the golden
+    // portrait template, whose pairing the byte-exact test pins — unless
+    // the caller forces key completion (the Styles 3 upgrade path).
+    let has_uuid = entries.iter().any(|e| e.tag == 43);
+    let mut merged84_payload: Option<Vec<u8>> = None;
+    let mut tag84_complete = false;
+    if let Some(flags_entry) = entries.iter().find(|e| e.tag == 84) {
+        let bytes = entry_bytes(note, flags_entry).unwrap();
+        let parsed = crate::styles_bplist::read_dict(bytes).map_err(|e| {
+            format!("cannot parse existing Apple tag 84 ({e}); refusing to overwrite it")
+        })?;
+        if tag84_has_required_keys(&parsed) {
+            tag84_complete = true;
+        } else {
+            merged84_payload = Some(build_tag84_bplist(&merge_tag84_flags(&parsed)));
+        }
+    }
+    if has_uuid && tag84_complete && !force_key_completion {
+        return Ok(note.to_vec());
+    }
+    if has_uuid && entries.iter().any(|e| e.tag == 84) && !force_key_completion {
+        // Parseable tag 84 with a legacy key set (e.g. keys 0-7): still a
+        // complete note — preserve it byte-exact rather than rewriting the
+        // dictionary under an otherwise untouched note. (Reaching this
+        // point means the parse above succeeded.)
         return Ok(note.to_vec());
     }
     let missing = required
@@ -712,7 +928,24 @@ fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
         if required_entry.tag == 43 && existing.is_some() {
             continue;
         }
-        let payload = entry_bytes(styles, required_entry).ok_or("invalid Styles payload")?;
+        let template_payload =
+            entry_bytes(styles, required_entry).ok_or("invalid Styles payload")?;
+        // Tag 84 may carry the merged dictionary instead of the template
+        // payload; its count field must describe the payload actually
+        // written (both are UNDEFINED, one byte per count).
+        let merged_payload: Option<Vec<u8>> = if required_entry.tag == 84 {
+            merged84_payload.clone()
+        } else {
+            None
+        };
+        // A parseable existing tag 84 with no missing keys is kept as-is
+        // (byte-exact) even under forced completion: only a merged payload
+        // (missing keys appended) may replace it. Without this guard the
+        // replacement would churn between serializations on every ensure.
+        if required_entry.tag == 84 && existing.is_some() && merged_payload.is_none() {
+            continue;
+        }
+        let payload: &[u8] = merged_payload.as_deref().unwrap_or(template_payload);
         if let Some(e) = existing {
             if e.typ == required_entry.typ && entry_bytes(note, e) == Some(payload) {
                 continue;
@@ -721,7 +954,7 @@ fn merge_styles_note(note: &[u8], styles: &[u8]) -> Result<Vec<u8>, String> {
         let mut record = [0u8; 12];
         bo.put_u16(&mut record[..2], required_entry.tag);
         bo.put_u16(&mut record[2..4], required_entry.typ);
-        bo.put_u32(&mut record[4..8], required_entry.count);
+        bo.put_u32(&mut record[4..8], payload.len() as u32);
         bo.put_u32(
             &mut record[8..12],
             u32::try_from(out.len()).map_err(|_| "MakerNote too large")?,

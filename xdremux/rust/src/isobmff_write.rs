@@ -34,6 +34,11 @@ struct OutputConfig {
     // reference. base_clli goes on the primary grid, tmap_clli on the tmap item.
     base_clli: Vec<u8>,
     tmap_clli: Vec<u8>,
+    /// Whether the gain-map pixels were already moved into the primary's
+    /// presentation frame (`true`) or still sit in its storage layout
+    /// (`false`). Decides the transform chain of the new gain grid and tmap;
+    /// see `assemble_and_write`.
+    gain_pixels_oriented: bool,
 }
 
 /// Locate the source Exif item and apply the OPPO UserComment patch to the
@@ -96,14 +101,23 @@ pub fn write_lhdr_iso_output(
         edr_scale,
         meta_floats.first().copied().unwrap_or(3.0),
     );
-    let (mut gainmap, gain_width, gain_height) = orient_gainmap_pixels(
-        &gainmap,
-        mask_width,
-        mask_height,
-        1,
-        mask_width as usize,
-        orientation,
-    )?;
+    // The mask shares the primary's storage frame, so it keeps it and takes
+    // the primary's transform chain (see `assemble_and_write`). It moves only
+    // when the primary's tiles are already presentation oriented — the
+    // same rule as the UHDR writer.
+    let gain_pixels_oriented = primary_is_presentation_oriented(&parsed, orientation);
+    let (mut gainmap, gain_width, gain_height) = if gain_pixels_oriented {
+        orient_gainmap_pixels(
+            &gainmap,
+            mask_width,
+            mask_height,
+            1,
+            mask_width as usize,
+            orientation,
+        )?
+    } else {
+        (gainmap, mask_width, mask_height)
+    };
 
     // Gain-map pixels: match the Python reference. The underlying tile data is
     // monochrome (the OPPO mask is a single channel) and the HEVC stream is
@@ -171,6 +185,7 @@ pub fn write_lhdr_iso_output(
         gain_hvcc,
         base_clli: crate::iso21496::make_iso_clli_box(&iso_meta, false),
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
+        gain_pixels_oriented,
     };
 
     // OPPO UserComment patch
@@ -254,20 +269,21 @@ pub fn write_uhdr_iso_output_with_color_space(
     let (rgb_pixels, gm_w, gm_h) = crate::jpeg_decode::decode_jpeg_to_rgb(gainmap_jpeg)
         .map_err(|e| format!("UHDR gain map JPEG decode failed: {e}"))?;
     // Keep the gain map in its storage orientation when the primary tiles are
-    // too. It inherits the primary's `irot` (see the ipma assembly below), so
-    // applying the EXIF presentation transform to its pixels here would rotate
-    // it twice. Only visible when the source primary carries a non-normal EXIF
-    // orientation - e.g. an OPPO tail `src.image` whose JPEG is orientation=6:
-    // the primary stayed 4096x3072 while its gain map became 3072x4096 and HDR
-    // stopped rendering. A primary whose tiles are already presentation
-    // oriented (the synthesized `src.image` container) instead needs the EXIF
-    // transform here to stay a 0.5x companion in the same frame.
-    let (rgb_pixels, gain_width, gain_height) =
-        if primary_is_presentation_oriented(&parsed, orientation) {
-            orient_gainmap_pixels(&rgb_pixels, gm_w, gm_h, 3, gm_w as usize * 3, orientation)?
-        } else {
-            (rgb_pixels, gm_w, gm_h)
-        };
+    // too. It inherits the primary's transform chain (see the ipma assembly
+    // below), so applying the EXIF presentation transform to its pixels here
+    // would rotate or mirror it twice. Only visible when the source primary
+    // carries a non-normal EXIF orientation - e.g. an OPPO tail `src.image`
+    // whose JPEG is orientation=6: the primary stayed 4096x3072 while its gain
+    // map became 3072x4096 and HDR stopped rendering. A primary whose tiles are
+    // already presentation oriented (the synthesized `src.image` container)
+    // instead needs the EXIF transform here to stay a 0.5x companion in the
+    // same frame.
+    let gain_pixels_oriented = primary_is_presentation_oriented(&parsed, orientation);
+    let (rgb_pixels, gain_width, gain_height) = if gain_pixels_oriented {
+        orient_gainmap_pixels(&rgb_pixels, gm_w, gm_h, 3, gm_w as usize * 3, orientation)?
+    } else {
+        (rgb_pixels, gm_w, gm_h)
+    };
 
     // UHDR gain maps are 3-channel RGB regardless of compat mode
     let (hevc_pixels, pixel_bytes): (&[u8], usize) = (&rgb_pixels[..], 3);
@@ -319,6 +335,7 @@ pub fn write_uhdr_iso_output_with_color_space(
         gain_hvcc,
         base_clli: crate::iso21496::make_iso_clli_box(&iso_meta, false),
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
+        gain_pixels_oriented,
     };
 
     // OPPO UserComment patch
@@ -375,6 +392,9 @@ pub struct PreparedOutput {
     pub rows: u32,
     /// Whether the gain map is RGB (3ch, OPPO / UHDR) or gray (1ch, clean LHDR).
     pub oppo_rgb: bool,
+    /// Whether the gain-map pixels were already moved into the EXIF
+    /// presentation frame; mirrors `OutputConfig::gain_pixels_oriented`.
+    pub gain_pixels_oriented: bool,
 }
 
 /// Grid dimensions for a gain map at [GAIN_TILE_SIZE] tiles.
@@ -435,7 +455,7 @@ fn tile_to_yuv420_into(tile: &[u8], pixel_bytes: usize, out: &mut Vec<u8>) -> Re
 }
 
 /// Prepare an LHDR source for external tile encoding: reconstruct the gain
-/// map, apply EXIF orientation, tile, and pack YUV420. Returns the prepared
+/// map, bring it into the primary's frame, tile, and pack YUV420. Returns the prepared
 /// context plus the packed YUV tile buffer.
 pub fn prepare_lhdr_tiles(
     source_data: &[u8],
@@ -466,13 +486,22 @@ pub fn prepare_lhdr_tiles(
         meta_floats[0],
     );
     let aligned_row = ((mask_width as usize + 255) / 256) * 256;
+    // Same rule as `write_lhdr_iso_output`: the mask stays in the primary's
+    // storage frame unless the primary's tiles are already presentation
+    // oriented. The reconstruction pads rows, so the raster is repacked
+    // either way.
+    let gain_pixels_oriented = primary_is_presentation_oriented(&parsed, orientation);
     let (mut gainmap, gain_width, gain_height) = orient_gainmap_pixels(
         &gainmap,
         mask_width,
         mask_height,
         1,
         aligned_row,
-        orientation,
+        if gain_pixels_oriented {
+            orientation
+        } else {
+            ExifOrientation::Normal
+        },
     )?;
 
     let oppo_rgb = oppo_compat.wants_oppo_rgb();
@@ -511,6 +540,7 @@ pub fn prepare_lhdr_tiles(
             cols,
             rows,
             oppo_rgb,
+            gain_pixels_oriented,
         },
         yuv,
     ))
@@ -556,16 +586,16 @@ pub fn prepare_uhdr_tiles_with_color_space(
     let (rgb_pixels, gm_w, gm_h) = crate::jpeg_decode::decode_jpeg_to_rgb(gainmap_jpeg)
         .map_err(|e| format!("UHDR gain map JPEG decode failed: {e}"))?;
     // Keep the storage orientation for a passthrough primary: the gain map
-    // inherits the primary's `irot`, so rotating pixels here would
+    // inherits the primary's transform chain, so rotating pixels here would
     // double-apply the presentation transform. A primary whose tiles are
     // already presentation oriented needs the EXIF transform (see
     // `primary_is_presentation_oriented`).
-    let (rgb_pixels, gain_width, gain_height) =
-        if primary_is_presentation_oriented(&parsed, orientation) {
-            orient_gainmap_pixels(&rgb_pixels, gm_w, gm_h, 3, gm_w as usize * 3, orientation)?
-        } else {
-            (rgb_pixels, gm_w, gm_h)
-        };
+    let gain_pixels_oriented = primary_is_presentation_oriented(&parsed, orientation);
+    let (rgb_pixels, gain_width, gain_height) = if gain_pixels_oriented {
+        orient_gainmap_pixels(&rgb_pixels, gm_w, gm_h, 3, gm_w as usize * 3, orientation)?
+    } else {
+        (rgb_pixels, gm_w, gm_h)
+    };
 
     let yuv = tile_all_to_yuv420(&rgb_pixels, gain_width, gain_height, 3)?;
     let (cols, rows) = tile_grid_dims(gain_width, gain_height);
@@ -586,6 +616,7 @@ pub fn prepare_uhdr_tiles_with_color_space(
             cols,
             rows,
             oppo_rgb: true, // UHDR gain maps are always 3-channel
+            gain_pixels_oriented,
         },
         yuv,
     ))
@@ -671,6 +702,7 @@ pub fn assemble_prepared_tiles(
         gain_hvcc,
         base_clli: crate::iso21496::make_iso_clli_box(&iso_meta, false),
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
+        gain_pixels_oriented: prepared.gain_pixels_oriented,
     };
 
     let patch = patch_oppo_usercomment(
@@ -765,10 +797,10 @@ fn parse_source_structure(
         .find(|b| &b.btype == b"ipma")
         .ok_or("ipma missing")?
         .clone();
-    let (ipma_flags, ipma_entries) = isobmff::parse_ipma(source_data, &ipma_box);
+    let (ipma_flags, ipma_entries) = isobmff::parse_ipma_checked(source_data, &ipma_box)?;
 
     let (iref_version, refs) = if let Some(iref) = &iref_opt {
-        isobmff::parse_iref(source_data, iref)
+        isobmff::parse_iref_checked(source_data, iref)?
     } else {
         (0, Vec::new())
     };
@@ -862,19 +894,60 @@ pub fn orient_gainmap_pixels(
 /// orientation, i.e. its gain map still needs the container's EXIF transform.
 ///
 /// `uhdr_jpeg::synthesize_source_container` bakes the Ultra HDR base JPEG's
-/// EXIF rotation into the primary tiles and declares an explicit zero-turn
+/// EXIF transform into the primary tiles and declares an explicit zero-turn
 /// `irot`, while its Exif item keeps the source JPEG's orientation so the gain
-/// map can be brought into the same presentation frame. A passthrough primary
-/// keeps its storage layout instead, so it and its gain map share the
-/// EXIF-derived `irot` and the gain-map pixels must not move.
+/// map can be brought into the same presentation frame. Any other primary —
+/// a non-zero `irot`, or an `imir` wherever it sits in the chain — keeps its
+/// storage layout, so it and its gain map share the primary's transform chain
+/// and the gain-map pixels must not move.
 fn primary_is_presentation_oriented(parsed: &ParsedSource, orientation: ExifOrientation) -> bool {
-    if orientation == ExifOrientation::Normal {
-        return false;
-    }
-    item_property_index(parsed, parsed.primary_id, "irot")
-        .and_then(|index| parsed.props.get(index.checked_sub(1)? as usize))
-        .and_then(|property| isobmff::irot_quarter_turns(&property.raw).ok())
-        .is_some_and(|quarter_turns| quarter_turns == 0)
+    orientation != ExifOrientation::Normal
+        && item_transform_chain(parsed, parsed.primary_id)
+            .is_some_and(|chain| transform_chain_is_zero_rotation(chain.iter().copied()))
+}
+
+/// `irot` / `imir` properties an item associates, in `ipma` association
+/// order: the order a reader applies them to the item's coded pixels.
+fn item_transform_chain<'a>(
+    parsed: &'a ParsedSource,
+    item_id: u32,
+) -> Option<Vec<&'a crate::isobmff::PropertyInfo>> {
+    let entry = parsed
+        .ipma_entries
+        .iter()
+        .find(|entry| entry.item_id == item_id)?;
+    Some(
+        entry
+            .associations
+            .iter()
+            .filter_map(|(index, _)| {
+                parsed
+                    .props
+                    .get(index.checked_sub(1)? as usize)
+                    .filter(|property| is_transform_type(&property.ptype))
+            })
+            .collect(),
+    )
+}
+
+/// Whether a property type transforms the coded pixels of an image.
+fn is_transform_type(ptype: &str) -> bool {
+    ptype == "irot" || ptype == "imir"
+}
+
+/// Whether a transform chain leaves coded pixels where they are: exactly one
+/// zero-turn `irot` and no mirror. Shared with the thumbnail's gain-map
+/// orientation rule (`lib.rs::gain_map_needs_orientation`).
+pub(crate) fn transform_chain_is_zero_rotation<'a>(
+    chain: impl Iterator<Item = &'a crate::isobmff::PropertyInfo>,
+) -> bool {
+    let mut chain = chain;
+    let only = chain.next();
+    only.is_some_and(|property| {
+        property.ptype == "irot"
+            && isobmff::irot_quarter_turns(&property.raw).is_ok_and(|turns| turns == 0)
+            && chain.next().is_none()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1096,6 +1169,17 @@ fn assemble_and_write(
 ) -> Result<(), String> {
     let tile_size = GAIN_TILE_SIZE;
 
+    // A gain-map graph already in the source is replaced by the one written
+    // here: its items are dropped and the surviving references map by role.
+    let replaced = isobmff::ReplacedGainMap::resolve(
+        &parsed.items,
+        &parsed.refs,
+        parsed.primary_id,
+        cfg.tmap_id,
+        cfg.gain_grid_id,
+    )
+    .unwrap_or_default();
+
     // Extract hvcC from the pre-extracted gain tile HEVC config (already
     // extracted from byte-stream format before length-prefix conversion).
     let gain_hvcc_box = isobmff::make_box(b"hvcC", &cfg.gain_hvcc);
@@ -1181,11 +1265,22 @@ fn assemble_and_write(
     // associations to match Python reference (Apple ImageIO requirement).
     let colr_prof = first_colr_idx.unwrap_or(1);
     let irot_pick = primary_irot_idx.unwrap_or(irot_i);
+    let source_ipma_count = parsed
+        .ipma_entries
+        .iter()
+        .filter(|entry| !replaced.is_removed(entry.item_id))
+        .count();
     let mut ipma_body = Vec::new();
-    let total_entries = parsed.ipma_entries.len() + cfg.tile_payloads.len() + 2;
+    let total_entries = source_ipma_count + cfg.tile_payloads.len() + 2;
     isobmff::write_u32be(total_entries as u32, &mut ipma_body);
 
+    // Retained items keep every association in its source order, the primary
+    // included; only its colour, clli and rotation additions are appended.
+    let mut primary_assocs: Vec<(u32, bool)> = Vec::new();
     for entry in &parsed.ipma_entries {
+        if replaced.is_removed(entry.item_id) {
+            continue;
+        }
         let mut assocs = entry.associations.clone();
         if entry.item_id == parsed.primary_id {
             // The primary grid references the source ICC colour profile
@@ -1200,12 +1295,69 @@ fn assemble_and_write(
             if !assocs.iter().any(|(idx, _)| *idx == irot_pick) {
                 assocs.push((irot_pick, true));
             }
+            primary_assocs = assocs.clone();
         }
         ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
             entry.item_id,
             &assocs,
             parsed.ipma_flags,
         ));
+    }
+
+    // Transform chain of the new gain grid and tmap. A reader applies an
+    // item's own `irot` / `imir` associations, in order, to its coded pixels,
+    // so the gain map must carry the transform that maps *its* pixels into the
+    // primary's presentation frame:
+    //
+    // * Pixels still in the primary's storage layout take the primary's whole
+    //   chain — rotation and mirror, in association order, with the source's
+    //   essential flags. Copying only the `irot` left a mirrored primary
+    //   (front-camera `imir`, or `irot` + `imir`) with a gain map that was not
+    //   mirrored with it, i.e. highlights applied along the wrong axis.
+    // * Pixels already moved into the presentation frame (see
+    //   `OutputConfig::gain_pixels_oriented`) get a zero-turn `irot`: any
+    //   further transform would rotate or mirror them a second time.
+    // * A primary without any container transform keeps the existing
+    //   fallback for both images: the rotation synthesised from the EXIF
+    //   orientation, which the writer adds to the primary as well.
+    // Properties appended above are not part of `parsed.props`; the two
+    // transforms that can be appended are known by index.
+    let zero_irot = cfg.gain_pixels_oriented.then(|| {
+        primary_assocs
+            .iter()
+            .filter(|(index, _)| *index <= parsed.props.len() as u32)
+            .find_map(|(index, _)| {
+                parsed.props.get(*index as usize - 1).and_then(|property| {
+                    (property.ptype == "irot"
+                        && isobmff::irot_quarter_turns(&property.raw).is_ok_and(|turns| turns == 0))
+                    .then_some(*index)
+                })
+            })
+            .unwrap_or_else(|| append_property(&isobmff::make_irot_box(0)))
+    });
+    let is_transform = |index: u32| {
+        index == irot_i
+            || Some(index) == zero_irot
+            || parsed
+                .props
+                .get(
+                    index
+                        .checked_sub(1)
+                        .map(|i| i as usize)
+                        .unwrap_or(usize::MAX),
+                )
+                .is_some_and(|property| is_transform_type(&property.ptype))
+    };
+    let mut gain_transform: Vec<(u32, bool)> = Vec::new();
+    if let Some(zero_irot) = zero_irot {
+        gain_transform.push((zero_irot, true));
+    } else {
+        gain_transform.extend(
+            primary_assocs
+                .iter()
+                .filter(|(index, _)| is_transform(*index))
+                .copied(),
+        );
     }
 
     // Gain tiles (hvc1 items): hvcC(e) + ispe(e) + a colour box matching the
@@ -1221,31 +1373,33 @@ fn assemble_and_write(
             parsed.ipma_flags,
         ));
     }
-    // Gain grid: ispe(grid)(e) + colr(e) + pixi(e) + irot(e), matching the
-    // Python/Swift reference. (No auxC association here; the auxC property is
-    // still present in ipco for ISO 21496-1 signaling.)
-    let irot_pick = primary_irot_idx.unwrap_or(irot_i);
+    // Gain grid: ispe(grid)(e) + colr(e) + pixi(e) + the transform chain,
+    // matching the Python/Swift reference for a rotation-only source. (No
+    // auxC association here; the auxC property is still present in ipco for
+    // ISO 21496-1 signaling.)
+    let mut gain_grid_assocs = vec![
+        (gm_grid_ispe_i, true),
+        (gain_tile_colr_i, true),
+        (gain_pixi_i, true),
+    ];
+    gain_grid_assocs.extend_from_slice(&gain_transform);
     ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
         cfg.gain_grid_id,
-        &[
-            (gm_grid_ispe_i, true),
-            (gain_tile_colr_i, true),
-            (gain_pixi_i, true),
-            (irot_pick, true),
-        ],
+        &gain_grid_assocs,
         parsed.ipma_flags,
     ));
-    // tmap: PQ colr(e) + pixi10(e) + ispe(e) + tmap clli + irot(e),
-    // matching Python/Swift.
+    // tmap: PQ colr(e) + pixi10(e) + ispe(e) + tmap clli + the transform
+    // chain, matching Python/Swift.
+    let mut tmap_assocs = vec![
+        (pq_colr_i, true),
+        (pixi10_i, true),
+        (tmap_ispe_i, true),
+        (tmap_clli_i, false),
+    ];
+    tmap_assocs.extend_from_slice(&gain_transform);
     ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
         cfg.tmap_id,
-        &[
-            (pq_colr_i, true),
-            (pixi10_i, true),
-            (tmap_ispe_i, true),
-            (tmap_clli_i, false),
-            (irot_pick, true),
-        ],
+        &tmap_assocs,
         parsed.ipma_flags,
     ));
 
@@ -1254,7 +1408,12 @@ fn assemble_and_write(
     ipma_full.extend_from_slice(&ipma_body);
 
     // Build iinf
-    let mut infes: Vec<Vec<u8>> = parsed.items.iter().map(|it| it.raw_infe.clone()).collect();
+    let mut infes: Vec<Vec<u8>> = parsed
+        .items
+        .iter()
+        .filter(|it| !replaced.is_removed(it.item_id))
+        .map(|it| it.raw_infe.clone())
+        .collect();
     let tile_itype = if cfg.oppo_rgb { "hvc1" } else { "hvc1" };
     for tid in &cfg.tile_ids {
         infes.push(isobmff::make_infe_box(*tid, tile_itype, 1));
@@ -1264,38 +1423,54 @@ fn assemble_and_write(
     infes.push(isobmff::make_mime_infe_box(cfg.xmp_id, 1));
     let iinf_box = isobmff::make_iinf_box(parsed.iinf_version, &infes);
 
-    // Build iref
+    // Build iref. Source records keep their boundaries; a replaced gain-map
+    // graph only has its roles mapped and its dropped items removed.
     let had_iref = parsed.refs.iter().any(|r| r.rtype != "grpl");
-    let mut output_refs: Vec<IrefEntry> = parsed
-        .refs
-        .iter()
-        .filter(|r| r.rtype != "grpl")
-        .cloned()
-        .collect();
-
-    // Python/Swift reference behaviour: keep the source EXIF cdsc reference
-    // untouched and add a SEPARATE cdsc entry pointing at [primary, tmap].
-    // (The Rust code previously merged tmap into the source entry in-place,
-    // which differs from the reference and makes Android's MediaExtractor
-    // refuse the file.)
-    let mut extra_cdsc: Vec<IrefEntry> = Vec::new();
-    for r in &mut output_refs {
-        if r.rtype == "cdsc" {
-            let is_exif = parsed
-                .items
-                .iter()
-                .any(|it| it.item_id == r.from && it.itype == "Exif");
-            if is_exif {
-                extra_cdsc.push(IrefEntry {
-                    rtype: "cdsc".into(),
-                    from: r.from,
-                    to: vec![parsed.primary_id, cfg.tmap_id],
-                });
-                r.to = vec![parsed.primary_id];
-            }
+    let mut output_refs: Vec<IrefEntry> = Vec::with_capacity(parsed.refs.len() + 4);
+    for reference in &parsed.refs {
+        if reference.rtype == "grpl" || replaced.is_removed(reference.from) {
+            continue;
+        }
+        if let Some(entry) = replaced.remap(reference) {
+            output_refs.push(entry);
         }
     }
-    output_refs.extend(extra_cdsc);
+
+    // Python/Swift reference behaviour: keep the source EXIF cdsc records
+    // untouched — including targets shared with other items — and add a
+    // SEPARATE cdsc entry pointing at [primary, tmap]. (Merging tmap into the
+    // source entry in-place differs from the reference and makes Android's
+    // MediaExtractor refuse the file.) A record already pointing at
+    // [primary, tmap], kept from an earlier conversion, is reused: every Exif
+    // item ends up with exactly one such record.
+    let compat = vec![parsed.primary_id, cfg.tmap_id];
+    for item in parsed
+        .items
+        .iter()
+        .filter(|item| item.itype == "Exif" && !replaced.is_removed(item.item_id))
+    {
+        let mut has_compat = false;
+        output_refs.retain(|reference| {
+            if reference.rtype == "cdsc" && reference.from == item.item_id && reference.to == compat
+            {
+                let first = !has_compat;
+                has_compat = true;
+                first
+            } else {
+                true
+            }
+        });
+        let describes = output_refs
+            .iter()
+            .any(|reference| reference.rtype == "cdsc" && reference.from == item.item_id);
+        if describes && !has_compat {
+            output_refs.push(IrefEntry {
+                rtype: "cdsc".into(),
+                from: item.item_id,
+                to: compat.clone(),
+            });
+        }
+    }
 
     if !cfg.tile_ids.is_empty() {
         output_refs.push(IrefEntry {
@@ -1349,7 +1524,12 @@ fn assemble_and_write(
     idat.extend_from_slice(&cfg.xmp_bytes);
 
     // iloc
-    let mut all_iloc: Vec<IlocEntry> = parsed.iloc_entries.clone();
+    let mut all_iloc: Vec<IlocEntry> = parsed
+        .iloc_entries
+        .iter()
+        .filter(|entry| !replaced.is_removed(entry.item_id))
+        .cloned()
+        .collect();
     let source_iloc_count = all_iloc.len();
     for (i, tile) in cfg.tile_payloads.iter().enumerate() {
         all_iloc.push(IlocEntry {
@@ -2092,6 +2272,243 @@ pub fn replace_item_payload(
     Ok(())
 }
 
+/// Synthetic containers for reference-graph regressions: a primary image
+/// plus whatever auxiliary items, descriptors and references a test needs.
+#[cfg(test)]
+pub(crate) mod graph_fixture {
+    use super::*;
+
+    /// `ipco` index of the image size property in [`make_graph_heic`].
+    pub(crate) const ISPE: u32 = 1;
+    /// `ipco` index of the decoder configuration property.
+    pub(crate) const HVCC: u32 = 2;
+    /// `ipco` index of the ISO 21496-1 auxiliary type property.
+    pub(crate) const AUXC: u32 = 3;
+
+    /// One item of the container [`make_graph_heic`] builds. Item IDs are the
+    /// 1-based position, and the first item is the primary image.
+    pub(crate) struct GraphItem {
+        pub(crate) itype: &'static str,
+        /// Item name of a `mime` item (content type is always RDF/XML).
+        pub(crate) name: &'static str,
+        pub(crate) payload: Vec<u8>,
+        pub(crate) assocs: Vec<(u32, bool)>,
+        /// Outgoing references as `(type, targets)`.
+        pub(crate) refs: Vec<(&'static str, Vec<u32>)>,
+    }
+
+    /// A coded image item of `size` payload bytes.
+    pub(crate) fn image(
+        itype: &'static str,
+        size: usize,
+        aux: bool,
+        refs: Vec<(&'static str, Vec<u32>)>,
+    ) -> GraphItem {
+        let mut assocs = vec![(ISPE, true), (HVCC, true)];
+        if aux {
+            assocs.push((AUXC, true));
+        }
+        GraphItem {
+            itype,
+            name: "",
+            payload: vec![0x5a; size],
+            assocs,
+            refs,
+        }
+    }
+
+    /// An XMP packet item describing `to`.
+    pub(crate) fn xmp(name: &'static str, to: Vec<u32>) -> GraphItem {
+        GraphItem {
+            itype: "mime",
+            name,
+            payload: b"<x:xmpmeta xmlns:hdrgm='http://ns.adobe.com/hdr-gain-map/1.0/'/>".to_vec(),
+            assocs: Vec::new(),
+            refs: vec![("cdsc", to)],
+        }
+    }
+
+    /// An Exif item describing `to`.
+    pub(crate) fn exif(to: Vec<u32>) -> GraphItem {
+        exif_with_orientation(to, 1)
+    }
+
+    /// An Exif item with the given orientation tag describing `to`.
+    pub(crate) fn exif_with_orientation(to: Vec<u32>, orientation: u16) -> GraphItem {
+        GraphItem {
+            itype: "Exif",
+            name: "",
+            payload: super::tests::heif_exif_blob(orientation),
+            assocs: Vec::new(),
+            refs: vec![("cdsc", to)],
+        }
+    }
+
+    /// Run the real writer on `items` (a 4×4 LHDR mask) and return the file.
+    pub(crate) fn write_graph_output(items: &[GraphItem], oppo_compat: OppoCompat) -> Vec<u8> {
+        write_graph_output_with_properties(items, &[], oppo_compat)
+    }
+
+    /// [`write_graph_output`] on a container built with
+    /// [`make_graph_heic_with_properties`].
+    pub(crate) fn write_graph_output_with_properties(
+        items: &[GraphItem],
+        extra_ipco: &[u8],
+        oppo_compat: OppoCompat,
+    ) -> Vec<u8> {
+        let source = make_graph_heic_with_properties(items, extra_ipco);
+        let mut meta = [0.0f32; 36];
+        meta[0] = 3.5;
+        meta[2] = 144.0;
+        meta[5] = -1.0;
+        meta[18] = 10.0;
+        meta[19] = 6.0;
+        meta[29] = 200.0;
+        meta[32] = 30000.0;
+        let unique = format!(
+            "xdremux_test_reference_graph_{}_{}.heic",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after the Unix epoch")
+                .as_nanos(),
+        );
+        let tmp = std::env::temp_dir().join(unique);
+        write_lhdr_iso_output(
+            &source,
+            &[128u8; 16],
+            4,
+            4,
+            &meta,
+            3.0,
+            oppo_compat,
+            OppoCameraTail::default_for_compat(oppo_compat),
+            tmp.to_str().expect("temporary path is valid UTF-8"),
+        )
+        .expect("writer accepts the reference-graph source");
+        let written = std::fs::read(&tmp).expect("read generated HEIC");
+        let _ = std::fs::remove_file(&tmp);
+        written
+    }
+
+    /// Assemble `items` into a HEIC: primary item 1, every payload in `mdat`,
+    /// and one `iref` box holding the outgoing references in item order.
+    pub(crate) fn make_graph_heic(items: &[GraphItem]) -> Vec<u8> {
+        make_graph_heic_with_properties(items, &[])
+    }
+
+    /// [`make_graph_heic`] with complete property boxes appended to `ipco`
+    /// after the three built-in ones, so items can associate `irot`, `imir`
+    /// or any other property at index 4 onwards.
+    pub(crate) fn make_graph_heic_with_properties(
+        items: &[GraphItem],
+        extra_ipco: &[u8],
+    ) -> Vec<u8> {
+        let mut ftyp_payload = Vec::new();
+        ftyp_payload.extend_from_slice(b"heic");
+        isobmff::write_u32be(0, &mut ftyp_payload);
+        ftyp_payload.extend_from_slice(b"heic");
+        ftyp_payload.extend_from_slice(b"mif1");
+        let ftyp = isobmff::make_box(b"ftyp", &ftyp_payload);
+
+        let mut ipco = Vec::new();
+        ipco.extend_from_slice(&isobmff::make_ispe_box(512, 256));
+        ipco.extend_from_slice(&isobmff::make_box(b"hvcC", &[0u8; 23]));
+        ipco.extend_from_slice(AUX_C_BOX);
+        ipco.extend_from_slice(extra_ipco);
+        let ipco = isobmff::make_box(b"ipco", &ipco);
+        let mut iprp = ipco;
+        let mut ipma = vec![0u8; 4];
+        isobmff::write_u32be(items.len() as u32, &mut ipma);
+        for (index, item) in items.iter().enumerate() {
+            ipma.extend_from_slice(&isobmff::make_ipma_entry(index as u32 + 1, &item.assocs, 0));
+        }
+        iprp.extend_from_slice(&isobmff::make_box(b"ipma", &ipma));
+        let iprp = isobmff::make_box(b"iprp", &iprp);
+
+        let infes: Vec<Vec<u8>> = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let id = index as u32 + 1;
+                if item.itype != "mime" {
+                    return isobmff::make_infe_box(id, item.itype, 0);
+                }
+                let mut payload = vec![2u8, 0, 0, 0];
+                isobmff::write_u16be(id as u16, &mut payload);
+                isobmff::write_u16be(0, &mut payload);
+                payload.extend_from_slice(b"mime");
+                payload.extend_from_slice(item.name.as_bytes());
+                payload.push(0);
+                payload.extend_from_slice(b"application/rdf+xml\0");
+                isobmff::make_box(b"infe", &payload)
+            })
+            .collect();
+        let iinf = isobmff::make_iinf_box(0, &infes);
+
+        let refs: Vec<IrefEntry> = items
+            .iter()
+            .enumerate()
+            .flat_map(|(index, item)| {
+                item.refs.iter().map(move |(rtype, to)| IrefEntry {
+                    rtype: rtype.to_string(),
+                    from: index as u32 + 1,
+                    to: to.clone(),
+                })
+            })
+            .collect();
+        let iref = isobmff::make_iref_full_box(0, &refs);
+        let hdlr = isobmff::make_box(b"hdlr", &[0u8; 8]);
+        let pitm = isobmff::make_pitm_box(0, 1);
+
+        let build_meta = |iloc: &[u8]| {
+            let mut kids = Vec::new();
+            kids.extend_from_slice(&hdlr);
+            kids.extend_from_slice(&pitm);
+            kids.extend_from_slice(&iinf);
+            kids.extend_from_slice(iloc);
+            kids.extend_from_slice(&iprp);
+            kids.extend_from_slice(&iref);
+            let mut payload = vec![0u8; 4];
+            payload.extend_from_slice(&kids);
+            isobmff::make_box(b"meta", &payload)
+        };
+        let entry = |index: usize, offset: u64| IlocEntry {
+            item_id: index as u32 + 1,
+            construction_method: 0,
+            data_reference_index: 0,
+            extents: vec![(offset, items[index].payload.len() as u64)],
+        };
+        // The iloc size does not depend on the offsets, so a placeholder pass
+        // gives the `mdat` position the final pass writes.
+        let placeholder: Vec<IlocEntry> = (0..items.len()).map(|index| entry(index, 0)).collect();
+        let probe = build_meta(&isobmff::make_iloc_box(&placeholder));
+        let mut offset = (ftyp.len() + probe.len() + 8) as u64;
+        let entries: Vec<IlocEntry> = (0..items.len())
+            .map(|index| {
+                let entry = entry(index, offset);
+                offset += items[index].payload.len() as u64;
+                entry
+            })
+            .collect();
+        let meta = build_meta(&isobmff::make_iloc_box(&entries));
+        assert_eq!(
+            meta.len(),
+            probe.len(),
+            "iloc size must not depend on offsets"
+        );
+
+        let mut out = ftyp;
+        out.extend_from_slice(&meta);
+        let mut mdat = Vec::new();
+        for item in items {
+            mdat.extend_from_slice(&item.payload);
+        }
+        out.extend_from_slice(&isobmff::make_box(b"mdat", &mdat));
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2265,7 +2682,7 @@ mod tests {
         out
     }
 
-    fn heif_exif_blob(orientation: u16) -> Vec<u8> {
+    pub(crate) fn heif_exif_blob(orientation: u16) -> Vec<u8> {
         let mut tiff = Vec::new();
         tiff.extend_from_slice(b"II");
         tiff.extend_from_slice(&42u16.to_le_bytes());
@@ -2512,8 +2929,9 @@ mod tests {
     }
 
     /// A source primary without its own `irot` gets the EXIF-derived rotation
-    /// and a tmap that keeps the primary's storage dimensions (ImageIO applies
-    /// the shared rotation at display time).
+    /// and a tmap that keeps the primary's storage dimensions. The gain-map
+    /// pixels were already rotated by that EXIF orientation, so the gain grid
+    /// and the tmap must not rotate them a second time.
     #[test]
     fn write_lhdr_derives_irot_from_exif_and_keeps_tmap_storage_dimensions() {
         let source = make_minimal_heic_with_exif_orientation(Some(6));
@@ -2646,5 +3064,1290 @@ mod tests {
             "output verifies as ISO HDR"
         );
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    // ---- Reference graph (v0.4.9) ------------------------------------------
+
+    use graph_fixture::{
+        exif, exif_with_orientation, image, make_graph_heic_with_properties, xmp, GraphItem,
+    };
+
+    /// `cdsc` target lists of the item `from`, in file order.
+    fn describes(meta: &isobmff::ParsedMeta, from: u32) -> Vec<Vec<u32>> {
+        meta.refs
+            .iter()
+            .filter(|reference| reference.rtype == "cdsc" && reference.from == from)
+            .map(|reference| reference.to.clone())
+            .collect()
+    }
+
+    /// ID of the `mime` item whose name is `name`.
+    fn item_named(meta: &isobmff::ParsedMeta, name: &str) -> Option<u32> {
+        let needle = format!("{name}\0");
+        meta.items
+            .iter()
+            .find(|item| {
+                item.raw_infe
+                    .windows(needle.len())
+                    .any(|w| w == needle.as_bytes())
+            })
+            .map(|item| item.item_id)
+    }
+
+    /// The only item of `itype`.
+    fn only_item(meta: &isobmff::ParsedMeta, itype: &str) -> u32 {
+        let mut found = meta.items.iter().filter(|item| item.itype == itype);
+        let id = found
+            .next()
+            .unwrap_or_else(|| panic!("no {itype} item"))
+            .item_id;
+        assert!(found.next().is_none(), "more than one {itype} item");
+        id
+    }
+
+    /// The bytes `iloc` locates for `item_id` in `written`.
+    fn payload_of(written: &[u8], meta: &isobmff::ParsedMeta, item_id: u32) -> Vec<u8> {
+        let entry = meta
+            .iloc_entries
+            .iter()
+            .find(|entry| entry.item_id == item_id)
+            .unwrap_or_else(|| panic!("item {item_id} has no extent"));
+        assert_eq!(
+            entry.construction_method, 0,
+            "item {item_id} is not stored in mdat"
+        );
+        let mut bytes = Vec::new();
+        for &(offset, length) in &entry.extents {
+            let start = offset as usize;
+            let end = start + length as usize;
+            bytes.extend_from_slice(&written[start..end]);
+        }
+        bytes
+    }
+
+    /// Parse `written` and check that no item or reference points at
+    /// something the file no longer declares.
+    fn closed_graph(written: &[u8]) -> isobmff::ParsedMeta {
+        let meta = isobmff::parse_source_meta(written).expect("parse output");
+        let declared = |id: u32| meta.items.iter().any(|item| item.item_id == id);
+        for reference in &meta.refs {
+            assert!(
+                declared(reference.from),
+                "{} reference from undeclared item {}",
+                reference.rtype,
+                reference.from
+            );
+            for target in &reference.to {
+                assert!(
+                    declared(*target),
+                    "{} reference {} → {target} dangles",
+                    reference.rtype,
+                    reference.from
+                );
+            }
+        }
+        for entry in meta
+            .iloc_entries
+            .iter()
+            .map(|entry| entry.item_id)
+            .chain(meta.ipma_entries.iter().map(|entry| entry.item_id))
+        {
+            assert!(declared(entry), "item {entry} is not declared");
+        }
+        for item in &meta.items {
+            assert!(
+                meta.iloc_entries
+                    .iter()
+                    .any(|entry| entry.item_id == item.item_id),
+                "item {} has no extent",
+                item.item_id
+            );
+            if matches!(item.itype.as_str(), "hvc1" | "grid" | "tmap") {
+                assert!(
+                    meta.ipma_entries
+                        .iter()
+                        .any(|entry| entry.item_id == item.item_id),
+                    "item {} has no properties",
+                    item.item_id
+                );
+            }
+        }
+        meta
+    }
+
+    #[test]
+    fn exif_cdsc_keeps_shared_targets_and_adds_one_compat_record() {
+        // Item 2 is an auxiliary image the Exif record shares with the
+        // primary. The Android record is added beside it, and the Exif's own
+        // record is left exactly as the source wrote it.
+        let meta = closed_graph(&graph_fixture::write_graph_output(
+            &[
+                image("hvc1", 64, false, vec![]),
+                image("grid", 8, true, vec![]),
+                exif(vec![1, 2]),
+                xmp("xmp", vec![1]),
+            ],
+            OppoCompat::Off,
+        ));
+        let tmap = only_item(&meta, "tmap");
+        assert_eq!(describes(&meta, 3), vec![vec![1, 2], vec![1, tmap]]);
+        // A packet describing something else is not the gain map's business.
+        assert_eq!(describes(&meta, 4), vec![vec![1]]);
+        let hdrgm = item_named(&meta, "hdrgm-xmp").expect("gain-map XMP is written");
+        assert_eq!(describes(&meta, hdrgm), vec![vec![1, tmap]]);
+
+        // A single-target Exif record keeps the reference behaviour.
+        let meta = closed_graph(&graph_fixture::write_graph_output(
+            &[image("hvc1", 64, false, vec![]), exif(vec![1])],
+            OppoCompat::Off,
+        ));
+        let tmap = only_item(&meta, "tmap");
+        assert_eq!(describes(&meta, 2), vec![vec![1], vec![1, tmap]]);
+    }
+
+    #[test]
+    fn replacing_the_gain_map_maps_shared_references_by_role() {
+        const PRIMARY: u32 = 1;
+        const AUX: u32 = 2;
+        const EXIF: u32 = 3;
+        const OLD_TMAP: u32 = 4;
+        const OLD_GAIN: u32 = 5;
+        const OLD_TILE: u32 = 6;
+        const OLD_HDRGM: u32 = 7;
+        const SHARED: u32 = 8;
+        const REGISTERED: u32 = 9;
+        let replaced = [
+            image("hvc1", 64, false, vec![]),
+            image("grid", 8, true, vec![("auxl", vec![PRIMARY, OLD_GAIN])]),
+            GraphItem {
+                // The Android record of an earlier conversion.
+                refs: vec![("cdsc", vec![PRIMARY]), ("cdsc", vec![PRIMARY, OLD_TMAP])],
+                ..exif(vec![])
+            },
+            image("tmap", 8, false, vec![("dimg", vec![PRIMARY, OLD_GAIN])]),
+            image("grid", 8, false, vec![("dimg", vec![OLD_TILE])]),
+            image("hvc1", 32, false, vec![]),
+            xmp("hdrgm-xmp", vec![PRIMARY, OLD_TMAP]),
+            xmp("xmp", vec![PRIMARY, OLD_TMAP, AUX]),
+            image("it35", 4, false, vec![("cdsc", vec![OLD_TMAP])]),
+        ];
+        assert_eq!(replaced.len(), REGISTERED as usize);
+        let meta = closed_graph(&graph_fixture::write_graph_output(
+            &replaced,
+            OppoCompat::Off,
+        ));
+
+        // The replaced graph and what described it alone are gone.
+        for gone in [OLD_TMAP, OLD_GAIN, OLD_TILE, OLD_HDRGM, REGISTERED] {
+            assert!(
+                !meta.items.iter().any(|item| item.item_id == gone),
+                "item {gone} should be replaced"
+            );
+        }
+        let (tmap, gain) = isobmff::primary_tone_map(&meta).expect("output has one gain-map graph");
+        assert_ne!((tmap, gain), (OLD_TMAP, OLD_GAIN));
+        assert_eq!(only_item(&meta, "tmap"), tmap);
+        assert_ne!(item_named(&meta, "hdrgm-xmp"), Some(OLD_HDRGM));
+
+        // The Exif keeps its own record and reuses the one it already had.
+        assert_eq!(
+            describes(&meta, EXIF),
+            vec![vec![PRIMARY], vec![PRIMARY, tmap]]
+        );
+        // Shared descriptors follow the role instead of being dropped.
+        assert_eq!(describes(&meta, SHARED), vec![vec![PRIMARY, tmap, AUX]]);
+        let auxl = meta
+            .refs
+            .iter()
+            .find(|reference| reference.rtype == "auxl" && reference.from == AUX)
+            .expect("auxiliary link survives");
+        assert_eq!(auxl.to, vec![PRIMARY, gain]);
+        let hdrgm = item_named(&meta, "hdrgm-xmp").expect("gain-map XMP is written");
+        assert_eq!(describes(&meta, hdrgm), vec![vec![PRIMARY, tmap]]);
+        assert_eq!(
+            meta.items
+                .iter()
+                .filter(|item| item.itype == "mime")
+                .count(),
+            2,
+            "one gain-map XMP and the shared packet"
+        );
+    }
+
+    /// The source graph of the cases below: a primary image, an old gain-map
+    /// graph of one tile, and a derived image `2` that tiles with `shared`.
+    fn written_over_a_shared_image(shared: u32) -> (Vec<u8>, isobmff::ParsedMeta) {
+        const PRIMARY: u32 = 1;
+        const OLD_TMAP: u32 = 3;
+        const OLD_GAIN: u32 = 4;
+        const TILE: u32 = 5;
+        let written = graph_fixture::write_graph_output(
+            &[
+                image("hvc1", 64, false, vec![]),
+                image("grid", 8, true, vec![("dimg", vec![shared])]),
+                image("tmap", 8, false, vec![("dimg", vec![PRIMARY, OLD_GAIN])]),
+                image("grid", 8, false, vec![("dimg", vec![TILE])]),
+                image("hvc1", 32, false, vec![]),
+            ],
+            OppoCompat::Off,
+        );
+        let meta = closed_graph(&written);
+        // Whatever else is kept, the primary image ends up with the one tone
+        // map that was written, and the file is one this app reads again as
+        // a standard ISO HDR HEIC.
+        let (tmap, _) = isobmff::primary_tone_map(&meta).expect("one gain-map graph");
+        assert_eq!(only_item(&meta, "tmap"), tmap);
+        assert!(
+            !meta.items.iter().any(|item| item.item_id == OLD_TMAP),
+            "the old tone map is replaced"
+        );
+        assert!(crate::iso_validate::validate_gain_map_graph(&written).is_ok());
+        assert!(matches!(
+            crate::iso_source::classify(&written),
+            crate::iso_source::IsoSource::Hdr(_)
+        ));
+        (written, meta)
+    }
+
+    #[test]
+    fn a_tile_another_image_uses_stays_while_the_old_tone_map_gives_way() {
+        const DERIVED: u32 = 2;
+        const OLD_GAIN: u32 = 4;
+        const TILE: u32 = 5;
+        let (written, meta) = written_over_a_shared_image(TILE);
+
+        // The derived image keeps the tile it lists, with its bytes and its
+        // properties; the rest of the old graph is replaced.
+        assert!(
+            meta.items
+                .iter()
+                .any(|item| item.item_id == TILE && item.itype == "hvc1"),
+            "the shared tile is kept"
+        );
+        assert!(
+            !meta.items.iter().any(|item| item.item_id == OLD_GAIN),
+            "the old gain map is replaced"
+        );
+        let dimg = meta
+            .refs
+            .iter()
+            .find(|reference| reference.rtype == "dimg" && reference.from == DERIVED)
+            .expect("the derived image keeps its tile list");
+        assert_eq!(dimg.to, vec![TILE]);
+        assert_eq!(payload_of(&written, &meta, TILE), vec![0x5a; 32]);
+        assert!(
+            meta.ipma_entries.iter().any(|entry| entry.item_id == TILE),
+            "the shared tile keeps its properties"
+        );
+    }
+
+    #[test]
+    fn a_gain_map_another_image_tiles_with_is_kept_whole() {
+        const DERIVED: u32 = 2;
+        const OLD_GAIN: u32 = 4;
+        const TILE: u32 = 5;
+        let (written, meta) = written_over_a_shared_image(OLD_GAIN);
+
+        // A derived image that tiles with the old gain map itself keeps that
+        // image, and with it every tile the image is made of.
+        let dimg = meta
+            .refs
+            .iter()
+            .find(|reference| reference.rtype == "dimg" && reference.from == DERIVED)
+            .expect("the derived image keeps its tile list");
+        assert_eq!(dimg.to, vec![OLD_GAIN]);
+        let tiles = meta
+            .refs
+            .iter()
+            .find(|reference| reference.rtype == "dimg" && reference.from == OLD_GAIN)
+            .expect("the kept gain map keeps its tiles");
+        assert_eq!(tiles.to, vec![TILE]);
+        assert_eq!(payload_of(&written, &meta, OLD_GAIN), vec![0x5a; 8]);
+        assert_eq!(payload_of(&written, &meta, TILE), vec![0x5a; 32]);
+    }
+
+    #[test]
+    fn the_tile_list_of_a_derived_image_keeps_every_position() {
+        // A derived image may list one tile twice. Its list is not a record
+        // to merge: the image is built from the tiles in that order.
+        const DERIVED: u32 = 2;
+        const OLD_TMAP: u32 = 3;
+        const OLD_GAIN: u32 = 4;
+        const TILE: u32 = 5;
+        let written = graph_fixture::write_graph_output(
+            &[
+                image("hvc1", 64, false, vec![]),
+                image("grid", 8, true, vec![("dimg", vec![TILE, TILE])]),
+                image("tmap", 8, false, vec![("dimg", vec![1, OLD_GAIN])]),
+                image("grid", 8, false, vec![("dimg", vec![TILE])]),
+                image("hvc1", 32, false, vec![]),
+            ],
+            OppoCompat::Off,
+        );
+        let meta = closed_graph(&written);
+        let dimg = meta
+            .refs
+            .iter()
+            .find(|reference| reference.rtype == "dimg" && reference.from == DERIVED)
+            .expect("the derived image keeps its tile list");
+        assert_eq!(dimg.to, vec![TILE, TILE]);
+        assert_eq!(only_item(&meta, "tmap") != OLD_TMAP, true);
+    }
+
+    #[test]
+    fn a_packet_that_carries_gain_map_metadata_is_not_dropped_for_that_alone() {
+        const PRIMARY: u32 = 1;
+        const AUX: u32 = 2;
+        const OLD_TMAP: u32 = 3;
+        const OLD_GAIN: u32 = 4;
+        const TILE: u32 = 5;
+        const SHARED: u32 = 6;
+        const DEDICATED: u32 = 7;
+        const MAIN: u32 = 8;
+        // An XMP packet with the gain-map namespace besides its own metadata.
+        let packet = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"><rdf:RDF><rdf:Description dc:title="kept" hdrgm:Version="1.0" hdrgm:Gain="3.5"/></rdf:RDF></x:xmpmeta>"#;
+        let mut shared = xmp("xmp", vec![PRIMARY, OLD_TMAP, AUX]);
+        shared.payload = packet.to_vec();
+        // The dedicated gain-map packet, describing an auxiliary image too.
+        let mut dedicated = xmp("hdrgm-xmp", vec![PRIMARY, OLD_TMAP, AUX]);
+        dedicated.payload = packet.to_vec();
+        // The primary image's own packet, with the gain-map namespace in it.
+        let mut main = xmp("main-xmp", vec![PRIMARY, OLD_TMAP]);
+        main.payload = packet.to_vec();
+        let written = graph_fixture::write_graph_output(
+            &[
+                image("hvc1", 64, false, vec![]),
+                image("grid", 8, true, vec![("auxl", vec![PRIMARY])]),
+                image("tmap", 8, false, vec![("dimg", vec![PRIMARY, OLD_GAIN])]),
+                image("grid", 8, false, vec![("dimg", vec![TILE])]),
+                image("hvc1", 32, false, vec![]),
+                shared,
+                dedicated,
+                main,
+            ],
+            OppoCompat::Off,
+        );
+        let meta = closed_graph(&written);
+        let tmap = only_item(&meta, "tmap");
+
+        // Every packet survives with its bytes untouched, and what it
+        // described it still describes; the tone map is the new one.
+        for (item, name) in [(SHARED, "shared"), (DEDICATED, "dedicated"), (MAIN, "main")] {
+            assert!(
+                meta.items.iter().any(|found| found.item_id == item),
+                "the {name} packet is kept"
+            );
+            assert_eq!(
+                payload_of(&written, &meta, item),
+                packet.to_vec(),
+                "the {name} packet is not rewritten"
+            );
+        }
+        assert_eq!(describes(&meta, SHARED), vec![vec![PRIMARY, tmap, AUX]]);
+        assert_eq!(describes(&meta, DEDICATED), vec![vec![PRIMARY, tmap, AUX]]);
+        assert_eq!(describes(&meta, MAIN), vec![vec![PRIMARY, tmap]]);
+        assert!(
+            meta.refs
+                .iter()
+                .any(|reference| reference.rtype == "auxl" && reference.from == AUX),
+            "the auxiliary image keeps its link"
+        );
+    }
+
+    #[test]
+    fn replaced_gain_map_output_is_a_valid_gain_map_file() {
+        let written = graph_fixture::write_graph_output(
+            &[
+                image("hvc1", 64, false, vec![]),
+                image("grid", 8, true, vec![("auxl", vec![1, 4])]),
+                image("tmap", 8, false, vec![("dimg", vec![1, 4])]),
+                image("grid", 8, false, vec![("dimg", vec![5])]),
+                image("hvc1", 32, false, vec![]),
+                xmp("hdrgm-xmp", vec![1, 3]),
+            ],
+            OppoCompat::On,
+        );
+        crate::iso_validate::validate_gain_map_structure(&written)
+            .expect("output keeps a well-formed gain-map graph");
+        let meta = closed_graph(&written);
+        let (_, gain) = isobmff::primary_tone_map(&meta).unwrap();
+        assert_eq!(
+            meta.refs
+                .iter()
+                .find(|reference| reference.rtype == "auxl")
+                .map(|reference| reference.to.clone()),
+            Some(vec![1, gain])
+        );
+    }
+
+    #[test]
+    fn styles_reject_fake_compressed_payloads_at_the_thumbnail_stage() {
+        // An Exif with the fields the Styles scaffold rewrites, describing
+        // both the primary and an auxiliary image kept from the source.
+        let mut payload = 6u32.to_be_bytes().to_vec();
+        payload.extend_from_slice(b"Exif\0\0");
+        payload.extend_from_slice(&crate::sdr_source::minimal_exif_tiff("2020:01:01 00:00:00"));
+        let base = graph_fixture::write_graph_output(
+            &[
+                image("hvc1", 64, false, vec![]),
+                image("grid", 8, true, vec![("auxl", vec![1, 5])]),
+                GraphItem {
+                    itype: "Exif",
+                    name: "",
+                    payload,
+                    assocs: Vec::new(),
+                    refs: vec![("cdsc", vec![1, 2])],
+                },
+                image("tmap", 8, false, vec![("dimg", vec![1, 5])]),
+                image("grid", 8, false, vec![("dimg", vec![6])]),
+                image("hvc1", 32, false, vec![]),
+                xmp("xmp", vec![1, 4, 2]),
+            ],
+            OppoCompat::Off,
+        );
+        let before = isobmff::parse_source_meta(&base).expect("parse base");
+        // The graph fixture's image payloads are synthetic byte patterns, not
+        // decodable HEVC. Since plan 0.5.0-C2 removed the black-placeholder
+        // thumbnail fallback, adding Styles to such a file must fail at the
+        // thumbnail stage (naming it) rather than publish a structurally
+        // valid file with a fake preview. Shared-reference preservation
+        // through a *real* Styles addition is covered by the lib.rs ISO
+        // gain-map tests, which build decodable primaries and gain tiles.
+        let error = crate::styles_native::styles_native_preserving_hdr(&base)
+            .expect_err("fake compressed payloads cannot produce a real thumbnail");
+        assert!(
+            error.contains("linear thumb") || error.contains("gain decode"),
+            "failure must name its stage, got: {error}"
+        );
+        let _ = before;
+    }
+
+    // ---- Orientation (v0.4.9) ----------------------------------------------
+
+    /// One transform property: `irot` with `value` counter-clockwise quarter
+    /// turns (`IROT`), or `imir` with `value` as the mirror axis (`IMIR`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Transform(u8, u8);
+
+    const IROT: u8 = 0;
+    const IMIR: u8 = 1;
+
+    /// `ipco` index of the first transform property in [`transform_source`].
+    const FIRST_TRANSFORM: u32 = 4;
+
+    fn transform_box(transform: Transform) -> Vec<u8> {
+        match transform.0 {
+            IROT => isobmff::make_irot_box(transform.1),
+            _ => isobmff::make_imir_box(transform.1),
+        }
+    }
+
+    /// A source whose primary (item 1) carries `chain` in this association
+    /// order, plus — for `exif_orientation` — an Exif item (item 2) holding
+    /// that orientation tag.
+    fn transform_source(exif_orientation: Option<u16>, chain: &[(Transform, bool)]) -> Vec<u8> {
+        let mut extra_ipco = Vec::new();
+        let mut assocs = vec![(graph_fixture::ISPE, true), (graph_fixture::HVCC, true)];
+        for (position, (transform, essential)) in chain.iter().enumerate() {
+            extra_ipco.extend_from_slice(&transform_box(*transform));
+            assocs.push((FIRST_TRANSFORM + position as u32, *essential));
+        }
+        let mut items = vec![GraphItem {
+            itype: "hvc1",
+            name: "",
+            payload: vec![0x5a; 64],
+            assocs,
+            refs: Vec::new(),
+        }];
+        if let Some(orientation) = exif_orientation {
+            items.push(exif_with_orientation(vec![1], orientation));
+        }
+        make_graph_heic_with_properties(&items, &extra_ipco)
+    }
+
+    /// Transform chain an item associates, in `ipma` order, with essential flags.
+    fn transform_chain(meta: &isobmff::ParsedMeta, item_id: u32) -> Vec<(Transform, bool)> {
+        meta.ipma_entries
+            .iter()
+            .find(|entry| entry.item_id == item_id)
+            .map(|entry| {
+                entry
+                    .associations
+                    .iter()
+                    .filter_map(|(index, essential)| {
+                        let property = meta.props.iter().find(|p| p.index == *index)?;
+                        match property.ptype.as_str() {
+                            "irot" => Some((
+                                Transform(IROT, isobmff::irot_quarter_turns(&property.raw).ok()?),
+                                *essential,
+                            )),
+                            "imir" => Some((
+                                Transform(IMIR, isobmff::imir_axis(&property.raw).ok()?),
+                                *essential,
+                            )),
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `(property type, essential)` of every association of an item.
+    fn associations(meta: &isobmff::ParsedMeta, item_id: u32) -> Vec<(String, bool)> {
+        meta.ipma_entries
+            .iter()
+            .find(|entry| entry.item_id == item_id)
+            .map(|entry| {
+                entry
+                    .associations
+                    .iter()
+                    .map(|(index, essential)| {
+                        let ptype = meta
+                            .props
+                            .iter()
+                            .find(|property| property.index == *index)
+                            .map(|property| property.ptype.clone())
+                            .unwrap_or_default();
+                        (ptype, *essential)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A tightly packed 8-bit plane.
+    #[derive(Clone, Debug)]
+    struct Plane {
+        width: usize,
+        height: usize,
+        pixels: Vec<u8>,
+    }
+
+    impl Plane {
+        fn build(width: usize, height: usize, value: impl Fn(usize, usize) -> u8) -> Self {
+            let mut pixels = Vec::with_capacity(width * height);
+            for y in 0..height {
+                for x in 0..width {
+                    pixels.push(value(x, y));
+                }
+            }
+            Self {
+                width,
+                height,
+                pixels,
+            }
+        }
+
+        fn get(&self, x: usize, y: usize) -> u8 {
+            self.pixels[y * self.width + x]
+        }
+
+        /// `irot` with one quarter turn: rotate 90° counter-clockwise.
+        fn rotate_ccw(&self) -> Self {
+            Self::build(self.height, self.width, |x, y| {
+                self.get(self.width - 1 - y, x)
+            })
+        }
+
+        /// `imir`: axis 0 mirrors along the vertical axis (left ↔ right),
+        /// axis 1 along the horizontal axis (top ↔ bottom).
+        fn mirror(&self, axis: u8) -> Self {
+            Self::build(self.width, self.height, |x, y| {
+                if axis == 0 {
+                    self.get(self.width - 1 - x, y)
+                } else {
+                    self.get(x, self.height - 1 - y)
+                }
+            })
+        }
+
+        /// Apply an item's transform chain the way a reader displays it.
+        fn present(&self, chain: &[(Transform, bool)]) -> Self {
+            chain
+                .iter()
+                .fold(self.clone(), |plane, (transform, _)| match transform.0 {
+                    IROT => (0..transform.1).fold(plane, |plane, _| plane.rotate_ccw()),
+                    _ => plane.mirror(transform.1),
+                })
+        }
+
+        /// Top-left pixel of the brightest region: highest value, ties broken
+        /// by the smallest row and then column.
+        fn brightest(&self) -> (usize, usize) {
+            let mut best = (0usize, 0usize);
+            for y in 0..self.height {
+                for x in 0..self.width {
+                    if self.get(x, y) > self.get(best.0, best.1) {
+                        best = (x, y);
+                    }
+                }
+            }
+            best
+        }
+    }
+
+    /// Where the HDR picture is brightest: the base lightened by the gain
+    /// map aligned with it (base × gain, so nothing saturates), ties broken
+    /// like [`Plane::brightest`]. Both layers are given in display
+    /// coordinates.
+    fn hdr_highlight(base: &Plane, gain: &Plane) -> (usize, usize) {
+        assert_eq!((base.width, base.height), (gain.width, gain.height));
+        let value = |x: usize, y: usize| u32::from(base.get(x, y)) * u32::from(gain.get(x, y));
+        let mut best = (0usize, 0usize);
+        for y in 0..base.height {
+            for x in 0..base.width {
+                if value(x, y) > value(best.0, best.1) {
+                    best = (x, y);
+                }
+            }
+        }
+        best
+    }
+
+    const PHOTO_WIDTH: usize = 640;
+    const PHOTO_HEIGHT: usize = 320;
+
+    /// The stored picture: a non-square frame with a different shade in each
+    /// corner block and one bright rectangle right of centre in the upper
+    /// half. Every edge lies on an 8-pixel boundary so the UHDR fixture JPEG
+    /// can code it block by block without loss.
+    fn photo_value(x: usize, y: usize) -> u8 {
+        const BLOCK: usize = 96;
+        if (400..496).contains(&x) && (48..144).contains(&y) {
+            255
+        } else if x < BLOCK && y < BLOCK {
+            20
+        } else if x >= PHOTO_WIDTH - BLOCK && y < BLOCK {
+            90
+        } else if x < BLOCK && y >= PHOTO_HEIGHT - BLOCK {
+            150
+        } else if x >= PHOTO_WIDTH - BLOCK && y >= PHOTO_HEIGHT - BLOCK {
+            210
+        } else {
+            120
+        }
+    }
+
+    /// The six shades of [`photo_value`]: four corners, background, highlight.
+    const SHADES: [u8; 6] = [20, 90, 150, 210, 120, 255];
+
+    fn photo() -> Plane {
+        Plane::build(PHOTO_WIDTH, PHOTO_HEIGHT, photo_value)
+    }
+
+    /// Index of the `candidates` entry nearest to `value`.
+    fn nearest(value: u8, candidates: &[u8]) -> usize {
+        let mut best = 0;
+        for (index, candidate) in candidates.iter().enumerate() {
+            if candidate.abs_diff(value) < candidates[best].abs_diff(value) {
+                best = index;
+            }
+        }
+        best
+    }
+
+    /// Luma of the gain map a prepare function packed for the platform
+    /// encoder: the exact pixels every encoder receives, before compression.
+    fn packed_gain_luma(yuv: &[u8], width: usize, height: usize) -> Plane {
+        const TILE: usize = 512;
+        const TILE_BYTES: usize = TILE * TILE * 3 / 2;
+        let cols = width.div_ceil(TILE);
+        Plane::build(width, height, |x, y| {
+            let tile = (y / TILE) * cols + x / TILE;
+            yuv[tile * TILE_BYTES + (y % TILE) * TILE + (x % TILE)]
+        })
+    }
+
+    fn lhdr_meta() -> [f32; 36] {
+        let mut meta = [0.0f32; 36];
+        meta[0] = 3.5;
+        meta[2] = 144.0;
+        meta[5] = -1.0;
+        meta[18] = 10.0;
+        meta[19] = 6.0;
+        meta[29] = 200.0;
+        meta[32] = 30000.0;
+        meta
+    }
+
+    const LHDR_EDR: f32 = 3.0;
+
+    /// Gain value the LHDR reconstruction yields for a constant mask shade.
+    fn lhdr_gain_of(mask: u8) -> u8 {
+        crate::gainmap::reconstruct_tight(&[mask; 16], 4, 4, LHDR_EDR, 3.5)[0]
+    }
+
+    fn tail_for(oppo_compat: OppoCompat) -> OppoCameraTail {
+        OppoCameraTail::default_for_compat(oppo_compat)
+    }
+
+    fn unique_temp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "xdremux_test_orientation_{name}_{}_{}.heic",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after the Unix epoch")
+                .as_nanos(),
+        ))
+    }
+
+    fn write_uhdr_fixture(source: &[u8], gainmap_jpeg: &[u8], name: &str) -> Vec<u8> {
+        let mut meta_floats = crate::uhdr_jpeg::neutral_meta_floats();
+        meta_floats[4..7].fill(4.0);
+        meta_floats[17..19].fill(4.0);
+        let tmp = unique_temp(name);
+        write_uhdr_iso_output(
+            source,
+            gainmap_jpeg,
+            &meta_floats,
+            OppoCompat::Off,
+            tail_for(OppoCompat::Off),
+            tmp.to_str().expect("temporary path is valid UTF-8"),
+        )
+        .expect("writer accepts the UHDR source");
+        let written = std::fs::read(&tmp).expect("read generated HEIC");
+        let _ = std::fs::remove_file(&tmp);
+        written
+    }
+
+    fn write_lhdr_fixture(
+        source: &[u8],
+        mask: &[u8],
+        name: &str,
+        oppo_compat: OppoCompat,
+    ) -> Vec<u8> {
+        let tmp = unique_temp(name);
+        write_lhdr_iso_output(
+            source,
+            mask,
+            PHOTO_WIDTH as u32,
+            PHOTO_HEIGHT as u32,
+            &lhdr_meta(),
+            LHDR_EDR,
+            oppo_compat,
+            tail_for(oppo_compat),
+            tmp.to_str().expect("temporary path is valid UTF-8"),
+        )
+        .expect("writer accepts the LHDR source");
+        let written = std::fs::read(&tmp).expect("read generated HEIC");
+        let _ = std::fs::remove_file(&tmp);
+        written
+    }
+
+    fn gain_grid_id(meta: &isobmff::ParsedMeta) -> u32 {
+        meta.items
+            .iter()
+            .find(|item| item.itype == "grid")
+            .expect("generated gain grid")
+            .item_id
+    }
+
+    /// A baseline grayscale JPEG that codes each 8×8 block by its DC
+    /// coefficient only. With the quantiser table set to 1 it reproduces a
+    /// block-constant picture exactly, so a test can hand the UHDR path a gain
+    /// map with known pixels.
+    fn encode_block_constant_jpeg(plane: &Plane) -> Vec<u8> {
+        fn push_bits(bits: &mut Vec<bool>, value: u32, count: u8) {
+            for shift in (0..count).rev() {
+                bits.push((value >> shift) & 1 == 1);
+            }
+        }
+
+        assert_eq!(plane.width % 8, 0);
+        assert_eq!(plane.height % 8, 0);
+        let mut out = vec![0xFF, 0xD8];
+        // DQT: table 0, every coefficient quantised by 1.
+        out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+        out.extend(std::iter::repeat(1u8).take(64));
+        // SOF0: 8-bit baseline, one component, 1x1 sampling, table 0.
+        let mut frame = vec![0x08];
+        frame.extend_from_slice(&(plane.height as u16).to_be_bytes());
+        frame.extend_from_slice(&(plane.width as u16).to_be_bytes());
+        frame.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+        out.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B]);
+        out.extend_from_slice(&frame);
+        // DHT: the standard luminance DC table (Annex K).
+        let lengths: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+        let symbols: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x1F, 0x00]);
+        out.extend_from_slice(&lengths);
+        out.extend_from_slice(&symbols);
+        // The AC table holds a single one-bit code for the end-of-block
+        // symbol (0x00): every block ends right after its DC coefficient.
+        out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x10]);
+        out.extend_from_slice(&[1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00]);
+        let mut codes: Vec<(u8, u16)> = Vec::new();
+        let mut code = 0u16;
+        for (index, count) in lengths.iter().enumerate() {
+            for _ in 0..*count {
+                codes.push((index as u8 + 1, code));
+                code += 1;
+            }
+            code <<= 1;
+        }
+        // SOS: component 1, DC and AC table 0.
+        out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+
+        let mut bits = Vec::new();
+        let mut previous_dc = 0i32;
+        for top in (0..plane.height).step_by(8) {
+            for left in (0..plane.width).step_by(8) {
+                let dc = (i32::from(plane.get(left, top)) - 128) * 8;
+                let difference = dc - previous_dc;
+                previous_dc = dc;
+                let category = if difference == 0 {
+                    0
+                } else {
+                    (32 - difference.unsigned_abs().leading_zeros()) as u8
+                };
+                let (length, pattern) = codes[category as usize];
+                push_bits(&mut bits, u32::from(pattern), length);
+                if category > 0 {
+                    // Negative differences are stored as their one's complement.
+                    let stored = if difference < 0 {
+                        difference - 1
+                    } else {
+                        difference
+                    };
+                    push_bits(&mut bits, stored as u32, category);
+                }
+                // End of block: all 63 AC coefficients are zero.
+                bits.push(false);
+            }
+        }
+        for chunk in bits.chunks(8) {
+            let mut byte = 0u8;
+            for (position, bit) in chunk.iter().enumerate() {
+                if *bit {
+                    byte |= 0x80 >> position;
+                }
+            }
+            out.push(byte);
+            if byte == 0xFF {
+                out.push(0x00);
+            }
+        }
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    #[test]
+    fn remux_keeps_each_images_transforms_in_association_order() {
+        let primary_chain = [(Transform(IROT, 1), true), (Transform(IMIR, 0), false)];
+        let thumb_chain = [(Transform(IMIR, 1), true), (Transform(IROT, 3), true)];
+        let mut extra_ipco = Vec::new();
+        let mut primary_assocs = vec![(graph_fixture::ISPE, true), (graph_fixture::HVCC, true)];
+        for (position, (transform, essential)) in primary_chain.iter().enumerate() {
+            extra_ipco.extend_from_slice(&transform_box(*transform));
+            primary_assocs.push((FIRST_TRANSFORM + position as u32, *essential));
+        }
+        let mut thumb_assocs = vec![(graph_fixture::ISPE, true), (graph_fixture::HVCC, true)];
+        for (position, (transform, essential)) in thumb_chain.iter().enumerate() {
+            extra_ipco.extend_from_slice(&transform_box(*transform));
+            thumb_assocs.push((FIRST_TRANSFORM + 2 + position as u32, *essential));
+        }
+        let items = [
+            GraphItem {
+                itype: "hvc1",
+                name: "",
+                payload: vec![0x5a; 64],
+                assocs: primary_assocs,
+                refs: Vec::new(),
+            },
+            GraphItem {
+                itype: "hvc1",
+                name: "",
+                payload: vec![0x5a; 32],
+                assocs: thumb_assocs,
+                refs: Vec::new(),
+            },
+            exif_with_orientation(vec![1, 2], 6),
+        ];
+        let source = make_graph_heic_with_properties(&items, &extra_ipco);
+        let before = isobmff::parse_source_meta(&source).expect("parse source");
+        let written =
+            graph_fixture::write_graph_output_with_properties(&items, &extra_ipco, OppoCompat::Off);
+        let after = isobmff::parse_source_meta(&written).expect("parse output");
+
+        // Another retained image keeps every association exactly as it was.
+        assert_eq!(associations(&after, 2), associations(&before, 2));
+        // The primary keeps its own as a prefix; only additions follow.
+        let source_primary = associations(&before, 1);
+        assert_eq!(
+            &associations(&after, 1)[..source_primary.len()],
+            source_primary.as_slice()
+        );
+        assert_eq!(transform_chain(&after, 1), primary_chain.to_vec());
+        assert_eq!(transform_chain(&after, 2), thumb_chain.to_vec());
+        // Both new HDR items follow the primary, not the other image.
+        let (tmap, gain) = isobmff::primary_tone_map(&after).expect("gain-map graph");
+        assert_eq!(transform_chain(&after, gain), primary_chain.to_vec());
+        assert_eq!(transform_chain(&after, tmap), primary_chain.to_vec());
+        assert!(
+            crate::verify_iso_gain_map(&written),
+            "the output stays a valid gain-map file"
+        );
+    }
+
+    #[test]
+    fn gain_map_items_inherit_the_primary_rotation_and_mirror_chain() {
+        let chains: [(&str, Vec<(Transform, bool)>); 5] = [
+            ("rotation", vec![(Transform(IROT, 1), true)]),
+            (
+                "rotate then mirror",
+                vec![(Transform(IROT, 1), true), (Transform(IMIR, 0), false)],
+            ),
+            (
+                "mirror then rotate",
+                vec![(Transform(IMIR, 1), true), (Transform(IROT, 3), true)],
+            ),
+            ("mirror", vec![(Transform(IMIR, 0), true)]),
+            (
+                "three steps",
+                vec![
+                    (Transform(IROT, 2), true),
+                    (Transform(IMIR, 1), true),
+                    (Transform(IROT, 1), true),
+                ],
+            ),
+        ];
+        for (label, chain) in chains {
+            let source = transform_source(None, &chain);
+            let written =
+                write_uhdr_fixture(&source, crate::uhdr_jpeg::IDENTITY_GAINMAP_JPEG, label);
+            let meta = isobmff::parse_source_meta(&written).expect("parse output");
+            let (tmap, gain) = isobmff::primary_tone_map(&meta).expect("gain-map graph");
+            let written_chain = transform_chain(&meta, meta.primary_id);
+            assert!(
+                written_chain.starts_with(&chain),
+                "{label}: primary keeps its chain first: {written_chain:?}"
+            );
+            // A primary that carries no `irot` also gets the EXIF-derived
+            // zero rotation; the gain map follows the primary exactly.
+            assert_eq!(
+                transform_chain(&meta, gain),
+                written_chain,
+                "{label}: gain grid"
+            );
+            assert_eq!(transform_chain(&meta, tmap), written_chain, "{label}: tmap");
+            if chain.iter().any(|(transform, _)| transform.0 == IROT) {
+                assert_eq!(written_chain, chain, "{label}: nothing is added");
+            }
+            assert!(
+                crate::verify_iso_gain_map(&written),
+                "{label}: the output stays a valid gain-map file"
+            );
+        }
+    }
+
+    #[test]
+    fn lhdr_gain_map_lines_up_with_the_primary_in_display_coordinates() {
+        // (label, EXIF orientation, primary chain, display position of the
+        // bright rectangle). The four display positions are all different, so
+        // a missing or repeated rotation or mirror moves the highlight of the
+        // gain map away from the highlight of the primary.
+        let cases: [(&str, Option<u16>, Vec<(Transform, bool)>, (usize, usize)); 4] = [
+            ("none", None, vec![], (400, 48)),
+            ("exif_only", Some(6), vec![], (176, 400)),
+            (
+                "rotate_then_mirror",
+                None,
+                vec![(Transform(IROT, 1), true), (Transform(IMIR, 0), false)],
+                (176, 144),
+            ),
+            (
+                "mirror_then_rotate",
+                None,
+                vec![(Transform(IMIR, 0), true), (Transform(IROT, 1), true)],
+                (48, 400),
+            ),
+        ];
+        // The reconstruction maps each shade of the mask to its own gain value.
+        let gain_of: Vec<u8> = SHADES.iter().map(|shade| lhdr_gain_of(*shade)).collect();
+        for (first, value) in gain_of.iter().enumerate() {
+            for other in &gain_of[first + 1..] {
+                assert!(
+                    value.abs_diff(*other) >= 6,
+                    "mask shades must stay distinguishable: {gain_of:?}"
+                );
+            }
+        }
+
+        let mask = photo();
+        // The transform chain every case writes for its gain map, to show
+        // below that the check tells the chains apart.
+        let mut written_chains: Vec<Vec<(Transform, bool)>> = Vec::new();
+        for (label, exif_orientation, chain, _) in &cases {
+            let source = transform_source(*exif_orientation, chain);
+            let software = write_lhdr_fixture(&source, &mask.pixels, label, OppoCompat::Off);
+            let meta = isobmff::parse_source_meta(&software).expect("parse software output");
+            written_chains.push(transform_chain(&meta, gain_grid_id(&meta)));
+        }
+        assert_eq!(
+            written_chains
+                .iter()
+                .map(|chain| format!("{chain:?}"))
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            cases.len(),
+            "every case writes a different chain: {written_chains:?}"
+        );
+        // Apple mode stores the gain map as a monochrome plane, OPPO mode as
+        // three colour channels: both must put it in the same display frame.
+        for oppo_compat in [OppoCompat::Off, OppoCompat::On] {
+            for (label, exif_orientation, chain, bright) in &cases {
+                let (label, exif_orientation, bright) = (*label, *exif_orientation, *bright);
+                let source = transform_source(exif_orientation, chain);
+                let (prepared, yuv) = prepare_lhdr_tiles(
+                    &source,
+                    &mask.pixels,
+                    PHOTO_WIDTH as u32,
+                    PHOTO_HEIGHT as u32,
+                    &lhdr_meta(),
+                    LHDR_EDR,
+                    oppo_compat,
+                    tail_for(oppo_compat),
+                )
+                .expect("prepare LHDR tiles");
+                let software = write_lhdr_fixture(&source, &mask.pixels, label, oppo_compat);
+                let meta = isobmff::parse_source_meta(&software).expect("parse software output");
+                let gain = gain_grid_id(&meta);
+                let label = format!("{label}/{oppo_compat:?}");
+
+                // What a reader shows for each image: stored pixels plus the
+                // transform chain written for that item.
+                let primary_display = mask.present(&transform_chain(&meta, meta.primary_id));
+                let gain_stored = packed_gain_luma(
+                    &yuv,
+                    prepared.gain_width as usize,
+                    prepared.gain_height as usize,
+                );
+                let gain_display = gain_stored.present(&transform_chain(&meta, gain));
+                assert_eq!(
+                    (gain_display.width, gain_display.height),
+                    (primary_display.width, primary_display.height),
+                    "{label}: displayed sizes"
+                );
+                assert_eq!(
+                    primary_display.brightest(),
+                    bright,
+                    "{label}: primary highlight"
+                );
+                assert_eq!(
+                    gain_display.brightest(),
+                    bright,
+                    "{label}: gain-map highlight"
+                );
+                // The HDR picture a reader rebuilds from the two layers is
+                // brightest where the picture is.
+                assert_eq!(
+                    hdr_highlight(&primary_display, &gain_display),
+                    bright,
+                    "{label}: HDR highlight"
+                );
+                // The same gain map under any other chain of this test does not
+                // line up with the primary, so the check tells them apart.
+                for other in &written_chains {
+                    if other.as_slice() == transform_chain(&meta, gain).as_slice() {
+                        continue;
+                    }
+                    let misplaced = gain_stored.present(other);
+                    if (misplaced.width, misplaced.height)
+                        == (primary_display.width, primary_display.height)
+                    {
+                        assert_ne!(
+                            hdr_highlight(&primary_display, &misplaced),
+                            bright,
+                            "{label}: a gain map transformed by {other:?} must not line up"
+                        );
+                    }
+                }
+                let width = primary_display.width;
+                let height = primary_display.height;
+                for (x, y) in [
+                    (48, 48),
+                    (width - 48, 48),
+                    (48, height - 48),
+                    (width - 48, height - 48),
+                ] {
+                    let expected = SHADES[nearest(primary_display.get(x, y), &SHADES)];
+                    let actual = SHADES[nearest(gain_display.get(x, y), &gain_of)];
+                    assert_eq!(actual, expected, "{label}: display corner ({x}, {y})");
+                }
+
+                // The platform-encoding path hands the same pixels and the same
+                // transform chain to the shared assembler.
+                if label == "rotate_then_mirror" && oppo_compat == OppoCompat::Off {
+                    std::env::set_var("XDREMUX_GM_420", "1");
+                    let streams: Vec<Vec<u8>> = (0..prepared.cols * prepared.rows)
+                        .map(|tile| {
+                            const TILE_BYTES: usize = 512 * 512 * 3 / 2;
+                            let luma = &yuv[tile as usize * TILE_BYTES
+                                ..tile as usize * TILE_BYTES + 512 * 512];
+                            crate::hevc::encode_hevc_tile_gray(luma, 512, 512)
+                                .expect("encode prepared tile")
+                        })
+                        .collect();
+                    std::env::remove_var("XDREMUX_GM_420");
+                    let streams: Vec<&[u8]> =
+                        streams.iter().map(|stream| stream.as_slice()).collect();
+                    let tmp = unique_temp(&label);
+                    assemble_prepared_tiles(&prepared, &streams, tmp.to_str().unwrap())
+                        .expect("assemble the platform-encoded tiles");
+                    let split = std::fs::read(&tmp).expect("read split output");
+                    let _ = std::fs::remove_file(&tmp);
+                    let split_meta =
+                        isobmff::parse_source_meta(&split).expect("parse split output");
+                    let (split_tmap, split_gain) =
+                        isobmff::primary_tone_map(&split_meta).expect("gain-map graph");
+                    assert_eq!(
+                        transform_chain(&split_meta, split_meta.primary_id),
+                        transform_chain(&meta, meta.primary_id),
+                        "primary chain is the same in both paths"
+                    );
+                    assert_eq!(transform_chain(&split_meta, split_gain), chain.as_slice());
+                    assert_eq!(transform_chain(&split_meta, split_tmap), chain.as_slice());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uhdr_gain_pixels_move_only_into_an_already_oriented_frame() {
+        let picture = photo();
+        let gainmap_jpeg = encode_block_constant_jpeg(&picture);
+        let (rgb, width, height) =
+            crate::jpeg_decode::decode_jpeg_to_rgb(&gainmap_jpeg).expect("decode fixture JPEG");
+        assert_eq!(
+            (width as usize, height as usize),
+            (PHOTO_WIDTH, PHOTO_HEIGHT)
+        );
+        assert!(
+            rgb.chunks_exact(3)
+                .zip(&picture.pixels)
+                .all(|(pixel, value)| pixel[0] == *value
+                    && pixel[1] == *value
+                    && pixel[2] == *value),
+            "the fixture JPEG reproduces the picture"
+        );
+
+        // (label, EXIF orientation, primary chain, pixels moved by the writer,
+        // display position of the highlight, displayed size)
+        let clockwise = picture.present(&[(Transform(IROT, 3), true)]);
+        assert_eq!(clockwise.brightest(), (176, 400));
+        assert_eq!(
+            (clockwise.width, clockwise.height),
+            (PHOTO_HEIGHT, PHOTO_WIDTH)
+        );
+        let cases: [(&str, Option<u16>, Vec<(Transform, bool)>); 4] = [
+            ("exif_only", Some(6), vec![]),
+            (
+                "stored_with_mirror",
+                None,
+                vec![(Transform(IROT, 1), true), (Transform(IMIR, 0), true)],
+            ),
+            ("oriented", Some(6), vec![(Transform(IROT, 0), true)]),
+            (
+                "oriented_with_mirror",
+                Some(6),
+                vec![(Transform(IROT, 0), true), (Transform(IMIR, 0), true)],
+            ),
+        ];
+        for (label, exif_orientation, chain) in cases {
+            let source = transform_source(exif_orientation, &chain);
+            let mut meta_floats = crate::uhdr_jpeg::neutral_meta_floats();
+            meta_floats[4..7].fill(4.0);
+            meta_floats[17..19].fill(4.0);
+            let (prepared, yuv) = prepare_uhdr_tiles_with_color_space(
+                &source,
+                &gainmap_jpeg,
+                &meta_floats,
+                true,
+                OppoCompat::Off,
+                tail_for(OppoCompat::Off),
+            )
+            .expect("prepare UHDR tiles");
+            let software = write_uhdr_fixture(&source, &gainmap_jpeg, label);
+            let meta = isobmff::parse_source_meta(&software).expect("parse output");
+            let gain = gain_grid_id(&meta);
+            let (tmap, _) = isobmff::primary_tone_map(&meta).expect("gain-map graph");
+
+            let stored = packed_gain_luma(
+                &yuv,
+                prepared.gain_width as usize,
+                prepared.gain_height as usize,
+            );
+            let expected_stored = if prepared.gain_pixels_oriented {
+                &clockwise
+            } else {
+                &picture
+            };
+            assert_eq!(
+                (stored.width, stored.height),
+                (expected_stored.width, expected_stored.height),
+                "{label}: stored gain-map size"
+            );
+            assert_eq!(
+                stored.brightest(),
+                expected_stored.brightest(),
+                "{label}: stored pixels"
+            );
+            for (x, y) in [
+                (48usize, 48usize),
+                (stored.width - 48, 48),
+                (48, stored.height - 48),
+                (stored.width - 48, stored.height - 48),
+            ] {
+                assert_eq!(
+                    SHADES[nearest(stored.get(x, y), &SHADES)],
+                    SHADES[nearest(expected_stored.get(x, y), &SHADES)],
+                    "{label}: stored corner ({x}, {y})"
+                );
+            }
+
+            // What a reader displays must equal the primary's presentation:
+            // the stored primary with its own chain, except for the
+            // presentation-oriented tiles of a synthesized container.
+            let displayed = stored.present(&transform_chain(&meta, gain));
+            let expected_display = if prepared.gain_pixels_oriented {
+                &clockwise
+            } else {
+                &picture.present(&transform_chain(&meta, meta.primary_id))
+            };
+            assert_eq!(
+                displayed.brightest(),
+                expected_display.brightest(),
+                "{label}: display highlight"
+            );
+            // The HDR picture rebuilt from the two layers is brightest
+            // where the primary is.
+            assert_eq!(
+                hdr_highlight(expected_display, &displayed),
+                expected_display.brightest(),
+                "{label}: HDR highlight"
+            );
+            assert_eq!(
+                (displayed.width, displayed.height),
+                (expected_display.width, expected_display.height),
+                "{label}: displayed size"
+            );
+            // The tmap shares the gain map's chain, and the chain is not
+            // repeated: pixels already in the presentation frame get an
+            // identity transform.
+            assert_eq!(
+                transform_chain(&meta, tmap),
+                transform_chain(&meta, gain),
+                "{label}"
+            );
+            if prepared.gain_pixels_oriented {
+                assert_eq!(
+                    transform_chain(&meta, gain),
+                    vec![(Transform(IROT, 0), true)],
+                    "{label}: no second transform"
+                );
+            }
+        }
     }
 }

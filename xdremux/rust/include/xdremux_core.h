@@ -16,6 +16,11 @@
 #include <stddef.h>
 
 /**
+ * Per-channel ISO 21496-1 gain parameters (`tmap` metadata), log2 domain.
+ */
+typedef struct GainChannelParams GainChannelParams;
+
+/**
  * Capture-mode result returned to Dart by `xdremux_classify`.
  * All string pointers are owned by Rust and must be released with
  * `xdremux_free_classification_result`.
@@ -256,6 +261,19 @@ char *xdremux_attach_style_layers(const char *input_path,
                                   uint32_t flags);
 
 /**
+ * Unified Photographic Styles 3 application / upgrade entry point returning a
+ * heap-allocated JSON report (`success`, `stage`, `inferenceMode`, `peopleCount`,
+ * `instanceKeys`, `errorMessage`). Free with [`xdremux_free_string`].
+ *
+ * On macOS 27+ Apple Silicon, executes full native inference + assembly +
+ * `NeutrinoCore` readback and fails cleanly without overwriting `output_path`
+ * on error. On non-supported hosts, writes Standard 12-matte placeholders.
+ */
+char *xdremux_apply_styles3(const char *input_path,
+                            const char *output_path,
+                            uint64_t grain_seed);
+
+/**
  * Frees a string previously returned by `xdremux_version`.
  */
 void xdremux_free_string(char *s);
@@ -455,6 +473,16 @@ bool xdremux_verify_output(const char *path);
 bool xdremux_verify_styles_output(const char *path);
 
 /**
+ * Verifies a Photographic Styles 3 output: the ISO gain-map structure, the
+ * Styles 2 item of [`xdremux_verify_styles_output`], and the Styles 3 layers
+ * (the `texture_styles` item and the semantic mattes).
+ *
+ * A queue asks this before it skips a file for a Styles 3 request: a file
+ * that carries Styles 2 only still has that request open.
+ */
+bool xdremux_verify_styles3_output(const char *path);
+
+/**
  * Verifies a Rust Apple Portrait output structurally. Photos remains the
  * final authority for rendering the editable depth effect.
  */
@@ -493,6 +521,25 @@ void xdremux_free_thumbnail(struct ThumbnailResult result);
  * Frees a `ConversionResult` previously returned by this library.
  */
 void xdremux_free_result(struct ConversionResult result);
+
+extern int32_t xdremux_vt_decode_hevc_tile(const uint8_t *vps,
+                                           size_t vps_len,
+                                           const uint8_t *sps,
+                                           size_t sps_len,
+                                           const uint8_t *pps,
+                                           size_t pps_len,
+                                           const uint8_t *frame,
+                                           size_t frame_len,
+                                           uint8_t *out_y,
+                                           size_t y_cap,
+                                           uint8_t *out_u,
+                                           size_t u_cap,
+                                           uint8_t *out_v,
+                                           size_t v_cap,
+                                           int32_t *out_w,
+                                           int32_t *out_h,
+                                           int32_t *out_format,
+                                           int32_t *status);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -115,6 +115,7 @@ fn stage_name(stage: i32) -> &'static str {
         6 => "pixel buffer",
         7 => "encode",
         8 => "output",
+        9 => "decode",
         _ => "unknown stage",
     }
 }

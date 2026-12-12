@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+
 /* Keep in sync with `VtConfig` in hevc/vt.rs. */
 typedef struct {
     int32_t width;
@@ -37,6 +38,7 @@ enum {
     VT_STAGE_PIXEL_BUFFER = 6,
     VT_STAGE_ENCODE = 7,
     VT_STAGE_OUTPUT = 8,
+    VT_STAGE_DECODE = 9,
 };
 
 typedef struct {
@@ -416,4 +418,205 @@ int32_t xdremux_vt_encode(void *handle, const void *p0, const void *p1, const vo
 
 void xdremux_vt_free(uint8_t *stream) {
     free(stream);
+}
+
+/* ---- One-shot HEVC still-tile decode (gain maps, plan 0.5.0-C) ----
+ *
+ * The vendored software decoder (rust_h265) covers monochrome and 4:2:0;
+ * 4:4:4 gain tiles (this writer's own Off-mode ISO output) decode through
+ * VideoToolbox on Apple platforms. One call decodes one length-prefixed
+ * still frame (parameter sets stripped) and copies the three planes of an
+ * 8-bit 4:4:4 output buffer. Returns 1 on success; on failure returns 0
+ * with `*status` holding a VT_STAGE_* code (2 create/format, 7 decode,
+ * 8 output/copy) and `*out_format` the pixel format seen, if any. */
+
+typedef struct {
+    CVPixelBufferRef pixel_buffer;
+    OSStatus decode_status;
+} vt_decode_ctx;
+
+/* No-op block-buffer free function: the frame memory stays owned by the
+ * caller (see the VTDEC comment at the CMBlockBuffer call site). */
+static void vt_no_free_block_memory(void *refcon, void *memory_block, size_t length) {
+    (void)refcon;
+    (void)memory_block;
+    (void)length;
+}
+
+static void vt_decode_output(void *refcon, void *frame_refcon, OSStatus status,
+                             VTDecodeFrameFlags flags, CVImageBufferRef image,
+                             CMTime presentation_time_stamp, CMTime presentation_duration) {
+    (void)frame_refcon;
+    (void)flags;
+    (void)presentation_time_stamp;
+    (void)presentation_duration;
+    vt_decode_ctx *ctx = (vt_decode_ctx *)refcon;
+    ctx->decode_status = status;
+    if (status == noErr && image != NULL) {
+        if (ctx->pixel_buffer != NULL) {
+            CFRelease(ctx->pixel_buffer);
+        }
+        ctx->pixel_buffer = (CVPixelBufferRef)CFRetain(image);
+    }
+}
+
+int xdremux_vt_decode_hevc_tile(const uint8_t *vps, size_t vps_len, const uint8_t *sps,
+                                size_t sps_len, const uint8_t *pps, size_t pps_len,
+                                const uint8_t *frame, size_t frame_len,
+                                uint8_t *out_y, size_t y_cap, uint8_t *out_u, size_t u_cap,
+                                uint8_t *out_v, size_t v_cap, int32_t *out_w, int32_t *out_h,
+                                int32_t *out_format, int32_t *status) {
+    *status = VT_STAGE_ARGUMENT;
+    *out_format = 0;
+    if (vps == NULL || sps == NULL || pps == NULL || frame == NULL || out_y == NULL ||
+        out_u == NULL || out_v == NULL || vps_len == 0 || sps_len == 0 || pps_len == 0 ||
+        frame_len == 0) {
+        return 0;
+    }
+    CMVideoFormatDescriptionRef format_desc = NULL;
+    const uint8_t *arrays3[] = {vps, sps, pps};
+    size_t lengths3[] = {vps_len, sps_len, pps_len};
+    OSStatus st = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+        NULL, 3, arrays3, lengths3, 4, NULL, &format_desc);
+    if (st != noErr) {
+        const uint8_t *arrays2[] = {sps, pps};
+        size_t lengths2[] = {sps_len, pps_len};
+        st = CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, 2, arrays2, lengths2, 4,
+                                                                 NULL, &format_desc);
+    }
+    if (st != noErr || format_desc == NULL) {
+        *status = VT_STAGE_CREATE;
+        return 0;
+    }
+
+    /* Request 4:4:4 8-bit output so chroma planes arrive at full size. */
+    OSType wanted = 'x444';
+    CFNumberRef wanted_num = CFNumberCreate(NULL, kCFNumberIntType, &wanted);
+    const void *attr_keys[] = {kCVPixelBufferPixelFormatTypeKey};
+    const void *attr_values[] = {wanted_num};
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, attr_keys, attr_values, 1,
+                                               &kCFTypeDictionaryKeyCallBacks,
+                                               &kCFTypeDictionaryValueCallBacks);
+    CFRelease(wanted_num);
+
+    vt_decode_ctx *ctx = (vt_decode_ctx *)calloc(1, sizeof(vt_decode_ctx));
+    if (ctx == NULL) {
+        *status = VT_STAGE_ARGUMENT;
+        CFRelease(format_desc);
+        return 0;
+    }
+    ctx->decode_status = noErr;
+    VTDecompressionOutputCallbackRecord callback = {vt_decode_output, ctx};
+    VTDecompressionSessionRef session = NULL;
+    st = VTDecompressionSessionCreate(NULL, format_desc, NULL, attrs, &callback, &session);
+    if (attrs != NULL) {
+        CFRelease(attrs);
+    }
+    if (st != noErr || session == NULL) {
+        CFRelease(format_desc);
+        *status = VT_STAGE_CREATE;
+        return 0;
+    }
+
+    CMBlockBufferRef block = NULL;
+    /* The frame bytes stay caller-owned: pass a custom block source whose
+     * FreeBlock is a no-op so CoreMedia never frees the caller's buffer
+     * when the block buffer deallocates (it otherwise frees memoryBlock
+     * itself — observed as a heap-use-after-free on the next decode). */
+    CMBlockBufferCustomBlockSource block_source;
+    block_source.version = kCMBlockBufferCustomBlockSourceVersion;
+    block_source.AllocateBlock = NULL;
+    block_source.FreeBlock = vt_no_free_block_memory;
+    block_source.refCon = NULL;
+    st = CMBlockBufferCreateWithMemoryBlock(NULL, (void *)frame, frame_len, NULL, &block_source,
+                                            0, frame_len, 0, &block);
+    CMSampleBufferRef sample = NULL;
+    if (st == noErr) {
+        size_t sample_size = frame_len;
+        CMSampleTimingInfo timing = {kCMTimeInvalid, CMTimeMake(0, 1), kCMTimeInvalid};
+        st = CMSampleBufferCreateReady(NULL, block, format_desc, 1, 1, &timing, 1, &sample_size,
+                                       &sample);
+    }
+    if (st == noErr) {
+        st = VTDecompressionSessionDecodeFrame(session, sample, 0, ctx, NULL);
+    }
+    if (st == noErr) {
+        st = VTDecompressionSessionWaitForAsynchronousFrames(session);
+    }
+    int ok = (st == noErr && ctx->decode_status == noErr && ctx->pixel_buffer != NULL);
+    if (ok) {
+        CVPixelBufferRef pb = ctx->pixel_buffer;
+        *out_format = (int32_t)CVPixelBufferGetPixelFormatType(pb);
+        *out_w = (int32_t)CVPixelBufferGetWidth(pb);
+        *out_h = (int32_t)CVPixelBufferGetHeight(pb);
+        uint8_t *planes[3] = {out_y, out_u, out_v};
+        size_t caps[3] = {y_cap, u_cap, v_cap};
+        size_t plane_count = CVPixelBufferGetPlaneCount(pb);
+        if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) == noErr) {
+            if (plane_count == 3) {
+                /* Planar 8-bit output: row-copy each plane. */
+                for (int plane = 0; ok && plane < 3; plane++) {
+                    size_t plane_w = CVPixelBufferGetWidthOfPlane(pb, plane);
+                    size_t plane_h = CVPixelBufferGetHeightOfPlane(pb, plane);
+                    size_t row_bytes = CVPixelBufferGetBytesPerRowOfPlane(pb, plane);
+                    const uint8_t *src =
+                        (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, plane);
+                    if (src == NULL || plane_w * plane_h > caps[plane]) {
+                        ok = 0;
+                        break;
+                    }
+                    for (size_t row = 0; row < plane_h; row++) {
+                        memcpy(planes[plane] + row * plane_w, src + row * row_bytes, plane_w);
+                    }
+                }
+            } else if (plane_count == 2) {
+                /* Semi-planar 16-bit output (observed for 'x444' here):
+                 * plane 0 is u16 luma, plane 1 is u16 interleaved CbCr,
+                 * samples left-justified for 8-bit streams (value << 8). */
+                size_t w = (size_t)*out_w;
+                size_t h = (size_t)*out_h;
+                const uint16_t *src_y = (const uint16_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+                const uint16_t *src_c = (const uint16_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+                size_t row_y = CVPixelBufferGetBytesPerRowOfPlane(pb, 0) / sizeof(uint16_t);
+                size_t row_c = CVPixelBufferGetBytesPerRowOfPlane(pb, 1) / sizeof(uint16_t);
+                if (src_y == NULL || src_c == NULL || w * h > caps[0] || w * h > caps[1] ||
+                    w * h > caps[2]) {
+                    ok = 0;
+                } else {
+                    for (size_t row = 0; row < h; row++) {
+                        for (size_t col = 0; col < w; col++) {
+                            size_t at = row * w + col;
+                            out_y[at] = (uint8_t)(src_y[row * row_y + col] >> 8);
+                            out_u[at] = (uint8_t)(src_c[row * row_c + col * 2] >> 8);
+                            out_v[at] = (uint8_t)(src_c[row * row_c + col * 2 + 1] >> 8);
+                        }
+                    }
+                }
+            } else {
+                ok = 0;
+            }
+            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+        } else {
+            ok = 0;
+        }
+        if (!ok) {
+            *status = VT_STAGE_OUTPUT;
+        }
+    } else {
+        *status = VT_STAGE_DECODE;
+    }
+    if (ctx->pixel_buffer != NULL) {
+        CFRelease(ctx->pixel_buffer);
+    }
+    if (sample != NULL) {
+        CFRelease(sample);
+    }
+    if (block != NULL) {
+        CFRelease(block);
+    }
+    VTDecompressionSessionInvalidate(session);
+    CFRelease(session);
+    CFRelease(format_desc);
+    free(ctx);
+    return ok;
 }

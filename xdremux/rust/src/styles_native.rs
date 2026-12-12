@@ -9,9 +9,9 @@
 //!     slice + hvcC — content-neutral, photo-independent), auxC
 //!     `tag:apple.com,2023:photo:aux:styledeltamap`, output dims ≈ 5/7 ×
 //!     primary (see `delta_map_layout`).
-//!   - linear thumbnail: quarter-res item, auxC `…:linearthumbnail`.
-//!     PLACEHOLDER: black frame (Rust has no HEVC decoder for the primary);
-//!     only affects the style-picker preview, not the gate (unverified).
+//!   - linear thumbnail: real generated preview in Apple Log code space
+//!     (see `linear_thumbnail`), auxC `…:linearthumbnail`. Generation
+//!     failure aborts the request — no placeholder frame is ever written.
 //!   - styles sky matte: zero mono item + matte XMP sidecar (same approach
 //!     as scaffold.rs; real segmentation is R4).
 //!   - styleMetadata `uri ` item: native bplist. When the linear thumbnail
@@ -96,9 +96,18 @@ pub fn styles_native_with_gain_map(
 }
 
 /// Add Styles to an existing HDR container while retaining its HDR properties.
+///
+/// The gain map is decoded from the untouched source *before* scaffolding
+/// (plan 0.5.0-C/D联调： C 先从未改写的输入取得图像数据）, so the linear
+/// thumbnail carries the file's real HDR headroom. A gain-decode failure
+/// aborts the Styles request with the failing stage named — it never
+/// degrades to an SDR preview of an HDR photo.
 pub(crate) fn styles_native_preserving_hdr(standard: &[u8]) -> Result<Vec<u8>, String> {
+    let parsed = isobmff::parse_source_meta(standard)
+        .map_err(|e| format!("styles HDR source meta parse: {e}"))?;
+    let gain_map = crate::linear_thumbnail::decode_iso_gain_map(standard, &parsed)?;
     let scaffolded = styles_scaffold::scaffold(standard, true)?;
-    assemble_styles(&scaffolded, None)
+    assemble_styles(&scaffolded, Some(&gain_map.plane()))
 }
 
 fn assemble_styles(
@@ -249,9 +258,9 @@ fn assemble_styles(
     // even edges) and inherits its irot. Diagnostic: XSTYLES_LINEAR_STREAM /
     // XSTYLES_LINEAR_HVCC swap in a real (e.g. golden) thumbnail for
     // Photos-behaviour bisection; those keep the legacy 1024x768 geometry
-    // because the env stream's real dimensions are not known here. On
-    // generation failure the legacy black placeholder keeps the file
-    // structurally valid.
+    // because the env stream's real dimensions are not known here. (This
+    // env swap is a deliberate diagnostic override; the generated path has
+    // no placeholder fallback.)
     const LEGACY_LT_W: u32 = 1024;
     const LEGACY_LT_H: u32 = 768;
     let env_lt_stream = std::env::var("XSTYLES_LINEAR_STREAM")
@@ -268,26 +277,39 @@ fn assemble_styles(
         let stream = crate::hevc::hevc_byte_stream_to_length_prefixed(&idr);
         (LEGACY_LT_W, LEGACY_LT_H, stream, hvcc, None)
     } else {
-        let primary_irot_turns = meta
+        // The primary's full transform chain (rotation and mirror) in ipma
+        // association order: the thumbnail generator undoes it in reverse
+        // so base, gain map and stored thumbnail share storage coordinates
+        // (acceptance 0.5.0-C/D镜像返修 — rotation alone misplaced the gain
+        // map under a shared imir).
+        let primary_chain: Vec<crate::linear_thumbnail::ItemTransform> = meta
             .ipma_entries
             .iter()
             .find(|e| e.item_id == primary)
-            .and_then(|e| {
-                e.associations.iter().find_map(|(idx, _)| {
-                    meta.props
-                        .iter()
-                        .find(|p| p.index == *idx && p.ptype == "irot")
-                })
+            .map(|entry| {
+                entry
+                    .associations
+                    .iter()
+                    .filter_map(|(idx, _)| meta.props.iter().find(|p| p.index == *idx))
+                    .filter_map(|prop| match prop.ptype.as_str() {
+                        "irot" => isobmff::irot_quarter_turns(&prop.raw).ok().map(|t| {
+                            crate::linear_thumbnail::ItemTransform::RotateCcw(u32::from(t))
+                        }),
+                        "imir" => isobmff::imir_axis(&prop.raw)
+                            .ok()
+                            .map(crate::linear_thumbnail::ItemTransform::Mirror),
+                        _ => None,
+                    })
+                    .collect()
             })
-            .and_then(|p| isobmff::irot_quarter_turns(&p.raw).ok())
-            .unwrap_or(0) as u32;
+            .unwrap_or_default();
         let orientation =
             crate::exif::read_heif_exif_orientation(base, &meta.items, &meta.iloc_entries, None)
                 .map(|o| o.to_u16())
                 .unwrap_or(1);
-        match crate::linear_thumbnail::generate_linear_thumbnail_and_light_maps_with_gain_map(
+        match crate::linear_thumbnail::generate_linear_thumbnail_and_light_maps_with_chain(
             base,
-            primary_irot_turns,
+            &primary_chain,
             orientation,
             IDENTITY_BASELINE_EXPOSURE,
             gain_map,
@@ -300,33 +322,11 @@ fn assemble_styles(
                 Some((out.light_c, out.light_d, out.fit_raster)),
             ),
             Err(e) => {
-                // Legacy black placeholder fallback, using the same geometry
-                // contract as the real path so ispe and stream agree.
-                let (fw, fh) = crate::linear_thumbnail::fitted_even_dimensions(pw, ph, 1024)
-                    .unwrap_or((LEGACY_LT_W, LEGACY_LT_H));
-                let black = vec![0u8; (fw * fh * 3) as usize];
-                let black_refs: Vec<&[u8]> = vec![&black];
-                let (stream, chroma) = crate::hevc::encode_tiles(
-                    &black_refs,
-                    fw,
-                    fh,
-                    3,
-                    true,
-                    crate::hevc::HevcContent::LinearThumbnail,
-                )
-                .map_err(|e2| format!("linear thumb encode: {e}; fallback: {e2}"))?
-                .into_single()
-                .ok_or_else(|| format!("linear thumb encode: {e}; no stream"))?;
-                let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&stream, chroma)
-                    .ok_or_else(|| format!("linear thumb encode: {e}; hvcC extraction failed"))?;
-                let idr = crate::hevc::drop_parameter_nals(&stream);
-                (
-                    fw,
-                    fh,
-                    crate::hevc::hevc_byte_stream_to_length_prefixed(&idr),
-                    hvcc,
-                    None,
-                )
+                // No black placeholder (plan 0.5.0-C2): a failed thumbnail
+                // generation aborts the Styles request with the stage named
+                // in `e`, instead of publishing a structurally valid file
+                // whose preview (and fits) silently carry no image.
+                return Err(e);
             }
         }
     };
@@ -369,20 +369,28 @@ fn assemble_styles(
             .map(|p| p.index)
     };
     let colr_idx = find_prop("colr", &|_| true).ok_or("no colr property")?;
-    let irot_idx = meta
+    // Primary transform property indices (irot/imir) in ipma order: the
+    // auxiliary layers inherit the same chain so readers display them
+    // aligned with the primary (the thumbnail previously inherited only
+    // rotation and rendered unmirrored under a shared imir).
+    let transform_idxs: Vec<u32> = meta
         .ipma_entries
         .iter()
         .find(|e| e.item_id == primary)
-        .and_then(|e| {
-            e.associations.iter().find(|(idx, _)| {
-                meta.props
-                    .iter()
-                    .find(|p| p.index == *idx)
-                    .map(|p| p.ptype == "irot")
-                    .unwrap_or(false)
-            })
+        .map(|entry| {
+            entry
+                .associations
+                .iter()
+                .filter_map(|(idx, _)| {
+                    meta.props
+                        .iter()
+                        .find(|p| p.index == *idx)
+                        .filter(|p| p.ptype == "irot" || p.ptype == "imir")
+                        .map(|_| *idx)
+                })
+                .collect()
         })
-        .map(|(idx, _)| *idx);
+        .unwrap_or_default();
     let pixi10_idx = find_prop("pixi", &|raw| raw == isobmff::PIXI_RGB10_BOX)
         .unwrap_or_else(|| add_prop(isobmff::PIXI_RGB10_BOX.to_vec()));
     let pixi_mono_idx = find_prop("pixi", &|raw| raw == isobmff::PIXI_MONO8_BOX)
@@ -429,8 +437,8 @@ fn assemble_styles(
         (pixi10_idx, false),
         (auxc_delta_idx, true),
     ];
-    if let Some(ir) = irot_idx {
-        delta_grid_assocs.push((ir, true));
+    for &tx in &transform_idxs {
+        delta_grid_assocs.push((tx, true));
     }
     ipma_entries.push(IpmaEntry {
         item_id: delta_grid_id,
@@ -442,8 +450,8 @@ fn assemble_styles(
         (hvcc_lt_idx, true),
         (auxc_lt_idx, true),
     ];
-    if let Some(ir) = irot_idx {
-        lt_assocs.push((ir, true));
+    for &tx in &transform_idxs {
+        lt_assocs.push((tx, true));
     }
     ipma_entries.push(IpmaEntry {
         item_id: linear_id,
@@ -455,8 +463,8 @@ fn assemble_styles(
         (auxc_sky_idx, true),
         (hvcc_sky_idx, true),
     ];
-    if let Some(ir) = irot_idx {
-        sky_assocs.push((ir, true));
+    for &tx in &transform_idxs {
+        sky_assocs.push((tx, true));
     }
     if add_sky_items {
         ipma_entries.push(IpmaEntry {

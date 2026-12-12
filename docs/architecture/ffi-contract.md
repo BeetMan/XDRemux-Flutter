@@ -96,8 +96,9 @@ captureModeFolder、outputModeFolder；Dart 按拍摄模式分目录、Swift 按
 | `xdremux_live_photo_pair_valid` | Live Photo HEIC+MOV 配对校验 |
 | `xdremux_make_live_photo_bundle` / `xdremux_live_photo_bundle_valid` | 把已配对的 HEIC+MOV 打成 `.pvt` 包 / 校验 `.pvt` 包（见 `docs/formats/live-photo-pvt.md`） |
 | `xdremux_prepare_tiles` / `xdremux_assemble_tiles` | 分块转换（长图/大图内存控制） |
-| `xdremux_verify_output` / `xdremux_verify_styles_output` / `xdremux_verify_portrait_output` | 输出合法性自检（可解码 + 结构检查） |
-| `xdremux_inject_texture_styles` / `xdremux_inject_semantic_mattes` | 摄影风格 3 后处理：在已转换 HEIC 上追加 texture_styles 项与 12 个语义 matte 占位（Dart / Swift 前端在校验通过后按顺序调用） |
+| `xdremux_verify_output` / `xdremux_verify_styles_output` / `xdremux_verify_styles3_output` / `xdremux_verify_portrait_output` | 输出合法性自检（可解码 + 结构检查）。`xdremux_verify_output` 与标准 ISO HDR HEIC 的准入是同一检查，iPhone 原片同样通过；它只说明文件可读作输出。`xdremux_verify_styles3_output` 另要求 Styles 2 项、`texture_styles` 项和语义 matte 齐全，队列据此判断“请求的结果是否已在文件里”：只带 Styles 2 的文件对 Styles 3 请求仍未完成 |
+| `xdremux_inject_texture_styles` / `xdremux_inject_semantic_mattes` | 分层写入基础纹理和语义蒙版 |
+| `xdremux_apply_styles3` / `xdremux_attach_style_layers` | 完整 Styles 3 请求在支持的 Mac 上使用原生纹理推理，其他平台使用 Standard。原生推理失败时保留已有输出 |
 | `xdremux_progress_cancel` | 取消运行中的转换（见 §2.5） |
 | `xdremux_extract_thumbnail` / `xdremux_render_thumbnail` | 取 EXIF / 内嵌 JPEG 缩略图 / 渲染预览 |
 | `xdremux_convert_pipeline` / `xdremux_plan_output` | 一次调用的转换管线与只读输出规划（见 §2.6），三端共用的策略 |

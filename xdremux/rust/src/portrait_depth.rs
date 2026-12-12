@@ -398,6 +398,42 @@ fn front_depth_diagnostic(data: &[u8]) -> Option<Value> {
     }))
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct PortraitRejection {
+    code: &'static str,
+    pub message: &'static str,
+}
+
+pub(crate) fn oppo_portrait_rejection(data: &[u8], names: &[String]) -> Option<PortraitRejection> {
+    if names.is_empty()
+        || names
+            .iter()
+            .any(|n| matches!(n.as_str(), "rear.depth" | "front.depth"))
+    {
+        return None;
+    }
+    let edited = crate::container::extract_tail_entry(data, "edit.project.config")
+        .and_then(|bytes| {
+            serde_json::from_slice::<Vec<Value>>(bytes.strip_suffix(&[0]).unwrap_or(&bytes)).ok()
+        })
+        .is_some_and(|effects| {
+            effects
+                .iter()
+                .any(|e| e["effectName"] == "PortraitBlurEffect")
+        });
+    Some(if edited {
+        PortraitRejection {
+            code: "oppo-edited-no-depth",
+            message: "这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「Apple 人像」继续转换 HDR。",
+        }
+    } else {
+        PortraitRejection {
+            code: "oppo-no-depth",
+            message: "这张照片缺少原始景深。请使用人像原图，或关闭「Apple 人像」继续转换 HDR。",
+        }
+    })
+}
+
 /// Full diagnostic + calibration report for one OPPO HEIC.
 pub(crate) fn portrait_depth_report(data: &[u8]) -> Result<Value, String> {
     let names = crate::container::tail_entry_names(data);
@@ -409,6 +445,9 @@ pub(crate) fn portrait_depth_report(data: &[u8]) -> Result<Value, String> {
     report.insert("available".into(), json!(false));
     report.insert("safeToTransform".into(), json!(false));
     report.insert("classification".into(), json!("missing-rear-depth"));
+    if let Some(reason) = oppo_portrait_rejection(data, &names) {
+        report.insert("portraitRejection".into(), json!(reason.code));
+    }
     report.insert("resources".into(), json!(names));
 
     let Some(compressed) = crate::container::extract_tail_entry(data, "rear.depth") else {
@@ -638,6 +677,32 @@ pub(crate) fn cmd_portrait_depth(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{portrait_depth_report, usable_producer_scale};
+
+    #[test]
+    fn edited_portrait_requires_depth_even_with_an_edit_recipe() {
+        use crate::container::test_support::tail_file;
+        let config = (
+            "edit.project.config",
+            &b"[{\"effectName\":\"PortraitBlurEffect\"}]\0"[..],
+        );
+        let edited = tail_file(&[config]);
+        assert_eq!(
+            portrait_depth_report(&edited).unwrap()["portraitRejection"],
+            "oppo-edited-no-depth"
+        );
+        let ordinary = tail_file(&[("src.image", b"base"), ("edit.project.entity", b"{}")]);
+        assert_eq!(
+            portrait_depth_report(&ordinary).unwrap()["portraitRejection"],
+            "oppo-no-depth"
+        );
+        for depth in ["front.depth", "rear.depth"] {
+            let photo = tail_file(&[config, (depth, b"depth")]);
+            assert_eq!(
+                super::oppo_portrait_rejection(&photo, &crate::container::tail_entry_names(&photo)),
+                None
+            );
+        }
+    }
 
     #[test]
     fn missing_rear_depth_is_reported_without_transforming() {

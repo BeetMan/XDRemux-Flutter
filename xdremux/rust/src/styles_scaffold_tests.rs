@@ -306,15 +306,17 @@ fn incomplete_apple_note_merge_le_be_preserves_uuid_and_note_relative_payloads()
             assert_eq!(entry_bytes(&note, &e), entry_bytes(&out, merged));
             assert_eq!(merged.payload_offset, e.payload_offset.map(|o| o + 12));
         }
-        assert!(new
-            .iter()
-            .any(|e| e.tag == 84 && e.typ == 7 && e.count == 91));
+        assert!(new.iter().any(|e| {
+            e.tag == 84
+                && e.typ == 7
+                && e.count as usize == build_tag84_bplist(&smart_style_default_flags()).len()
+        }));
         assert_eq!(merge_styles_note(&out, &build_maker_note()).unwrap(), out);
     }
 }
 
 #[test]
-fn apple_merge_adds_missing_uuid_and_updates_flags_without_moving_other_payloads() {
+fn apple_merge_adds_missing_uuid_and_rejects_unparseable_flags() {
     for bo in [Bo(false), Bo(true)] {
         let mut note = incomplete_note(bo);
         bo.put_u16(&mut note[16..18], 44); // no existing UUID
@@ -324,19 +326,49 @@ fn apple_merge_adds_missing_uuid_and_updates_flags_without_moving_other_payloads
         assert!(entries
             .iter()
             .any(|e| e.tag == 43 && e.typ == 2 && e.count == 37));
+        // A tag-84 dictionary that no longer parses must be refused, not
+        // silently overwritten with the template (plan 0.5.0-D1.2): the old
+        // behavior repaired any byte damage by replacing the whole state.
         let flags = entries.iter().find(|e| e.tag == 84).unwrap();
         let mut wrong_flags = out.clone();
-        wrong_flags[flags.payload_offset.unwrap() as usize + 8] ^= 1;
-        let fixed = merge_styles_note(&wrong_flags, &build_maker_note()).unwrap();
-        let (new, _) = read_ifd(&fixed, bo, 14).unwrap();
-        for old in entries.iter().filter(|e| e.tag != 84) {
-            let e = new.iter().find(|e| e.tag == old.tag).unwrap();
-            assert_eq!(old.payload_offset, e.payload_offset);
-            assert_eq!(entry_bytes(&out, old), entry_bytes(&fixed, e));
-        }
-        let flag = new.iter().find(|e| e.tag == 84).unwrap();
-        assert_eq!(entry_bytes(&out, flags), entry_bytes(&fixed, flag));
+        // Corrupt the bplist trailer's offset-size field (payload end - 26):
+        // the dictionary can no longer be parsed at all.
+        let trailer_at = flags.payload_offset.unwrap() as usize + flags.count as usize - 26;
+        wrong_flags[trailer_at] = 9;
+        let error = merge_styles_note(&wrong_flags, &build_maker_note()).unwrap_err();
+        assert!(error.contains("tag 84"), "got: {error}");
     }
+}
+
+#[test]
+fn tag84_dict_merge_preserves_user_values_and_adds_only_missing_keys() {
+    use crate::styles_bplist::PlistValue;
+    // A native edited state (keys 0-7, real adjustments) survives merging:
+    // values and order kept, missing required keys appended with defaults.
+    let edited: Vec<(String, PlistValue)> = vec![
+        ("0".into(), PlistValue::Int(1)),
+        ("1".into(), PlistValue::Real(0.830901287553649)),
+        ("2".into(), PlistValue::Real(0.5939914163090139)),
+        ("3".into(), PlistValue::Real(1.0)),
+        ("4".into(), PlistValue::Int(4)),
+        ("5".into(), PlistValue::Int(0)),
+        ("6".into(), PlistValue::Int(4)),
+        ("7".into(), PlistValue::Int(0)),
+        ("x".into(), PlistValue::Str("keep".into())),
+    ];
+    let merged = merge_tag84_flags(&edited);
+    assert_eq!(merged.len(), edited.len() + 5); // keys 8..12 appended
+    assert_eq!(&merged[..edited.len()], edited.as_slice());
+    let defaults = smart_style_default_flags();
+    for key in ["8", "9", "10", "11", "12"] {
+        let expected = defaults.iter().find(|(k, _)| k == key).unwrap();
+        assert_eq!(merged.iter().find(|(k, _)| k == key).unwrap(), expected);
+    }
+    assert!(tag84_has_required_keys(&merged));
+    assert!(!tag84_has_required_keys(&edited));
+    // The merged dictionary round-trips through the bplist reader.
+    let bytes = build_tag84_bplist(&merged);
+    assert_eq!(crate::styles_bplist::read_dict(&bytes).unwrap(), merged);
 }
 
 #[test]
@@ -393,7 +425,73 @@ fn styles_only_non_apple_note_still_uses_two_tag_scaffold() {
     let note = compose_styles_maker_note(&source).unwrap();
     let (entries, _) = read_ifd(&note, Bo(true), 14).unwrap();
     assert_eq!(entries.iter().map(|e| e.tag).collect::<Vec<_>>(), [43, 84]);
-    assert_eq!(entry_bytes(&note, &entries[1]).unwrap().len(), 91);
+    assert_eq!(
+        entry_bytes(&note, &entries[1]).unwrap().len(),
+        build_tag84_bplist(&smart_style_default_flags()).len()
+    );
+}
+
+/// IMG_0015 regression (plan 0.5.0-D1.4): the native note has 56 entries,
+/// no tag 84, no zero padding before the first payload (directory ends
+/// exactly where payloads start), and out-of-line UNDEFINED payloads that
+/// cannot be proven relocatable. Merging must refuse explicitly — never
+/// drop a field to make room — and this test prints which payloads block
+/// relocation so the refusal stays diagnosable.
+///
+/// ```sh
+/// XDREMUX_IMG0015_SAMPLE="../test-media/conversions/16e-examples/原图/IMG_0015/IMG_0015.HEIC" \
+///   cargo test -p xdremux-core --lib img0015_maker_note -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs XDREMUX_IMG0015_SAMPLE"]
+fn img0015_maker_note_blockers_are_named_and_merge_refuses() {
+    let sample = std::env::var("XDREMUX_IMG0015_SAMPLE").expect("set XDREMUX_IMG0015_SAMPLE");
+    let data = std::fs::read(&sample).unwrap();
+    let exif = crate::isobmff_write::read_exif_payload(&data)
+        .unwrap()
+        .expect("exif payload");
+    let prefix = exif_prefix_len(&exif).unwrap();
+    let tiff = &exif[prefix..];
+    let (bo, ifd0) = tiff_header(tiff).unwrap();
+    let (_, entries, _) = exif_directory(tiff, bo, ifd0).unwrap();
+    let note = entry_bytes(tiff, entries.iter().find(|e| e.tag == 0x927c).unwrap())
+        .unwrap()
+        .to_vec();
+    let note_bo = match note.get(12..14) {
+        Some(b"MM") => Bo(true),
+        Some(b"II") => Bo(false),
+        _ => panic!("unexpected MakerNote byte order"),
+    };
+    let (note_entries, _) = read_ifd(&note, note_bo, 14).unwrap();
+    let old_end = 16 + note_entries.len() * 12 + 4;
+    let first_payload = note_entries
+        .iter()
+        .filter_map(|e| e.payload_offset)
+        .min()
+        .unwrap_or(0);
+    let has_tag84 = note_entries.iter().any(|e| e.tag == 84);
+    eprintln!(
+        "IMG_0015 note: {} entries, dir_end={old_end}, first_payload={first_payload}, has_tag84={has_tag84}",
+        note_entries.len()
+    );
+    for entry in &note_entries {
+        if entry.typ == 7 && entry.payload_offset.is_some() {
+            let payload = entry_bytes(&note, entry).unwrap();
+            eprintln!(
+                " tag {} (0x{:04x}) {}B relocatable={}",
+                entry.tag,
+                entry.tag,
+                payload.len(),
+                crate::apple_note_payload::relocatable(entry.tag, payload)
+            );
+        }
+    }
+    let error = compose_styles_maker_note(&exif).unwrap_err();
+    eprintln!("merge refused with: {error}");
+    assert!(
+        error.contains("unknown out-of-line UNDEFINED"),
+        "expected the fail-closed refusal, got: {error}"
+    );
 }
 
 #[test]

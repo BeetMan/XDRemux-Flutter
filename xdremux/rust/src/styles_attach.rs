@@ -12,12 +12,17 @@
 //!
 //! SDR captures (no tmap) are handled: references degrade to [primary].
 
+use crate::apple_texture::TextureInferenceMode;
 use crate::isobmff;
 use crate::isobmff_write::replace_item_payload;
 use crate::semantic_mattes::inject_semantic_mattes_with;
 use crate::styles_native::{build_style_metadata_with, StyleStateOverride};
 use crate::styles_scaffold::compose_styles_maker_note;
-use crate::texture_styles::{inject_uri_metadata_item, texture_info_payload, TEXTURE_STYLES_URI};
+use crate::texture_styles::{
+    apply_styles3_texture_with_contour, has_active_semantic_mattes, inject_texture_styles,
+    inject_uri_metadata_item, inspect_existing_styles3_state, strip_items_from_heif,
+    ExistingStyles3State, TEXTURE_STYLES_URI,
+};
 
 pub const STYLES_URI: &str = "tag:apple.com,2023:photo:metadata:styles";
 pub const MATTE_MARK_URN: &str = "tag:apple.com,2026:photo:aux:semanticnosematte";
@@ -93,6 +98,12 @@ pub struct AttachReport {
     /// "attached" | "already-complete"
     pub status: &'static str,
     pub added: Vec<&'static str>,
+    /// "native" | "standard" | "none"
+    pub texture_inference: &'static str,
+    /// "huawei-contour" | "native-vision" | "standard-placeholder" | "none"
+    pub person_matte_source: &'static str,
+    pub people_count: usize,
+    pub instance_keys: Vec<String>,
 }
 
 fn has_bytes(data: &[u8], needle: &str) -> bool {
@@ -506,23 +517,94 @@ pub fn attach_style_layers(
 ) -> Result<(Vec<u8>, AttachReport), String> {
     let parsed = isobmff::parse_source_meta(data)?;
     let has_styles = find_item(&parsed, STYLES_URI).is_some();
-    let has_texture = find_item(&parsed, TEXTURE_STYLES_URI).is_some();
-    let has_mattes = has_bytes(data, MATTE_MARK_URN);
+    let mut has_texture = find_item(&parsed, TEXTURE_STYLES_URI).is_some();
+    let mut has_mattes = has_active_semantic_mattes(&parsed);
 
     let mut added: Vec<&'static str> = Vec::new();
     let mut out = data.to_vec();
+    let mut texture_inference = "none";
+    let mut person_matte_source = "none";
+    let mut people_count = 0usize;
+    let mut instance_keys = Vec::new();
 
-    let styles_done = !layers.styles || has_styles;
-    let texture_done = !layers.texture || has_texture;
-    let mattes_done = !layers.mattes || has_mattes;
-    if styles_done && texture_done && mattes_done {
-        return Ok((
-            out,
-            AttachReport {
-                status: "already-complete",
-                added,
-            },
-        ));
+    let full_styles3_request = layers.styles && layers.texture && layers.mattes;
+    if full_styles3_request {
+        match inspect_existing_styles3_state(&out)? {
+            ExistingStyles3State::Absent => {
+                has_texture = false;
+                has_mattes = false;
+            }
+            ExistingStyles3State::InvalidPartial(reason) => {
+                return Err(format!("attach styles3 precheck: {reason}"));
+            }
+            ExistingStyles3State::CompleteNonPlaceholder => {
+                crate::verify_photographic_styles_strict(&out, 2)
+                    .map_err(|e| format!("attach styles2 precheck: {e}"))?;
+                crate::verify_photographic_styles_strict(&out, 3)
+                    .map_err(|e| format!("attach styles3 precheck: {e}"))?;
+                if !crate::has_semantic_mattes(&out) {
+                    return Err("attach styles3 output missing semantic mattes".into());
+                }
+                return Ok((
+                    out,
+                    AttachReport {
+                        status: "already-complete",
+                        added,
+                        texture_inference,
+                        person_matte_source,
+                        people_count,
+                        instance_keys,
+                    },
+                ));
+            }
+            ExistingStyles3State::StandardPlaceholders {
+                has_texture: ph_tex,
+                has_mattes: ph_mat,
+                item_ids,
+            } => {
+                let will_upgrade_complete = has_styles
+                    && ph_tex
+                    && ph_mat
+                    && crate::apple_texture::should_use_native_texture(TextureInferenceMode::Auto)?;
+                if has_styles && ph_tex && ph_mat && !will_upgrade_complete {
+                    crate::verify_photographic_styles_strict(&out, 2)
+                        .map_err(|e| format!("attach styles2 precheck: {e}"))?;
+                    crate::verify_photographic_styles_strict(&out, 3)
+                        .map_err(|e| format!("attach styles3 precheck: {e}"))?;
+                    return Ok((
+                        out,
+                        AttachReport {
+                            status: "already-complete",
+                            added,
+                            texture_inference,
+                            person_matte_source,
+                            people_count,
+                            instance_keys,
+                        },
+                    ));
+                }
+                out = strip_items_from_heif(&out, &item_ids)?;
+                has_texture = false;
+                has_mattes = false;
+            }
+        }
+    } else {
+        let styles_done = !layers.styles || has_styles;
+        let texture_done = !layers.texture || has_texture;
+        let mattes_done = !layers.mattes || has_mattes;
+        if styles_done && texture_done && mattes_done {
+            return Ok((
+                out,
+                AttachReport {
+                    status: "already-complete",
+                    added,
+                    texture_inference,
+                    person_matte_source,
+                    people_count,
+                    instance_keys,
+                },
+            ));
+        }
     }
 
     if layers.styles && !has_styles {
@@ -538,41 +620,103 @@ pub fn attach_style_layers(
         if has_bytes(&out, "portraiteffectsmatte")
             || crate::huawei_heic::inspect_bytes(&out).is_huawei_hdr
         {
-            out = crate::styles_native::styles_native(&out)?;
+            out = crate::styles_native::styles_native(&out)
+                .map_err(|e| format!("attach styles2: {e}"))?;
             added.push("styles-native");
         } else {
             let payload = build_style_metadata_with(&StyleStateOverride::identity());
-            out = inject_uri_metadata_item(&out, STYLES_URI, &payload)?;
+            out = inject_uri_metadata_item(&out, STYLES_URI, &payload)
+                .map_err(|e| format!("attach styles2: {e}"))?;
             added.push("styles");
             // Maker-note merge: only when the source has no MakerNote entry at
             // all (clean add — verified on device). In-place replacement of
             // existing notes (native camera or vendor) produced files that
             // crash Photos; those inputs need the full re-encode path instead.
             // The styles-native branch above already writes its own note.
-            let has_mn = merge_maker_note(&mut out)?;
+            let has_mn = merge_maker_note(&mut out).map_err(|e| format!("attach styles2: {e}"))?;
             if has_mn {
                 added.push("maker-note");
             } else {
                 added.push("maker-note-skipped");
+                if full_styles3_request {
+                    return Err(
+                        "attach styles2 inapplicable: could not merge Apple MakerNote cleanly"
+                            .into(),
+                    );
+                }
             }
         }
     }
-    if layers.texture && !has_texture {
-        let payload = texture_info_payload(grain_seed);
-        out = inject_uri_metadata_item(&out, TEXTURE_STYLES_URI, &payload)?;
-        added.push("texture");
+    if full_styles3_request {
+        // Complete missing SmartStyle keys if allowed, then strictly verify
+        // Styles 2 (primary <-> styleMetadata <-> linearthumbnail linkage and
+        // MakerNote tag 84 key 0 == 1) BEFORE running Styles 3 inference/writes.
+        out = crate::styles_scaffold::ensure_smart_style_flags(&out)
+            .map_err(|e| format!("attach styles2 precheck: {e}"))?;
+        crate::verify_photographic_styles_strict(&out, 2)
+            .map_err(|e| format!("attach styles2 precheck: {e}"))?;
     }
-    if layers.mattes && !has_mattes {
+    if layers.texture && !has_texture && layers.mattes && !has_mattes {
         // Huawei portrait contour is the person silhouette. PS3 has no
         // contour slot of its own; it belongs on semanticpersonmatte.
         // Read it from the input, before styles_native rewrites the file.
         let contour = crate::portrait::huawei_person_contour(data);
-        out = inject_semantic_mattes_with(&out, contour.as_ref())?;
-        added.push(if contour.is_some() {
+        let res = apply_styles3_texture_with_contour(
+            &out,
+            grain_seed,
+            contour.as_ref(),
+            TextureInferenceMode::Auto,
+        )?;
+        out = res.bytes;
+        added.push("texture");
+        added.push(if res.used_huawei_contour {
             "mattes-person"
         } else {
             "mattes"
         });
+        texture_inference = if res.used_native_inference {
+            "native"
+        } else {
+            "standard"
+        };
+        person_matte_source = if res.used_huawei_contour {
+            "huawei-contour"
+        } else if res.used_native_inference {
+            "native-vision"
+        } else {
+            "standard-placeholder"
+        };
+        people_count = res.people_count;
+        instance_keys = res.instance_keys;
+    } else {
+        if layers.texture && !has_texture {
+            out = inject_texture_styles(&out, grain_seed)?;
+            added.push("texture");
+            texture_inference = "standard";
+        }
+        if layers.mattes && !has_mattes {
+            let contour = crate::portrait::huawei_person_contour(data).filter(|(pixels, w, h)| {
+                *w > 0 && *h > 0 && pixels.len() == (*w as usize).saturating_mul(*h as usize)
+            });
+            out = inject_semantic_mattes_with(&out, contour.as_ref())?;
+            added.push(if contour.is_some() {
+                "mattes-person"
+            } else {
+                "mattes"
+            });
+            person_matte_source = if contour.is_some() {
+                "huawei-contour"
+            } else {
+                "standard-placeholder"
+            };
+            texture_inference = "standard";
+        }
+    }
+    if full_styles3_request {
+        crate::verify_photographic_styles_strict(&out, 3)?;
+        if !crate::has_semantic_mattes(&out) {
+            return Err("attach styles3 output missing semantic mattes".into());
+        }
     }
 
     Ok((
@@ -580,6 +724,10 @@ pub fn attach_style_layers(
         AttachReport {
             status: "attached",
             added,
+            texture_inference,
+            person_matte_source,
+            people_count,
+            instance_keys,
         },
     ))
 }

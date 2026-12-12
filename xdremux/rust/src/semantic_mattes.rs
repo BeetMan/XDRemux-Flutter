@@ -61,6 +61,10 @@ fn encode_gray(pixels: &[u8], w: u32, h: u32) -> Result<(Vec<u8>, Vec<u8>), Stri
     Ok((hevc_byte_stream_to_length_prefixed(&idr), hvcc))
 }
 
+pub(crate) fn black_matte_dims() -> (u32, u32) {
+    (MATTE_W, MATTE_H)
+}
+
 fn black_matte() -> Result<(Vec<u8>, Vec<u8>), String> {
     let pixels = vec![0u8; (MATTE_W * MATTE_H) as usize];
     encode_gray(&pixels, MATTE_W, MATTE_H)
@@ -77,9 +81,9 @@ pub fn inject_semantic_mattes_with(
     data: &[u8],
     person: Option<&(Vec<u8>, u32, u32)>,
 ) -> Result<Vec<u8>, String> {
-    if data
-        .windows(SEMANTIC_MATTE_URNS[0].len())
-        .any(|w| w == SEMANTIC_MATTE_URNS[0].as_bytes())
+    if isobmff::parse_source_meta(data)
+        .map(|parsed| crate::texture_styles::has_active_semantic_mattes(&parsed))
+        .unwrap_or(false)
     {
         return Err("semantic mattes already present".into());
     }
