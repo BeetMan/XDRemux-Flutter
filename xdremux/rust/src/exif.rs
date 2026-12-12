@@ -129,6 +129,23 @@ impl ExifOrientation {
         }
     }
 
+    /// The `imir` axis and the `irot` quarter turns that state this
+    /// orientation in a HEIF item's properties, applied in that order.
+    /// `irot` alone cannot carry a mirror, so the orientations that combine
+    /// one with a rotation give both.
+    pub const fn container_transform(self) -> (Option<u8>, u8) {
+        match self {
+            Self::FlipHorizontal => (Some(1), 0),
+            Self::FlipVertical => (Some(0), 0),
+            Self::Transpose => (Some(1), 1),
+            Self::Transverse => (Some(1), 3),
+            Self::Rotate180 => (None, 2),
+            Self::Rotate90Clockwise => (None, 3),
+            Self::Rotate90CounterClockwise => (None, 1),
+            Self::Normal => (None, 0),
+        }
+    }
+
     pub const fn swaps_axes(self) -> bool {
         matches!(
             self,

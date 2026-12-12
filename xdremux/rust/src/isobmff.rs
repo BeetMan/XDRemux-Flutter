@@ -35,7 +35,7 @@ pub struct IlocEntry {
 }
 
 /// An ipma entry (item–property association).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpmaEntry {
     pub item_id: u32,
     /// Each element is (property_index, essential).
@@ -106,6 +106,20 @@ pub const IROT_BOX: &[u8] = &[0x00, 0x00, 0x00, 0x09, 0x69, 0x72, 0x6f, 0x74, 0x
 /// Build an `irot` box from counter-clockwise quarter turns.
 pub fn make_irot_box(quarter_turns_ccw: u8) -> Vec<u8> {
     make_box(b"irot", &[quarter_turns_ccw & 0x03])
+}
+
+/// Build an `imir` box. ISO/IEC 23008-12:2022 axis 0 exchanges the top and
+/// bottom parts of the image; axis 1 exchanges the left and right parts.
+pub fn make_imir_box(axis: u8) -> Vec<u8> {
+    make_box(b"imir", &[axis & 0x01])
+}
+
+/// Read the mirror axis from a complete `imir` property box.
+pub fn imir_axis(imir: &[u8]) -> Result<u8, String> {
+    if imir.len() < 9 || &imir[4..8] != b"imir" {
+        return Err("invalid imir property".into());
+    }
+    Ok(imir[8] & 0x01)
 }
 
 /// Width and height of the primary image item. Not the first `ispe` in
@@ -474,25 +488,35 @@ pub fn make_grid_box(
 /// Iterate over top-level ISOBMFF boxes in `data[start..end]`.
 pub fn parse_boxes(data: &[u8], start: usize, end: usize) -> Vec<BoxHeader> {
     let mut result = Vec::new();
+    let end = end.min(data.len());
     let mut pos = start;
-    while pos + 8 <= end {
-        let mut size = read_u32be(data, pos) as usize;
+    while pos < end {
+        if end - pos < 8 {
+            break;
+        }
+        let size32 = read_u32be(data, pos);
         let btype = [data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]];
-        let mut header = 8;
+        let mut header = 8usize;
 
-        if size == 1 {
+        let size = if size32 == 1 {
             // Extended 64-bit size
-            if pos + 16 > end {
+            if end - pos < 16 {
                 break;
             }
-            size = read_u64be(data, pos + 8) as usize;
+            let large = read_u64be(data, pos + 8);
+            let Ok(size) = usize::try_from(large) else {
+                break;
+            };
             header = 16;
-        } else if size == 0 {
+            size
+        } else if size32 == 0 {
             // Size extends to end of parent
-            size = end - pos;
-        }
+            end - pos
+        } else {
+            size32 as usize
+        };
 
-        if size < header || pos + size > end {
+        if size < header || size > end - pos {
             break;
         }
 
@@ -508,6 +532,39 @@ pub fn parse_boxes(data: &[u8], start: usize, end: usize) -> Vec<BoxHeader> {
     result
 }
 
+fn checked_bytes<'a>(
+    data: &'a [u8],
+    offset: usize,
+    len: usize,
+    end: usize,
+    what: &str,
+) -> Result<&'a [u8], String> {
+    let end = end.min(data.len());
+    let Some(stop) = offset.checked_add(len) else {
+        return Err(format!("{what} offset overflow"));
+    };
+    if offset > end || stop > end {
+        return Err(format!("truncated {what}"));
+    }
+    Ok(&data[offset..stop])
+}
+
+fn checked_u16be(data: &[u8], offset: usize, end: usize, what: &str) -> Result<u16, String> {
+    Ok(u16::from_be_bytes(
+        checked_bytes(data, offset, 2, end, what)?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn checked_u32be(data: &[u8], offset: usize, end: usize, what: &str) -> Result<u32, String> {
+    Ok(u32::from_be_bytes(
+        checked_bytes(data, offset, 4, end, what)?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
 /// Find the first box of a given type in `data`.
 pub fn find_box(data: &[u8], btype: &[u8; 4], start: usize, end: usize) -> Option<BoxHeader> {
     parse_boxes(data, start, end)
@@ -517,22 +574,30 @@ pub fn find_box(data: &[u8], btype: &[u8; 4], start: usize, end: usize) -> Optio
 
 /// Parse iloc box. Supports version 0, 1, 2.
 pub fn parse_iloc(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<IlocEntry>, String> {
+    let end = box_hdr.data_end.min(data.len());
+    checked_bytes(data, box_hdr.data_start, 4, end, "iloc full header")?;
     let version = data[box_hdr.data_start];
+    if version > 2 {
+        return Err(format!("unsupported iloc version {version}"));
+    }
     let mut pos = box_hdr.data_start + 4;
 
-    let sizes0 = data[pos];
-    pos += 1;
-    let sizes1 = data[pos];
-    pos += 1;
-    let offset_size = ((sizes0 >> 4) & 0x0f) as usize;
-    let length_size = (sizes0 & 0x0f) as usize;
-    let base_offset_size = ((sizes1 >> 4) & 0x0f) as usize;
+    let sizes = checked_bytes(data, pos, 2, end, "iloc field sizes")?;
+    pos += 2;
+    let offset_size = ((sizes[0] >> 4) & 0x0f) as usize;
+    let length_size = (sizes[0] & 0x0f) as usize;
+    let base_offset_size = ((sizes[1] >> 4) & 0x0f) as usize;
     let index_size = if version == 1 || version == 2 {
-        (sizes1 & 0x0f) as usize
+        (sizes[1] & 0x0f) as usize
     } else {
         0
     };
+    if offset_size > 8 || length_size > 8 || base_offset_size > 8 || index_size > 8 {
+        return Err("unsupported iloc field size".into());
+    }
 
+    let count_width = if version >= 2 { 4 } else { 2 };
+    checked_bytes(data, pos, count_width, end, "iloc item count")?;
     let count: usize = if version >= 2 {
         let c = read_u32be(data, pos) as usize;
         pos += 4;
@@ -543,8 +608,10 @@ pub fn parse_iloc(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<IlocEntry>, St
         c
     };
 
-    let mut entries = Vec::with_capacity(count);
+    let mut entries = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
+        let id_width = if version >= 2 { 4 } else { 2 };
+        checked_bytes(data, pos, id_width, end, "iloc item id")?;
         let item_id: u32 = if version >= 2 {
             let id = read_u32be(data, pos);
             pos += 4;
@@ -556,6 +623,7 @@ pub fn parse_iloc(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<IlocEntry>, St
         };
 
         let construction_method = if version == 1 || version == 2 {
+            checked_bytes(data, pos, 2, end, "iloc construction method")?;
             let cm = read_u16be(data, pos) & 0x0f;
             pos += 2;
             cm
@@ -563,36 +631,38 @@ pub fn parse_iloc(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<IlocEntry>, St
             0
         };
 
+        checked_bytes(data, pos, 2, end, "iloc data reference")?;
         let data_ref = read_u16be(data, pos);
         pos += 2;
 
-        // base_offset
-        let mut base_offset: u64 = 0;
-        for _ in 0..base_offset_size {
-            base_offset = (base_offset << 8) | data[pos] as u64;
-            pos += 1;
-        }
+        let base_bytes = checked_bytes(data, pos, base_offset_size, end, "iloc base offset")?;
+        pos += base_offset_size;
+        let base_offset = base_bytes
+            .iter()
+            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
 
+        checked_bytes(data, pos, 2, end, "iloc extent count")?;
         let extent_count = read_u16be(data, pos) as usize;
         pos += 2;
 
-        let mut extents = Vec::with_capacity(extent_count);
+        let extent_width = index_size
+            .checked_add(offset_size)
+            .and_then(|width| width.checked_add(length_size))
+            .ok_or("iloc extent width overflow")?;
+        let mut extents = Vec::with_capacity(extent_count.min(4096));
         for _ in 0..extent_count {
-            if index_size > 0 {
-                pos += index_size;
-            }
-            let mut offset: u64 = 0;
-            for _ in 0..offset_size {
-                offset = (offset << 8) | data[pos] as u64;
-                pos += 1;
-            }
-            let mut length: u64 = 0;
-            for _ in 0..length_size {
-                length = (length << 8) | data[pos] as u64;
-                pos += 1;
-            }
+            checked_bytes(data, pos, extent_width, end, "iloc extent")?;
+            pos += index_size;
+            let extent_offset = checked_bytes(data, pos, offset_size, end, "iloc extent offset")?
+                .iter()
+                .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
+            pos += offset_size;
+            let length = checked_bytes(data, pos, length_size, end, "iloc extent length")?
+                .iter()
+                .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
+            pos += length_size;
             let offset = base_offset
-                .checked_add(offset)
+                .checked_add(extent_offset)
                 .ok_or("iloc extent offset overflow")?;
             extents.push((offset, length));
         }
@@ -609,52 +679,61 @@ pub fn parse_iloc(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<IlocEntry>, St
 
 /// Parse iinf box. Returns version and item infos.
 pub fn parse_iinf(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<ItemInfo>, String> {
+    let end = box_hdr.data_end.min(data.len());
+    checked_bytes(data, box_hdr.data_start, 4, end, "iinf full header")?;
     let version = data[box_hdr.data_start];
     let mut pos = box_hdr.data_start + 4;
 
-    let _count: usize = if version >= 1 {
-        let c = read_u32be(data, pos) as usize;
+    let count_width = if version >= 1 { 4 } else { 2 };
+    checked_bytes(data, pos, count_width, end, "iinf entry count")?;
+    if version >= 1 {
         pos += 4;
-        c
     } else {
-        let c = read_u16be(data, pos) as usize;
         pos += 2;
-        c
-    };
+    }
 
     let mut items = Vec::new();
-    for child in parse_boxes(data, pos, box_hdr.data_end) {
+    for child in parse_boxes(data, pos, end) {
         if &child.btype != b"infe" {
             continue;
         }
         let infe_start = child.box_start;
         let infe_end = child.data_end;
-        if infe_end > data.len() {
-            continue;
-        }
+        checked_bytes(data, child.data_start, 4, infe_end, "infe full header")?;
 
         let v = data[child.data_start];
         let mut p = child.data_start + 4;
 
-        // Parse item_id (width depends on version and type)
-        let item_id: u32 = if v >= 2 {
-            if p + 8 <= data.len() {
-                // A u16 item id places the 4cc item_type at p+4; a u32 id (v3)
-                // places it at p+8. Distinguish by printability of the type
-                // bytes (covers vendor types like Huawei's "it35").
-                let printable = data[p + 4..p + 8].iter().all(|b| (0x20..=0x7e).contains(b));
-                if printable {
-                    p += 2;
-                    read_u16be(data, p - 2) as u32
-                } else {
-                    p += 4;
-                    read_u32be(data, p - 4)
-                }
+        // Parse item_id (width depends on version and type).  Some vendor v2
+        // packets make the width ambiguous, so retain the printable-fourcc
+        // heuristic, but only after proving that the fixed tail exists inside
+        // this infe box.
+        let id_width = if v >= 2 {
+            if p.checked_add(8).is_none_or(|needed| needed > infe_end) {
+                return Err("truncated infe item id".into());
+            }
+            let printable = data[p + 4..p + 8].iter().all(|b| (0x20..=0x7e).contains(b));
+            if printable {
+                2
             } else {
-                read_u16be(data, p) as u32
+                4
             }
         } else {
-            read_u16be(data, p) as u32
+            2
+        };
+        if p.checked_add(id_width + 2 + 4)
+            .is_none_or(|needed| needed > infe_end)
+        {
+            return Err("truncated infe fixed fields".into());
+        }
+        let item_id: u32 = if id_width == 4 {
+            let id = read_u32be(data, p);
+            p += 4;
+            id
+        } else {
+            let id = read_u16be(data, p) as u32;
+            p += 2;
+            id
         };
 
         // Skip item_protection_index (u16)
@@ -664,9 +743,7 @@ pub fn parse_iinf(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<ItemInfo>, Str
         // follows it; do not fold those strings into the type (Huawei's
         // `gridbase`, `tmapTone-mapped representation`, and `mime...`
         // items exposed this bug in the previous null-terminated parser).
-        let type_start = p;
-        let type_end = type_start.saturating_add(4).min(infe_end);
-        let itype = std::str::from_utf8(&data[type_start..type_end])
+        let itype = std::str::from_utf8(&data[p..p + 4])
             .unwrap_or("????")
             .to_string();
         let flags = if v >= 2 {
@@ -689,38 +766,75 @@ pub fn parse_iinf(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<ItemInfo>, Str
     Ok(items)
 }
 
-/// Parse pitm box. Returns the primary item ID.
-pub fn parse_pitm(data: &[u8], box_hdr: &BoxHeader) -> u32 {
+/// Parse pitm box, rejecting a truncated primary-item field.
+pub fn parse_pitm_checked(data: &[u8], box_hdr: &BoxHeader) -> Result<u32, String> {
+    let end = box_hdr.data_end.min(data.len());
+    checked_bytes(data, box_hdr.data_start, 4, end, "pitm full header")?;
     let version = data[box_hdr.data_start];
     if version >= 1 {
-        read_u32be(data, box_hdr.data_start + 4)
+        checked_u32be(data, box_hdr.data_start + 4, end, "pitm primary item")
     } else {
-        read_u16be(data, box_hdr.data_start + 4) as u32
+        Ok(checked_u16be(data, box_hdr.data_start + 4, end, "pitm primary item")? as u32)
     }
 }
 
-/// Parse ipma box. Returns (flags, entries).
-pub fn parse_ipma(data: &[u8], box_hdr: &BoxHeader) -> (u32, Vec<IpmaEntry>) {
+/// Parse pitm box. Returns the primary item ID.
+///
+/// This legacy infallible wrapper is kept for diagnostic/debug paths. Strict
+/// container readers use [`parse_pitm_checked`].
+pub fn parse_pitm(data: &[u8], box_hdr: &BoxHeader) -> u32 {
+    parse_pitm_checked(data, box_hdr).unwrap_or(0)
+}
+
+/// Parse an ipma box, rejecting entries that extend beyond the box payload.
+pub fn parse_ipma_checked(
+    data: &[u8],
+    box_hdr: &BoxHeader,
+) -> Result<(u32, Vec<IpmaEntry>), String> {
+    let end = box_hdr.data_end.min(data.len());
+    if box_hdr
+        .data_start
+        .checked_add(8)
+        .is_none_or(|needed| needed > end)
+    {
+        return Err("truncated ipma header".into());
+    }
     let version_and_flags = read_u32be(data, box_hdr.data_start);
     let flags = version_and_flags & 0x00ff_ffff;
     let use_large = (flags & 1) != 0;
     let count = read_u32be(data, box_hdr.data_start + 4) as usize;
 
     let mut pos = box_hdr.data_start + 8;
-    let mut entries = Vec::with_capacity(count);
+    let mut entries = Vec::with_capacity(count.min(4096));
 
     for _ in 0..count {
-        // Read item_id; advance pos past it
+        let id_len = if use_large { 4 } else { 2 };
+        if pos.checked_add(id_len).is_none_or(|needed| needed > end) {
+            return Err("truncated ipma item id".into());
+        }
         let item_id = if use_large {
-            pos += 4;
-            read_u32be(data, pos - 4)
+            read_u32be(data, pos)
         } else {
-            pos += 2;
-            read_u16be(data, pos - 2) as u32
+            read_u16be(data, pos) as u32
         };
+        pos += id_len;
 
+        if pos >= end {
+            return Err("truncated ipma association count".into());
+        }
         let assoc_count = data[pos] as usize;
         pos += 1;
+
+        let association_width = if use_large { 2 } else { 1 };
+        let association_bytes = assoc_count
+            .checked_mul(association_width)
+            .ok_or("ipma association size overflow")?;
+        if pos
+            .checked_add(association_bytes)
+            .is_none_or(|needed| needed > end)
+        {
+            return Err("truncated ipma associations".into());
+        }
 
         let mut associations = Vec::with_capacity(assoc_count);
         for _ in 0..assoc_count {
@@ -745,7 +859,16 @@ pub fn parse_ipma(data: &[u8], box_hdr: &BoxHeader) -> (u32, Vec<IpmaEntry>) {
         });
     }
 
-    (flags, entries)
+    Ok((flags, entries))
+}
+
+/// Parse ipma box. Returns (flags, entries).
+///
+/// This legacy infallible wrapper is kept for diagnostic/debug paths.  Strict
+/// container readers use [`parse_ipma_checked`] so malformed input is an error
+/// rather than a truncated interpretation.
+pub fn parse_ipma(data: &[u8], box_hdr: &BoxHeader) -> (u32, Vec<IpmaEntry>) {
+    parse_ipma_checked(data, box_hdr).unwrap_or((0, Vec::new()))
 }
 
 /// Parse iprp box → extract property infos from ipco.
@@ -777,12 +900,18 @@ pub fn parse_iprp_properties(
     Ok(result)
 }
 
-/// Parse iref box. Returns (version, entries).
-pub fn parse_iref(data: &[u8], box_hdr: &BoxHeader) -> (u8, Vec<IrefEntry>) {
+/// Parse iref box, rejecting references that extend beyond their boxes.
+pub fn parse_iref_checked(
+    data: &[u8],
+    box_hdr: &BoxHeader,
+) -> Result<(u8, Vec<IrefEntry>), String> {
+    let end = box_hdr.data_end.min(data.len());
+    checked_bytes(data, box_hdr.data_start, 4, end, "iref full header")?;
     let version = data[box_hdr.data_start];
     let id_size_4 = version >= 1;
+    let id_width = if id_size_4 { 4 } else { 2 };
 
-    let children = parse_boxes(data, box_hdr.data_start + 4, box_hdr.data_end);
+    let children = parse_boxes(data, box_hdr.data_start + 4, end);
     let mut refs = Vec::with_capacity(children.len());
 
     for child in &children {
@@ -790,34 +919,47 @@ pub fn parse_iref(data: &[u8], box_hdr: &BoxHeader) -> (u8, Vec<IrefEntry>) {
             .unwrap_or("????")
             .to_string();
         let mut pos = child.data_start;
+        let child_end = child.data_end.min(data.len());
 
+        checked_bytes(data, pos, id_width, child_end, "iref source item")?;
         let from: u32 = if id_size_4 {
-            pos += 4;
-            read_u32be(data, pos - 4)
+            read_u32be(data, pos)
         } else {
-            pos += 2;
-            read_u16be(data, pos - 2) as u32
+            read_u16be(data, pos) as u32
         };
+        pos += id_width;
 
+        checked_bytes(data, pos, 2, child_end, "iref target count")?;
         let to_count = read_u16be(data, pos) as usize;
         pos += 2;
 
-        let mut to = Vec::with_capacity(to_count);
+        let target_bytes = to_count
+            .checked_mul(id_width)
+            .ok_or("iref target list overflow")?;
+        checked_bytes(data, pos, target_bytes, child_end, "iref target list")?;
+        let mut to = Vec::with_capacity(to_count.min(4096));
         for _ in 0..to_count {
             let item: u32 = if id_size_4 {
-                pos += 4;
-                read_u32be(data, pos - 4)
+                read_u32be(data, pos)
             } else {
-                pos += 2;
-                read_u16be(data, pos - 2) as u32
+                read_u16be(data, pos) as u32
             };
+            pos += id_width;
             to.push(item);
         }
 
         refs.push(IrefEntry { rtype, from, to });
     }
 
-    (version, refs)
+    Ok((version, refs))
+}
+
+/// Parse iref box. Returns (version, entries).
+///
+/// This legacy infallible wrapper is kept for diagnostic/debug paths. Strict
+/// container readers use [`parse_iref_checked`].
+pub fn parse_iref(data: &[u8], box_hdr: &BoxHeader) -> (u8, Vec<IrefEntry>) {
+    parse_iref_checked(data, box_hdr).unwrap_or((0, Vec::new()))
 }
 
 /// Parse all metadata from a source HEIC file.
@@ -854,16 +996,34 @@ pub fn parse_source_meta(data: &[u8]) -> Result<ParsedMeta, String> {
 
     let iloc_entries = parse_iloc(data, iloc_box)?;
     let items = parse_iinf(data, iinf_box)?;
-    let primary_id = parse_pitm(data, pitm_box);
+    let primary_id = parse_pitm_checked(data, pitm_box)?;
+    let pitm_version = *checked_bytes(
+        data,
+        pitm_box.data_start,
+        1,
+        pitm_box.data_end,
+        "pitm version",
+    )?
+    .first()
+    .ok_or("truncated pitm version")?;
+    let iinf_version = *checked_bytes(
+        data,
+        iinf_box.data_start,
+        1,
+        iinf_box.data_end,
+        "iinf version",
+    )?
+    .first()
+    .ok_or("truncated iinf version")?;
     let ipma_data = parse_boxes(data, iprp_box.data_start, iprp_box.data_end);
     let ipma_box = ipma_data
         .iter()
         .find(|b| &b.btype == b"ipma")
         .ok_or("ipma not found in iprp")?;
-    let (ipma_flags, ipma_entries) = parse_ipma(data, ipma_box);
+    let (ipma_flags, ipma_entries) = parse_ipma_checked(data, ipma_box)?;
     let props = parse_iprp_properties(data, iprp_box)?;
     let (_iref_version, refs) = if let Some(iref) = iref_box {
-        parse_iref(data, iref)
+        parse_iref_checked(data, iref)?
     } else {
         (0, Vec::new())
     };
@@ -876,8 +1036,8 @@ pub fn parse_source_meta(data: &[u8]) -> Result<ParsedMeta, String> {
         refs,
         props,
         primary_id,
-        pitm_version: data[pitm_box.data_start],
-        iinf_version: data[iinf_box.data_start],
+        pitm_version,
+        iinf_version,
     })
 }
 
@@ -889,6 +1049,193 @@ pub fn find_idat_box(data: &[u8]) -> Option<BoxHeader> {
     // `meta` is a full box: skip its 4-byte version/flags before children.
     let children = parse_boxes(data, meta.data_start + 4, meta.data_end);
     children.into_iter().find(|b| &b.btype == b"idat")
+}
+
+/// [`primary_tone_map`] over the tables of a container that is not held as a
+/// [`ParsedMeta`], for writers working from their own parse of the source.
+pub(crate) fn primary_tone_map_parts(
+    items: &[ItemInfo],
+    refs: &[IrefEntry],
+    primary_id: u32,
+) -> Option<(u32, u32)> {
+    let tmap = items.iter().find(|item| item.itype == "tmap")?.item_id;
+    let reference = refs.iter().find(|r| r.rtype == "dimg" && r.from == tmap)?;
+    let &[base, gain] = reference.to.as_slice() else {
+        return None;
+    };
+    (base == primary_id
+        && gain != base
+        && gain != tmap
+        && items.iter().any(|item| item.item_id == base)
+        && items.iter().any(|item| item.item_id == gain))
+    .then_some((tmap, gain))
+}
+
+/// The tiles of the gain-map item `gain`, in `dimg` order.
+pub(crate) fn gain_map_tiles(refs: &[IrefEntry], gain: u32) -> Vec<u32> {
+    refs.iter()
+        .find(|r| r.rtype == "dimg" && r.from == gain)
+        .map(|r| r.to.clone())
+        .unwrap_or_default()
+}
+
+/// A source gain-map graph of the primary image that the output replaces.
+///
+/// Two tone maps for one image leave every reader picking whichever comes
+/// first, so a graph the writer rebuilds takes the old one's place: its tone
+/// map is dropped and surviving references are mapped by role (upstream #109).
+/// The gain map's images go with it unless another derived image tiles with
+/// them; those stay, and nothing that survives loses a tile or a descriptor.
+#[derive(Debug, Default)]
+pub(crate) struct ReplacedGainMap {
+    /// Old item and the new item that takes over its role.
+    roles: Vec<(u32, u32)>,
+    /// Replaced items and the descriptors that described them alone.
+    removed: Vec<u32>,
+}
+
+/// The item tables of a container, as far as [`ReplacedGainMap`] reads them.
+struct Tables<'a> {
+    items: &'a [ItemInfo],
+    refs: &'a [IrefEntry],
+    primary_id: u32,
+}
+
+impl ReplacedGainMap {
+    /// Resolve the graph `new_tmap` / `new_gain` replaces in `source`, or
+    /// `None` when the source has none.
+    pub(crate) fn resolve(
+        items: &[ItemInfo],
+        refs: &[IrefEntry],
+        primary_id: u32,
+        new_tmap: u32,
+        new_gain: u32,
+    ) -> Option<Self> {
+        let source = Tables {
+            items,
+            refs,
+            primary_id,
+        };
+        let (old_tmap, old_gain) = primary_tone_map_parts(items, refs, primary_id)?;
+        if new_tmap == old_tmap || new_gain == old_gain {
+            return None;
+        }
+        let tiles = gain_map_tiles(refs, old_gain);
+        let mut graph = vec![old_tmap, old_gain];
+        graph.extend(tiles.iter().copied());
+        if graph.contains(&source.primary_id) {
+            return None;
+        }
+        // A derived image that tiles with an image of the old graph keeps
+        // every tile it lists. A gain map kept that way keeps its own tiles.
+        let used_elsewhere = |id: &u32| {
+            source
+                .refs
+                .iter()
+                .any(|r| r.rtype == "dimg" && !graph.contains(&r.from) && r.to.contains(id))
+        };
+        let gain_kept = used_elsewhere(&old_gain);
+        let tile_kept = |tile: &u32| gain_kept || used_elsewhere(tile);
+        let mut removed: Vec<u32> = Vec::with_capacity(graph.len());
+        for id in &graph {
+            let kept = if *id == old_tmap {
+                false
+            } else if *id == old_gain {
+                gain_kept
+            } else {
+                tile_kept(id)
+            };
+            if !kept {
+                removed.push(*id);
+            }
+        }
+        let is_removed = |id: &u32| removed.contains(id);
+        let mut descriptors = Vec::new();
+        for item in source.items {
+            if item.item_id == source.primary_id || is_removed(&item.item_id) {
+                continue;
+            }
+            let from_item = |r: &&IrefEntry| r.from == item.item_id;
+            if !source
+                .refs
+                .iter()
+                .filter(from_item)
+                .any(|r| r.rtype == "cdsc" && r.to.iter().any(is_removed))
+            {
+                continue;
+            }
+            // Everything it refers to is replaced: it described the old
+            // graph alone.
+            let alone = source
+                .refs
+                .iter()
+                .filter(from_item)
+                .all(|r| r.to.iter().all(is_removed));
+            // The gain map's registered metadata or dedicated packet is
+            // written anew, unless it also describes an image of its own:
+            // that part of it is not the gain map's to take away.
+            let describes_other = source.refs.iter().filter(from_item).any(|r| {
+                r.rtype == "cdsc"
+                    && r.to
+                        .iter()
+                        .any(|id| !is_removed(id) && *id != source.primary_id)
+            });
+            if alone || (is_gain_map_descriptor(item) && !describes_other) {
+                descriptors.push(item.item_id);
+            }
+        }
+        removed.extend(descriptors);
+        let mut roles = vec![(old_tmap, new_tmap)];
+        if !gain_kept {
+            roles.push((old_gain, new_gain));
+        }
+        Some(Self { roles, removed })
+    }
+
+    pub(crate) fn is_removed(&self, item_id: u32) -> bool {
+        self.removed.contains(&item_id)
+    }
+
+    /// The surviving item that takes over `item_id`'s role, if it had one.
+    fn replacement(&self, item_id: u32) -> Option<u32> {
+        self.roles
+            .iter()
+            .find(|(old, _)| *old == item_id)
+            .map(|(_, new)| *new)
+    }
+
+    /// `reference` with replaced roles mapped and dropped items removed.
+    /// `None` when nothing it refers to survives.
+    ///
+    /// The tile list of a derived image keeps every entry and its position.
+    /// Only the records of a descriptor are merged, so that a compatibility
+    /// record is not listed twice for the same item.
+    pub(crate) fn remap(&self, reference: &IrefEntry) -> Option<IrefEntry> {
+        if self.removed.is_empty() {
+            return Some(reference.clone());
+        }
+        let merge = reference.rtype == "cdsc";
+        let mut to: Vec<u32> = Vec::with_capacity(reference.to.len());
+        for id in &reference.to {
+            let id = self.replacement(*id).unwrap_or(*id);
+            if self.is_removed(id) || (merge && to.contains(&id)) {
+                continue;
+            }
+            to.push(id);
+        }
+        (!to.is_empty()).then(|| IrefEntry {
+            rtype: reference.rtype.clone(),
+            from: reference.from,
+            to,
+        })
+    }
+}
+
+/// Whether `item` exists to describe the gain map: the tone map's
+/// registered metadata, or the dedicated gain-map XMP packet.
+fn is_gain_map_descriptor(item: &ItemInfo) -> bool {
+    item.itype == "it35"
+        || (item.itype == "mime" && item.raw_infe.windows(9).any(|w| w == b"hdrgm-xmp"))
 }
 
 /// Return the tone-map item and its gain-map input for the primary image.
@@ -961,7 +1308,7 @@ fn item_has_iso_auxc(meta: &ParsedMeta, item_id: u32) -> bool {
     })
 }
 
-fn item_property<'a>(
+pub(crate) fn item_property<'a>(
     meta: &'a ParsedMeta,
     item_id: u32,
     property_type: &str,
