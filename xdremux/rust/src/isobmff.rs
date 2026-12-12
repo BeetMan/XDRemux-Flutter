@@ -1308,7 +1308,7 @@ fn item_has_iso_auxc(meta: &ParsedMeta, item_id: u32) -> bool {
     })
 }
 
-fn item_property<'a>(
+pub(crate) fn item_property<'a>(
     meta: &'a ParsedMeta,
     item_id: u32,
     property_type: &str,

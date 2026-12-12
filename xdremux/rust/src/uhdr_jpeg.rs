@@ -372,6 +372,16 @@ const HDRGM_NAMESPACE: &[u8] = b"http://ns.adobe.com/hdr-gain-map/1.0/";
 /// Returns None for non-JPEG input and identity metadata for ordinary SDR JPEG.
 /// A malformed declared gain map is an error, not an SDR fallback.
 pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
+    Ok(parse_with_kind(data)?.map(|(image, _)| image))
+}
+
+pub(crate) enum GainMapKind {
+    Identity,
+    Apple,
+    UltraHdr,
+}
+
+pub(crate) fn parse_with_kind(data: &[u8]) -> Result<Option<(UhdrJpeg, GainMapKind)>, String> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         return Ok(None);
     }
@@ -379,12 +389,15 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
     let Some(tiff_pos) = segments.mpf_tiff_file_pos else {
         // Plain SDR JPEG (no Ultra HDR gain map): synthesize an identity
         // gain map so the standard pipeline can process it.
-        return Ok(Some(UhdrJpeg {
-            gainmap_jpeg: IDENTITY_GAINMAP_JPEG.to_vec(),
-            meta_floats: neutral_meta_floats(),
-            exif_tiff: segments.exif_tiff,
-            use_base_color_space: true,
-        }));
+        return Ok(Some((
+            UhdrJpeg {
+                gainmap_jpeg: IDENTITY_GAINMAP_JPEG.to_vec(),
+                meta_floats: neutral_meta_floats(),
+                exif_tiff: segments.exif_tiff,
+                use_base_color_space: true,
+            },
+            GainMapKind::Identity,
+        )));
     };
     let Some(gainmap) = extract_gainmap_jpeg(data, tiff_pos, segments.mpf_tiff_len)? else {
         // A single-image MPF is only an SDR JPEG when nothing in the primary
@@ -396,12 +409,15 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
         if declares_hdrgm || segments.iso_metadata.is_some() {
             return Err("MPF lists no gain-map image although the primary declares one".into());
         }
-        return Ok(Some(UhdrJpeg {
-            gainmap_jpeg: IDENTITY_GAINMAP_JPEG.to_vec(),
-            meta_floats: neutral_meta_floats(),
-            exif_tiff: segments.exif_tiff,
-            use_base_color_space: true,
-        }));
+        return Ok(Some((
+            UhdrJpeg {
+                gainmap_jpeg: IDENTITY_GAINMAP_JPEG.to_vec(),
+                meta_floats: neutral_meta_floats(),
+                exif_tiff: segments.exif_tiff,
+                use_base_color_space: true,
+            },
+            GainMapKind::Identity,
+        )));
     };
     // Per the Ultra HDR spec the hdrgm tone-map metadata lives in the gain
     // map JPEG's own XMP; fall back to the primary's XMP for producers that
@@ -409,6 +425,7 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
     let gm_segments = walk_segments(&gainmap)?;
     // The primary ISO APP2 only advertises a version. Full gain-map metadata
     // resides in the secondary image and takes precedence over legacy XMP.
+    let mut kind = GainMapKind::UltraHdr;
     let metadata = if let Some(iso) = gm_segments.iso_metadata {
         match crate::jpeg_gainmap_metadata::parse_iso(&iso) {
             Ok(metadata) => metadata,
@@ -433,7 +450,10 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
             .or(segments.xmp)
             .ok_or("Ultra HDR JPEG lacks ISO or XMP gain-map metadata")?;
         match crate::jpeg_gainmap_metadata::parse_apple(&xmp, segments.exif_tiff.as_deref())? {
-            Some(metadata) => metadata,
+            Some(metadata) => {
+                kind = GainMapKind::Apple;
+                metadata
+            }
             None => {
                 let f = hdrgm_to_meta_floats(&parse_hdrgm_xmp(&xmp)?)?;
                 crate::jpeg_gainmap_metadata::validate(&f)?;
@@ -444,12 +464,15 @@ pub fn parse(data: &[u8]) -> Result<Option<UhdrJpeg>, String> {
             }
         }
     };
-    Ok(Some(UhdrJpeg {
-        gainmap_jpeg: gainmap,
-        meta_floats: metadata.floats,
-        exif_tiff: segments.exif_tiff,
-        use_base_color_space: metadata.use_base_color_space,
-    }))
+    Ok(Some((
+        UhdrJpeg {
+            gainmap_jpeg: gainmap,
+            meta_floats: metadata.floats,
+            exif_tiff: segments.exif_tiff,
+            use_base_color_space: metadata.use_base_color_space,
+        },
+        kind,
+    )))
 }
 
 // ---------------------------------------------------------------------------
@@ -1018,6 +1041,20 @@ mod tests {
         jpeg_with_gainmap(&gainmap)
     }
 
+    #[test]
+    fn details_distinguish_apple_jpeg_from_identity() {
+        use crate::photo_details::inspect_photo_details_from_bytes as inspect;
+        let sdr = inspect(&tiny_jpeg(0x22, 10));
+        assert!(sdr.hdr_kind.is_none() && sdr.hdr_parse_error.is_none());
+        let mut gain = vec![0xff, 0xd8];
+        let mut xmp = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+        xmp.extend_from_slice(br#"<d xmlns:h="http://ns.apple.com/HDRGainMap/1.0/" h:HDRGainMapVersion="131072" h:HDRGainMapHeadroom="2"/>"#);
+        gain.extend(appseg(0xe1, &xmp));
+        gain.extend(&tiny_jpeg(0x11, 10)[2..]);
+        let apple = inspect(&jpeg_with_gainmap(&gain));
+        assert_eq!(apple.hdr_kind.as_deref(), Some("apple"));
+    }
+
     const ADOBE_XMP: &[u8] = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:h="http://ns.adobe.com/hdr-gain-map/1.0/" h:Version="1.0" h:GainMapMin="0" h:GainMapMax="1.12392" h:Gamma="1" h:OffsetSDR="0" h:OffsetHDR="0" h:HDRCapacityMin="0" h:HDRCapacityMax="1.12392" h:BaseRenditionIsHDR="False"/></rdf:RDF></x:xmpmeta>"#;
 
     #[test]
@@ -1030,7 +1067,9 @@ mod tests {
         assert!(info.use_base_color_space);
         let details = crate::photo_details::inspect_photo_details_from_bytes(&jpeg);
         assert!(details.success);
-        assert_eq!(details.hdr_kind.as_deref(), Some("uhdr"));
+        assert_eq!(details.hdr_kind.as_deref(), Some("uhdr-jpeg"));
+        assert!((details.edr_scale.unwrap() - 2.1793833).abs() < 1e-5);
+        assert!((details.gain_map_max.unwrap() - 1.12392).abs() < 1e-5);
         assert!(details.hdr_parse_error.is_none());
     }
 
