@@ -4554,6 +4554,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             setState(() => _selectedIndex = itemIndex);
             _handleItemTap(item);
           },
+          onDetails: PlatformX.isMobile ? null : () => _showPhotoDetails(item),
           onRetry: () => _retryItem(itemIndex),
           onRemove: () => _removeItem(itemIndex),
           onMotionModeChanged: (mode) {
@@ -6428,6 +6429,7 @@ class MobileQueueCard extends StatelessWidget {
   final QueueItem item;
   final bool isSelected;
   final VoidCallback onTap;
+  final VoidCallback? onDetails;
   final VoidCallback onRetry;
   final VoidCallback onRemove;
   final ValueChanged<MotionPhotoMode?> onMotionModeChanged;
@@ -6439,6 +6441,7 @@ class MobileQueueCard extends StatelessWidget {
     required this.item,
     required this.isSelected,
     required this.onTap,
+    this.onDetails,
     required this.onRetry,
     required this.onRemove,
     required this.onMotionModeChanged,
@@ -6603,42 +6606,53 @@ class MobileQueueCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (item.status != QueueItemStatus.running)
-                PopupMenuButton<_MobileQueueAction>(
-                  tooltip: t('项目操作', 'Item actions'),
-                  icon: const Icon(Icons.more_vert),
-                  onSelected: (action) {
-                    switch (action) {
-                      case _MobileQueueAction.retry:
-                        onRetry();
-                      case _MobileQueueAction.remove:
-                        onRemove();
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    if (canRetry || item.isSuccessful)
-                      PopupMenuItem(
-                        value: _MobileQueueAction.retry,
-                        child: ListTile(
-                          leading: const Icon(Icons.refresh),
-                          title: Text(
-                            item.isSuccessful
-                                ? t('重新转换', 'Re-convert')
-                                : t('重新尝试', 'Retry'),
-                          ),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                    PopupMenuItem(
-                      value: _MobileQueueAction.remove,
-                      child: ListTile(
-                        leading: const Icon(Icons.delete_outline),
-                        title: Text(t('移出队列', 'Remove from queue')),
-                        contentPadding: EdgeInsets.zero,
-                      ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (onDetails != null)
+                    IconButton(
+                      tooltip: t('照片详情', 'Photo details'),
+                      icon: const Icon(Icons.info_outline),
+                      onPressed: onDetails,
                     ),
-                  ],
-                ),
+                  if (item.status != QueueItemStatus.running)
+                    PopupMenuButton<_MobileQueueAction>(
+                      tooltip: t('项目操作', 'Item actions'),
+                      icon: const Icon(Icons.more_vert),
+                      onSelected: (action) {
+                        switch (action) {
+                          case _MobileQueueAction.retry:
+                            onRetry();
+                          case _MobileQueueAction.remove:
+                            onRemove();
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        if (canRetry || item.isSuccessful)
+                          PopupMenuItem(
+                            value: _MobileQueueAction.retry,
+                            child: ListTile(
+                              leading: const Icon(Icons.refresh),
+                              title: Text(
+                                item.isSuccessful
+                                    ? t('重新转换', 'Re-convert')
+                                    : t('重新尝试', 'Retry'),
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        PopupMenuItem(
+                          value: _MobileQueueAction.remove,
+                          child: ListTile(
+                            leading: const Icon(Icons.delete_outline),
+                            title: Text(t('移出队列', 'Remove from queue')),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
             ],
           ),
         ),
