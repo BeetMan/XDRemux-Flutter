@@ -423,6 +423,10 @@ class XdRemuxFFI {
       ffi.Bool Function(ffi.Pointer<Utf8>),
       bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_styles_output');
 
+  static final _verifyStyles3Output = _lib.lookupFunction<
+      ffi.Bool Function(ffi.Pointer<Utf8>),
+      bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_styles3_output');
+
   static final _verifyPortraitOutput = _lib.lookupFunction<
       ffi.Bool Function(ffi.Pointer<Utf8>),
       bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_portrait_output');
@@ -651,6 +655,44 @@ class XdRemuxFFI {
     } finally {
       calloc.free(ptr);
     }
+  }
+
+  /// `xdremux_verify_styles3_output`: Styles 2, the `texture_styles` item and
+  /// the semantic mattes are all in the file.
+  ///
+  /// An engine that predates the verifier has no such symbol. There the
+  /// Styles 2 check stands in for it, as it did before.
+  static bool verifyStyles3Output(String path) {
+    try {
+      final ptr = path.toNativeUtf8();
+      try {
+        return _verifyStyles3Output(ptr);
+      } finally {
+        calloc.free(ptr);
+      }
+    } catch (_) {
+      return verifyStylesOutput(path);
+    }
+  }
+
+  /// Whether the file at [path] already is the result of a request for
+  /// [applePhotographicStyles], [applePhotographicStyles3] and
+  /// [applePortrait].
+  ///
+  /// Being a complete ISO gain-map file is not enough: an iPhone original is
+  /// one too. The file is the requested result when every layer the request
+  /// asks for is already in it.
+  static bool carriesRequestedOutput(
+    String path, {
+    bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
+    bool applePortrait = false,
+  }) {
+    if (!verifyOutput(path)) return false;
+    if (applePhotographicStyles && !verifyStylesOutput(path)) return false;
+    if (applePhotographicStyles3 && !verifyStyles3Output(path)) return false;
+    if (applePortrait && !verifyPortraitOutput(path)) return false;
+    return true;
   }
 
   static bool verifyHuaweiPortraitOutput(String path) {

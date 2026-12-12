@@ -119,15 +119,19 @@ typedef PickedItem =
 /// queued. Errors are held and rethrown where the in-order loop used to hit
 /// them, so a failed lookahead never surfaces as an unhandled async error.
 class _PreparedInput {
-  const _PreparedInput(this.path, {this.probe})
-    : _probeError = null,
-      _probeStack = null,
-      _error = null,
-      _stack = null;
+  const _PreparedInput(
+    this.path, {
+    this.probe,
+    this.layers = const RequestedLayers(),
+  }) : _probeError = null,
+       _probeStack = null,
+       _error = null,
+       _stack = null;
 
   const _PreparedInput.failed(Object error, StackTrace stack)
     : path = null,
       probe = null,
+      layers = const RequestedLayers(),
       _probeError = null,
       _probeStack = null,
       _error = error,
@@ -135,16 +139,26 @@ class _PreparedInput {
 
   const _PreparedInput._probeFailed(this.path, Object error, StackTrace stack)
     : probe = null,
+      layers = const RequestedLayers(),
       _probeError = error,
       _probeStack = stack,
       _error = null,
       _stack = null;
 
   /// Probe [path] off the UI isolate unless it is already queued ([skip]).
-  static Future<_PreparedInput> prepare(String path, {required bool skip}) async {
-    if (skip) return _PreparedInput(path);
+  /// [layers] is what the current settings add to a photo.
+  static Future<_PreparedInput> prepare(
+    String path, {
+    required bool skip,
+    RequestedLayers layers = const RequestedLayers(),
+  }) async {
+    if (skip) return _PreparedInput(path, layers: layers);
     try {
-      return _PreparedInput(path, probe: await ImportProbe.run(path));
+      return _PreparedInput(
+        path,
+        probe: await ImportProbe.run(path, layers: layers),
+        layers: layers,
+      );
     } catch (error, stack) {
       return _PreparedInput._probeFailed(path, error, stack);
     }
@@ -153,6 +167,9 @@ class _PreparedInput {
   /// Local input path; null when the picked file could not be read.
   final String? path;
   final ImportProbeResult? probe;
+
+  /// The layers the settings asked for when [path] was prepared.
+  final RequestedLayers layers;
   final Object? _probeError;
   final StackTrace? _probeStack;
   final Object? _error;
@@ -169,7 +186,7 @@ class _PreparedInput {
   Future<ImportProbeResult> probeResult() async {
     final error = _probeError;
     if (error != null) Error.throwWithStackTrace(error, _probeStack!);
-    return probe ?? await ImportProbe.run(path!);
+    return probe ?? await ImportProbe.run(path!, layers: layers);
   }
 }
 
@@ -965,6 +982,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       setState(() => _statusText = label);
     } else if (_queue.isEmpty) {
       setState(() => _statusText = t('就绪', 'Ready'));
+    } else if (_pendingCount > 0) {
+      setState(() => _statusText = t('待转换', 'Pending'));
     } else if (_failedCount > 0) {
       setState(() => _statusText = t('完成(有失败)', 'Done (with failures)'));
     } else {
@@ -1253,11 +1272,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// Builds the queue item for [effectivePath] from its import probe,
   /// including the Motion Photo policy that used to be applied after the
   /// item was queued.
-  QueueItem _queueItemFromProbe(
+  Future<QueueItem> _queueItemFromProbe(
     String effectivePath,
     ImportProbeResult probe, {
     required String? fallbackDir,
-  }) {
+    required bool portrait,
+  }) async {
     final classification = probe.classification;
     final folderName = classification['folderName'] as String?;
     final outputPath = _config.outputPathFor(
@@ -1303,6 +1323,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.policyReason = null;
       }
     }
+    if (portrait) {
+      final reason = await _portraitRejection(item);
+      if (reason != null) {
+        item.status = QueueItemStatus.failed;
+        item.errorMessage = reason;
+      }
+    }
     return item;
   }
 
@@ -1312,6 +1339,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     PickedItem file,
     int index, {
     required Set<String> queuedBefore,
+    required RequestedLayers layers,
   }) async {
     try {
       final resolvedPath = await _resolvePickedFile(file, index);
@@ -1321,7 +1349,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final path = await CheckpointService.materializeTemporaryInput(
         resolvedPath,
       );
-      return await _PreparedInput.prepare(path, skip: queuedBefore.contains(path));
+      return await _PreparedInput.prepare(
+        path,
+        skip: queuedBefore.contains(path),
+        layers: layers,
+      );
     } catch (error, stack) {
       return _PreparedInput.failed(error, stack);
     }
@@ -1357,11 +1389,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     final existing = _queue.map((item) => item.inputPath).toSet();
     final queuedBefore = Set<String>.of(existing);
+    // Read once per intake, so every file of a batch is judged by the same
+    // settings even when the user changes them while files are picked.
+    final layers = RequestedLayers.of(_config);
     int added = 0;
     int skipped = 0;
     int skippedExisting = 0;
-    int skippedUnsupportedPortrait = 0;
-    final unsupportedPortraitFiles = <String>[];
+    final unsupportedPortraitFiles = <QueueItem>[];
     String? firstError;
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
@@ -1371,7 +1405,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // queue order and duplicate/donor handling are unchanged.
     final prepared = List<Future<_PreparedInput>?>.filled(files.length, null);
     Future<_PreparedInput> prepareAt(int i) => prepared[i] ??=
-        _preparePickedInput(files[i], i, queuedBefore: queuedBefore);
+        _preparePickedInput(
+          files[i],
+          i,
+          queuedBefore: queuedBefore,
+          layers: layers,
+        );
 
     for (var index = 0; index < files.length; index++) {
       for (var ahead = index;
@@ -1379,7 +1418,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ahead++) {
         prepareAt(ahead);
       }
-      final file = files[index];
       final input = await prepareAt(index);
       prepared[index] = null;
       final path = input.pathOrThrow();
@@ -1389,22 +1427,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       if (existing.contains(path)) continue;
 
-      if (_config.applePortrait) {
-        final portraitReason = await _portraitImportRejection(path);
-        if (portraitReason != null) {
-          skippedUnsupportedPortrait++;
-          unsupportedPortraitFiles.add(file.name);
-          debugPrint(
-            '[XDRemux][portrait] rejected ${file.name}: $portraitReason',
-          );
-          continue;
-        }
-      }
-
       try {
         String effectivePath = path;
         var probe = await input.probeResult();
-        if (probe.isConvertedOutput) {
+        if (probe.isIsoOutput) {
           final donor = _findOriginalDonorForConvertedFile(path);
           if (donor != null && !existing.contains(donor)) {
             debugPrint(
@@ -1412,18 +1438,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             );
             effectivePath = donor;
             probe = await ImportProbe.run(donor, checkConverted: false);
-          } else if (_config.skipExisting) {
+          } else if (_config.skipExisting && probe.isRequestedOutput) {
+            // Already the result the current settings ask for. A file that
+            // only lacks a requested layer is queued below, like any other.
             skippedExisting++;
             continue;
           }
         }
-        _queue.add(
-          _queueItemFromProbe(
-            effectivePath,
-            probe,
-            fallbackDir: _androidOutputDir,
-          ),
+        final item = await _queueItemFromProbe(
+          effectivePath,
+          probe,
+          portrait: layers.portrait,
+          fallbackDir: _androidOutputDir,
         );
+        if (item.status == QueueItemStatus.failed) {
+          unsupportedPortraitFiles.add(item);
+        }
+        _queue.add(item);
         existing.add(effectivePath);
         added++;
       } catch (e) {
@@ -1459,15 +1490,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       final parts = <String>[];
       if (added > 0) parts.add(t('已添加 $added 个文件', 'Added $added files'));
-      if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个已转换', 'Skipped $skippedExisting already converted'));
-      if (skippedUnsupportedPortrait > 0) {
-        parts.add(
-          t(
-            '跳过 $skippedUnsupportedPortrait 个不支持人像模式的文件',
-            'Skipped $skippedUnsupportedPortrait files without portrait mode support',
-          ),
-        );
-      }
+      if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
       if (skipped > 0) parts.add(t('$skipped 个无法读取', '$skipped unreadable'));
       if (firstError != null) parts.add(firstError);
       _currentFileName = parts.isEmpty
@@ -1484,8 +1507,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           SnackBar(
             content: Text(
               t(
-                '$skippedExisting 个文件已是转换后的 HDR 照片（如需应用新设置，请选择原始拍摄照片）',
-                '$skippedExisting files are already converted HDR photos (choose original photo to apply new settings)',
+                '$skippedExisting 个文件已是当前设置要生成的 HDR 照片，无需转换',
+                '$skippedExisting files already are the HDR photos the current settings would produce and need no conversion',
               ),
             ),
           ),
@@ -1493,43 +1516,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<String?> _portraitImportRejection(String inputPath) async {
-    // The native diagnostic bridge is currently available on Apple platforms.
-    // Other platforms keep the existing conversion behavior until a portable
-    // Rust diagnostic FFI is exposed.
-    if (!Platform.isMacOS && !Platform.isIOS) return null;
-
-    // Huawei uses edof/RfDataB, not OPPO rear.depth. Inspect it before the
-    // OPPO-only diagnostic so Apple imports reach the shared Rust remux.
-    final huawei = await XdRemuxService.inspectHuawei(inputPath);
-    if (huawei['huaweiPortrait'] is Map &&
-        HuaweiPhotoPolicy.portraitReady(
-          Map<String, dynamic>.from(huawei['huaweiPortrait'] as Map),
-        )) {
-      return null;
-    }
-
-    final report = await XdRemuxService.diagnosePortrait(inputPath);
-    if (report['classification'] == 'missing-rear-depth') {
-      return t('缺少 rear.depth（仅包含前置深度数据）', 'Missing rear.depth (only front depth data present)');
-    }
-    return null;
+  Future<String?> _portraitRejection(QueueItem item) async {
+    if (item.huaweiHdr || item.huaweiPortrait != null) return null;
+    final report = await XdRemuxService.diagnosePortrait(item.inputPath);
+    return switch (report['portraitRejection']) {
+      'oppo-edited-no-depth' => t(
+          '这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「Apple 人像」继续转换 HDR。',
+          'This OPPO Gallery edit has no original depth data. Use the camera original or turn off Apple Portrait to convert HDR.',
+        ),
+      'oppo-no-depth' => t(
+          '这张照片缺少原始景深。请使用人像原图，或关闭「Apple 人像」继续转换 HDR。',
+          'This photo has no original depth data. Use the original portrait or turn off Apple Portrait to convert HDR.',
+        ),
+      _ => null,
+    };
   }
 
-  Future<void> _showPortraitImportRejection(List<String> fileNames) async {
+  Future<void> _showPortraitImportRejection(List<QueueItem> items) async {
     if (!mounted) return;
-    final shown = fileNames.take(8).join('\n');
-    final more = fileNames.length > 8 ? t('\n还有 ${fileNames.length - 8} 个文件', '\nand ${fileNames.length - 8} more files') : '';
+    final shown = items.take(8).map((item) => '${item.fileName}\n${item.errorMessage}');
+    final more = items.length - 8;
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(t('部分照片不支持 Apple 人像模式', 'Some photos do not support Apple Portrait')),
-        content: Text(
-          t(
-            '这些照片没有后置人像所需的 rear.depth，已跳过：\n\n$shown$more',
-            'These photos lack the rear.depth required for Apple Portrait; skipped:\n\n$shown$more',
-          ),
-        ),
+        scrollable: true,
+        title: Text(t('无法转换为 Apple 人像', 'Cannot convert to Apple Portrait')),
+        content: Text([
+          ...shown,
+          if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+        ].join('\n\n')),
         actions: [
           FilledButton(
             onPressed: () => Navigator.pop(ctx),
@@ -1927,6 +1942,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? OppoCameraTailMode.off
         : runConfig.oppoCameraTail;
 
+    if (runConfig.applePortrait) {
+      final reason = await _portraitRejection(item);
+      if (reason != null) {
+        item.status = QueueItemStatus.failed;
+        item.errorMessage = reason;
+        item.finishedAt = DateTime.now();
+        item.progress = null;
+        if (mounted) setState(() {});
+        _updateCheckpointForItem(item);
+        return;
+      }
+    }
+
     // Claim a Rust progress handle only for Rust-backed work. Swift progress
     // will use the same request id through the native backend contract.
     item.progressHandle = runConfig.backend == ConversionBackend.rust
@@ -1938,14 +1966,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           outputWouldOverwriteInput(inputPath, outputPath)) {
         throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
       }
-      // Skip if the input is already a converted ISO HDR output —
-      // re-converting produces a broken nested gain map.
+      final requested = RequestedLayers.of(runConfig);
       if (runConfig.skipExisting &&
-          await XdRemuxService.verifyOutputForBackend(
-            runConfig.backend,
-            inputPath,
-            applePhotographicStyles: runConfig.applePhotographicStyles,
-            applePortrait: runConfig.applePortrait,
+          await BackgroundFfi.run(
+            () => XdRemuxFFI.carriesRequestedOutput(
+              inputPath,
+              applePhotographicStyles: requested.styles,
+              applePhotographicStyles3: requested.styles3,
+              applePortrait: requested.portrait,
+            ),
+            label: 'verify-output',
           )) {
         item.status = QueueItemStatus.skippedExisting;
         item.finishedAt = DateTime.now();
@@ -2775,10 +2805,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }) async {
     final existing = _queue.map((item) => item.inputPath).toSet();
     final queuedBefore = Set<String>.of(existing);
+    final layers = RequestedLayers.of(_config);
     int added = 0;
     int skippedExisting = 0;
-    int skippedUnsupportedPortrait = 0;
-    final unsupportedPortraitFiles = <String>[];
+    final unsupportedPortraitFiles = <QueueItem>[];
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
 
@@ -2800,6 +2830,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return await _PreparedInput.prepare(
           path,
           skip: queuedBefore.contains(path),
+          layers: layers,
         );
       } catch (error, stack) {
         return _PreparedInput.failed(error, stack);
@@ -2821,23 +2852,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       prepared[index] = null;
       final path = input.pathOrThrow()!;
       if (existing.contains(path)) continue;
-      if (_config.applePortrait) {
-        final portraitReason = await _portraitImportRejection(path);
-        if (portraitReason != null) {
-          skippedUnsupportedPortrait++;
-          unsupportedPortraitFiles.add(
-            resolvedPath.split(RegExp(r'[/\\]')).last,
-          );
-          debugPrint(
-            '[XDRemux][portrait] input rejected',
-          );
-          continue;
-        }
-      }
       try {
         String effectivePath = path;
         var probe = await input.probeResult();
-        if (probe.isConvertedOutput) {
+        if (probe.isIsoOutput) {
           final donor = transferInput == null
               ? _findOriginalDonorForConvertedFile(path)
               : null;
@@ -2847,18 +2865,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             );
             effectivePath = donor;
             probe = await ImportProbe.run(donor, checkConverted: false);
-          } else if (_config.skipExisting) {
+          } else if (_config.skipExisting && probe.isRequestedOutput) {
             skippedExisting++;
             continue;
           }
         }
-        _queue.add(
-          _queueItemFromProbe(
-            effectivePath,
-            probe,
-            fallbackDir: transferInput?.outputDirectory ?? _androidOutputDir,
-          ),
+        final item = await _queueItemFromProbe(
+          effectivePath,
+          probe,
+          portrait: layers.portrait,
+          fallbackDir: transferInput?.outputDirectory ?? _androidOutputDir,
         );
+        if (item.status == QueueItemStatus.failed) {
+          unsupportedPortraitFiles.add(item);
+        }
+        _queue.add(item);
         existing.add(effectivePath);
         added++;
       } catch (_) {
@@ -2882,22 +2903,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (added == 0 &&
         ignored == 0 &&
-        skippedExisting == 0 &&
-        skippedUnsupportedPortrait == 0) {
+        skippedExisting == 0) {
       return TransferIntakeStatus.failed;
     }
 
     final parts = <String>[];
     if (added > 0) parts.add(t('已$verb $added 个文件', '$verb $added files'));
-    if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个已转换', 'Skipped $skippedExisting already converted'));
-    if (skippedUnsupportedPortrait > 0) {
-      parts.add(
-        t(
-          '跳过 $skippedUnsupportedPortrait 个不支持人像模式的文件',
-          'Skipped $skippedUnsupportedPortrait files without portrait mode support',
-        ),
-      );
-    }
+    if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
     if (ignored > 0) parts.add(t('忽略 $ignored 个非 HEIC', 'Ignored $ignored non-HEIC'));
     final summary = parts.isEmpty
         ? t('未添加新文件', 'No new files added')
@@ -2908,13 +2920,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (ignored > 0 ||
         skippedExisting > 0 ||
-        skippedUnsupportedPortrait > 0 ||
         verb == t('接收', 'Received')) {
       if (!mounted) return TransferIntakeStatus.failed;
       final snackText = skippedExisting > 0
           ? t(
-              '$skippedExisting 个文件已是转换后的 HDR 照片（如需应用新设置，请选择原始拍摄照片）',
-              '$skippedExisting files are already converted HDR photos (choose original photo to apply new settings)',
+              '$skippedExisting 个文件已是当前设置要生成的 HDR 照片，无需转换',
+              '$skippedExisting files already are the HDR photos the current settings would produce and need no conversion',
             )
           : summary;
       ScaffoldMessenger.of(context)

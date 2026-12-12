@@ -70,8 +70,9 @@ void main() {
         final root = ImportProbe.probeSync(file.path);
 
         expect(BackgroundFfi.rootIsolateOnly, isFalse);
-        expect(background.isConvertedOutput, isFalse);
-        expect(background.isConvertedOutput, root.isConvertedOutput);
+        expect(background.isRequestedOutput, isFalse);
+        expect(background.isRequestedOutput, root.isRequestedOutput);
+        expect(background.isIsoOutput, root.isIsoOutput);
         expect(background.classification, root.classification);
         expect(background.huaweiReport, root.huaweiReport);
         expect(background.motionReport, root.motionReport);

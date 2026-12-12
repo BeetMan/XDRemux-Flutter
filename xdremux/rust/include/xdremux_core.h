@@ -455,6 +455,16 @@ bool xdremux_verify_output(const char *path);
 bool xdremux_verify_styles_output(const char *path);
 
 /**
+ * Verifies a Photographic Styles 3 output: the ISO gain-map structure, the
+ * Styles 2 item of [`xdremux_verify_styles_output`], and the Styles 3 layers
+ * (the `texture_styles` item and the semantic mattes).
+ *
+ * A queue asks this before it skips a file for a Styles 3 request: a file
+ * that carries Styles 2 only still has that request open.
+ */
+bool xdremux_verify_styles3_output(const char *path);
+
+/**
  * Verifies a Rust Apple Portrait output structurally. Photos remains the
  * final authority for rendering the editable depth effect.
  */

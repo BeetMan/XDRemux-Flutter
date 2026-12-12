@@ -18,6 +18,7 @@ mod heif_decode;
 pub mod hevc;
 pub mod huawei_heic;
 pub mod iso21496;
+mod iso_source;
 pub mod iso_validate;
 pub mod isobmff;
 pub mod isobmff_write;
@@ -1964,12 +1965,38 @@ fn xdremux_convert_impl(
         }
     };
 
-    // A finished ISO HDR HEIC only needs the Styles layers added: its own
-    // primary and gain map are kept byte-for-byte, so nothing is decoded,
-    // re-encoded or promoted and the lossy-promotion guard does not apply.
-    if apple_photographic_styles && !apple_portrait {
-        if let Some(meta) = iso_styles_source_meta(&source) {
-            return add_styles_to_iso_source(&source, &meta, output, wants_styles3);
+    // A standard ISO 21496-1 HDR HEIC already is the ISO form: nothing is
+    // decoded, re-encoded or promoted, so the lossy-promotion guard below
+    // does not apply to it. Photographic Styles are added around its untouched
+    // HDR graph, and a request that keeps its content publishes the file as it
+    // is. A request that would change the content, or a `tmap` item without a
+    // usable HDR graph, fails here instead of dropping to an SDR rebuild.
+    match iso_source::classify(&source) {
+        iso_source::IsoSource::Unusable(reason) => return conversion_failure(reason),
+        iso_source::IsoSource::Hdr(ref meta) => {
+            return match iso_source::action(
+                &source,
+                meta,
+                apple_photographic_styles,
+                wants_styles3,
+                apple_portrait,
+                oppo_compat,
+            ) {
+                Err(reason) => conversion_failure(reason.to_string()),
+                Ok(iso_source::IsoAction::AddStyles) => {
+                    add_styles_to_iso_source(&source, &meta, output, wants_styles3)
+                }
+                Ok(iso_source::IsoAction::Export) => export_iso_source(input, &source, output),
+            };
+        }
+        iso_source::IsoSource::Other => {}
+    }
+
+    if apple_portrait {
+        if let Some(reason) =
+            portrait_depth::oppo_portrait_rejection(&source, &container::tail_entry_names(&source))
+        {
+            return conversion_failure(reason.message.to_string());
         }
     }
 
@@ -2555,19 +2582,34 @@ fn portrait_src_image_base(source: &[u8]) -> Option<(Vec<u8>, container::Extract
     ))
 }
 
-/// A finished ISO 21496-1 HDR HEIC (an earlier Apple-standard conversion or a
-/// native Apple photo) rather than an OPPO ProXDR, Ultra HDR JPEG or Huawei
-/// HDR source. Such a file has no LHDR/UHDR tail, so it would otherwise be
-/// decoded as plain SDR and lose its gain map.
-fn iso_styles_source_meta(source: &[u8]) -> Option<isobmff::ParsedMeta> {
-    if source.starts_with(&[0xFF, 0xD8]) {
-        return None;
+/// Publish a standard ISO HDR HEIC as it is.
+///
+/// Every payload, property and reference the source carries is what the output
+/// gets, so its primary image, gain map and tone map stay byte-for-byte. The
+/// publication is the transactional one: a target that already exists is
+/// replaced only after the new file is in place and has been read back, and
+/// an entry that is the input itself is left alone.
+fn export_iso_source(input: &str, source: &[u8], output: &str) -> ConversionResult {
+    progress::set_progress(4, 1, 1); // assemble: nothing to decode or encode
+    let target = std::path::Path::new(output);
+    let is_the_input = match (std::fs::canonicalize(input), std::fs::canonicalize(target)) {
+        (Ok(from), Ok(to)) => from == to,
+        _ => false,
+    };
+    if !is_the_input {
+        if let Err(e) = crate::live_photo_publish::publish_replacing_file(target, source) {
+            return conversion_failure(format!("write ISO HEIC output: {e}"));
+        }
     }
-    let meta = isobmff::parse_source_meta(source).ok()?;
-    (meta.items.iter().any(|item| item.itype == "tmap")
-        && container::extract_lhdr_from_bytes(source).is_err()
-        && !huawei_heic::inspect_bytes(source).is_huawei_hdr)
-        .then_some(meta)
+    progress::set_progress(0, 0, 0); // done
+    ConversionResult {
+        success: true,
+        mode: CString::new("iso").unwrap().into_raw(),
+        family: CString::new("iso").unwrap().into_raw(),
+        edr_scale: 0.0,
+        gain_map_max: 0.0,
+        error_message: ptr::null_mut(),
+    }
 }
 
 fn conversion_failure(message: String) -> ConversionResult {
@@ -2596,25 +2638,13 @@ fn add_styles_to_iso_source(
     output: &str,
     wants_styles3: bool,
 ) -> ConversionResult {
-    let has_styles2 = photographic_styles_item(meta).is_some();
-    let has_styles3 = has_texture_styles(meta) || has_semantic_mattes(source);
-    if has_styles3 {
-        return conversion_failure(
-            if wants_styles3 {
-                "source already carries Photographic Styles 3"
-            } else {
-                "source already carries Photographic Styles"
-            }
-            .into(),
-        );
-    }
-    if has_styles2 && !wants_styles3 {
-        return conversion_failure("source already carries Photographic Styles".into());
+    if let Some(reason) = iso_source::styles_refusal(source, meta, wants_styles3) {
+        return conversion_failure(reason.into());
     }
     if isobmff::primary_tone_map(meta).is_none() {
         return conversion_failure("source has no valid primary tone-map relationship".into());
     }
-    let styled = if has_styles2 {
+    let styled = if photographic_styles_item(meta).is_some() {
         Ok(source.to_vec())
     } else {
         styles_native::styles_native_preserving_hdr(source)
@@ -3094,6 +3124,36 @@ fn xdremux_verify_styles_output_impl(path: *const c_char) -> bool {
     verify_iso_gain_map(&data) && verify_photographic_styles(&data)
 }
 
+/// Verifies a Photographic Styles 3 output: the ISO gain-map structure, the
+/// Styles 2 item of [`xdremux_verify_styles_output`], and the Styles 3 layers
+/// (the `texture_styles` item and the semantic mattes).
+///
+/// A queue asks this before it skips a file for a Styles 3 request: a file
+/// that carries Styles 2 only still has that request open.
+#[no_mangle]
+pub extern "C" fn xdremux_verify_styles3_output(path: *const c_char) -> bool {
+    ffi_guard::catch_or(false, || xdremux_verify_styles3_output_impl(path))
+}
+
+fn xdremux_verify_styles3_output_impl(path: *const c_char) -> bool {
+    let path_str = match ffi_guard::borrow_cstr(path) {
+        Some(s) => s,
+        None => return false,
+    };
+    let data = match std::fs::read(path_str) {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    let meta = match isobmff::parse_source_meta(&data) {
+        Ok(meta) => meta,
+        Err(_) => return false,
+    };
+    verify_iso_gain_map(&data)
+        && verify_photographic_styles(&data)
+        && has_texture_styles(&meta)
+        && has_semantic_mattes(&data)
+}
+
 /// Portrait graph written by the Huawei remux. Photos already accepts this
 /// file. [`xdremux_verify_portrait_output`] does not: it also requires an
 /// ISO 21496-1 gain-map `auxC` and a `mimehdrgm-xmp` item, and the Huawei
@@ -3216,10 +3276,7 @@ fn verify_photographic_styles(data: &[u8]) -> bool {
 }
 
 fn verify_iso_gain_map(data: &[u8]) -> bool {
-    isobmff::parse_source_meta(data)
-        .ok()
-        .and_then(|meta| isobmff::primary_tone_map(&meta))
-        .is_some()
+    iso_validate::validate_gain_map_graph(data).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -3620,11 +3677,15 @@ mod tests {
     }
 
     #[test]
-    fn iso_styles_source_is_only_a_finished_iso_hdr_heic() {
-        assert!(iso_styles_source_meta(b"not a photo").is_none());
-        assert!(iso_styles_source_meta(&[0xFF, 0xD8, 0xFF, 0xD9]).is_none());
+    fn iso_hdr_sources_are_only_finished_iso_gain_map_heics() {
+        use crate::iso_source::{classify, IsoSource};
+        assert!(matches!(classify(b"not a photo"), IsoSource::Other));
+        assert!(matches!(
+            classify(&[0xFF, 0xD8, 0xFF, 0xD9]),
+            IsoSource::Other
+        ));
         let (iso, dir) = iso_hdr_fixture("detect");
-        assert!(iso_styles_source_meta(&iso).is_some());
+        assert!(matches!(classify(&iso), IsoSource::Hdr(_)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

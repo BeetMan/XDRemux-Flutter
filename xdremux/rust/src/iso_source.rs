@@ -1,0 +1,337 @@
+//! Admission of a standard ISO 21496-1 dual-layer HDR HEIC (plan 0.4.9 §2).
+//!
+//! Such a file carries its tone map (`tmap`) and gain map in the container
+//! itself, so nothing has to be decoded to keep its HDR: a request that does
+//! not change its content re-exports it as it is, and a Photographic Styles
+//! request adds its layers around the untouched HDR graph. The decision is
+//! made here once, from the primary image's references and the payloads that
+//! are really in the file, and shared by the public conversion entry and
+//! `plan_output`, so admission and execution cannot disagree.
+
+use crate::exif::OppoCompat;
+use crate::iso_validate;
+use crate::isobmff::ParsedMeta;
+
+#[derive(Debug)]
+pub(crate) enum IsoSource {
+    /// Not a standard ISO HDR HEIC: another container, or a vendor file that
+    /// keeps its own path (OPPO ProXDR, Ultra HDR JPEG, Huawei HDR).
+    Other,
+    /// A standard ISO HDR HEIC whose tone map, gain map and primary image are
+    /// all present and located.
+    Hdr(ParsedMeta),
+    /// Carries a `tmap` item, but its HDR graph or its payloads cannot be
+    /// used. The string names what is wrong.
+    Unusable(String),
+}
+
+/// What a request does with a standard ISO HDR HEIC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IsoAction {
+    /// Add the Photographic Styles layers around the untouched HDR graph.
+    AddStyles,
+    /// Publish the file as it is.
+    Export,
+}
+
+pub(crate) fn classify(source: &[u8]) -> IsoSource {
+    if source.starts_with(&[0xFF, 0xD8]) {
+        return IsoSource::Other;
+    }
+    let meta = match crate::isobmff::parse_source_meta(source) {
+        Ok(meta) => meta,
+        Err(_) => return IsoSource::Other,
+    };
+    if !meta.items.iter().any(|item| item.itype == "tmap") {
+        return IsoSource::Other;
+    }
+    // Vendor containers keep their existing rules and priority: an OPPO
+    // ProXDR HEIC is recognised by its tail and Huawei HDR by its report,
+    // whatever else the file carries.
+    if crate::container::extract_lhdr_from_bytes(source).is_ok()
+        || crate::huawei_heic::inspect_bytes(source).is_huawei_hdr
+    {
+        return IsoSource::Other;
+    }
+    // A `tmap` item alone says nothing. The tone map, the gain map and the
+    // primary image must be three different items, every grid must declare
+    // exactly the tiles it lists, and every payload must be where `iloc` says
+    // it is. The check is the one `xdremux_verify_output` runs on a written
+    // file, so what is admitted is what would verify. Only the coding
+    // declarations stay the file's own, since its bytes are kept as they are
+    // (this app's clean output declares an RGB `pixi` over a monochrome
+    // gain-map stream, see `iso_validate::validate_gain_map_graph`).
+    match iso_validate::validate_gain_map_graph(source) {
+        Ok(_) => IsoSource::Hdr(meta),
+        Err(reason) => IsoSource::Unusable(reason),
+    }
+}
+
+/// Why a Photographic Styles request would not change `source`: `None` when
+/// it adds what is missing.
+///
+/// Styles already present are neither stacked again nor replaced. The one
+/// request that still changes the file is Styles 3 on a file that carries
+/// Styles 2 only.
+pub(crate) fn styles_refusal(
+    source: &[u8],
+    meta: &ParsedMeta,
+    wants_styles3: bool,
+) -> Option<&'static str> {
+    let has_styles2 = crate::photographic_styles_item(meta).is_some();
+    let has_styles3 = crate::has_texture_styles(meta) || crate::has_semantic_mattes(source);
+    if has_styles3 {
+        return Some(if wants_styles3 {
+            "source already carries Photographic Styles 3"
+        } else {
+            "source already carries Photographic Styles"
+        });
+    }
+    if has_styles2 && !wants_styles3 {
+        return Some("source already carries Photographic Styles");
+    }
+    None
+}
+
+/// What a request does with the standard ISO HDR HEIC `source` / `meta`.
+///
+/// `Err` names a request that cannot be served. The conversion entry and
+/// `plan_output` both ask here, so a request one refuses the other refuses
+/// too, with the same reason.
+pub(crate) fn action(
+    source: &[u8],
+    meta: &ParsedMeta,
+    styles: bool,
+    wants_styles3: bool,
+    portrait: bool,
+    oppo_compat: OppoCompat,
+) -> Result<IsoAction, &'static str> {
+    if portrait {
+        return Err(
+            "Apple Portrait layers cannot be added to a standard ISO HDR HEIC without decoding it, which would drop its gain map",
+        );
+    }
+    if styles {
+        if let Some(reason) = styles_refusal(source, meta, wants_styles3) {
+            return Err(reason);
+        }
+        return Ok(IsoAction::AddStyles);
+    }
+    if oppo_compat != OppoCompat::Off {
+        return Err(
+            "a standard ISO HDR HEIC is exported unchanged only with OPPO compatibility off; OPPO-compatible output starts from an OPPO ProXDR photo",
+        );
+    }
+    Ok(IsoAction::Export)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An ISO HDR HEIC built by the writer, and its parsed tables.
+    fn iso_source() -> (Vec<u8>, ParsedMeta) {
+        use crate::isobmff_write::graph_fixture;
+        let data = graph_fixture::write_graph_output(
+            &[
+                graph_fixture::image("hvc1", 64, false, Vec::new()),
+                graph_fixture::image("hvc1", 48, true, Vec::new()),
+                graph_fixture::exif(vec![1]),
+            ],
+            OppoCompat::Off,
+        );
+        let meta = crate::isobmff::parse_source_meta(&data).expect("parse output");
+        (data, meta)
+    }
+
+    #[test]
+    fn requests_that_keep_the_content_export_or_add_styles() {
+        let (data, meta) = iso_source();
+        assert_eq!(
+            action(&data, &meta, false, false, false, OppoCompat::Off),
+            Ok(IsoAction::Export)
+        );
+        assert_eq!(
+            action(&data, &meta, true, false, false, OppoCompat::On),
+            Ok(IsoAction::AddStyles)
+        );
+        for compat in [OppoCompat::Auto, OppoCompat::On, OppoCompat::IsoGraph] {
+            assert!(action(&data, &meta, false, false, false, compat).is_err());
+        }
+        assert!(action(&data, &meta, false, false, true, OppoCompat::Off).is_err());
+        assert!(action(&data, &meta, true, false, true, OppoCompat::Off).is_err());
+    }
+
+    /// `meta` with one more `uri` item whose name contains `text`: the form
+    /// Apple's style metadata takes.
+    fn with_uri_item(meta: &ParsedMeta, text: &[u8]) -> ParsedMeta {
+        let mut meta = meta.clone();
+        let mut item = meta.items[0].clone();
+        item.item_id = 90 + meta.items.len() as u32;
+        item.itype = "uri ".into();
+        item.raw_infe = text.to_vec();
+        meta.items.push(item);
+        meta
+    }
+
+    #[test]
+    fn a_file_that_carries_styles_is_not_given_them_again() {
+        const STYLES_2: &[u8] = b"tag:apple.com,2023:photo:metadata:styles\0";
+        const TEXTURE: &[u8] = b"tag:apple.com,2026:photo:metadata:texture_styles\0";
+        const NOSE_MATTE: &[u8] = b"tag:apple.com,2026:photo:aux:semanticnosematte";
+        let (plain, plain_meta) = iso_source();
+        let styles2 = with_uri_item(&plain_meta, STYLES_2);
+        // Styles already in the file are neither stacked again nor replaced.
+        assert_eq!(
+            action(&plain, &styles2, true, false, false, OppoCompat::Off),
+            Err("source already carries Photographic Styles")
+        );
+        // Styles 2 to 3 is the one request that still changes the file.
+        assert_eq!(
+            action(&plain, &styles2, true, true, false, OppoCompat::Off),
+            Ok(IsoAction::AddStyles)
+        );
+        // A plain export keeps the Styles the file already has.
+        assert_eq!(
+            action(&plain, &styles2, false, false, false, OppoCompat::Off),
+            Ok(IsoAction::Export)
+        );
+        // With Styles 3 in the file no Styles request changes it, whichever
+        // of its two markers a reader would find.
+        let texture = with_uri_item(&styles2, TEXTURE);
+        assert_eq!(
+            action(&plain, &texture, true, false, false, OppoCompat::Off),
+            Err("source already carries Photographic Styles")
+        );
+        assert_eq!(
+            action(&plain, &texture, true, true, false, OppoCompat::Off),
+            Err("source already carries Photographic Styles 3")
+        );
+        let mut mattes = plain.clone();
+        mattes.extend_from_slice(NOSE_MATTE);
+        assert_eq!(
+            action(&mattes, &styles2, true, true, false, OppoCompat::Off),
+            Err("source already carries Photographic Styles 3")
+        );
+    }
+
+    #[test]
+    fn files_without_a_tone_map_are_not_iso_hdr_sources() {
+        // JPEGs keep the Ultra HDR path, whatever they contain.
+        assert!(matches!(
+            classify(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0]),
+            IsoSource::Other
+        ));
+        // Not an ISO-BMFF file.
+        assert!(matches!(classify(&[0u8; 4096]), IsoSource::Other));
+        // An HEIC without a tone map item.
+        let items = [crate::isobmff_write::graph_fixture::image(
+            "hvc1",
+            64,
+            false,
+            Vec::new(),
+        )];
+        let data = crate::isobmff_write::graph_fixture::make_graph_heic(&items);
+        assert!(matches!(classify(&data), IsoSource::Other));
+    }
+
+    #[test]
+    fn a_tone_map_item_without_a_usable_graph_is_reported_not_ignored() {
+        use crate::isobmff_write::graph_fixture;
+        // `tmap` without any reference to the primary image or a gain map.
+        let items = [
+            graph_fixture::image("hvc1", 64, false, Vec::new()),
+            graph_fixture::image("tmap", 12, false, Vec::new()),
+        ];
+        let data = graph_fixture::make_graph_heic(&items);
+        match classify(&data) {
+            IsoSource::Unusable(reason) => {
+                assert!(reason.contains("dimg"), "{reason}");
+            }
+            other => panic!("expected an unusable ISO source, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_complete_graph_with_its_payloads_is_admitted() {
+        use crate::isobmff_write::graph_fixture;
+        for compat in [OppoCompat::On, OppoCompat::Off] {
+            let built = graph_fixture::write_graph_output(
+                &[
+                    graph_fixture::image("hvc1", 64, false, Vec::new()),
+                    graph_fixture::image("hvc1", 48, true, Vec::new()),
+                ],
+                compat,
+            );
+            assert!(matches!(classify(&built), IsoSource::Hdr(_)), "{compat:?}");
+            assert!(crate::verify_iso_gain_map(&built), "{compat:?}");
+        }
+    }
+
+    #[test]
+    fn vendor_hdr_files_keep_their_own_path() {
+        // A Huawei HDR HEIC carries an ISO 21496-1 tone map as well, but it
+        // is recognised by its brand and its private markers and keeps its
+        // own rules and priority, whatever the admission below would do.
+        use crate::isobmff_write::graph_fixture::{self, GraphItem};
+        let mut data = graph_fixture::make_graph_heic(&[
+            graph_fixture::image("grid", 8, false, vec![("dimg", vec![5])]),
+            graph_fixture::image("grid", 8, false, vec![("dimg", vec![6])]),
+            graph_fixture::image("tmap", 8, false, vec![("dimg", vec![1, 2])]),
+            GraphItem {
+                itype: "mime",
+                name: "urn:com:huawei:photo:xtstyle",
+                payload: vec![0u8; 8],
+                assocs: Vec::new(),
+                refs: Vec::new(),
+            },
+            graph_fixture::image("hvc1", 16, false, Vec::new()),
+            graph_fixture::image("hvc1", 16, false, Vec::new()),
+        ]);
+        // The `tmap` brand the Huawei report keys on, in place of `mif1`.
+        data[20..24].copy_from_slice(b"tmap");
+        let report = crate::huawei_heic::inspect_bytes(&data);
+        assert!(
+            report.is_huawei_hdr,
+            "not recognised as Huawei HDR: {}",
+            report.to_json()
+        );
+        assert!(matches!(classify(&data), IsoSource::Other));
+    }
+
+    #[test]
+    fn a_mono_gain_map_declared_as_rgb_is_still_admitted() {
+        // With OPPO compatibility off this writer codes the gain map as a
+        // monochrome stream and declares RGB in `pixi`. The same file is a
+        // finished ISO HDR HEIC for `xdremux_verify_output`, so it must be
+        // admitted here too; the strict coding check is for reports only.
+        use crate::isobmff_write::graph_fixture;
+        let built = graph_fixture::write_graph_output(
+            &[
+                graph_fixture::image("hvc1", 64, false, Vec::new()),
+                graph_fixture::image("hvc1", 48, true, Vec::new()),
+            ],
+            OppoCompat::Off,
+        );
+        let meta = crate::isobmff::parse_source_meta(&built).expect("parse output");
+        let (_, gain) = crate::isobmff::primary_tone_map(&meta).expect("gain-map graph");
+        let associated = meta
+            .ipma_entries
+            .iter()
+            .find(|entry| entry.item_id == gain)
+            .expect("gain-map associations");
+        let pixi = associated
+            .associations
+            .iter()
+            .filter_map(|(index, _)| meta.props.iter().find(|property| property.index == *index))
+            .find(|property| property.ptype == "pixi")
+            .expect("gain-map pixi");
+        // Box header (8), version and flags (4), then the channel count.
+        assert_eq!(pixi.raw[12], 3, "the gain map is declared RGB");
+        assert!(
+            crate::iso_validate::validate_gain_map_structure(&built).is_err(),
+            "the strict coding check refuses the monochrome carrier"
+        );
+        assert!(matches!(classify(&built), IsoSource::Hdr(_)));
+    }
+}
