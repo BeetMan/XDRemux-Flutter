@@ -34,6 +34,7 @@ pub mod live_photo_bundle;
 mod live_photo_publish;
 pub mod live_photo_styles;
 pub mod motion_photo;
+pub mod motion_photo_export;
 pub mod oppo_details;
 pub mod photo_details;
 pub mod pipeline;

@@ -562,16 +562,20 @@ pub(crate) fn scan_boxes(data: &[u8], start: usize, end: usize) -> Result<Vec<Mo
             if offset + 16 > end {
                 return Err("truncated extended box header".into());
             }
-            (
-                u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap()) as usize,
-                16usize,
-            )
+            let large = u64::from_be_bytes(data[offset + 8..offset + 16].try_into().unwrap());
+            let size = usize::try_from(large).map_err(|_| {
+                format!(
+                    "invalid {} box size {large}",
+                    String::from_utf8_lossy(&kind)
+                )
+            })?;
+            (size, 16usize)
         } else if size32 == 0 {
             (end - offset, 8usize)
         } else {
             (size32 as usize, 8usize)
         };
-        if size < header_size || offset + size > end {
+        if size < header_size || size > end.saturating_sub(offset) {
             return Err(format!(
                 "invalid {} box size {size}",
                 String::from_utf8_lossy(&kind)
@@ -625,6 +629,14 @@ pub(crate) fn direct_child<'a>(
         .ok_or_else(|| format!("missing {} box", String::from_utf8_lossy(kind)))
 }
 
+fn bytes_at<'a>(data: &'a [u8], offset: usize, len: usize, what: &str) -> Result<&'a [u8], String> {
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| format!("{what} offset overflow"))?;
+    data.get(offset..end)
+        .ok_or_else(|| format!("truncated {what}"))
+}
+
 pub(crate) fn movie_timescale(moov: &[u8]) -> Result<(u32, u64), String> {
     let root = MovBox {
         offset: 0,
@@ -633,16 +645,23 @@ pub(crate) fn movie_timescale(moov: &[u8]) -> Result<(u32, u64), String> {
         header_size: 8,
     };
     let mvhd = direct_child(moov, &root, b"mvhd")?;
-    let version = moov[mvhd.payload_offset()];
+    let version = bytes_at(moov, mvhd.payload_offset(), 1, "mvhd version")?[0];
     let (ts_off, dur_off, width) = match version {
         0 => (mvhd.offset + 20, mvhd.offset + 24, 4usize),
         1 => (mvhd.offset + 28, mvhd.offset + 32, 8usize),
         v => return Err(format!("unsupported mvhd version {v}")),
     };
-    let timescale = u32::from_be_bytes(moov[ts_off..ts_off + 4].try_into().unwrap());
+    if ts_off + 4 > mvhd.end() || dur_off + width > mvhd.end() {
+        return Err("truncated mvhd timescale/duration".into());
+    }
+    let timescale = u32::from_be_bytes(
+        bytes_at(moov, ts_off, 4, "mvhd timescale")?
+            .try_into()
+            .unwrap(),
+    );
     let duration = u64::from_be_bytes({
         let mut b = [0u8; 8];
-        b[8 - width..].copy_from_slice(&moov[dur_off..dur_off + width]);
+        b[8 - width..].copy_from_slice(bytes_at(moov, dur_off, width, "mvhd duration")?);
         b
     });
     if timescale == 0 {
@@ -653,28 +672,48 @@ pub(crate) fn movie_timescale(moov: &[u8]) -> Result<(u32, u64), String> {
 
 pub(crate) fn track_id(moov: &[u8], track: &MovBox) -> Result<u32, String> {
     let tkhd = direct_child(moov, track, b"tkhd")?;
-    let version = moov[tkhd.payload_offset()];
+    let version = bytes_at(moov, tkhd.payload_offset(), 1, "tkhd version")?[0];
+    if version > 1 {
+        return Err(format!("unsupported tkhd version {version}"));
+    }
     let off = tkhd.offset + if version == 0 { 20 } else { 28 };
-    Ok(u32::from_be_bytes(moov[off..off + 4].try_into().unwrap()))
+    if off + 4 > tkhd.end() {
+        return Err("truncated tkhd track id".into());
+    }
+    Ok(u32::from_be_bytes(
+        bytes_at(moov, off, 4, "tkhd track id")?.try_into().unwrap(),
+    ))
 }
 
 pub(crate) fn handler_type(moov: &[u8], track: &MovBox) -> Result<[u8; 4], String> {
     let mdia = direct_child(moov, track, b"mdia")?;
     let hdlr = direct_child(moov, &mdia, b"hdlr")?;
-    if hdlr.size < 20 {
+    if hdlr.payload_offset() + 12 > hdlr.end() {
         return Err("truncated media handler".into());
     }
-    Ok(moov[hdlr.payload_offset() + 8..hdlr.payload_offset() + 12]
-        .try_into()
-        .unwrap())
+    Ok(
+        bytes_at(moov, hdlr.payload_offset() + 8, 4, "media handler")?
+            .try_into()
+            .unwrap(),
+    )
 }
 
 pub(crate) fn mdhd_timescale(moov: &[u8], track: &MovBox) -> Result<u32, String> {
     let mdia = direct_child(moov, track, b"mdia")?;
     let mdhd = direct_child(moov, &mdia, b"mdhd")?;
-    let version = moov[mdhd.payload_offset()];
+    let version = bytes_at(moov, mdhd.payload_offset(), 1, "mdhd version")?[0];
+    if version > 1 {
+        return Err(format!("unsupported mdhd version {version}"));
+    }
     let off = mdhd.offset + if version == 0 { 20 } else { 28 };
-    let value = u32::from_be_bytes(moov[off..off + 4].try_into().unwrap());
+    if off + 4 > mdhd.end() {
+        return Err("truncated mdhd timescale".into());
+    }
+    let value = u32::from_be_bytes(
+        bytes_at(moov, off, 4, "mdhd timescale")?
+            .try_into()
+            .unwrap(),
+    );
     if value == 0 {
         return Err("invalid media timescale".into());
     }
