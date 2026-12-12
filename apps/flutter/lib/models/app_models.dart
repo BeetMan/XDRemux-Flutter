@@ -124,11 +124,11 @@ enum OutputTarget {
   String get appTitle {
     switch (this) {
       case OutputTarget.oppoHeic:
-        return t('OPPO 兼容', 'OPPO HEIC');
+        return t('OPPO 兼容 HEIC', 'OPPO Compatible HEIC');
       case OutputTarget.appleHeic:
-        return t('Apple 标准', 'Apple HEIC');
+        return t('Apple 标准 HEIC', 'Apple Standard HEIC');
       case OutputTarget.hdrJpeg:
-        return t('通用 HDR JPEG', 'HDR JPEG');
+        return 'ISO HDR JPEG';
     }
   }
 

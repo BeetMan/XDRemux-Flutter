@@ -1687,12 +1687,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final report = await XdRemuxService.diagnosePortrait(item.inputPath);
     return switch (report['portraitRejection']) {
       'oppo-edited-no-depth' => t(
-          '这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「Apple 人像」继续转换 HDR。',
-          'This OPPO Gallery edit has no original depth data. Use the camera original or turn off Apple Portrait to convert HDR.',
+          '这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「人像模式」继续转换 HDR。',
+          'This OPPO Gallery edit has no original depth data. Use the camera original or turn off Portrait Mode to convert HDR.',
         ),
       'oppo-no-depth' => t(
-          '这张照片缺少原始景深。请使用人像原图，或关闭「Apple 人像」继续转换 HDR。',
-          'This photo has no original depth data. Use the original portrait or turn off Apple Portrait to convert HDR.',
+          '这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。',
+          'This photo has no original depth data. Use the original portrait or turn off Portrait Mode to convert HDR.',
         ),
       _ => null,
     };
@@ -1738,7 +1738,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: Text(t('无法转换为 Apple 人像', 'Cannot convert to Apple Portrait')),
+        title: Text(t('无法启用人像模式', 'Cannot enable Portrait Mode')),
         content: Text([
           ...shown,
           if (more > 0) t('还有 $more 个文件', 'and $more more files'),
@@ -5058,6 +5058,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     setState(() {});
   }
 
+  void _updateAppleEditing(bool enabled) {
+    if (enabled && _gpuExcludesAppleEditing) _cfg.hardwareEncode = false;
+    _emit();
+  }
+
   void _setOutputTarget(OutputTarget target) {
     setState(() {
       switch (target) {
@@ -5251,6 +5256,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final appleEditing = _cfg.outputTarget == OutputTarget.appleHeic;
+
     final compact = MediaQuery.sizeOf(context).width < 600;
 
     return SizedBox(
@@ -5331,14 +5338,17 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       width: double.infinity,
                       child: SegmentedButton<OutputTarget>(
                         showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                          textStyle: compact ? theme.textTheme.labelMedium : theme.textTheme.labelLarge,
+                        ),
                         segments: OutputTarget.values
                             .map(
                               (target) => ButtonSegment<OutputTarget>(
                                 value: target,
                                 label: Text(
                                   target.appTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
                                 ),
                               ),
                             )
@@ -5417,118 +5427,78 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        _t(
-                          '这里写入的是可继续调节的数据，不会把风格直接烘焙进照片。',
-                          'These options write editable data; the look is not baked into the photo.',
-                        ),
+                        !appleEditing
+                            ? _t(
+                                '选择「Apple 标准 HEIC」后可启用以下功能。',
+                                'Select Apple Standard HEIC to enable these features.',
+                              )
+                            : _gpuExcludesAppleEditing
+                            ? _t(
+                                '开启任一功能后，可在 Apple“照片”中继续编辑，GPU 硬件编码将自动关闭。',
+                                'Enable any feature to edit in Apple Photos. GPU encoding will turn off.',
+                              )
+                            : _t(
+                                '转换后可在 Apple“照片”中继续调整以下效果。',
+                                'You can adjust these effects in Apple Photos after conversion.',
+                              ),
                       ),
                       const SizedBox(height: 4),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          _t(
-                            '摄影风格 2',
-                            'Photographic Styles 2',
-                          ),
-                        ),
+                        title: Text(_t('摄影风格 2', 'Photographic Styles 2')),
                         subtitle: Text(
                           _cfg.applePhotographicStyles3
                               ? _t(
-                                  '摄影风格 3 已包含摄影风格 2；如需单独调整，请先关闭摄影风格 3。',
-                                  'Photographic Styles 3 includes Photographic Styles 2; turn it off to change this.',
-                                )
-                              : _gpuExcludesAppleEditing
-                              ? _t(
-                                 '写入摄影风格数据，可在 Apple“照片”中调整色调、颜色和强度；自动使用 Apple 标准输出，并关闭 GPU 硬件编码。',
-                                 'Writes Photographic Styles data so tone, color and intensity can be adjusted in Apple Photos; selects Apple Standard output and disables GPU encoding.',
-                               )
-                              : _t(
-                                 '写入摄影风格数据，可在 Apple“照片”中调整色调、颜色和强度；自动使用 Apple 标准输出。',
-                                 'Writes Photographic Styles data so tone, color and intensity can be adjusted in Apple Photos; selects Apple Standard output.',
-                               ),
-                        ),
-                        value: _cfg.applePhotographicStyles,
-                        onChanged: _cfg.applePhotographicStyles3 ||
-                                _cfg.outputContainer == OutputContainer.jpeg
-                            ? null
-                            : (value) {
-                          setState(() {
-                            _cfg.applePhotographicStyles = value;
-                            if (value) {
-                              _cfg.outputMode = OutputMode.apple;
-                              _cfg.oppoCompatibility = OppoCompatMode.off;
-                              _cfg.oppoCameraTail = OppoCameraTailMode.off;
-                              if (_gpuExcludesAppleEditing) {
-                                _cfg.hardwareEncode = false;
-                              }
-                            }
-                          });
-                          _emit();
-                        },
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          _t(
-                            '摄影风格 3',
-                            'Photographic Styles 3',
-                          ),
-                        ),
-                        subtitle: Text(
-                          _gpuExcludesAppleEditing
-                              ? _t(
-                                  '在摄影风格 2 的基础上，还可在 Apple“照片”中调整质感（如柔肤、光晕、胶片）和颗粒，需要 iOS 27 或更高版本；自动使用 Apple 标准输出，并关闭 GPU 硬件编码。',
-                                  'Adds texture (such as Soft Skin, Glow or Film) and grain to Photographic Styles 2, adjustable in Apple Photos on iOS 27 or later; selects Apple Standard output and disables GPU encoding.',
+                                  '摄影风格 3 已包含摄影风格 2。如需单独调整，请先关闭摄影风格 3。',
+                                  'Photographic Styles 3 includes Styles 2. Turn off Styles 3 to change this setting.',
                                 )
                               : _t(
-                                  '在摄影风格 2 的基础上，还可在 Apple“照片”中调整质感（如柔肤、光晕、胶片）和颗粒，需要 iOS 27 或更高版本；自动使用 Apple 标准输出。',
-                                  'Adds texture (such as Soft Skin, Glow or Film) and grain to Photographic Styles 2, adjustable in Apple Photos on iOS 27 or later; selects Apple Standard output.',
+                                  '可在 Apple“照片”中调整色调、颜色和强度。',
+                                  'Adjust tone, color and intensity in Apple Photos.',
                                 ),
                         ),
-                        value: _cfg.applePhotographicStyles3,
-                        onChanged: _cfg.outputContainer == OutputContainer.jpeg
+                        value: _cfg.applePhotographicStyles,
+                        onChanged: !appleEditing || _cfg.applePhotographicStyles3
                             ? null
                             : (value) {
-                          setState(() {
-                            _cfg.applePhotographicStyles3 = value;
-                            if (value) {
-                              _cfg.outputMode = OutputMode.apple;
-                              _cfg.oppoCompatibility = OppoCompatMode.off;
-                              _cfg.oppoCameraTail = OppoCameraTailMode.off;
-                              if (_gpuExcludesAppleEditing) {
-                                _cfg.hardwareEncode = false;
-                              }
-                              // PS3 output carries the 2023 styles item too;
-                              // the plain-styles toggle becomes implied.
-                              _cfg.applePhotographicStyles = true;
-                              _cfg.backend = ConversionBackend.rust;
-                            }
-                          });
-                          _emit();
-                        },
+                                _cfg.applePhotographicStyles = value;
+                                _updateAppleEditing(value);
+                              },
                       ),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          _t('Apple 人像模式', 'Apple Portrait Mode'),
+                        title: Text(_t('摄影风格 3', 'Photographic Styles 3')),
+                        subtitle: Text(
+                          _t(
+                            '包含摄影风格 2，还可调整质感（如柔肤、光晕、胶片）和颗粒。需要 iOS 27 或更高版本。',
+                            'Includes Styles 2 and adds texture (Soft Skin, Glow or Film) and grain. Requires iOS 27 or later.',
+                          ),
                         ),
-                        value: _cfg.applePortrait,
-                        onChanged: _cfg.outputContainer == OutputContainer.jpeg
+                        value: _cfg.applePhotographicStyles3,
+                        onChanged: !appleEditing
                             ? null
                             : (value) {
-                          setState(() {
-                            _cfg.applePortrait = value;
-                            if (value) {
-                              _cfg.outputMode = OutputMode.apple;
-                              _cfg.oppoCompatibility = OppoCompatMode.off;
-                              _cfg.oppoCameraTail = OppoCameraTailMode.off;
-                              if (_gpuExcludesAppleEditing) {
-                                _cfg.hardwareEncode = false;
-                              }
-                            }
-                          });
-                          _emit();
-                        },
+                                _cfg.applePhotographicStyles3 = value;
+                                if (value) _cfg.applePhotographicStyles = true;
+                                _updateAppleEditing(value);
+                              },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(_t('人像模式', 'Portrait Mode')),
+                        subtitle: Text(
+                          _t(
+                            '保留原片的景深数据，可在 Apple“照片”中调整背景虚化强度。需要带景深数据的人像原图。',
+                            'Use the original depth data to adjust background blur in Apple Photos. Requires a portrait with depth data.',
+                          ),
+                        ),
+                        value: _cfg.applePortrait,
+                        onChanged: !appleEditing
+                            ? null
+                            : (value) {
+                                _cfg.applePortrait = value;
+                                _updateAppleEditing(value);
+                              },
                       ),
                     ],
                     const SizedBox(height: 8),
@@ -6155,6 +6125,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                 if (v) {
                                   _cfg.outputMode = OutputMode.oppo;
                                   _cfg.applePhotographicStyles = false;
+                                  _cfg.applePhotographicStyles3 = false;
                                   _cfg.applePortrait = false;
                                 }
                                 setState(() => _cfg.hardwareEncode = v);
