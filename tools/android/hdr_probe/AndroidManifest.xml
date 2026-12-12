@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.xdremux.hdrprobe"
+    android:versionCode="1"
+    android:versionName="0.1">
+
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />
+
+    <application
+        android:allowBackup="false"
+        android:debuggable="true"
+        android:label="XDRemux HDR probe" />
+
+    <instrumentation
+        android:label="XDRemux HDR probe"
+        android:name="com.xdremux.hdrprobe.HdrProbe"
+        android:targetPackage="com.xdremux.hdrprobe" />
+</manifest>
