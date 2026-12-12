@@ -6,7 +6,9 @@
 //! ```
 //!
 //! 每张原片先经公开管线生成输出（OPPO 的 LHDR、UHDR 原片各生成 Apple 与 OPPO 两种，
-//! 并追加两份只改 Exif 方向的副本；标准 ISO 原片生成普通导出），然后比较原片与成品：
+//! 并追加七份只改 Exif 方向的副本，Exif 2 至 8；标准 ISO 原片生成普通导出），然后比较
+//! 原片与成品。两侧都按阅读器的方式转到显示方向：图像项自带 `irot`、`imir` 时以容器
+//! 为准，否则用 Exif 方向，两者不叠加。
 //!
 //! * 主图和增益映射的压缩数据交给 FFmpeg 解码（`XDREMUX_FFMPEG` 可指定路径）；
 //! * 增益映射按文件各自声明的参数，在固定的显示余量下用 ISO 21496-1 重建 HDR，
@@ -184,7 +186,8 @@ fn hvcc_of(meta: &ParsedMeta, id: u32) -> R<Vec<u8>> {
 }
 
 /// `irot` and `imir` of an item in association order:
-/// `(0, counter-clockwise quarter turns)` or `(1, mirror axis)`.
+/// `(0, counter-clockwise quarter turns)` or `(1, mirror axis)`, where axis 0
+/// exchanges top and bottom and axis 1 exchanges left and right.
 fn chain_of(meta: &ParsedMeta, id: u32) -> Chain {
     let mut out = Vec::new();
     for (ptype, raw) in properties(meta, id) {
@@ -208,8 +211,9 @@ fn chain_matrix(chain: &Chain) -> [[i32; 2]; 2] {
             (0, 1) => [[0, 1], [-1, 0]],
             (0, 2) => [[-1, 0], [0, -1]],
             (0, 3) => [[0, -1], [1, 0]],
-            (1, 0) => [[-1, 0], [0, 1]],
-            (1, _) => [[1, 0], [0, -1]],
+            // `imir` axis 0 exchanges top and bottom, axis 1 left and right.
+            (1, 0) => [[1, 0], [0, -1]],
+            (1, _) => [[-1, 0], [0, 1]],
             _ => [[1, 0], [0, 1]],
         };
         m = [
@@ -226,8 +230,22 @@ fn chain_matrix(chain: &Chain) -> [[i32; 2]; 2] {
     m
 }
 
-fn chain_is_identity(chain: &Chain) -> bool {
-    chain_matrix(chain) == [[1, 0], [0, 1]]
+/// The transform a reader applies to an image: what its item declares in the
+/// container, or else the Exif orientation. Never both at once.
+fn display_transform(chain: &Chain, exif: u16) -> [[i32; 2]; 2] {
+    if !chain.is_empty() {
+        return chain_matrix(chain);
+    }
+    match exif {
+        2 => [[-1, 0], [0, 1]],
+        3 => [[-1, 0], [0, -1]],
+        4 => [[1, 0], [0, -1]],
+        5 => [[0, 1], [1, 0]],
+        6 => [[0, -1], [1, 0]],
+        7 => [[0, -1], [-1, 0]],
+        8 => [[0, 1], [-1, 0]],
+        _ => [[1, 0], [0, 1]],
+    }
 }
 
 /// Where the TIFF header starts inside an Exif item payload: bare, behind an
@@ -386,8 +404,8 @@ fn apply_chain(plane: Plane, chain: &Chain) -> Plane {
             (0, 1) => rotate_ccw(&out),
             (0, 2) => rotate_ccw(&rotate_ccw(&out)),
             (0, 3) => rotate_cw(&out),
-            (1, 0) => flip_h(&out),
-            (1, _) => flip_v(&out),
+            (1, 0) => flip_v(&out),
+            (1, _) => flip_h(&out),
             _ => out,
         };
     }
@@ -1128,10 +1146,11 @@ fn iso_gain(
         .map(|r| r.to[1])
         .ok_or("the tone map has no dimg reference")?;
     let exif = exif_orientation(data, meta)?.0;
-    // The writer moves the gain pixels into display orientation by the Exif
-    // orientation only when the primary image has no rotation or mirror of its
-    // own; otherwise the gain samples stay in the primary's stored orientation.
-    let pre_oriented = exif != 1 && chain_is_identity(&chain_of(meta, meta.primary_id));
+    // A reader turns an image by the transform its item declares. Only when the
+    // primary declares none does the Exif orientation stand in for both images.
+    // iPhone files state one rotation twice, as `irot` and as Exif, and the
+    // container is what counts there, so the two are never combined.
+    let exif_applies = chain_of(meta, meta.primary_id).is_empty() && exif != 1;
     let declared = declared_colour(meta, gain_id);
     let declared_name = declared.as_ref().and_then(conversion_name);
     let colour = iso_meta.channel_count == 3 || force_colour;
@@ -1152,10 +1171,10 @@ fn iso_gain(
     }
     let stored = decode_item(ff, data, meta, gain_id, colour, identity)?;
     let oriented = apply_chain(stored, &chain_of(meta, gain_id));
-    let oriented = if pre_oriented {
-        oriented
-    } else {
+    let oriented = if exif_applies {
         apply_exif(oriented, exif)
+    } else {
+        oriented
     };
     if !colour {
         // A reader that follows a limited-range declaration rescales luma.
@@ -1261,7 +1280,14 @@ fn vendor_gain(ff: &Ffmpeg, data: &[u8]) -> R<Option<Gain>> {
     let meta = xdremux_core::isobmff::parse_source_meta(data)?;
     let chain = chain_of(&meta, meta.primary_id);
     let exif = exif_orientation(data, &meta)?.0;
-    let oriented = |plane: Plane| apply_exif(apply_chain(plane, &chain), exif);
+    let oriented = |plane: Plane| {
+        let plane = apply_chain(plane, &chain);
+        if chain.is_empty() && exif != 1 {
+            apply_exif(plane, exif)
+        } else {
+            plane
+        }
+    };
     if let Some(jpeg) = extracted.gainmap_data.as_deref() {
         return Ok(Some(Gain {
             plane: oriented(decode_jpeg(ff, jpeg, true)?),
@@ -1303,7 +1329,11 @@ fn side_of(
     let yuv = decode_item(ff, data, &meta, meta.primary_id, true, false)?;
     let rgb = main_rgb(&yuv);
     drop(yuv);
-    let oriented = apply_exif(apply_chain(rgb, &chain), exif);
+    let oriented = if chain.is_empty() && exif != 1 {
+        apply_exif(rgb, exif)
+    } else {
+        apply_chain(rgb, &chain)
+    };
     let base = resample(&oriented, oriented.w / step, oriented.h / step);
     let gain = if vendor {
         match vendor_gain(ff, data)? {
@@ -1898,11 +1928,15 @@ fn compare(
     );
     push(
         "方向声明",
-        chain_matrix(&reference.chain) == chain_matrix(&converted.chain)
-            && reference.exif == converted.exif,
+        display_transform(&reference.chain, reference.exif)
+            == display_transform(&converted.chain, converted.exif),
         format!(
-            "irot/imir={:?} Exif={} → {:?} Exif={}",
-            reference.chain, reference.exif, converted.chain, converted.exif
+            "显示方向 {:?}；原片 irot/imir={:?} Exif={} → 成品 {:?} Exif={}",
+            display_transform(&reference.chain, reference.exif),
+            reference.chain,
+            reference.exif,
+            converted.chain,
+            converted.exif
         ),
     );
     let differences = params_match(&reference.gain.meta, &converted.gain.meta);
@@ -2103,7 +2137,15 @@ fn converted_files_reconstruct_the_same_hdr() {
             });
         let mut inputs: Vec<(String, Vec<u8>)> = vec![(name.clone(), original.clone())];
         if vendor && variants {
-            for (label, orientation) in [("Exif 6", 6u16), ("Exif 2", 2u16)] {
+            for (label, orientation) in [
+                ("Exif 2", 2u16),
+                ("Exif 3", 3u16),
+                ("Exif 4", 4u16),
+                ("Exif 5", 5u16),
+                ("Exif 6", 6u16),
+                ("Exif 7", 7u16),
+                ("Exif 8", 8u16),
+            ] {
                 let mut copy = original.clone();
                 let meta = xdremux_core::isobmff::parse_source_meta(&copy).unwrap();
                 match patch_exif(&mut copy, &meta, orientation) {
@@ -2227,9 +2269,24 @@ fn plane_transforms_match_their_definitions() {
         rows(&apply_chain(source.clone(), &vec![(0u8, 1u8), (0, 1)])),
         rows(&apply_exif(source.clone(), 3))
     );
-    // Mirror across the vertical axis, then a quarter turn counter-clockwise.
+    // Exchange left and right, then a quarter turn counter-clockwise: the
+    // picture is transposed, which is EXIF 5.
+    assert_eq!(
+        rows(&apply_chain(source.clone(), &vec![(1u8, 1u8), (0, 1)])),
+        rows(&transpose(&source))
+    );
+    // Exchange top and bottom, then the same quarter turn: EXIF 7.
     assert_eq!(
         rows(&apply_chain(source.clone(), &vec![(1u8, 0u8), (0, 1)])),
-        vec![vec![1.0, 3.0, 5.0], vec![2.0, 4.0, 6.0]]
+        rows(&transverse(&source))
+    );
+    // Each mirror chain alone states the plain mirrored orientations.
+    assert_eq!(
+        rows(&apply_chain(source.clone(), &vec![(1u8, 1u8), (0, 0)])),
+        rows(&apply_exif(source.clone(), 2))
+    );
+    assert_eq!(
+        rows(&apply_chain(source.clone(), &vec![(1u8, 0u8), (0, 0)])),
+        rows(&apply_exif(source.clone(), 4))
     );
 }

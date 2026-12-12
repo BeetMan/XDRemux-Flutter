@@ -1084,6 +1084,8 @@ fn an_unusable_hdr_graph_fails_and_leaves_everything_as_it_was() {
         let plan = plan_for(&source, r#"{"outputMode":"apple"}"#);
         assert_eq!(plan["convertible"], false, "{fault:?}: {plan}");
         assert!(plan["convertError"].is_string(), "{fault:?}: {plan}");
+        // A front-end shows this as a damaged file, not as a refused request.
+        assert_eq!(plan["refusalKind"], "unusable", "{fault:?}: {plan}");
         // The client's own check does not call such a file a valid output,
         // so it is neither skipped as done nor left in place.
         assert!(
@@ -1118,6 +1120,7 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     // OPPO-compatible output needs an OPPO photo to start from.
     let plan = plan_for(&source, r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#);
     assert_eq!(plan["convertible"], false, "{plan}");
+    assert_eq!(plan["refusalKind"], "request", "{plan}");
     for compat in [1u8, 2, 3, 4, 5, 6] {
         let report = convert(&source, &target, config(compat, 0, 0));
         assert!(!report.success, "compat {compat}: {report:?}");
@@ -1127,6 +1130,7 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     // Portrait layers would need the picture decoded, which drops HDR.
     let plan = plan_for(&source, r#"{"outputMode":"apple","applePortrait":true}"#);
     assert_eq!(plan["convertible"], false, "{plan}");
+    assert_eq!(plan["refusalKind"], "request", "{plan}");
     for (styles, portrait) in [(0u8, 1u8), (1, 1)] {
         let report = convert(&source, &target, config(0, styles, portrait));
         assert!(
@@ -1139,6 +1143,7 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     // The plan accepts what the entry does.
     let plan = plan_for(&source, r#"{"outputMode":"apple"}"#);
     assert_eq!(plan["convertible"], true, "{plan}");
+    assert!(plan["refusalKind"].is_null(), "{plan}");
     assert_eq!(plan["classification"]["hdrKind"], "iso");
     assert_eq!(plan["classification"]["family"], "iso");
 }

@@ -900,6 +900,12 @@ pub fn orient_gainmap_pixels(
 /// a non-zero `irot`, or an `imir` wherever it sits in the chain — keeps its
 /// storage layout, so it and its gain map share the primary's transform chain
 /// and the gain-map pixels must not move.
+/// Whether the primary item associates no `irot` or `imir` at all, so that
+/// only its Exif orientation says how it is meant to be shown.
+fn primary_states_no_transform(parsed: &ParsedSource) -> bool {
+    item_transform_chain(parsed, parsed.primary_id).is_none_or(|chain| chain.is_empty())
+}
+
 fn primary_is_presentation_oriented(parsed: &ParsedSource, orientation: ExifOrientation) -> bool {
     orientation != ExifOrientation::Normal
         && item_transform_chain(parsed, parsed.primary_id)
@@ -1208,7 +1214,18 @@ fn assemble_and_write(
         .props
         .get(primary_ispe_idx as usize - 1)
         .ok_or("primary ispe property index is invalid")?;
-    let generated_irot = isobmff::make_irot_box(orientation.irot_quarter_turns_ccw());
+    //
+    // A primary that states no transform of its own has the EXIF orientation
+    // moved into the container, mirror included: a reader goes by `irot` and
+    // `imir` once either is present and pays no further attention to the Exif
+    // tag, so a rotation alone left a mirrored original unmirrored.
+    let (mirror_axis, quarter_turns) = if primary_states_no_transform(parsed) {
+        orientation.container_transform()
+    } else {
+        (None, orientation.irot_quarter_turns_ccw())
+    };
+    let generated_irot = isobmff::make_irot_box(quarter_turns);
+    let generated_imir = mirror_axis.map(isobmff::make_imir_box);
     let selected_irot = primary_irot_idx
         .and_then(|index| parsed.props.get(index as usize - 1))
         .map(|property| property.raw.as_slice())
@@ -1233,6 +1250,9 @@ fn assemble_and_write(
     // Python/Swift reference does not associate it in ipma.
     let _auxc_i = append_property(AUX_C_BOX);
     let irot_i = append_property(&generated_irot);
+    let imir_i = generated_imir
+        .as_ref()
+        .map(|mirror| append_property(mirror));
     let pq_colr_i = append_property(COLR_BT2020_PQ_BOX);
     let srgb_colr_i = append_property(COLR_SRGB_BOX);
     let pixi10_i = append_property(PIXI_RGB10_BOX);
@@ -1292,6 +1312,13 @@ fn assemble_and_write(
             if !assocs.iter().any(|(idx, _)| *idx == base_clli_i) {
                 assocs.push((base_clli_i, false));
             }
+            // The mirror comes first: that is the order the EXIF orientation
+            // is made of, and the order the gain map repeats.
+            if let Some(imir_i) = imir_i {
+                if !assocs.iter().any(|(idx, _)| *idx == imir_i) {
+                    assocs.push((imir_i, true));
+                }
+            }
             if !assocs.iter().any(|(idx, _)| *idx == irot_pick) {
                 assocs.push((irot_pick, true));
             }
@@ -1317,9 +1344,9 @@ fn assemble_and_write(
     // * Pixels already moved into the presentation frame (see
     //   `OutputConfig::gain_pixels_oriented`) get a zero-turn `irot`: any
     //   further transform would rotate or mirror them a second time.
-    // * A primary without any container transform keeps the existing
-    //   fallback for both images: the rotation synthesised from the EXIF
-    //   orientation, which the writer adds to the primary as well.
+    // * A primary without any container transform takes the EXIF orientation
+    //   apart into a mirror and a rotation and states both, for itself and
+    //   for the gain map, whose pixels then stay as they are stored.
     // Properties appended above are not part of `parsed.props`; the two
     // transforms that can be appended are known by index.
     let zero_irot = cfg.gain_pixels_oriented.then(|| {
@@ -1337,6 +1364,7 @@ fn assemble_and_write(
     });
     let is_transform = |index: u32| {
         index == irot_i
+            || Some(index) == imir_i
             || Some(index) == zero_irot
             || parsed
                 .props
@@ -4210,6 +4238,100 @@ mod tests {
                     assert_eq!(transform_chain(&split_meta, split_gain), chain.as_slice());
                     assert_eq!(transform_chain(&split_meta, split_tmap), chain.as_slice());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn exif_only_mirrors_are_stated_in_the_container_for_both_images() {
+        let mask = photo();
+        // (EXIF orientation, the chain that means the same to a reader).
+        let cases: [(u16, Vec<(Transform, bool)>); 4] = [
+            (
+                2,
+                vec![(Transform(IMIR, 1), true), (Transform(IROT, 0), true)],
+            ),
+            (
+                4,
+                vec![(Transform(IMIR, 0), true), (Transform(IROT, 0), true)],
+            ),
+            (
+                5,
+                vec![(Transform(IMIR, 1), true), (Transform(IROT, 1), true)],
+            ),
+            (
+                7,
+                vec![(Transform(IMIR, 1), true), (Transform(IROT, 3), true)],
+            ),
+        ];
+        for oppo_compat in [OppoCompat::Off, OppoCompat::On] {
+            for (value, same) in &cases {
+                let source = transform_source(Some(*value), &[]);
+                let (prepared, yuv) = prepare_lhdr_tiles(
+                    &source,
+                    &mask.pixels,
+                    PHOTO_WIDTH as u32,
+                    PHOTO_HEIGHT as u32,
+                    &lhdr_meta(),
+                    LHDR_EDR,
+                    oppo_compat,
+                    tail_for(oppo_compat),
+                )
+                .expect("prepare LHDR tiles");
+                let software =
+                    write_lhdr_fixture(&source, &mask.pixels, "exif_mirror", oppo_compat);
+                let meta = isobmff::parse_source_meta(&software).expect("parse software output");
+                let (tmap, gain) = isobmff::primary_tone_map(&meta).expect("gain-map graph");
+                let label = format!("EXIF {value}/{oppo_compat:?}");
+                // The primary and the gain map each say in the container what
+                // the original said only in its Exif tag.
+                assert_eq!(
+                    transform_chain(&meta, meta.primary_id),
+                    *same,
+                    "{label}: primary"
+                );
+                assert_eq!(transform_chain(&meta, gain), *same, "{label}: gain grid");
+                assert_eq!(transform_chain(&meta, tmap), *same, "{label}: tmap");
+                let shown = mask.present(same);
+                let primary_display = mask.present(&transform_chain(&meta, meta.primary_id));
+                let gain_display = packed_gain_luma(
+                    &yuv,
+                    prepared.gain_width as usize,
+                    prepared.gain_height as usize,
+                )
+                .present(&transform_chain(&meta, gain));
+                assert_eq!(
+                    primary_display.brightest(),
+                    shown.brightest(),
+                    "{label}: primary highlight"
+                );
+                assert_eq!(
+                    gain_display.brightest(),
+                    shown.brightest(),
+                    "{label}: gain-map highlight"
+                );
+                assert_eq!(
+                    hdr_highlight(&primary_display, &gain_display),
+                    shown.brightest(),
+                    "{label}: HDR highlight"
+                );
+                let (width, height) = (primary_display.width, primary_display.height);
+                for (x, y) in [
+                    (48, 48),
+                    (width - 48, 48),
+                    (48, height - 48),
+                    (width - 48, height - 48),
+                ] {
+                    assert_eq!(
+                        SHADES[nearest(primary_display.get(x, y), &SHADES)],
+                        SHADES[nearest(shown.get(x, y), &SHADES)],
+                        "{label}: primary corner ({x}, {y})"
+                    );
+                }
+                assert!(
+                    crate::verify_iso_gain_map(&software),
+                    "{label}: the output stays a valid gain-map file"
+                );
             }
         }
     }
