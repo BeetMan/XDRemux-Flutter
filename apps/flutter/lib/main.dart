@@ -7643,19 +7643,19 @@ class PhotoDetailsContent extends StatelessWidget {
                   _detailRow(
                     theme,
                     t('HDR 格式', 'HDR Format'),
-                    details.hdrFormatLabel(fallbackKind: item.hdrKind),
+                    details.hdrFormatLabel(),
                   ),
                   if (details.hdrParseError != null)
                     _detailRow(theme, t('解析原因', 'Parse error'), details.hdrParseError!),
                   _detailRow(
                     theme,
                     t('EDR 亮度倍率', 'EDR Headroom'),
-                    details.edrScale != null ? '${details.edrScale!.toStringAsFixed(2)}x' : '-',
+                    details.edrScaleLabel,
                   ),
                   _detailRow(
                     theme,
                     t('最大增益 (GainMap Max)', 'GainMap Max'),
-                    details.gainMapMax != null ? '+${details.gainMapMax!.toStringAsFixed(2)} EV' : '-',
+                    details.gainMapMaxLabel,
                   ),
                 ],
               ),
@@ -7808,10 +7808,10 @@ class PhotoDetailsContent extends StatelessWidget {
               runSpacing: 6,
               children: [
                 _chip(theme, '$fileSizeMb MB'),
-                if (details.hdrParseError != null || details.hdrKind != null || item.hdrKind != null)
+                if (details.hdrParseError != null || details.hdrKind != null)
                   _chip(
                     theme,
-                    details.hdrFormatLabel(fallbackKind: item.hdrKind),
+                    details.hdrFormatLabel(),
                     color: details.hdrParseError != null ? Colors.red : Colors.orange,
                   ),
                 if (item.motionPhoto != null)
@@ -7947,15 +7947,15 @@ class PhotoDetailsContent extends StatelessWidget {
     buffer.writeln('拍摄时间: ${details.dateTime ?? "-"}');
     buffer.writeln('图像分辨率: ${details.dimensionsSummary.isNotEmpty ? details.dimensionsSummary : "-"}');
     buffer.writeln('--- HDR & 动态范围 ---');
-    buffer.writeln('HDR 格式: ${details.hdrFormatLabel(fallbackKind: item.hdrKind)}');
+    buffer.writeln('HDR 格式: ${details.hdrFormatLabel()}');
     if (details.hdrParseError != null) {
       buffer.writeln('HDR 解析原因: ${details.hdrParseError}');
     }
     if (details.edrScale != null) {
-      buffer.writeln('EDR Headroom: ${details.edrScale!.toStringAsFixed(2)}x');
+      buffer.writeln('EDR Headroom: ${details.edrScaleLabel}');
     }
     if (details.gainMapMax != null) {
-      buffer.writeln('GainMap Max: +${details.gainMapMax!.toStringAsFixed(2)} EV');
+      buffer.writeln('GainMap Max: ${details.gainMapMaxLabel}');
     }
     if (details.oppo != null) {
       buffer.writeln('--- ${t('OPPO 私有数据', 'OPPO Private Data')} ---');

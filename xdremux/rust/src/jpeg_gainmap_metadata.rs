@@ -318,12 +318,7 @@ pub(crate) fn parse_adobe_fallback(xmp: &[u8]) -> Result<Metadata, String> {
     })
 }
 
-/// Apple v1 stores headroom in EXIF MakerNote tags 33/48; v2 can declare it
-/// directly as log2 HDRGainMapHeadroom in XMP. Formula matches libultrahdr 2.0.2.
-pub(crate) fn parse_apple(
-    xmp: &[u8],
-    exif_tiff: Option<&[u8]>,
-) -> Result<Option<Metadata>, String> {
+pub(crate) fn apple_xmp_fields(xmp: &[u8]) -> Result<(Option<u32>, Option<f32>), String> {
     let mut reader = NsReader::from_reader(xmp);
     let mut version = None;
     let mut headroom = None;
@@ -388,6 +383,16 @@ pub(crate) fn parse_apple(
             _ => (),
         }
     }
+    Ok((version, headroom))
+}
+
+/// Apple v1 stores headroom in EXIF MakerNote tags 33/48; v2 can declare it
+/// directly as log2 HDRGainMapHeadroom in XMP. Formula matches libultrahdr 2.0.2.
+pub(crate) fn parse_apple(
+    xmp: &[u8],
+    exif_tiff: Option<&[u8]>,
+) -> Result<Option<Metadata>, String> {
+    let (version, headroom) = apple_xmp_fields(xmp)?;
     let Some(version) = version else {
         return Ok(None);
     };
@@ -410,7 +415,7 @@ pub(crate) fn parse_apple(
     }))
 }
 
-fn apple_exif_stops(tiff: &[u8]) -> Result<f32, String> {
+pub(crate) fn apple_exif_stops(tiff: &[u8]) -> Result<f32, String> {
     let le = match tiff.get(..4) {
         Some(b"II*\0") => true,
         Some(b"MM\0*") => false,

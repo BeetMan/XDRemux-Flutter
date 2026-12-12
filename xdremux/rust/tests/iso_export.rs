@@ -727,6 +727,23 @@ fn plain_heic() -> Vec<u8> {
     out
 }
 
+#[test]
+fn details_distinguish_sdr_from_iso_with_missing_or_readable_parameters() {
+    use xdremux_core::photo_details::inspect_photo_details_from_bytes as inspect;
+    let sdr = inspect(&plain_heic());
+    assert!(sdr.hdr_kind.is_none() && sdr.hdr_parse_error.is_none());
+    let opaque = inspect(&build(Spec::default()));
+    assert_eq!(opaque.hdr_kind.as_deref(), Some("iso"));
+    assert!(opaque.hdr_parse_error.is_some());
+    assert!(opaque.edr_scale.is_none() && opaque.gain_map_max.is_none());
+
+    let scratch = Scratch::new("details");
+    let hdr = inspect(&app_output(0, &scratch.0.join("details.heic")));
+    assert_eq!(hdr.hdr_kind.as_deref(), Some("iso"));
+    assert!((hdr.edr_scale.unwrap() - 3.0).abs() < 1e-4);
+    assert!((hdr.gain_map_max.unwrap() - 3f64.log2()).abs() < 1e-4);
+}
+
 /// An HDR HEIC as this app writes it from an OPPO photo, in the OPPO
 /// compatibility mode `compat` (`0` off, `2` on).
 fn app_output(compat: u8, path: &Path) -> Vec<u8> {

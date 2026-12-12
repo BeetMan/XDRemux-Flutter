@@ -1300,11 +1300,28 @@ class PhotoDetailsModel {
     );
   }
 
-  String hdrFormatLabel({String? fallbackKind}) {
-    if (hdrParseError != null) return t('HDR 解析失败', 'HDR parse failed');
+  String hdrFormatLabel() {
+    if (hdrParseError != null && hdrKind == null) {
+      return t('HDR 解析失败', 'HDR parse failed');
+    }
     if (!success) return t('无法读取', 'Unable to read');
-    final kind = hdrKind ?? fallbackKind;
-    return kind == null ? t('无 (SDR)', 'None (SDR)') : 'ProXDR (${kind.toUpperCase()})';
+    final kind = hdrKind;
+    return switch (kind) {
+      null => t('无 (SDR)', 'None (SDR)'),
+      'iso' => 'ISO HDR (ISO 21496-1)',
+      'apple' => 'Apple HDR Gain Map',
+      'uhdr-jpeg' => 'Ultra HDR JPEG',
+      'lhdr' || 'uhdr' => 'ProXDR (${kind.toUpperCase()})',
+      _ => t('未知 HDR 格式', 'Unknown HDR format'),
+    };
+  }
+
+  String get edrScaleLabel => edrScale == null ? '-' : '${edrScale!.toStringAsFixed(2)}×';
+
+  String get gainMapMaxLabel {
+    final gain = gainMapMax;
+    if (gain == null) return '-';
+    return "${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(2)} EV";
   }
 
   String get focalLengthSummary {

@@ -4,6 +4,28 @@ import 'package:xdremux/services/photo_details_service.dart';
 
 void main() {
   group('PhotoDetailsModel', () {
+    test('reports gain map format, linear headroom and signed gain', () {
+      final iso = PhotoDetailsModel.fromJson({
+        'success': true,
+        'hdrKind': 'iso',
+        'edrScale': 3.765441,
+        'gainMapMax': 1.912819,
+      });
+      expect(iso.hdrFormatLabel(), 'ISO HDR (ISO 21496-1)');
+      expect(iso.edrScaleLabel, '3.77×');
+      expect(iso.gainMapMaxLabel, '+1.91 EV');
+      const jpeg = PhotoDetailsModel(success: true, hdrKind: 'uhdr-jpeg');
+      expect(jpeg.hdrFormatLabel(), 'Ultra HDR JPEG');
+      const apple = PhotoDetailsModel(success: true, hdrKind: 'apple');
+      expect(apple.hdrFormatLabel(), 'Apple HDR Gain Map');
+      expect(apple.edrScaleLabel, '-');
+      expect(apple.gainMapMaxLabel, '-');
+      const inverse = PhotoDetailsModel(success: true, gainMapMax: -1.5);
+      expect(inverse.gainMapMaxLabel, '-1.50 EV');
+      const partial = PhotoDetailsModel(success: true, hdrKind: 'iso', hdrParseError: 'invalid tmap');
+      expect(partial.hdrFormatLabel(), 'ISO HDR (ISO 21496-1)');
+    });
+
     test('fromJson deserializes all fields', () {
       final json = {
         'success': true,
@@ -46,7 +68,7 @@ void main() {
       expect(details.focalLengthSummary, '24mm');
     });
 
-    test('HDR parse error survives JSON and overrides stale queue HDR kind', () {
+    test('HDR parse error survives JSON and keeps camera details', () {
       final details = PhotoDetailsModel.fromJson({
         'success': true,
         'model': 'Test camera',
@@ -55,7 +77,7 @@ void main() {
       expect(details.success, isTrue);
       expect(details.model, 'Test camera');
       expect(details.hdrParseError, contains('minimum version 2'));
-      expect(details.hdrFormatLabel(fallbackKind: 'uhdr'), 'HDR 解析失败');
+      expect(details.hdrFormatLabel(), 'HDR 解析失败');
     });
 
     test('SDR and unreadable input have distinct HDR labels', () {

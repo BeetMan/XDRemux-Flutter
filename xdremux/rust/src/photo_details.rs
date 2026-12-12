@@ -8,8 +8,8 @@ use std::fs;
 use std::ops::Deref;
 use std::path::Path;
 
-use crate::container;
 use crate::edr;
+use crate::isobmff::{self, ParsedMeta};
 use crate::isobmff_write;
 
 #[derive(Debug, Clone, Default)]
@@ -461,6 +461,92 @@ fn find_tiff_slice(bytes: &[u8]) -> Option<&[u8]> {
     None
 }
 
+fn inspect_heif_hdr(
+    data: &[u8],
+    meta: &ParsedMeta,
+    tiff: Option<&[u8]>,
+    details: &mut PhotoDetails,
+) {
+    use crate::iso_validate::read_item_payload;
+    if let Some((id, _)) = isobmff::primary_tone_map(meta) {
+        details.hdr_kind = Some("iso".into());
+        match read_item_payload(data, meta, id)
+            .and_then(|bytes| crate::iso21496::parse_heif_tmap_payload(&bytes))
+        {
+            Ok(map) => {
+                let stops = map.hdr_capacity_min.max(map.hdr_capacity_max);
+                details.edr_scale = Some(f64::from(stops).exp2()).filter(|v| v.is_finite());
+                details.gain_map_max = map.gain_map_max.into_iter().reduce(f32::max).map(f64::from);
+            }
+            Err(error) => details.hdr_parse_error = Some(error),
+        }
+        return;
+    }
+
+    for link in meta
+        .refs
+        .iter()
+        .filter(|r| r.rtype == "auxl" && r.to.contains(&meta.primary_id))
+    {
+        let Some(aux) = isobmff::item_property(meta, link.from, "auxC") else {
+            continue;
+        };
+        let Some(uri) = aux.raw.get(12..) else {
+            continue;
+        };
+        if uri.starts_with(b"urn:iso:std:iso:ts:21496:-1\0") {
+            details.hdr_kind = Some("iso".into());
+            return;
+        }
+        if !uri.starts_with(b"urn:com:apple:photo:2020:aux:hdrgainmap\0") {
+            continue;
+        }
+        details.hdr_kind = Some("apple".into());
+        // HEIC XMP carries linear headroom. MakerNote 33/48 yield stops.
+        let headroom = meta
+            .refs
+            .iter()
+            .filter(|r| {
+                r.rtype == "cdsc" && (r.to.contains(&link.from) || r.to.contains(&meta.primary_id))
+            })
+            .find_map(|r| {
+                if !meta
+                    .items
+                    .iter()
+                    .any(|i| i.item_id == r.from && i.itype == "mime")
+                {
+                    return None;
+                }
+                let xmp = read_item_payload(data, meta, r.from).ok()?;
+                let (_, value) = crate::jpeg_gainmap_metadata::apple_xmp_fields(&xmp).ok()?;
+                value.filter(|v| v.is_finite() && *v >= 1.0).map(f64::from)
+            })
+            .or_else(|| {
+                let stops = crate::jpeg_gainmap_metadata::apple_exif_stops(tiff?).ok()?;
+                Some(f64::from(stops).exp2())
+            });
+        details.edr_scale = headroom;
+        details.gain_map_max = headroom.map(f64::log2);
+        return;
+    }
+    if meta.items.iter().any(|item| item.itype == "tmap") {
+        details.hdr_parse_error = Some("No valid tone map linked to the primary image".into());
+    }
+}
+
+fn inspect_uhdr(floats: &[f32], scale_index: usize, details: &mut PhotoDetails) {
+    details.edr_scale = floats
+        .get(scale_index)
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(f64::from);
+    details.gain_map_max = floats
+        .get(4..7)
+        .and_then(|rgb| rgb.iter().copied().reduce(f32::max))
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| f64::from(v).log2());
+}
+
 /// Inspects photo details from in-memory photo buffer.
 pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
     let mut details = PhotoDetails {
@@ -514,16 +600,33 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
         details.apple_photographic_styles = crate::verify_photographic_styles(data);
         details.apple_portrait =
             crate::verify_portrait_graph(data) || crate::huawei_portrait_output_ok(data);
-        if let Ok(Some(exif_bytes)) = isobmff_write::read_exif_payload(data) {
-            if let Some(tiff) = find_tiff_slice(&exif_bytes) {
-                parse_tiff_exif(tiff, &mut details);
+        let exif = isobmff_write::read_exif_payload(data).ok().flatten();
+        let tiff = exif.as_deref().and_then(find_tiff_slice);
+        if let Some(tiff) = tiff {
+            parse_tiff_exif(tiff, &mut details);
+        }
+        if let Ok(extracted) = crate::extract_lhdr_or_uhdr_from_bytes(data) {
+            if extracted.mode == "uhdr" {
+                inspect_uhdr(&extracted.meta_floats, 18, &mut details);
+            } else {
+                let edr = f64::from(edr::edr_scale_calculator(&extracted.meta_floats));
+                details.edr_scale = Some(edr);
+                details.gain_map_max = Some(edr.max(1.0).log2());
+            }
+            details.hdr_kind = Some(extracted.mode);
+        }
+        let meta = isobmff::parse_source_meta(data);
+        if details.hdr_kind.is_none() {
+            match &meta {
+                Ok(meta) => inspect_heif_hdr(data, meta, tiff, &mut details),
+                Err(error) => details.hdr_parse_error = Some(error.to_string()),
             }
         }
         // IFD0 on some Xiaomi HEICs stores 0×0. That is not a size: use the
         // primary item's ispe. The first ispe in the file is the 512×512
         // thumbnail, and madrid_image is the framed picture, not this field.
         if details.width.is_none() || details.height.is_none() {
-            if let Ok(meta) = crate::isobmff::parse_source_meta(data) {
+            if let Ok(meta) = meta {
                 if let Some((w, h)) = crate::isobmff::primary_image_dimensions(&meta) {
                     details.width = Some(w);
                     details.height = Some(h);
@@ -532,57 +635,23 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
         }
     }
 
-    // 3. HDR GainMap inspection (UHDR or LHDR)
-    let extracted = if data.starts_with(b"\xff\xd8") {
-        match crate::uhdr_jpeg::parse(data) {
-            Ok(Some(info)) if info.gainmap_jpeg != crate::uhdr_jpeg::IDENTITY_GAINMAP_JPEG => {
-                Some(container::ExtractedLhdr {
-                    mode: "uhdr".into(),
-                    meta_bytes: Vec::new(),
-                    meta_floats: info.meta_floats,
-                    gainmap_use_base_color_space: info.use_base_color_space,
-                    mask_data: None,
-                    gainmap_data: Some(info.gainmap_jpeg),
-                    manifest_entries: None,
-                })
+    // 3. Identity metadata for styles is not evidence of HDR.
+    if data.starts_with(b"\xff\xd8") {
+        use crate::uhdr_jpeg::GainMapKind;
+        match crate::uhdr_jpeg::parse_with_kind(data) {
+            Ok(Some((info, kind))) => {
+                details.hdr_kind = match kind {
+                    GainMapKind::Identity => None,
+                    GainMapKind::Apple => Some("apple".into()),
+                    GainMapKind::UltraHdr => Some("uhdr-jpeg".into()),
+                };
+                if details.hdr_kind.is_some() {
+                    inspect_uhdr(&info.meta_floats, 17, &mut details);
+                }
             }
-            Err(error) => {
-                details.hdr_parse_error = Some(error);
-                None
-            }
-            _ => None, // Identity metadata for styles is not evidence of HDR.
+            Err(error) => details.hdr_parse_error = Some(error),
+            _ => {}
         }
-    } else {
-        crate::extract_lhdr_or_uhdr_from_bytes(data).ok()
-    };
-    if let Some(extracted) = extracted {
-        details.hdr_kind = Some(extracted.mode.clone());
-        let (edr_scale, gain_map_max) = if extracted.mode == "uhdr" {
-            let scale = if extracted.meta_floats.len() >= 19 {
-                extracted.meta_floats[18]
-            } else {
-                1.0
-            };
-            let ratio_max = if extracted.meta_floats.len() >= 7 {
-                extracted.meta_floats[4]
-                    .max(extracted.meta_floats[5])
-                    .max(extracted.meta_floats[6])
-            } else {
-                1.0
-            };
-            let gm_max = if ratio_max > 0.0 {
-                ratio_max.log2()
-            } else {
-                0.0
-            };
-            (scale as f64, gm_max as f64)
-        } else {
-            let edr = edr::edr_scale_calculator(&extracted.meta_floats);
-            let gm_max = if edr > 1.0 { (edr as f64).log2() } else { 0.0 };
-            (edr as f64, gm_max)
-        };
-        details.edr_scale = Some((edr_scale * 10.0).round() / 10.0);
-        details.gain_map_max = Some((gain_map_max * 10.0).round() / 10.0);
     }
 
     // 4. OPPO private tail, then Xiaomi private data. Each brand is its own
@@ -639,6 +708,62 @@ pub fn inspect_photo_details<P: AsRef<Path>>(path: P) -> Result<PhotoDetails, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_auxiliary_requires_primary_link_and_uses_linear_xmp_headroom() {
+        use isobmff::*;
+        let xmp = br#"<d xmlns:h="http://ns.apple.com/HDRGainMap/1.0/" h:HDRGainMapVersion="131072" h:HDRGainMapHeadroom="3.765441"/>"#;
+        let mut meta =
+            parse_source_meta(include_bytes!("../tests/fixtures/apple_live_flat_red.heic"))
+                .unwrap();
+        let gain = 900;
+        let mime = 901;
+        meta.props.push(PropertyInfo {
+            index: 900,
+            ptype: "auxC".into(),
+            raw: make_box(
+                b"auxC",
+                b"\0\0\0\0urn:com:apple:photo:2020:aux:hdrgainmap\0",
+            ),
+        });
+        meta.ipma_entries.push(IpmaEntry {
+            item_id: gain,
+            associations: vec![(900, false)],
+        });
+        meta.refs.push(IrefEntry {
+            rtype: "auxl".into(),
+            from: gain,
+            to: vec![meta.primary_id],
+        });
+        let mut d = PhotoDetails::default();
+        inspect_heif_hdr(xmp, &meta, None, &mut d);
+        assert_eq!(d.hdr_kind.as_deref(), Some("apple"));
+        assert_eq!(d.edr_scale, None);
+        meta.items.push(ItemInfo {
+            item_id: mime,
+            itype: "mime".into(),
+            flags: 0,
+            raw_infe: vec![],
+        });
+        meta.iloc_entries.push(IlocEntry {
+            item_id: mime,
+            construction_method: 0,
+            data_reference_index: 0,
+            extents: vec![(0, xmp.len() as u64)],
+        });
+        meta.refs.push(IrefEntry {
+            rtype: "cdsc".into(),
+            from: mime,
+            to: vec![gain],
+        });
+        inspect_heif_hdr(xmp, &meta, None, &mut d);
+        assert!((d.edr_scale.unwrap() - 3.765441).abs() < 1e-5);
+        assert!((d.gain_map_max.unwrap() - 1.912819).abs() < 1e-5);
+        meta.refs.retain(|r| r.from != gain);
+        let mut d = PhotoDetails::default();
+        inspect_heif_hdr(xmp, &meta, None, &mut d);
+        assert!(d.hdr_kind.is_none());
+    }
 
     #[test]
     fn inspects_real_jpeg_sample_if_present() {
