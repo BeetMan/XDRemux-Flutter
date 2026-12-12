@@ -384,7 +384,17 @@ fn validate_finished_jpeg(bytes: &[u8], metadata: &IsoMeta) -> Result<(), String
 /// orientation and the preserved Exif Orientation tag is normalized to 1, so
 /// ordinary JPEG readers do not rotate the result a second time.
 pub fn export_static_hdr_jpeg_from_heif(data: &[u8]) -> Result<HeifStaticHdrJpegExport, String> {
-    export_static_hdr_jpeg_from_heif_with_xmp(data, |_| Ok(None))
+    export_static_hdr_jpeg_from_heif_with_quality(data, jpeg_export::JPEG_QUALITY)
+}
+
+/// Export a static dual-layer ISO 21496-1 JPEG with a caller-specified primary
+/// JPEG quality (`1..=100`). The gain map stays at `quality.max(95)` so HDR
+/// highlight reconstruction remains free of quantization banding.
+pub fn export_static_hdr_jpeg_from_heif_with_quality(
+    data: &[u8],
+    quality: u8,
+) -> Result<HeifStaticHdrJpegExport, String> {
+    export_static_hdr_jpeg_from_heif_with_xmp_and_quality(data, quality, |_| Ok(None))
 }
 
 /// Same as [`export_static_hdr_jpeg_from_heif`], but lets a caller (Task B
@@ -398,6 +408,29 @@ pub fn export_static_hdr_jpeg_from_heif_with_xmp<F>(
 where
     F: FnOnce(usize) -> Result<Option<Vec<u8>>, String>,
 {
+    export_static_hdr_jpeg_from_heif_with_xmp_and_quality(
+        data,
+        jpeg_export::JPEG_QUALITY,
+        build_xmp,
+    )
+}
+
+/// Same as [`export_static_hdr_jpeg_from_heif_with_xmp`], with configurable
+/// primary JPEG quality (`1..=100`).
+pub fn export_static_hdr_jpeg_from_heif_with_xmp_and_quality<F>(
+    data: &[u8],
+    quality: u8,
+    build_xmp: F,
+) -> Result<HeifStaticHdrJpegExport, String>
+where
+    F: FnOnce(usize) -> Result<Option<Vec<u8>>, String>,
+{
+    if !(1..=100).contains(&quality) {
+        return Err(invalid(
+            "quality",
+            format!("JPEG quality {quality} is outside 1..=100"),
+        ));
+    }
     let meta = crate::isobmff::parse_source_meta(data)
         .map_err(|error| invalid("container parse", error))?;
 
@@ -445,17 +478,20 @@ where
     let gain_image = orient_component(gain.image, gain_orientation)?;
     validate_companion_geometry(&primary, &gain_image)?;
 
-    let primary_jpeg = jpeg_export::encode_jpeg(
+    let primary_jpeg = jpeg_export::encode_jpeg_with_quality(
         primary.width,
         primary.height,
         primary.channels,
         &primary.pixels,
+        quality,
     )?;
-    let gain_jpeg = jpeg_export::encode_jpeg(
+    let gain_quality = quality.max(jpeg_export::JPEG_QUALITY);
+    let gain_jpeg = jpeg_export::encode_jpeg_with_quality(
         gain_image.width,
         gain_image.height,
         gain_image.channels,
         &gain_image.pixels,
+        gain_quality,
     )?;
     let exif_tiff = bare_tiff_from_heif_exif(data)?;
     let assemble = |xmp: Option<&[u8]>| -> Result<HdrJpegExport, String> {

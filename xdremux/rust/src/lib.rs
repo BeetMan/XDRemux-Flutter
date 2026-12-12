@@ -1932,6 +1932,25 @@ pub extern "C" fn xdremux_export_google_motion_photo(
     output_path: *const c_char,
     target: *const c_char,
 ) -> *mut c_char {
+    xdremux_export_google_motion_photo_with_quality(
+        still_path,
+        movie_path,
+        output_path,
+        target,
+        jpeg_export::JPEG_QUALITY,
+    )
+}
+
+/// Same as [xdremux_export_google_motion_photo], with configurable JPEG
+/// primary quality (`1..=100`, ignored for `"google-heic"`).
+#[no_mangle]
+pub extern "C" fn xdremux_export_google_motion_photo_with_quality(
+    still_path: *const c_char,
+    movie_path: *const c_char,
+    output_path: *const c_char,
+    target: *const c_char,
+    jpeg_quality: u8,
+) -> *mut c_char {
     ffi_guard::catch_or(ptr::null_mut(), || {
         let report = match (
             ffi_guard::read_cstr(still_path),
@@ -1940,7 +1959,7 @@ pub extern "C" fn xdremux_export_google_motion_photo(
             ffi_guard::read_cstr(target),
         ) {
             (Some(s), Some(m), Some(o), Some(t)) => {
-                pipeline::export_google_motion_photo(&s, &m, &o, &t)
+                pipeline::export_google_motion_photo_with_quality(&s, &m, &o, &t, jpeg_quality)
             }
             _ => serde_json::json!({
                 "success": false,

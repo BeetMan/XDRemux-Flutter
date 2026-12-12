@@ -52,6 +52,7 @@ impl OutputContainer {
 pub struct PipelineConfig {
     pub apple_output: bool,
     pub output_container: OutputContainer,
+    pub jpeg_quality: u8,
     pub oppo_compat: u8,
     pub oppo_camera_tail: u8,
     pub styles: bool,
@@ -70,6 +71,7 @@ impl Default for PipelineConfig {
         Self {
             apple_output: false,
             output_container: OutputContainer::Heic,
+            jpeg_quality: crate::jpeg_export::JPEG_QUALITY,
             oppo_compat: 2,        // "on"
             oppo_camera_tail: 255, // "automatic"
             styles: false,
@@ -134,6 +136,15 @@ pub fn parse_config(config_json: &str) -> Result<PipelineConfig, String> {
         None | Some("heic") => cfg.output_container = OutputContainer::Heic,
         Some("jpeg") | Some("jpg") => cfg.output_container = OutputContainer::Jpeg,
         Some(other) => return Err(format!("unknown outputContainer: {other}")),
+    }
+    if let Some(q_val) = v.get("jpegQuality") {
+        let q = q_val
+            .as_u64()
+            .ok_or_else(|| format!("jpegQuality must be an integer 1..=100, got {q_val}"))?;
+        if !(1..=100).contains(&q) {
+            return Err(format!("jpegQuality must be in 1..=100, got {q}"));
+        }
+        cfg.jpeg_quality = q as u8;
     }
     if let Some(name) = s("oppoCompatibility") {
         cfg.oppo_compat = oppo_compat_byte(name)?;
@@ -563,7 +574,10 @@ fn run_hdr_jpeg_pipeline(input: &str, output: &str, cfg: &PipelineConfig, handle
         });
     }
     crate::progress::set_progress_for(handle, 2, 0, 1);
-    let exported = match crate::jpeg_export::export_static_hdr_jpeg_from_heif(&data) {
+    let exported = match crate::jpeg_export::export_static_hdr_jpeg_from_heif_with_quality(
+        &data,
+        cfg.jpeg_quality,
+    ) {
         Ok(e) => e,
         Err(e) => {
             return json!({
@@ -618,6 +632,7 @@ fn run_hdr_jpeg_pipeline(input: &str, output: &str, cfg: &PipelineConfig, handle
     json!({
         "success": true, "stage": "done", "cancelled": false,
         "container": "jpeg", "lossy": true,
+        "jpegQuality": cfg.jpeg_quality,
         "mode": "hdr-jpeg", "family": "iso",
         "edrScale": edr_scale, "gainMapMax": gain_map_max,
         "outputValid": true, "verified": ["iso-jpeg"],
@@ -756,6 +771,22 @@ pub fn export_google_motion_photo(
     output_path: &str,
     target: &str,
 ) -> Value {
+    export_google_motion_photo_with_quality(
+        still_path,
+        movie_path,
+        output_path,
+        target,
+        crate::jpeg_export::JPEG_QUALITY,
+    )
+}
+
+pub fn export_google_motion_photo_with_quality(
+    still_path: &str,
+    movie_path: &str,
+    output_path: &str,
+    target: &str,
+    jpeg_quality: u8,
+) -> Value {
     let parsed_target = match target {
         "google-heic" => crate::motion_photo_export::GoogleMotionPhotoTarget::Heic,
         "google-jpeg" => crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg,
@@ -766,6 +797,14 @@ pub fn export_google_motion_photo(
             })
         }
     };
+    if parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg
+        && !(1..=100).contains(&jpeg_quality)
+    {
+        return json!({
+            "success": false,
+            "errorMessage": format!("jpegQuality must be in 1..=100, got {jpeg_quality}"),
+        });
+    }
     let still = std::path::Path::new(still_path);
     let movie = std::path::Path::new(movie_path);
     let out = std::path::Path::new(output_path);
@@ -786,16 +825,18 @@ pub fn export_google_motion_photo(
             let video_bytes = std::fs::read(movie)
                 .map_err(|e| format!("failed to read {}: {e}", movie.display()))?;
             let _pair = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes)?;
-            let prepared_export = crate::jpeg_export::export_static_hdr_jpeg_from_heif_with_xmp(
-                &still_bytes,
-                |gain_len| {
-                    let xmp = crate::motion_photo_export::google_jpeg_motion_xmp_for_video(
-                        &video_bytes,
-                        Some(gain_len as u64),
-                    )?;
-                    Ok(Some(xmp.xmp))
-                },
-            )?;
+            let prepared_export =
+                crate::jpeg_export::export_static_hdr_jpeg_from_heif_with_xmp_and_quality(
+                    &still_bytes,
+                    jpeg_quality,
+                    |gain_len| {
+                        let xmp = crate::motion_photo_export::google_jpeg_motion_xmp_for_video(
+                            &video_bytes,
+                            Some(gain_len as u64),
+                        )?;
+                        Ok(Some(xmp.xmp))
+                    },
+                )?;
             let prepared = crate::motion_photo_export::PreparedJpegInput {
                 bytes: &prepared_export.bytes,
                 video_offset: prepared_export.gain_map_range.end,
@@ -816,6 +857,7 @@ pub fn export_google_motion_photo(
             "outputPath": exported.output_path.to_string_lossy(),
             "container": exported.container,
             "lossy": parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg,
+            "jpegQuality": if parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg { Some(jpeg_quality) } else { None },
             "videoMime": exported.video_mime,
             "videoStart": exported.video_range.start,
             "videoEnd": exported.video_range.end,
@@ -1195,7 +1237,13 @@ mod tests {
 
         let jpg = parse_config(r#"{"outputContainer":"jpeg"}"#).unwrap();
         assert_eq!(jpg.output_container, OutputContainer::Jpeg);
+        assert_eq!(jpg.jpeg_quality, 95);
         assert!(jpg.jpeg_conflict_reason().is_none());
+
+        let jpg_q = parse_config(r#"{"outputContainer":"jpeg","jpegQuality":82}"#).unwrap();
+        assert_eq!(jpg_q.jpeg_quality, 82);
+        assert!(parse_config(r#"{"outputContainer":"jpeg","jpegQuality":0}"#).is_err());
+        assert!(parse_config(r#"{"outputContainer":"jpeg","jpegQuality":101}"#).is_err());
 
         let jpg_styles =
             parse_config(r#"{"outputContainer":"jpeg","applePhotographicStyles":true}"#).unwrap();

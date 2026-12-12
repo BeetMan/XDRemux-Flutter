@@ -10,8 +10,9 @@ use crate::iso21496::IsoMeta;
 
 // Re-exported here so the integration layer has one JPEG-export entry point.
 pub use crate::jpeg_export_heif::{
-    export_static_hdr_jpeg_from_heif, export_static_hdr_jpeg_from_heif_with_xmp,
-    HeifStaticHdrJpegExport,
+    export_static_hdr_jpeg_from_heif, export_static_hdr_jpeg_from_heif_with_quality,
+    export_static_hdr_jpeg_from_heif_with_xmp,
+    export_static_hdr_jpeg_from_heif_with_xmp_and_quality, HeifStaticHdrJpegExport,
 };
 
 /// Integration-test bridge returning the standard-ISO source gain plane in
@@ -978,6 +979,21 @@ pub fn encode_jpeg(
     channels: u8,
     samples: &[u8],
 ) -> Result<Vec<u8>, String> {
+    encode_jpeg_with_quality(width, height, channels, samples, JPEG_QUALITY)
+}
+
+pub fn encode_jpeg_with_quality(
+    width: u32,
+    height: u32,
+    channels: u8,
+    samples: &[u8],
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    if !(1..=100).contains(&quality) {
+        return Err(invalid(format!(
+            "JPEG quality {quality} is outside 1..=100"
+        )));
+    }
     if width == 0 || height == 0 || width > u16::MAX as u32 || height > u16::MAX as u32 {
         return Err(invalid(
             "JPEG dimensions are zero or exceed the u16 frame fields",
@@ -999,7 +1015,7 @@ pub fn encode_jpeg(
         )));
     }
     let mut jpeg = Vec::new();
-    jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY)
+    jpeg_encoder::Encoder::new(&mut jpeg, quality)
         .encode(samples, width as u16, height as u16, color)
         .map_err(|error| invalid(format!("JPEG encode failed: {error}")))?;
     Ok(jpeg)
