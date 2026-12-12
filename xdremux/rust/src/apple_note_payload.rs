@@ -18,6 +18,19 @@ pub(crate) fn relocatable(tag: u16, payload: &[u8]) -> bool {
     {
         return true;
     }
+    // Tag 49 (0x0031, observed on iPhone 16e front-camera captures such as
+    // IMG_0015/IMG_0128): 44-byte little-endian `[u32(1), u32(8), 9 x f32]`
+    // 3x3 numeric matrix — self-contained values with no internal offsets.
+    if tag == 49
+        && payload.len() == 44
+        && u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) == 1
+        && u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) == 8
+        && payload[8..44]
+            .chunks_exact(4)
+            .all(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]).is_finite())
+    {
+        return true;
+    }
     scalar_plist(payload)
 }
 
@@ -157,5 +170,24 @@ mod tests {
         assert!(!relocatable(999, &[0; 512]));
         assert!(!relocatable(2, &[255; 512]));
         assert!(!relocatable(2, &[0; 510]));
+    }
+
+    #[test]
+    fn tag49_matrix_matching_is_narrow() {
+        let mut mat = Vec::with_capacity(44);
+        mat.extend_from_slice(&1u32.to_le_bytes());
+        mat.extend_from_slice(&8u32.to_le_bytes());
+        for v in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            mat.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(relocatable(49, &mat));
+        assert!(!relocatable(50, &mat));
+        assert!(!relocatable(49, &mat[..40]));
+        let mut bad_hdr = mat.clone();
+        bad_hdr[0] = 2;
+        assert!(!relocatable(49, &bad_hdr));
+        let mut bad_nan = mat.clone();
+        bad_nan[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(!relocatable(49, &bad_nan));
     }
 }

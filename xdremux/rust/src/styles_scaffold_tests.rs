@@ -431,12 +431,11 @@ fn styles_only_non_apple_note_still_uses_two_tag_scaffold() {
     );
 }
 
-/// IMG_0015 regression (plan 0.5.0-D1.4): the native note has 56 entries,
-/// no tag 84, no zero padding before the first payload (directory ends
-/// exactly where payloads start), and out-of-line UNDEFINED payloads that
-/// cannot be proven relocatable. Merging must refuse explicitly — never
-/// drop a field to make room — and this test prints which payloads block
-/// relocation so the refusal stays diagnosable.
+/// IMG_0015 regression: the native iPhone 16e front-camera note has 56 entries,
+/// no tag 84, no zero padding before the first payload, and carries tag 49
+/// (44-byte `[u32(1), u32(8), 9 x f32]` 3x3 matrix). With tag 49 recognized as
+/// self-contained and relocatable, merging appends tag 84 while preserving tag
+/// 49 and all other original payloads byte-identically.
 ///
 /// ```sh
 /// XDREMUX_IMG0015_SAMPLE="../test-media/conversions/16e-examples/原图/IMG_0015/IMG_0015.HEIC" \
@@ -444,7 +443,7 @@ fn styles_only_non_apple_note_still_uses_two_tag_scaffold() {
 /// ```
 #[test]
 #[ignore = "needs XDREMUX_IMG0015_SAMPLE"]
-fn img0015_maker_note_blockers_are_named_and_merge_refuses() {
+fn img0015_maker_note_relocates_tag49_and_merges_tag84() {
     let sample = std::env::var("XDREMUX_IMG0015_SAMPLE").expect("set XDREMUX_IMG0015_SAMPLE");
     let data = std::fs::read(&sample).unwrap();
     let exif = crate::isobmff_write::read_exif_payload(&data)
@@ -463,34 +462,27 @@ fn img0015_maker_note_blockers_are_named_and_merge_refuses() {
         _ => panic!("unexpected MakerNote byte order"),
     };
     let (note_entries, _) = read_ifd(&note, note_bo, 14).unwrap();
-    let old_end = 16 + note_entries.len() * 12 + 4;
-    let first_payload = note_entries
-        .iter()
-        .filter_map(|e| e.payload_offset)
-        .min()
-        .unwrap_or(0);
-    let has_tag84 = note_entries.iter().any(|e| e.tag == 84);
-    eprintln!(
-        "IMG_0015 note: {} entries, dir_end={old_end}, first_payload={first_payload}, has_tag84={has_tag84}",
-        note_entries.len()
-    );
-    for entry in &note_entries {
-        if entry.typ == 7 && entry.payload_offset.is_some() {
-            let payload = entry_bytes(&note, entry).unwrap();
-            eprintln!(
-                " tag {} (0x{:04x}) {}B relocatable={}",
-                entry.tag,
-                entry.tag,
-                payload.len(),
-                crate::apple_note_payload::relocatable(entry.tag, payload)
-            );
-        }
-    }
-    let error = compose_styles_maker_note(&exif).unwrap_err();
-    eprintln!("merge refused with: {error}");
+    let orig_tag49 = entry_bytes(
+        &note,
+        note_entries.iter().find(|e| e.tag == 49).expect("tag 49"),
+    )
+    .unwrap()
+    .to_vec();
+    let merged = compose_styles_maker_note(&exif).expect("IMG_0015 note merges cleanly");
+    let (merged_entries, _) = read_ifd(&merged, note_bo, 14).unwrap();
     assert!(
-        error.contains("unknown out-of-line UNDEFINED"),
-        "expected the fail-closed refusal, got: {error}"
+        merged_entries.iter().any(|e| e.tag == 84),
+        "merged note must include tag 84"
+    );
+    let merged_tag49 = entry_bytes(
+        &merged,
+        merged_entries.iter().find(|e| e.tag == 49).expect("tag 49"),
+    )
+    .unwrap();
+    assert_eq!(
+        merged_tag49,
+        orig_tag49.as_slice(),
+        "tag 49 payload must survive relocation byte-identically"
     );
 }
 

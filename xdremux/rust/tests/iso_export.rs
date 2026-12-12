@@ -1539,12 +1539,10 @@ fn native_iso_photos_follow_the_plan_in_every_styles_request() {
     }
 }
 
-/// IMG_0015 regression (plan 0.5.0-D1.4): a native ISO HDR HEIC whose Apple
-/// MakerNote has no tag 84, no room to grow the directory, and unknown
-/// out-of-line UNDEFINED payloads that cannot be proven relocatable. The
-/// Styles request must be refused at plan time with the same reason the
-/// run gives, the unknown fields must never be dropped to force success,
-/// and a pre-existing target must stay byte-identical.
+/// IMG_0015 regression: a native iPhone 16e front-camera ISO HDR HEIC carrying
+/// Apple MakerNote tag 49 (44-byte `[1, 8, 9 x f32]` matrix) now plans
+/// convertible and produces a valid Styles 2 output while preserving the
+/// source untouched.
 ///
 /// ```sh
 /// XDREMUX_IMG0015_SAMPLE="../test-media/conversions/16e-examples/原图/IMG_0015/IMG_0015.HEIC" \
@@ -1552,7 +1550,7 @@ fn native_iso_photos_follow_the_plan_in_every_styles_request() {
 /// ```
 #[test]
 #[ignore = "needs XDREMUX_IMG0015_SAMPLE"]
-fn img0015_maker_note_refusal_is_consistent_between_plan_and_run() {
+fn img0015_tag49_note_plans_and_converts_to_styles2() {
     const STYLES: &str = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
     let sample = std::env::var("XDREMUX_IMG0015_SAMPLE")
         .expect("set XDREMUX_IMG0015_SAMPLE to the IMG_0015-class native ISO HEIC");
@@ -1562,24 +1560,18 @@ fn img0015_maker_note_refusal_is_consistent_between_plan_and_run() {
 
     let plan = plan_for(&source, STYLES);
     assert_eq!(
-        plan["convertible"], false,
-        "plan must refuse up front: {plan}"
-    );
-    let reason = plan["convertError"].as_str().expect("a refusal reason");
-    assert!(
-        reason.contains("cannot expand Apple MakerNote"),
-        "plan refuses for the MakerNote, got: {reason}"
+        plan["convertible"], true,
+        "IMG_0015 with relocatable tag 49 should plan convertible: {plan}"
     );
 
-    // A pre-existing target is untouched by the refused run.
-    let target = scratch.write("styled.heic", b"KEEP");
+    let target = scratch.0.join("styled.heic");
     let report = convert(&source, &target, config(0, 1, 0));
-    assert!(!report.success, "{report:?}");
-    assert!(
-        report.error.as_deref().is_some_and(|e| e.contains(reason)),
-        "run refuses with the plan's reason: {report:?} vs plan: {reason}"
-    );
-    assert_eq!(std::fs::read(&target).unwrap(), b"KEEP", "target untouched");
+    assert!(report.success, "{report:?}");
+    let target_c = std::ffi::CString::new(target.to_str().unwrap()).unwrap();
+    assert!(xdremux_core::xdremux_verify_output(target_c.as_ptr()));
+    assert!(xdremux_core::xdremux_verify_styles_output(
+        target_c.as_ptr()
+    ));
     assert_eq!(std::fs::read(&source).unwrap(), bytes, "input untouched");
 }
 
