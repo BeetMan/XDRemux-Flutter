@@ -570,6 +570,8 @@ class XdRemuxService {
   static const _keyFamily = 'family';
   static const _keyBackend = 'backend';
   static const _keyOutputMode = 'outputMode';
+  static const _keyOutputContainer = 'outputContainer';
+  static const _keyJpegQuality = 'jpegQuality';
   static const _keyOutputDirectory = 'outputDirectory';
   static const _keyOppoCompat = 'oppoCompatibility';
   static const _keyOppoCameraTail = 'oppoCameraTail';
@@ -581,6 +583,7 @@ class XdRemuxService {
   static const _keyCategorizeOutputByMode = 'categorizeOutputByMode';
   static const _keyHardwareEncode = 'hardwareEncode';
   static const _keyMotionPhotoDefaultMode = 'motionPhotoDefaultMode';
+  static const _keyAppleLivePhotoDefaultPolicy = 'appleLivePhotoDefaultPolicy';
   static const _keyLivePhotoBundle = 'livePhotoBundle';
 
   static Future<ConversionConfig> loadConfig() async {
@@ -599,6 +602,11 @@ class XdRemuxService {
         (e) => e.name == prefs.getString(_keyOutputMode),
         orElse: () => OutputMode.oppo,
       ),
+      outputContainer: OutputContainer.values.firstWhere(
+        (e) => e.name == prefs.getString(_keyOutputContainer),
+        orElse: () => OutputContainer.heic,
+      ),
+      jpegQuality: (prefs.getInt(_keyJpegQuality) ?? 95).clamp(50, 100),
       outputDirectory: prefs.getString(_keyOutputDirectory),
       oppoCompatibility: OppoCompatMode.values.firstWhere(
         (e) => e.name == prefs.getString(_keyOppoCompat),
@@ -621,6 +629,10 @@ class XdRemuxService {
         (e) => e.name == prefs.getString(_keyMotionPhotoDefaultMode),
         orElse: () => MotionPhotoMode.livePhotoPair,
       ),
+      appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy.values.firstWhere(
+        (e) => e.name == prefs.getString(_keyAppleLivePhotoDefaultPolicy),
+        orElse: () => AppleLivePhotoDefaultPolicy.auto,
+      ),
       livePhotoBundle: prefs.getBool(_keyLivePhotoBundle) ?? false,
     );
   }
@@ -631,6 +643,8 @@ class XdRemuxService {
     await prefs.setString(_keyFamily, config.family.name);
     await prefs.setString(_keyBackend, config.backend.name);
     await prefs.setString(_keyOutputMode, config.outputMode.name);
+    await prefs.setString(_keyOutputContainer, config.outputContainer.name);
+    await prefs.setInt(_keyJpegQuality, config.jpegQuality.clamp(50, 100));
     if (config.outputDirectory != null) {
       await prefs.setString(_keyOutputDirectory, config.outputDirectory!);
     } else {
@@ -654,6 +668,10 @@ class XdRemuxService {
     await prefs.setString(
       _keyMotionPhotoDefaultMode,
       config.motionPhotoDefaultMode.name,
+    );
+    await prefs.setString(
+      _keyAppleLivePhotoDefaultPolicy,
+      config.appleLivePhotoDefaultPolicy.name,
     );
     await prefs.setBool(_keyLivePhotoBundle, config.livePhotoBundle);
   }

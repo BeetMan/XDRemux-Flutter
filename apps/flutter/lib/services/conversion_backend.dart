@@ -13,6 +13,7 @@ class ConversionRequest {
   final ConversionBackend backend;
   final OutputMode outputMode;
   final OutputContainer outputContainer;
+  final int jpegQuality;
   final String inputPath;
   final String outputPath;
   final int oppoCompat;
@@ -28,6 +29,7 @@ class ConversionRequest {
     required this.backend,
     this.outputMode = OutputMode.oppo,
     this.outputContainer = OutputContainer.heic,
+    this.jpegQuality = 95,
     required this.inputPath,
     required this.outputPath,
     required this.oppoCompat,
@@ -232,6 +234,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               request.outputPath,
               outputMode: request.outputMode == OutputMode.apple ? 'apple' : 'oppo',
               outputContainer: request.outputContainer.wire,
+              jpegQuality: request.jpegQuality,
               oppoCompatibility: _oppoCompatName(effectiveOppoCompat),
               oppoCameraTail: _oppoCameraTailName(
                 isJpeg ? 255 : effectiveOppoCameraTail,

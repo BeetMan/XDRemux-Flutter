@@ -146,8 +146,8 @@ enum OutputTarget {
         );
       case OutputTarget.hdrJpeg:
         return t(
-          '双层 ISO 21496-1 HDR JPEG（8 位有损，质量 95）：跨平台通用，同时兼容 Apple 与 Android/OPPO 相册；不支持摄影风格、人像图层与 OPPO 私有尾部。',
-          'Dual-layer ISO 21496-1 HDR JPEG (8-bit lossy, quality 95): universal across Apple and Android/OPPO; does not carry Styles, Portrait layers, or OPPO private tails.',
+          '双层 ISO 21496-1 HDR JPEG（8 位有损，质量可调）：跨平台通用，同时兼容 Apple 与 Android/OPPO 相册；不支持摄影风格、人像图层与 OPPO 私有尾部。',
+          'Dual-layer ISO 21496-1 HDR JPEG (8-bit lossy, adjustable quality): universal across Apple and Android/OPPO; does not carry Styles, Portrait layers, or OPPO private tails.',
         );
     }
   }
@@ -618,6 +618,10 @@ class ConversionConfig {
   ConversionBackend backend;
   OutputMode outputMode;
   OutputContainer outputContainer;
+
+  /// Primary image JPEG quality (`50..=100` in UI, default `95`) for HDR JPEG
+  /// and Google JPEG Motion Photo output. Gain map stays at least 95.
+  int jpegQuality;
   String? outputDirectory;
   OppoCompatMode oppoCompatibility;
   OppoCameraTailMode oppoCameraTail;
@@ -680,6 +684,7 @@ class ConversionConfig {
     this.backend = ConversionBackend.rust,
     this.outputMode = OutputMode.oppo,
     this.outputContainer = OutputContainer.heic,
+    this.jpegQuality = 95,
     this.outputDirectory,
     this.oppoCompatibility = OppoCompatMode.on,
     this.oppoCameraTail = OppoCameraTailMode.automatic,
@@ -704,6 +709,7 @@ class ConversionConfig {
     'backend': backend.name,
     'outputMode': outputMode.name,
     'outputContainer': outputContainer.name,
+    'jpegQuality': jpegQuality,
     'outputDirectory': outputDirectory,
     'oppoCompatibility': oppoCompatibility.name,
     'oppoCameraTail': oppoCameraTail.name,
@@ -744,6 +750,7 @@ class ConversionConfig {
         (e) => e.name == json['outputContainer'],
         orElse: () => OutputContainer.heic,
       ),
+      jpegQuality: ((json['jpegQuality'] as num?)?.toInt() ?? 95).clamp(50, 100),
       outputDirectory: json['outputDirectory'] as String?,
       oppoCompatibility: OppoCompatMode.values.firstWhere(
         (e) => e.name == json['oppoCompatibility'],
@@ -782,6 +789,7 @@ class ConversionConfig {
     backend: backend,
     outputMode: outputMode,
     outputContainer: outputContainer,
+    jpegQuality: jpegQuality,
     outputDirectory: outputDirectory,
     oppoCompatibility: oppoCompatibility,
     oppoCameraTail: oppoCameraTail,

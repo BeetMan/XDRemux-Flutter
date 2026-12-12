@@ -489,19 +489,21 @@ class XdRemuxFFI {
     'xdremux_verify_apple_live_pair',
   );
 
-  static final _exportGoogleMotionPhoto = _lib.lookupFunction<
+  static final _exportGoogleMotionPhotoWithQuality = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(
         ffi.Pointer<Utf8>,
         ffi.Pointer<Utf8>,
         ffi.Pointer<Utf8>,
         ffi.Pointer<Utf8>,
+        ffi.Uint8,
       ),
       ffi.Pointer<Utf8> Function(
         ffi.Pointer<Utf8>,
         ffi.Pointer<Utf8>,
         ffi.Pointer<Utf8>,
         ffi.Pointer<Utf8>,
-      )>('xdremux_export_google_motion_photo');
+        int,
+      )>('xdremux_export_google_motion_photo_with_quality');
 
   static final _verifyGoogleMotionPhotoOutput = _lib.lookupFunction<
       ffi.Bool Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
@@ -1091,6 +1093,7 @@ class XdRemuxFFI {
     String outputPath, {
     required String outputMode,
     String outputContainer = 'heic',
+    int jpegQuality = 95,
     required String oppoCompatibility,
     required String oppoCameraTail,
     bool applePhotographicStyles = false,
@@ -1103,6 +1106,7 @@ class XdRemuxFFI {
     final cfgJson = jsonEncode(<String, dynamic>{
       'outputMode': outputMode,
       'outputContainer': outputContainer,
+      'jpegQuality': jpegQuality.clamp(1, 100),
       'oppoCompatibility': oppoCompatibility,
       'oppoCameraTail': oppoCameraTail,
       'applePhotographicStyles': applePhotographicStyles,
@@ -1257,15 +1261,22 @@ class XdRemuxFFI {
     String stillPath,
     String moviePath,
     String outputPath,
-    String target,
-  ) {
+    String target, {
+    int jpegQuality = 95,
+  }) {
     final s = stillPath.toNativeUtf8();
     final m = moviePath.toNativeUtf8();
     final o = outputPath.toNativeUtf8();
     final t = target.toNativeUtf8();
     ffi.Pointer<Utf8> ptr = ffi.nullptr;
     try {
-      ptr = _exportGoogleMotionPhoto(s, m, o, t);
+      ptr = _exportGoogleMotionPhotoWithQuality(
+        s,
+        m,
+        o,
+        t,
+        jpegQuality.clamp(1, 100),
+      );
       if (ptr == ffi.nullptr) {
         return <String, dynamic>{
           'success': false,

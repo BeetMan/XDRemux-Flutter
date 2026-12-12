@@ -155,13 +155,33 @@ void main() {
             outPath,
             outputMode: 'oppo',
             outputContainer: 'jpeg',
+            jpegQuality: 95,
             oppoCompatibility: 'on',
             oppoCameraTail: 'automatic',
           );
           expect(report['success'], isTrue, reason: '$report');
           expect(report['container'], 'jpeg');
           expect(report['lossy'], isTrue);
+          expect(report['jpegQuality'], 95);
           expect(XdRemuxFFI.verifyHdrJpegOutput(outPath), isTrue);
+
+          final lowQPath = '${tmp.path}/oppo_hdr_q70.jpg';
+          final lowQReport = XdRemuxFFI.convertPipeline(
+            oppoSample.path,
+            lowQPath,
+            outputMode: 'oppo',
+            outputContainer: 'jpeg',
+            jpegQuality: 70,
+            oppoCompatibility: 'on',
+            oppoCameraTail: 'automatic',
+          );
+          expect(lowQReport['success'], isTrue, reason: '$lowQReport');
+          expect(lowQReport['jpegQuality'], 70);
+          expect(XdRemuxFFI.verifyHdrJpegOutput(lowQPath), isTrue);
+          expect(
+            File(lowQPath).lengthSync(),
+            lessThan(File(outPath).lengthSync()),
+          );
         } finally {
           tmp.deleteSync(recursive: true);
         }

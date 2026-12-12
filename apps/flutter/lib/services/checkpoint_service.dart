@@ -219,6 +219,7 @@ class CheckpointService {
       'backend': config.backend.name,
       'outputMode': config.outputMode.name,
       'outputContainer': config.outputContainer.name,
+      'jpegQuality': config.jpegQuality,
       'oppoCompatibility': config.oppoCompatibility.name,
       'applePhotographicStyles': config.applePhotographicStyles,
       'applePhotographicStyles3': config.applePhotographicStyles3,

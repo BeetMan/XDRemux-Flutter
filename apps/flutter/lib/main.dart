@@ -2201,6 +2201,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             moviePath,
             outputPath,
             target,
+            jpegQuality: runConfig.jpegQuality,
           ),
         );
         final cancelled =
@@ -2402,6 +2403,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           outputContainer: isJpegContainer
               ? OutputContainer.jpeg
               : OutputContainer.heic,
+          jpegQuality: runConfig.jpegQuality,
           inputPath: inputPath,
           outputPath: outputPath,
           oppoCompat: effectiveOppoCompatibility.rustValue,
@@ -3483,10 +3485,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   subtitle: Text(t('发送转换结果；原文件可在互传页添加', 'Sends the converted file; add originals on the transfer page')),
                   onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
                 ),
+              if (Platform.isMacOS)
+                ListTile(
+                  leading: const Icon(Icons.folder_open),
+                  title: Text(t('在访达中显示', 'Reveal in Finder')),
+                  subtitle: Text(
+                    livePhotoBundleDir(item.outputPath) != null
+                        ? t('定位生成的 .pvt 实况包', 'Show the generated .pvt bundle')
+                        : t('定位已转换的输出文件', 'Show the converted output file'),
+                  ),
+                  onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
+                ),
               ListTile(
                 leading: const Icon(Icons.open_in_new),
                 title: Text(t('打开', 'Open')),
-                subtitle: Text(t('用系统图库打开', 'Open with system gallery')),
+                subtitle: Text(
+                  Platform.isMacOS
+                      ? t('用系统默认应用打开', 'Open with system default app')
+                      : t('用系统图库打开', 'Open with system gallery'),
+                ),
                 onTap: () => Navigator.pop(ctx, _OutputAction.open),
               ),
               ListTile(
@@ -3537,8 +3554,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         } catch (e) {
           if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('分享失败：$e', 'Share failed: $e'))));
         }
+      case _OutputAction.reveal:
+        final revealTarget = hasLivePhotoOutput(item)
+            ? (livePhotoBundleDir(item.outputPath) ?? item.outputPath)
+            : item.outputPath;
+        _revealInExplorer(revealTarget);
       case _OutputAction.open:
-        await FileActionService.openFile(item.outputPath);
+        final openTarget = hasLivePhotoOutput(item)
+            ? (livePhotoBundleDir(item.outputPath) ?? item.outputPath)
+            : item.outputPath;
+        final opened = await FileActionService.openFile(openTarget);
+        if (!opened && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                t(
+                  '打开失败：文件不存在或无法打开 ($openTarget)',
+                  'Failed to open: file missing or unreadable ($openTarget)',
+                ),
+              ),
+            ),
+          );
+        }
       case _OutputAction.reconvert:
         final index = _queue.indexOf(item);
         if (index >= 0) _retryItem(index);
@@ -4501,15 +4538,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (mode == null) return;
             setState(() {
               item.appleLivePhotoMode = mode;
-              item.outputPath = _config.outputPathFor(
-                item.inputPath,
-                fallbackDir: _androidOutputDir,
-                captureModeFolderName: item.captureModeFolderName,
-                appleLivePhotoMode: item.appleLivePhotoMode,
-                hasAppleLiveMovie: item.hasAppleLivePair,
-              );
-              item.outputPlanStatus =
-                  _computeOutputPlan(item.inputPath, item.outputPath);
+              if (item.status != QueueItemStatus.converted &&
+                  item.status != QueueItemStatus.skippedExisting) {
+                item.outputPath = _config.outputPathFor(
+                  item.inputPath,
+                  fallbackDir: _androidOutputDir,
+                  captureModeFolderName: item.captureModeFolderName,
+                  appleLivePhotoMode: item.appleLivePhotoMode,
+                  hasAppleLiveMovie: item.hasAppleLivePair,
+                );
+                item.outputPlanStatus =
+                    _computeOutputPlan(item.inputPath, item.outputPath);
+              }
             });
             _validateOutputPlans();
           },
@@ -4578,15 +4618,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 setState(() {
                   final item = _queue[index];
                   item.appleLivePhotoMode = mode;
-                  item.outputPath = _config.outputPathFor(
-                    item.inputPath,
-                    fallbackDir: _androidOutputDir,
-                    captureModeFolderName: item.captureModeFolderName,
-                    appleLivePhotoMode: item.appleLivePhotoMode,
-                    hasAppleLiveMovie: item.hasAppleLivePair,
-                  );
-                  item.outputPlanStatus =
-                      _computeOutputPlan(item.inputPath, item.outputPath);
+                  if (item.status != QueueItemStatus.converted &&
+                      item.status != QueueItemStatus.skippedExisting) {
+                    item.outputPath = _config.outputPathFor(
+                      item.inputPath,
+                      fallbackDir: _androidOutputDir,
+                      captureModeFolderName: item.captureModeFolderName,
+                      appleLivePhotoMode: item.appleLivePhotoMode,
+                      hasAppleLiveMovie: item.hasAppleLivePair,
+                    );
+                    item.outputPlanStatus =
+                        _computeOutputPlan(item.inputPath, item.outputPath);
+                  }
                 });
                 _validateOutputPlans();
               },
@@ -4877,7 +4920,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         config: _config,
         onChanged: () {
           _scheduleConfigSave();
-          _refreshOutputPaths(refreshAll: true);
+          // Never overwrite outputPath of already-converted items: they keep
+          // pointing to the real files on disk until the user re-converts.
+          _refreshOutputPaths();
           _syncHuaweiHdrPolicy();
         },
       ),
@@ -5282,19 +5327,27 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: 4),
-                    SegmentedButton<OutputTarget>(
-                      segments: OutputTarget.values
-                          .map(
-                            (target) => ButtonSegment<OutputTarget>(
-                              value: target,
-                              label: Text(target.appTitle),
-                            ),
-                          )
-                          .toList(),
-                      selected: {_cfg.outputTarget},
-                      onSelectionChanged: (value) {
-                        _setOutputTarget(value.first);
-                      },
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<OutputTarget>(
+                        showSelectedIcon: false,
+                        segments: OutputTarget.values
+                            .map(
+                              (target) => ButtonSegment<OutputTarget>(
+                                value: target,
+                                label: Text(
+                                  target.appTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        selected: {_cfg.outputTarget},
+                        onSelectionChanged: (value) {
+                          _setOutputTarget(value.first);
+                        },
+                      ),
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -5303,6 +5356,49 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
+                    if (_cfg.outputContainer == OutputContainer.jpeg ||
+                        _cfg.effectiveAppleLivePhotoMode ==
+                            AppleLivePhotoMode.googleJpeg) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Text(
+                            _t('JPEG 质量', 'JPEG quality'),
+                            style: theme.textTheme.titleSmall,
+                          ),
+                          const Spacer(),
+                          Text(
+                            '${_cfg.jpegQuality}',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontFeatures: const [
+                                ui.FontFeature.tabularFigures(),
+                              ],
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Slider(
+                        value: _cfg.jpegQuality.toDouble().clamp(50, 100),
+                        min: 50,
+                        max: 100,
+                        divisions: 50,
+                        label: '${_cfg.jpegQuality}',
+                        onChanged: (value) {
+                          setState(() => _cfg.jpegQuality = value.round());
+                          _emit();
+                        },
+                      ),
+                      Text(
+                        _t(
+                          '控制主图 JPEG 压缩质量（默认 95）；增益映射保持高质量以防高光色带。',
+                          'Controls primary JPEG quality (default 95); gain map stays high quality to prevent highlight banding.',
+                        ),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     Text(
                       _t('高级设置', 'Advanced'),
@@ -5488,19 +5584,23 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                               child: Text(_t('选择', 'Choose')),
                             ),
                           ),
-                          SegmentedButton<OutputMode>(
-                            segments: OutputMode.values
-                                .map(
-                                  (mode) => ButtonSegment<OutputMode>(
-                                    value: mode,
-                                    label: Text(_outputTitle(mode)),
-                                  ),
-                                )
-                                .toList(),
-                            selected: {_cfg.outputMode},
-                            onSelectionChanged: _writebackRunning
-                                ? null
-                                : (value) => _setOutputMode(value.first),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<OutputMode>(
+                              showSelectedIcon: false,
+                              segments: OutputMode.values
+                                  .map(
+                                    (mode) => ButtonSegment<OutputMode>(
+                                      value: mode,
+                                      label: Text(_outputTitle(mode)),
+                                    ),
+                                  )
+                                  .toList(),
+                              selected: {_cfg.outputMode},
+                              onSelectionChanged: _writebackRunning
+                                  ? null
+                                  : (value) => _setOutputMode(value.first),
+                            ),
                           ),
                           const SizedBox(height: 4),
                           Text(
@@ -5634,20 +5734,24 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         const SizedBox(height: 8),
                         Text(t('输入照片类型', 'Input photo type'), style: theme.textTheme.titleSmall),
                         const SizedBox(height: 4),
-                        SegmentedButton<Family>(
-                          segments: Family.values
-                              .map(
-                                (f) => ButtonSegment<Family>(
-                                  value: f,
-                                  label: Text(f.appTitle),
-                                ),
-                              )
-                              .toList(),
-                          selected: {_cfg.family},
-                          onSelectionChanged: (v) {
-                            setState(() => _cfg.family = v.first);
-                            _emit();
-                          },
+                        SizedBox(
+                          width: double.infinity,
+                          child: SegmentedButton<Family>(
+                            showSelectedIcon: false,
+                            segments: Family.values
+                                .map(
+                                  (f) => ButtonSegment<Family>(
+                                    value: f,
+                                    label: Text(f.appTitle),
+                                  ),
+                                )
+                                .toList(),
+                            selected: {_cfg.family},
+                            onSelectionChanged: (v) {
+                              setState(() => _cfg.family = v.first);
+                              _emit();
+                            },
+                          ),
                         ),
                         const SizedBox(height: 4),
                         Text(
@@ -6661,6 +6765,7 @@ enum _ImportSource { photos, files }
 enum _OutputAction {
   save,
   share,
+  reveal,
   open,
   details,
   reconvert,
@@ -6988,32 +7093,29 @@ class _PhotoCard extends StatelessWidget {
                       bottom: 0,
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _OverlayBadge(
-                            icon: Icons.bolt,
-                            label: item.progress != null
-                                ? '${item.progress!.current}/${item.progress!.total}'
-                                : t('转换中', 'Converting'),
-                            color: Colors.blue,
+                          Center(
+                            child: _OverlayBadge(
+                              icon: Icons.bolt,
+                              label: item.progress != null
+                                  ? '${item.progress!.current}/${item.progress!.total}'
+                                  : t('转换中', 'Converting'),
+                              color: Colors.blue,
+                            ),
                           ),
-                          const SizedBox(height: 4),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(2),
-                              child: LinearProgressIndicator(
-                                value:
-                                    item.progress != null &&
-                                        item.progress!.total > 0
-                                    ? item.progress!.current /
-                                          item.progress!.total
-                                    : null,
-                                minHeight: 4,
-                                backgroundColor: Colors.white.withAlpha(80),
-                                valueColor: const AlwaysStoppedAnimation(
-                                  Colors.blue,
-                                ),
-                              ),
+                          const SizedBox(height: 6),
+                          LinearProgressIndicator(
+                            value:
+                                item.progress != null &&
+                                    item.progress!.total > 0
+                                ? item.progress!.current /
+                                      item.progress!.total
+                                : null,
+                            minHeight: 4,
+                            backgroundColor: Colors.white.withAlpha(80),
+                            valueColor: const AlwaysStoppedAnimation(
+                              Colors.blue,
                             ),
                           ),
                         ],
