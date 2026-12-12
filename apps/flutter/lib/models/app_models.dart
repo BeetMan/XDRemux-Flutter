@@ -1253,6 +1253,9 @@ class PhotoDetailsModel {
 
   /// Xiaomi private photo data; `null` when none of the checked fields exist.
   final XiaomiPrivateDetails? xiaomi;
+  final Map<String, dynamic>? apple;
+  final bool applePhotographicStyles;
+  final bool applePortrait;
 
   const PhotoDetailsModel({
     required this.success,
@@ -1274,6 +1277,9 @@ class PhotoDetailsModel {
     this.gainMapMax,
     this.oppo,
     this.xiaomi,
+    this.apple,
+    this.applePhotographicStyles = false,
+    this.applePortrait = false,
   });
 
   factory PhotoDetailsModel.fromJson(Map<String, dynamic> json) {
@@ -1297,7 +1303,48 @@ class PhotoDetailsModel {
       gainMapMax: (json['gainMapMax'] as num?)?.toDouble(),
       oppo: OppoTailDetails.fromJson(json['oppo']),
       xiaomi: XiaomiPrivateDetails.fromJson(json['xiaomi']),
+      apple: json['apple'] as Map<String, dynamic>?,
+      applePhotographicStyles: json['applePhotographicStyles'] == true,
+      applePortrait: json['applePortrait'] == true,
     );
+  }
+
+  List<({String label, String value, bool selectable})> get appleRows {
+    final rows = <({String label, String value, bool selectable})>[];
+    void add(String label, Object? value, {bool selectable = false}) {
+      if (value == null) return;
+      final text = switch (value) {
+        true => t('是', 'Yes'),
+        false => t('否', 'No'),
+        double v => v.toStringAsFixed(3),
+        _ => value.toString(),
+      };
+      rows.add((label: label, value: text, selectable: selectable));
+    }
+
+    final note = apple;
+    if (note != null) {
+      add(t('MakerNote 版本', 'MakerNote version'), note['version']);
+      if (note['colorTemperature'] case final num kelvin) {
+        add(t('色温', 'Color temperature'), '$kelvin K');
+      }
+      add(t('自动曝光稳定', 'AE stable'), note['aeStable']);
+      add(t('自动对焦稳定', 'AF stable'), note['afStable']);
+      add(t('对焦位置', 'Focus position'), note['focusPosition']);
+      add(t('对焦置信度', 'AF confidence'), note['afConfidence']);
+      add(t('信噪比', 'Signal-to-noise ratio'), note['signalToNoiseRatio']);
+      add('HDRHeadroom (33)', note['hdrHeadroom']);
+      add('HDRGain (48)', note['hdrGain']);
+      add(t('照片标识', 'Photo ID'), note['photoIdentifier'], selectable: true);
+      add(t('内容标识', 'Content ID'), note['contentIdentifier'], selectable: true);
+    }
+    if (applePhotographicStyles) {
+      add(t('摄影风格数据', 'Photographic Styles data'), t('已检测到', 'Detected'));
+    }
+    if (applePortrait) {
+      add(t('人像数据', 'Portrait data'), t('已检测到', 'Detected'));
+    }
+    return rows;
   }
 
   String hdrFormatLabel() {

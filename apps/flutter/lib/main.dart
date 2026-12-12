@@ -7540,6 +7540,7 @@ class PhotoDetailsContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final appleRows = details.appleRows;
     final colorScheme = theme.colorScheme;
 
     return Column(
@@ -7634,11 +7635,11 @@ class PhotoDetailsContent extends StatelessWidget {
               ),
               const SizedBox(height: 12),
 
-              // HDR & Dynamic Range
+              // HDR Info
               _buildSection(
                 theme,
                 icon: Icons.hdr_on_outlined,
-                title: t('HDR & 动态范围', 'HDR & Dynamic Range'),
+                title: t('HDR 信息', 'HDR Info'),
                 children: [
                   _detailRow(
                     theme,
@@ -7660,6 +7661,19 @@ class PhotoDetailsContent extends StatelessWidget {
                 ],
               ),
 
+              if (appleRows.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _buildSection(
+                  theme,
+                  icon: Icons.inventory_2_outlined,
+                  title: t('苹果私有数据', 'Apple Private Data'),
+                  children: [
+                    for (final row in appleRows)
+                      _detailRow(theme, row.label, row.value, selectable: row.selectable),
+                  ],
+                ),
+              ],
+
               // OPPO private tail
               if (details.oppo != null) ...[
                 const SizedBox(height: 12),
@@ -7674,7 +7688,6 @@ class PhotoDetailsContent extends StatelessWidget {
                 ),
               ],
 
-              // Xiaomi private data. Collapsed until the title is tapped.
               if (details.xiaomi != null && details.xiaomi!.rows().isNotEmpty) ...[
                 const SizedBox(height: 12),
                 _buildXiaomiSection(theme, details.xiaomi!),
@@ -7866,7 +7879,6 @@ class PhotoDetailsContent extends StatelessWidget {
     return PhotoDetailsSection(icon: icon, title: title, children: children);
   }
 
-  /// One brand, one panel. Starts collapsed; a tap on the title opens it.
   Widget _buildXiaomiSection(ThemeData theme, XiaomiPrivateDetails xiaomi) {
     return Card(
       elevation: 0,
@@ -7877,16 +7889,12 @@ class PhotoDetailsContent extends StatelessWidget {
       child: Theme(
         data: theme.copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
-          initiallyExpanded: false,
+          initiallyExpanded: true,
           tilePadding: const EdgeInsets.symmetric(horizontal: 14),
           childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-          leading: Icon(Icons.inventory_2_outlined, size: 16, color: theme.colorScheme.primary),
-          title: Text(
-            t('小米私有数据', 'Xiaomi Private Data'),
-            style: theme.textTheme.labelLarge?.copyWith(
-              fontWeight: FontWeight.bold,
-              color: theme.colorScheme.primary,
-            ),
+          title: PhotoDetailsHeading(
+            icon: Icons.inventory_2_outlined,
+            title: t('小米私有数据', 'Xiaomi Private Data'),
           ),
           children: [
             for (final row in xiaomi.rows())
@@ -7946,7 +7954,7 @@ class PhotoDetailsContent extends StatelessWidget {
     buffer.writeln('曝光补偿: ${details.exposureBias ?? "-"}');
     buffer.writeln('拍摄时间: ${details.dateTime ?? "-"}');
     buffer.writeln('图像分辨率: ${details.dimensionsSummary.isNotEmpty ? details.dimensionsSummary : "-"}');
-    buffer.writeln('--- HDR & 动态范围 ---');
+    buffer.writeln('--- HDR 信息 ---');
     buffer.writeln('HDR 格式: ${details.hdrFormatLabel()}');
     if (details.hdrParseError != null) {
       buffer.writeln('HDR 解析原因: ${details.hdrParseError}');
@@ -7956,6 +7964,13 @@ class PhotoDetailsContent extends StatelessWidget {
     }
     if (details.gainMapMax != null) {
       buffer.writeln('GainMap Max: ${details.gainMapMaxLabel}');
+    }
+    final appleRows = details.appleRows;
+    if (appleRows.isNotEmpty) {
+      buffer.writeln('--- ${t('苹果私有数据', 'Apple Private Data')} ---');
+      for (final row in appleRows) {
+        buffer.writeln('${row.label}: ${row.value}');
+      }
     }
     if (details.oppo != null) {
       buffer.writeln('--- ${t('OPPO 私有数据', 'OPPO Private Data')} ---');

@@ -41,6 +41,8 @@ pub struct PhotoDetails {
     pub edr_scale: Option<f64>,
     pub gain_map_max: Option<f64>,
 
+    pub apple: Option<serde_json::Value>,
+
     // OPPO private tail data, see `oppo_details`. Absent without a tail.
     pub oppo: Option<serde_json::Value>,
     // Xiaomi private photo data, see `xiaomi_details`. Absent when none of
@@ -120,6 +122,9 @@ impl PhotoDetails {
         }
         if let Some(v) = &self.oppo {
             map.insert("oppo".into(), v.clone());
+        }
+        if let Some(v) = &self.apple {
+            map.insert("apple".into(), v.clone());
         }
         if let Some(v) = &self.xiaomi {
             map.insert("xiaomi".into(), v.clone());
@@ -357,6 +362,47 @@ fn format_date_time(raw: String) -> String {
     }
 }
 
+// Apple MakerNote offsets are relative to the note, independent of the
+// enclosing EXIF byte order. Tags 33 and 48 are raw camera parameters.
+fn apple_maker_details(note: &[u8]) -> Option<serde_json::Value> {
+    const HEADER: &[u8] = b"Apple iOS\0\0\x01MM";
+    if !note.starts_with(HEADER) {
+        return None;
+    }
+    let bo = Bo(true);
+    let entries = read_ifd(note, bo, HEADER.len() as u32)?;
+    let mut fields = serde_json::Map::new();
+    for e in &entries {
+        let key = match e.tag {
+            1 => "version",
+            4 => "aeStable",
+            7 => "afStable",
+            17 => "contentIdentifier",
+            33 => "hdrHeadroom",
+            39 => "signalToNoiseRatio",
+            43 => "photoIdentifier",
+            45 => "colorTemperature",
+            47 => "focusPosition",
+            48 => "hdrGain",
+            61 => "afConfidence",
+            _ => continue,
+        };
+        let value = match (e.tag, e.typ, e.count) {
+            (17 | 43, 2, _) => read_ascii(note, bo, e).map(serde_json::Value::from),
+            (33 | 39 | 48, 10, 1) => read_srational(note, bo, e)
+                .filter(|(_, d)| *d != 0)
+                .map(|(n, d)| serde_json::Value::from(f64::from(n) / f64::from(d))),
+            (4 | 7, 9, 1) if e.val_offset <= 1 => Some((e.val_offset == 1).into()),
+            (1 | 45 | 47 | 61, 9, 1) => Some(bo.i32(&e.val_bytes).into()),
+            _ => None,
+        };
+        if let Some(value) = value {
+            fields.insert(key.into(), value);
+        }
+    }
+    (!fields.is_empty()).then_some(serde_json::Value::Object(fields))
+}
+
 /// Parse EXIF IFD0 and ExifSubIFD tags from raw TIFF data.
 fn parse_tiff_exif(tiff: &[u8], details: &mut PhotoDetails) {
     let (bo, ifd0_off) = match tiff_header(tiff) {
@@ -415,6 +461,10 @@ fn parse_tiff_exif(tiff: &[u8], details: &mut PhotoDetails) {
                         if let Some((n, d)) = read_srational(tiff, bo, e) {
                             details.exposure_bias = format_exposure_bias(n, d);
                         }
+                    }
+                    0x927C if e.typ == 7 && details.apple.is_none() => {
+                        details.apple =
+                            entry_bytes(tiff, bo, e).and_then(|note| apple_maker_details(&note));
                     }
                     0x920A => {
                         if let Some((n, d)) = read_urational(tiff, bo, e) {
@@ -708,6 +758,17 @@ pub fn inspect_photo_details<P: AsRef<Path>>(path: P) -> Result<PhotoDetails, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_details_use_note_relative_offsets_and_preserve_false() {
+        let mut note = crate::styles_scaffold::build_maker_note();
+        let fields = apple_maker_details(&note).unwrap();
+        assert_eq!(fields["photoIdentifier"].as_str().unwrap().len(), 36);
+        note[16..28].copy_from_slice(&[0, 4, 0, 9, 0, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(apple_maker_details(&note).unwrap()["aeStable"], false);
+        note[0] = 0;
+        assert!(apple_maker_details(&note).is_none());
+    }
 
     #[test]
     fn apple_auxiliary_requires_primary_link_and_uses_linear_xmp_headroom() {
