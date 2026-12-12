@@ -384,6 +384,20 @@ fn validate_finished_jpeg(bytes: &[u8], metadata: &IsoMeta) -> Result<(), String
 /// orientation and the preserved Exif Orientation tag is normalized to 1, so
 /// ordinary JPEG readers do not rotate the result a second time.
 pub fn export_static_hdr_jpeg_from_heif(data: &[u8]) -> Result<HeifStaticHdrJpegExport, String> {
+    export_static_hdr_jpeg_from_heif_with_xmp(data, |_| Ok(None))
+}
+
+/// Same as [`export_static_hdr_jpeg_from_heif`], but lets a caller (Task B
+/// `google-jpeg`) supply an XMP packet derived from the finalized gain-map
+/// JPEG byte length while preserving source Exif, ICC profile and exact ISO
+/// gain-map parameters in one pass.
+pub fn export_static_hdr_jpeg_from_heif_with_xmp<F>(
+    data: &[u8],
+    build_xmp: F,
+) -> Result<HeifStaticHdrJpegExport, String>
+where
+    F: FnOnce(usize) -> Result<Option<Vec<u8>>, String>,
+{
     let meta = crate::isobmff::parse_source_meta(data)
         .map_err(|error| invalid("container parse", error))?;
 
@@ -444,21 +458,34 @@ pub fn export_static_hdr_jpeg_from_heif(data: &[u8]) -> Result<HeifStaticHdrJpeg
         &gain_image.pixels,
     )?;
     let exif_tiff = bare_tiff_from_heif_exif(data)?;
-    let static_metadata = StaticJpegMetadata {
-        exif_tiff: exif_tiff.as_deref(),
-        icc_profile: primary.icc_profile.as_deref(),
-        xmp_packet: None,
+    let assemble = |xmp: Option<&[u8]>| -> Result<HdrJpegExport, String> {
+        let static_metadata = StaticJpegMetadata {
+            exif_tiff: exif_tiff.as_deref(),
+            icc_profile: primary.icc_profile.as_deref(),
+            xmp_packet: xmp,
+        };
+        if let Some(exact) = &gain.exact_iso_parameters {
+            jpeg_export::assemble_hdr_jpeg_with_iso_parameters(
+                &primary_jpeg,
+                &gain_jpeg,
+                &gain.metadata,
+                static_metadata,
+                exact,
+            )
+        } else {
+            jpeg_export::assemble_hdr_jpeg(
+                &primary_jpeg,
+                &gain_jpeg,
+                &gain.metadata,
+                static_metadata,
+            )
+        }
     };
-    let assembled = if let Some(exact) = &gain.exact_iso_parameters {
-        jpeg_export::assemble_hdr_jpeg_with_iso_parameters(
-            &primary_jpeg,
-            &gain_jpeg,
-            &gain.metadata,
-            static_metadata,
-            exact,
-        )?
+    let baseline = assemble(None)?;
+    let assembled = if let Some(xmp_bytes) = build_xmp(baseline.gain_map_len())? {
+        assemble(Some(&xmp_bytes))?
     } else {
-        jpeg_export::assemble_hdr_jpeg(&primary_jpeg, &gain_jpeg, &gain.metadata, static_metadata)?
+        baseline
     };
     validate_finished_jpeg(&assembled.bytes, &gain.metadata)?;
 

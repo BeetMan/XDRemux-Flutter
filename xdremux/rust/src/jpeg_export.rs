@@ -9,7 +9,10 @@ use std::ops::Range;
 use crate::iso21496::IsoMeta;
 
 // Re-exported here so the integration layer has one JPEG-export entry point.
-pub use crate::jpeg_export_heif::{export_static_hdr_jpeg_from_heif, HeifStaticHdrJpegExport};
+pub use crate::jpeg_export_heif::{
+    export_static_hdr_jpeg_from_heif, export_static_hdr_jpeg_from_heif_with_xmp,
+    HeifStaticHdrJpegExport,
+};
 
 /// Integration-test bridge returning the standard-ISO source gain plane in
 /// its storage orientation. This is intentionally narrow: production callers
