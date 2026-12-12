@@ -1953,6 +1953,32 @@ pub extern "C" fn xdremux_export_google_motion_photo(
     })
 }
 
+/// Pair an already-converted Apple Live Photo still with its source MOV,
+/// adding Photographic Styles companion movie tracks when needed, and publish
+/// as a `.pvt` bundle (`bundle != 0`) or sibling `.heic` + `.mov`.
+#[no_mangle]
+pub extern "C" fn xdremux_pair_apple_live_movie(
+    still_path: *const c_char,
+    source_movie_path: *const c_char,
+    bundle: u8,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match (
+            ffi_guard::read_cstr(still_path),
+            ffi_guard::read_cstr(source_movie_path),
+        ) {
+            (Some(s), Some(m)) => pipeline::pair_apple_live_movie(&s, &m, bundle != 0),
+            _ => serde_json::json!({
+                "success": false,
+                "errorMessage": "still or movie path is missing or not UTF-8",
+            }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 /// Ask the conversion running under `handle` (from
 /// [xdremux_progress_begin]) to stop. Safe from any thread. The worker
 /// checks the flag between tiles and returns a failed [ConversionResult]

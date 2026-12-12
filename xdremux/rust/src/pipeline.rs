@@ -829,6 +829,82 @@ pub fn export_google_motion_photo(
     }
 }
 
+/// Pair an already-converted Apple Live Photo still at `still_path` with its
+/// original companion video at `source_movie_path`, attaching Apple
+/// Photographic Styles companion movie tracks when `still_path` carries Styles
+/// and `source_movie_path` does not yet have them, then publishing either as a
+/// `<stem>.pvt` bundle (`bundle == true`) or sibling `.heic` + `.mov`.
+pub fn pair_apple_live_movie(still_path: &str, source_movie_path: &str, bundle: bool) -> Value {
+    let still_p = std::path::Path::new(still_path);
+    let src_mov_p = std::path::Path::new(source_movie_path);
+    let result = (|| -> Result<Value, String> {
+        let still_bytes = std::fs::read(still_p)
+            .map_err(|e| format!("failed to read converted still {}: {e}", still_p.display()))?;
+        let movie_bytes = std::fs::read(src_mov_p)
+            .map_err(|e| format!("failed to read source MOV {}: {e}", src_mov_p.display()))?;
+        if !crate::live_photo::existing_pair_is_valid(&still_bytes, &movie_bytes) {
+            return Err(
+                "converted still and source MOV do not share a valid Apple ContentIdentifier"
+                    .into(),
+            );
+        }
+        let mut movie_styles_attached = false;
+        let final_movie = if crate::live_photo_styles::still_has_styles(&still_bytes)
+            && !crate::live_photo_styles::movie_has_style_tracks(&movie_bytes)
+        {
+            let level = crate::live_photo_styles::MovieStyleLevel::from_env();
+            let attached =
+                crate::live_photo_styles::attach_style_tracks(&movie_bytes, &still_bytes, level)?;
+            movie_styles_attached = level != crate::live_photo_styles::MovieStyleLevel::Off;
+            attached
+        } else {
+            movie_bytes
+        };
+        if !crate::live_photo::existing_pair_is_valid(&still_bytes, &final_movie) {
+            return Err("styled MOV lost Apple Live Photo ContentIdentifier pairing".into());
+        }
+        if bundle {
+            let bundle_path = still_p.with_extension("pvt");
+            let temp_mov = TempStageFile::for_output(
+                still_p.with_extension("mov").to_string_lossy().as_ref(),
+            )?;
+            std::fs::write(&temp_mov.0, &final_movie)
+                .map_err(|e| format!("failed to stage MOV: {e}"))?;
+            let paths = crate::live_photo_bundle::write_bundle(still_p, &temp_mov.0, &bundle_path)?;
+            let _ = std::fs::remove_file(still_p);
+            Ok(json!({
+                "success": true,
+                "bundlePath": paths.bundle.to_string_lossy(),
+                "stillPath": paths.still.to_string_lossy(),
+                "videoPath": paths.movie.to_string_lossy(),
+                "movieStylesAttached": movie_styles_attached,
+            }))
+        } else {
+            let out_mov = still_p.with_extension("mov");
+            let same_mov = std::fs::canonicalize(src_mov_p)
+                .ok()
+                .zip(std::fs::canonicalize(&out_mov).ok())
+                .is_some_and(|(a, b)| a == b)
+                || src_mov_p == out_mov;
+            if same_mov {
+                return Err("paired MOV output must not overwrite the original MOV".into());
+            }
+            crate::live_photo_publish::publish_replacing_file(&out_mov, &final_movie)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "success": true,
+                "stillPath": still_p.to_string_lossy(),
+                "videoPath": out_mov.to_string_lossy(),
+                "movieStylesAttached": movie_styles_attached,
+            }))
+        }
+    })();
+    match result {
+        Ok(v) => v,
+        Err(e) => json!({ "success": false, "errorMessage": e }),
+    }
+}
+
 /// Pre-conversion plan for one input: classification, Huawei admission,
 /// Motion Photo flag, and the output file name. Read-only.
 pub fn plan_output(input: &str, config_json: &str) -> Value {

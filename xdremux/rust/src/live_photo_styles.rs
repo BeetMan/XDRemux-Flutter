@@ -1049,6 +1049,19 @@ fn merge_movie_meta(moov: &[u8], extra: &[MetaItem]) -> Result<Vec<u8>, String> 
 // Entry point
 // ---------------------------------------------------------------------------
 
+/// True when the MOV already carries Apple Photographic Styles companion tracks
+/// (`com.apple.quicktime.video-map.smart-style-linear-thumbnail`).
+pub fn movie_has_style_tracks(mov: &[u8]) -> bool {
+    let Ok(top) = scan_boxes(mov, 0, mov.len()) else {
+        return false;
+    };
+    top.iter().find(|b| &b.kind == b"moov").is_some_and(|moov| {
+        mov[moov.offset..moov.end()]
+            .windows(THUMBNAIL_TAG.len())
+            .any(|w| w == THUMBNAIL_TAG)
+    })
+}
+
 /// Add the Photographic Styles companion tracks to a paired Live Photo MOV.
 ///
 /// `still_heic` is the paired still; it must carry the Styles plist. Source
