@@ -220,12 +220,14 @@ class XdRemuxService {
   static Future<bool> verifyOutputForBackend(
     ConversionBackend backend,
     String path, {
+    OutputContainer outputContainer = OutputContainer.heic,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
     bool applePortrait = false,
   }) {
     return _backends[backend]!.verifyOutput(
       path,
+      outputContainer: outputContainer,
       applePhotographicStyles: applePhotographicStyles,
       applePhotographicStyles3: applePhotographicStyles3,
       applePortrait: applePortrait,

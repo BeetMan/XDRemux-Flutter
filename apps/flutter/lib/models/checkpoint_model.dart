@@ -92,6 +92,11 @@ class CheckpointItem {
   final Map<String, dynamic>? motionPhoto;
   final String motionPhotoMode;
 
+  /// Verified Apple Live Photo companion video and chosen Google Motion Photo
+  /// export target, persisted so resuming restores the exact pair & format.
+  final String? appleLiveMoviePath;
+  final String appleLivePhotoMode;
+
   CheckpointItem({
     required this.inputPath,
     required this.outputPath,
@@ -111,6 +116,8 @@ class CheckpointItem {
     this.huaweiPortrait,
     this.motionPhoto,
     this.motionPhotoMode = 'livePhotoPair',
+    this.appleLiveMoviePath,
+    this.appleLivePhotoMode = 'googleHeic',
   });
 
   Map<String, dynamic> toJson() => {
@@ -135,6 +142,10 @@ class CheckpointItem {
         if (huaweiPortrait != null) 'huaweiPortrait': huaweiPortrait,
         if (motionPhoto != null) 'motionPhoto': motionPhoto,
         'motionPhotoMode': motionPhotoMode,
+        if (appleLiveMoviePath != null)
+          'appleLiveMoviePath': appleLiveMoviePath,
+        if (appleLiveMoviePath != null)
+          'appleLivePhotoMode': appleLivePhotoMode,
       };
 
   factory CheckpointItem.fromJson(Map<String, dynamic> json) {
@@ -164,6 +175,8 @@ class CheckpointItem {
               ? Map<String, dynamic>.from(json['motionPhoto'] as Map)
               : null,
       motionPhotoMode: json['motionPhotoMode'] as String? ?? 'livePhotoPair',
+      appleLiveMoviePath: json['appleLiveMoviePath'] as String?,
+      appleLivePhotoMode: json['appleLivePhotoMode'] as String? ?? 'googleHeic',
     );
   }
 

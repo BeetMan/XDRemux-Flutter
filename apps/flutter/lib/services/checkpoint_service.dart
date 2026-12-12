@@ -218,7 +218,12 @@ class CheckpointService {
       'family': config.family.name,
       'backend': config.backend.name,
       'outputMode': config.outputMode.name,
+      'outputContainer': config.outputContainer.name,
       'oppoCompatibility': config.oppoCompatibility.name,
+      'applePhotographicStyles': config.applePhotographicStyles,
+      'applePhotographicStyles3': config.applePhotographicStyles3,
+      'applePortrait': config.applePortrait,
+      'appleLivePhotoDefaultMode': config.appleLivePhotoDefaultMode.name,
       'outputDirectory': config.outputDirectory,
       'fileNameSuffix': config.fileNameSuffix,
     });
@@ -372,6 +377,8 @@ class CheckpointService {
         huaweiPortrait: item.huaweiPortrait,
         motionPhoto: item.motionPhoto?.toJson(),
         motionPhotoMode: item.motionPhotoMode.name,
+        appleLiveMoviePath: item.appleLiveMoviePath,
+        appleLivePhotoMode: item.appleLivePhotoMode.name,
       );
     }).toList();
   }

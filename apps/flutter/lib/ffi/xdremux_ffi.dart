@@ -473,6 +473,42 @@ class XdRemuxFFI {
       ffi.Bool Function(ffi.Pointer<Utf8>),
       bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_huawei_portrait_output');
 
+  static final _verifyHdrJpegOutput = _lib.lookupFunction<
+      ffi.Bool Function(ffi.Pointer<Utf8>),
+      bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_hdr_jpeg_output');
+
+  static final _discoverAppleLiveMovie = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>)>(
+    'xdremux_discover_apple_live_movie',
+  );
+
+  static final _verifyAppleLivePair = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
+    'xdremux_verify_apple_live_pair',
+  );
+
+  static final _exportGoogleMotionPhoto = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+      )>('xdremux_export_google_motion_photo');
+
+  static final _verifyGoogleMotionPhotoOutput = _lib.lookupFunction<
+      ffi.Bool Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
+      bool Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
+    'xdremux_verify_google_motion_photo_output',
+  );
+
   static final _writebackReturnedPhoto = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>,
           ffi.Pointer<Utf8>, ffi.Uint8, ffi.Uint8),
@@ -1042,6 +1078,7 @@ class XdRemuxFFI {
     String inputPath,
     String outputPath, {
     required String outputMode,
+    String outputContainer = 'heic',
     required String oppoCompatibility,
     required String oppoCameraTail,
     bool applePhotographicStyles = false,
@@ -1053,6 +1090,7 @@ class XdRemuxFFI {
     final outPtr = outputPath.toNativeUtf8();
     final cfgJson = jsonEncode(<String, dynamic>{
       'outputMode': outputMode,
+      'outputContainer': outputContainer,
       'oppoCompatibility': oppoCompatibility,
       'oppoCameraTail': oppoCameraTail,
       'applePhotographicStyles': applePhotographicStyles,
@@ -1098,6 +1136,7 @@ class XdRemuxFFI {
   static Map<String, dynamic> planOutput(
     String inputPath, {
     required String outputMode,
+    String outputContainer = 'heic',
     required String oppoCompatibility,
     required String oppoCameraTail,
     bool applePhotographicStyles = false,
@@ -1107,6 +1146,7 @@ class XdRemuxFFI {
     final inPtr = inputPath.toNativeUtf8();
     final cfgJson = jsonEncode(<String, dynamic>{
       'outputMode': outputMode,
+      'outputContainer': outputContainer,
       'oppoCompatibility': oppoCompatibility,
       'oppoCameraTail': oppoCameraTail,
       'applePhotographicStyles': applePhotographicStyles,
@@ -1130,6 +1170,127 @@ class XdRemuxFFI {
       if (report != ffi.nullptr) _freeString(report);
       calloc.free(inPtr);
       calloc.free(cfgJson);
+    }
+  }
+
+  /// Verify a dual-layer ISO 21496-1 HDR JPEG output.
+  static bool verifyHdrJpegOutput(String path) {
+    final p = path.toNativeUtf8();
+    try {
+      return _verifyHdrJpegOutput(p);
+    } catch (_) {
+      return false;
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  /// Discover a verified same-stem Apple Live Photo companion video next to
+  /// [stillPath].
+  static Map<String, dynamic> discoverAppleLiveMovie(String stillPath) {
+    final p = stillPath.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _discoverAppleLiveMovie(p);
+      if (ptr == ffi.nullptr) return <String, dynamic>{'found': false};
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{'found': false};
+    } catch (_) {
+      return <String, dynamic>{'found': false};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(p);
+    }
+  }
+
+  /// Verify an explicit Apple Live Photo `(stillPath, moviePath)` pair.
+  static Map<String, dynamic> verifyAppleLivePair(
+    String stillPath,
+    String moviePath,
+  ) {
+    final s = stillPath.toNativeUtf8();
+    final m = moviePath.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _verifyAppleLivePair(s, m);
+      if (ptr == ffi.nullptr) {
+        return <String, dynamic>{
+          'paired': false,
+          'errorMessage': 'Rust verify_apple_live_pair returned null',
+        };
+      }
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{
+        'paired': false,
+        'errorMessage': 'Malformed JSON from verify_apple_live_pair',
+      };
+    } catch (e) {
+      return <String, dynamic>{'paired': false, 'errorMessage': '$e'};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(s);
+      calloc.free(m);
+    }
+  }
+
+  /// Export a verified Apple Live Photo pair as a single Google Motion Photo
+  /// ([target]: `'google-heic'` or `'google-jpeg'`).
+  static Map<String, dynamic> exportGoogleMotionPhoto(
+    String stillPath,
+    String moviePath,
+    String outputPath,
+    String target,
+  ) {
+    final s = stillPath.toNativeUtf8();
+    final m = moviePath.toNativeUtf8();
+    final o = outputPath.toNativeUtf8();
+    final t = target.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _exportGoogleMotionPhoto(s, m, o, t);
+      if (ptr == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'errorMessage': 'Rust export_google_motion_photo returned null',
+        };
+      }
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'errorMessage': 'Malformed JSON from export_google_motion_photo',
+      };
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'errorMessage': '$e'};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(s);
+      calloc.free(m);
+      calloc.free(o);
+      calloc.free(t);
+    }
+  }
+
+  /// Verify a Google Motion Photo output for [target] (`'google-heic'` or
+  /// `'google-jpeg'`).
+  static bool verifyGoogleMotionPhotoOutput(String path, String target) {
+    final p = path.toNativeUtf8();
+    final t = target.toNativeUtf8();
+    try {
+      return _verifyGoogleMotionPhotoOutput(p, t);
+    } catch (_) {
+      return false;
+    } finally {
+      calloc.free(p);
+      calloc.free(t);
     }
   }
 

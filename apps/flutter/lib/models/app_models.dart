@@ -77,6 +77,79 @@ enum OutputMode {
   }
 }
 
+/// Output image container format. Independent of target platform; HEIC stays
+/// default and preserves existing configs. Dual-layer HDR JPEG re-encodes
+/// primary and gain map as 8-bit quality-95 JPEGs (lossy).
+enum OutputContainer {
+  heic,
+  jpeg;
+
+  String get wire => name;
+
+  String get extension => this == OutputContainer.jpeg ? 'jpg' : 'heic';
+
+  String get appTitle {
+    switch (this) {
+      case OutputContainer.heic:
+        return t('HEIC（默认）', 'HEIC (Default)');
+      case OutputContainer.jpeg:
+        return t('HDR JPEG（有损）', 'HDR JPEG (Lossy)');
+    }
+  }
+
+  String get appHelp {
+    switch (this) {
+      case OutputContainer.heic:
+        return t(
+          '保留原图 HEVC 主图与完整 HDR / 摄影风格 / 人像兼容能力。',
+          'Preserves original HEVC primary and full HDR / Photographic Styles / Portrait compatibility.',
+        );
+      case OutputContainer.jpeg:
+        return t(
+          '输出 8 位双层 ISO 21496-1 HDR JPEG（质量 95，有损），便于跨平台分享；不支持摄影风格、人像图层与 OPPO 私有尾部。',
+          'Exports an 8-bit dual-layer ISO 21496-1 HDR JPEG (quality 95, lossy) for sharing; incompatible with Styles, Portrait layers, and OPPO private tails.',
+        );
+    }
+  }
+}
+
+/// Per-card and default handling for Apple Live Photo pairs (HEIC + MOV) in
+/// the main conversion queue.
+enum AppleLivePhotoMode {
+  /// Export one Android-readable Google Motion Photo HEIC (`*_MP.heic`),
+  /// preserving compressed HEVC still and original MOV losslessly.
+  googleHeic,
+
+  /// Export one Android-readable Google Motion Photo dual-layer HDR JPEG
+  /// (`*_MP.jpg`, lossy JPEG + original MOV) for Google Photos HDR playback.
+  googleJpeg,
+
+  /// Ignore the paired MOV and treat the HEIC as an ordinary still photo.
+  stillOnly;
+
+  String? get rustTarget {
+    switch (this) {
+      case AppleLivePhotoMode.googleHeic:
+        return 'google-heic';
+      case AppleLivePhotoMode.googleJpeg:
+        return 'google-jpeg';
+      case AppleLivePhotoMode.stillOnly:
+        return null;
+    }
+  }
+
+  String get displayName {
+    switch (this) {
+      case AppleLivePhotoMode.googleHeic:
+        return t('Google HEIC（无损）', 'Google HEIC (Lossless)');
+      case AppleLivePhotoMode.googleJpeg:
+        return t('Google JPEG（HDR 有损）', 'Google JPEG (HDR Lossy)');
+      case AppleLivePhotoMode.stillOnly:
+        return t('仅静帧', 'Still only');
+    }
+  }
+}
+
 /// Watermark handling for the Apple/OPPO round-trip workflow.
 ///
 /// `isolate` currently keeps the visible raster watermark but prevents the
@@ -467,6 +540,7 @@ class ConversionConfig {
   Family family;
   ConversionBackend backend;
   OutputMode outputMode;
+  OutputContainer outputContainer;
   String? outputDirectory;
   OppoCompatMode oppoCompatibility;
   OppoCameraTailMode oppoCameraTail;
@@ -487,6 +561,9 @@ class ConversionConfig {
   /// Default per-card handling for Motion Photos (per-card choice overrides).
   MotionPhotoMode motionPhotoDefaultMode;
 
+  /// Default per-card handling for Apple Live Photo pairs (HEIC + MOV).
+  AppleLivePhotoMode appleLivePhotoDefaultMode;
+
   /// Package Live Photo pairs as Apple `.pvt` bundles (`<stem>.pvt/` holding
   /// the HEIC, MOV and metadata.plist) instead of loose sibling files. On by
   /// default; settings saved without the key (0.4.5 and earlier) get it too.
@@ -497,6 +574,7 @@ class ConversionConfig {
     this.family = Family.auto,
     this.backend = ConversionBackend.rust,
     this.outputMode = OutputMode.oppo,
+    this.outputContainer = OutputContainer.heic,
     this.outputDirectory,
     this.oppoCompatibility = OppoCompatMode.on,
     this.oppoCameraTail = OppoCameraTailMode.automatic,
@@ -510,6 +588,7 @@ class ConversionConfig {
     this.autoSaveToGallery = false,
     this.hardwareEncode = false,
     this.motionPhotoDefaultMode = MotionPhotoMode.livePhotoPair,
+    this.appleLivePhotoDefaultMode = AppleLivePhotoMode.googleHeic,
     this.livePhotoBundle = true,
   });
 
@@ -519,6 +598,7 @@ class ConversionConfig {
     'family': family.name,
     'backend': backend.name,
     'outputMode': outputMode.name,
+    'outputContainer': outputContainer.name,
     'outputDirectory': outputDirectory,
     'oppoCompatibility': oppoCompatibility.name,
     'oppoCameraTail': oppoCameraTail.name,
@@ -532,6 +612,7 @@ class ConversionConfig {
     'autoSaveToGallery': autoSaveToGallery,
     'hardwareEncode': hardwareEncode,
     'motionPhotoDefaultMode': motionPhotoDefaultMode.name,
+    'appleLivePhotoDefaultMode': appleLivePhotoDefaultMode.name,
     'livePhotoBundle': livePhotoBundle,
   };
 
@@ -549,6 +630,10 @@ class ConversionConfig {
       outputMode: OutputMode.values.firstWhere(
         (e) => e.name == json['outputMode'],
         orElse: () => OutputMode.oppo,
+      ),
+      outputContainer: OutputContainer.values.firstWhere(
+        (e) => e.name == json['outputContainer'],
+        orElse: () => OutputContainer.heic,
       ),
       outputDirectory: json['outputDirectory'] as String?,
       oppoCompatibility: OppoCompatMode.values.firstWhere(
@@ -574,6 +659,10 @@ class ConversionConfig {
         (e) => e.name == json['motionPhotoDefaultMode'],
         orElse: () => MotionPhotoMode.livePhotoPair,
       ),
+      appleLivePhotoDefaultMode: AppleLivePhotoMode.values.firstWhere(
+        (e) => e.name == json['appleLivePhotoDefaultMode'],
+        orElse: () => AppleLivePhotoMode.googleHeic,
+      ),
       livePhotoBundle: json['livePhotoBundle'] as bool? ?? true,
     );
   }
@@ -583,6 +672,7 @@ class ConversionConfig {
     family: family,
     backend: backend,
     outputMode: outputMode,
+    outputContainer: outputContainer,
     outputDirectory: outputDirectory,
     oppoCompatibility: oppoCompatibility,
     oppoCameraTail: oppoCameraTail,
@@ -596,6 +686,7 @@ class ConversionConfig {
     autoSaveToGallery: autoSaveToGallery,
     hardwareEncode: hardwareEncode,
     motionPhotoDefaultMode: motionPhotoDefaultMode,
+    appleLivePhotoDefaultMode: appleLivePhotoDefaultMode,
     livePhotoBundle: livePhotoBundle,
   );
 
@@ -607,6 +698,9 @@ class ConversionConfig {
     String inputPath, {
     String? fallbackDir,
     String? captureModeFolderName,
+    OutputContainer? container,
+    AppleLivePhotoMode? appleLivePhotoMode,
+    bool hasAppleLiveMovie = false,
   }) {
     final input = File(inputPath);
     // Imported transfer inputs are checkpoint-owned; defaults must never write
@@ -639,10 +733,19 @@ class ConversionConfig {
         ? '$baseDirectory${Platform.pathSeparator}$captureModeFolderName'
         : baseDirectory;
     final stem = input.uri.pathSegments.last.replaceAll(
-      RegExp(r'\.heic$', caseSensitive: false),
+      RegExp(r'\.(heic|heif|jpg|jpeg)$', caseSensitive: false),
       '',
     );
-    return '$dir${Platform.pathSeparator}$stem$fileNameSuffix.heic';
+    if (hasAppleLiveMovie &&
+        appleLivePhotoMode != null &&
+        appleLivePhotoMode != AppleLivePhotoMode.stillOnly) {
+      final ext = appleLivePhotoMode == AppleLivePhotoMode.googleJpeg
+          ? 'jpg'
+          : 'heic';
+      return '$dir${Platform.pathSeparator}${stem}_MP.$ext';
+    }
+    final effectiveContainer = container ?? outputContainer;
+    return '$dir${Platform.pathSeparator}$stem$fileNameSuffix.${effectiveContainer.extension}';
   }
 }
 
@@ -873,6 +976,28 @@ class QueueItem {
   /// default policy (skip) at ingest time.
   MotionPhotoMode motionPhotoMode;
 
+  /// Verified Apple Live Photo companion video (`.mov`/`.mp4`) discovered next
+  /// to or picked alongside [inputPath], matched by ContentIdentifier.
+  String? appleLiveMoviePath;
+
+  /// Non-null when a same-stem sibling video failed ContentIdentifier pairing
+  /// or had multiple conflicting candidates.
+  String? appleLivePairError;
+
+  /// Cover timestamp extracted from [appleLiveMoviePath], when known.
+  int? appleLiveTimestampUs;
+  String? appleLiveTimestampSource;
+
+  /// Per-card handling for Apple Live Photo pairs (`Google HEIC`, `Google JPEG`
+  /// or `stillOnly`).
+  AppleLivePhotoMode appleLivePhotoMode;
+
+  bool get hasAppleLivePair =>
+      appleLiveMoviePath != null && appleLiveMoviePath!.isNotEmpty;
+
+  bool get exportsGoogleMotionPhoto =>
+      hasAppleLivePair && appleLivePhotoMode != AppleLivePhotoMode.stillOnly;
+
   /// Backend captured when this item starts, so progress/cancellation remain
   /// tied to the request even if settings change for a later batch.
   ConversionBackend backend;
@@ -920,6 +1045,11 @@ class QueueItem {
     this.huaweiPortrait,
     this.motionPhoto,
     this.motionPhotoMode = MotionPhotoMode.livePhotoPair,
+    this.appleLiveMoviePath,
+    this.appleLivePairError,
+    this.appleLiveTimestampUs,
+    this.appleLiveTimestampSource,
+    this.appleLivePhotoMode = AppleLivePhotoMode.googleHeic,
     this.backend = ConversionBackend.rust,
     this.startedAt,
     this.finishedAt,

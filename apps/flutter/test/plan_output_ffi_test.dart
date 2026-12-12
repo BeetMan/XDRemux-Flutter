@@ -4,18 +4,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/services/plan_admission.dart';
 
-/// Needs the compiled core and a photo the Styles request cannot serve:
+/// Needs the compiled core and an iPhone 16e sample (`IMG_0015.HEIC`):
 /// ```
 /// XDREMUX_IMG0015_SAMPLE="/path/IMG_0015.HEIC" flutter test --no-pub test/plan_output_ffi_test.dart
 /// ```
 void main() {
   final sample = Platform.environment['XDREMUX_IMG0015_SAMPLE'];
-  test('the queue learns from the core, before any run, why a photo stays as it is', () {
-    const options = <String, dynamic>{
-      'outputMode': 'apple',
-      'oppoCompatibility': 'off',
-      'oppoCameraTail': 'off',
-    };
+  test('IMG_0015 plans convertible with Styles and refuses incompatible JPEG+Styles', () {
+    // With Apple MakerNote tag 49 recognized as relocatable, IMG_0015 plans
+    // convertible for Photographic Styles.
     final styled = XdRemuxFFI.planOutput(
       sample!,
       oppoCompatibility: 'off',
@@ -24,18 +21,22 @@ void main() {
       applePhotographicStyles: true,
     );
     expect(styled['success'], true, reason: '$styled');
-    final refusal = planRefusal(styled);
-    expect(refusal, isNotNull, reason: '$styled');
+    expect(planRefusal(styled), isNull, reason: '$styled');
+
+    // Asking for an incompatible combination (HDR JPEG + Apple Styles) is
+    // refused by the core's plan before any run starts.
+    final refused = XdRemuxFFI.planOutput(
+      sample,
+      oppoCompatibility: 'off',
+      oppoCameraTail: 'off',
+      outputMode: 'apple',
+      outputContainer: 'jpeg',
+      applePhotographicStyles: true,
+    );
+    expect(refused['success'], true, reason: '$refused');
+    final refusal = planRefusal(refused);
+    expect(refusal, isNotNull, reason: '$refused');
     expect(refusal!.kind, PlanRefusalKind.request);
     expect(refusal.reason, isNotEmpty);
-
-    // The same photo converts when the settings do not ask for that layer.
-    final plain = XdRemuxFFI.planOutput(
-      sample,
-      oppoCompatibility: options['oppoCompatibility'] as String,
-      oppoCameraTail: options['oppoCameraTail'] as String,
-      outputMode: options['outputMode'] as String,
-    );
-    expect(planRefusal(plain), isNull, reason: '$plain');
   }, skip: sample == null ? 'needs XDREMUX_IMG0015_SAMPLE' : false);
 }

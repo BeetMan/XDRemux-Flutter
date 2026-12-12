@@ -12,6 +12,7 @@ class ConversionRequest {
   final String id;
   final ConversionBackend backend;
   final OutputMode outputMode;
+  final OutputContainer outputContainer;
   final String inputPath;
   final String outputPath;
   final int oppoCompat;
@@ -26,6 +27,7 @@ class ConversionRequest {
     required this.id,
     required this.backend,
     this.outputMode = OutputMode.oppo,
+    this.outputContainer = OutputContainer.heic,
     required this.inputPath,
     required this.outputPath,
     required this.oppoCompat,
@@ -141,6 +143,7 @@ abstract class ConversionBackendAdapter {
   /// a run wrote.
   Future<bool> verifyOutput(
     String path, {
+    OutputContainer outputContainer = OutputContainer.heic,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
     bool applePortrait = false,
@@ -212,14 +215,15 @@ class RustConversionBackend implements ConversionBackendAdapter {
     // style-editing UI driver), so emit it whenever PS3 output is requested.
     final effectiveStyles =
         request.applePhotographicStyles || request.applePhotographicStyles3;
-    // Photographic Styles 3 uses the unified Rust pipeline so macOS 27+ Apple
-    // Silicon performs single-pass native inference, assembly, NeutrinoCore
-    // readback, and atomic publication without ever falling back to blank
-    // placeholders or leaving intermediate Styles 2 files on disk.
-    if (request.applePhotographicStyles3) {
+    // Photographic Styles 3 and dual-layer HDR JPEG both use the unified Rust
+    // pipeline so conversion, readback verification, and atomic publication
+    // happen in one transactional pass.
+    if (request.applePhotographicStyles3 ||
+        request.outputContainer == OutputContainer.jpeg) {
       if (request.progressHandle != 0) {
         _activeHandles[request.id] = request.progressHandle;
       }
+      final isJpeg = request.outputContainer == OutputContainer.jpeg;
       final result = await (() async {
         try {
           return await Isolate.run(() {
@@ -227,11 +231,15 @@ class RustConversionBackend implements ConversionBackendAdapter {
               request.inputPath,
               request.outputPath,
               outputMode: request.outputMode == OutputMode.apple ? 'apple' : 'oppo',
+              outputContainer: request.outputContainer.wire,
               oppoCompatibility: _oppoCompatName(effectiveOppoCompat),
-              oppoCameraTail: _oppoCameraTailName(effectiveOppoCameraTail),
-              applePhotographicStyles: true,
-              applePhotographicStyles3: true,
-              applePortrait: request.applePortrait,
+              oppoCameraTail: _oppoCameraTailName(
+                isJpeg ? 255 : effectiveOppoCameraTail,
+              ),
+              applePhotographicStyles: isJpeg ? false : effectiveStyles,
+              applePhotographicStyles3:
+                  isJpeg ? false : request.applePhotographicStyles3,
+              applePortrait: isJpeg ? false : request.applePortrait,
               progressHandle: request.progressHandle,
             );
             final cancelled = report['cancelled'] == true;
@@ -348,10 +356,14 @@ class RustConversionBackend implements ConversionBackendAdapter {
   @override
   Future<bool> verifyOutput(
     String path, {
+    OutputContainer outputContainer = OutputContainer.heic,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
     bool applePortrait = false,
   }) async {
+    if (outputContainer == OutputContainer.jpeg) {
+      return XdRemuxFFI.verifyHdrJpegOutput(path);
+    }
     return XdRemuxFFI.carriesRequestedOutput(
       path,
       applePhotographicStyles: applePhotographicStyles,
@@ -476,10 +488,12 @@ class SwiftConversionBackend implements ConversionBackendAdapter {
   @override
   Future<bool> verifyOutput(
     String path, {
+    OutputContainer outputContainer = OutputContainer.heic,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
     bool applePortrait = false,
   }) async {
+    if (outputContainer == OutputContainer.jpeg) return false;
     // Photographic Styles 3 is written by the Rust engine only, so the
     // Swift channel is never asked about it.
     try {

@@ -39,9 +39,12 @@ class PlanRefusal {
 /// `convertible` flag does not describe every conversion they support.
 PlanRefusal? planRefusal(Map<String, dynamic>? plan) {
   if (plan == null || plan['success'] != true) return null;
-  final classification = plan['classification'];
-  if (classification is! Map || classification['hdrKind'] != 'iso') return null;
   if (plan['convertible'] == true) return null;
+  final classification = plan['classification'];
+  final output = plan['output'];
+  final isIso = classification is Map && classification['hdrKind'] == 'iso';
+  final isJpegContainer = output is Map && output['container'] == 'jpeg';
+  if (!isIso && !isJpegContainer) return null;
   final reason = plan['convertError']?.toString();
   return PlanRefusal(
     plan['refusalKind'] == 'unusable'
