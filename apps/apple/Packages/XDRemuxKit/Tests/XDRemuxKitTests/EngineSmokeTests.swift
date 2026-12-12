@@ -328,6 +328,20 @@ extension EngineSmokeTests {
         }
     }
 
+    func testInjectStyles3MissingFileFailsCleanly() async throws {
+        let missing = tempDir.appendingPathComponent("missing.heic").path
+        do {
+            try await XDRemuxEngine.shared.injectStyles3(path: missing, grainSeed: 42)
+            XCTFail("expected failure")
+        } catch let err as XDRemuxError {
+            if case .coreFailure(let msg) = err {
+                XCTAssertTrue(msg?.contains("read input") == true, msg ?? "")
+            } else {
+                XCTFail("unexpected error: \(err)")
+            }
+        }
+    }
+
     func testCoreErrorsDescribeThemselves() {
         XCTAssertEqual(XDRemuxError.coreFailure(message: "cannot read photo").localizedDescription, "cannot read photo")
         XCTAssertFalse(XDRemuxError.nullResult.localizedDescription.contains("XDRemuxError"))

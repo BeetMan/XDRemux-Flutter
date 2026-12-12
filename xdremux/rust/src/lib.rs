@@ -46,6 +46,7 @@ pub mod xiaomi_details;
 // Apple Photographic Styles writer (R3c). This is intentionally kept as a
 // separate native Rust path until the Photos conformance surface is stable.
 mod apple_note_payload;
+pub mod apple_texture;
 pub mod semantic_mattes;
 pub mod styles_attach;
 pub mod styles_bplist;
@@ -822,6 +823,36 @@ pub extern "C" fn xdremux_attach_styles(
     })
 }
 
+fn attach_report_json(report: &styles_attach::AttachReport) -> String {
+    serde_json::json!({
+        "status": report.status,
+        "added": report.added,
+        "textureInference": report.texture_inference,
+        "personMatteSource": report.person_matte_source,
+        "peopleCount": report.people_count,
+        "instanceKeys": report.instance_keys,
+    })
+    .to_string()
+}
+
+fn attach_error_json(message: &str) -> String {
+    let stage = if message.starts_with("attach styles2 precheck:") {
+        "styles2-precheck"
+    } else if message.starts_with("attach styles2:")
+        || message.starts_with("attach styles2 inapplicable:")
+    {
+        "styles2"
+    } else {
+        "styles3"
+    };
+    serde_json::json!({
+        "status": "error",
+        "stage": stage,
+        "message": message,
+    })
+    .to_string()
+}
+
 fn xdremux_attach_styles_impl(
     input_path: *const c_char,
     output_path: *const c_char,
@@ -835,23 +866,11 @@ fn xdremux_attach_styles_impl(
         let (patched, report) = styles_attach::attach_styles(&data, grain_seed)?;
         crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched)
             .map_err(|e| format!("write: {e}"))?;
-        let added = report
-            .added
-            .iter()
-            .map(|s| format!("\"{s}\""))
-            .collect::<Vec<_>>()
-            .join(",");
-        Ok(format!(
-            "{{\"status\":\"{}\",\"added\":[{}]}}",
-            report.status, added
-        ))
+        Ok(attach_report_json(&report))
     })();
     let json = match result {
         Ok(json) => json,
-        Err(message) => {
-            let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("{{\"status\":\"error\",\"message\":\"{escaped}\"}}")
-        }
+        Err(message) => attach_error_json(&message),
     };
     CString::new(json)
         .map(|s| s.into_raw())
@@ -895,23 +914,101 @@ fn xdremux_attach_style_layers_impl(
         let (patched, report) = styles_attach::attach_style_layers(&data, grain_seed, layers)?;
         crate::live_photo_publish::publish_replacing_file(std::path::Path::new(&output), &patched)
             .map_err(|e| format!("write: {e}"))?;
-        let added = report
-            .added
-            .iter()
-            .map(|s| format!("\"{s}\""))
-            .collect::<Vec<_>>()
-            .join(",");
-        Ok(format!(
-            "{{\"status\":\"{}\",\"added\":[{}]}}",
-            report.status, added
-        ))
+        Ok(attach_report_json(&report))
     })();
     let json = match result {
         Ok(json) => json,
-        Err(message) => {
-            let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("{{\"status\":\"error\",\"message\":\"{escaped}\"}}")
+        Err(message) => attach_error_json(&message),
+    };
+    CString::new(json)
+        .map(|s| s.into_raw())
+        .unwrap_or_else(|_| std::ptr::null_mut())
+}
+
+/// Unified Photographic Styles 3 application / upgrade entry point returning a
+/// heap-allocated JSON report (`success`, `stage`, `inferenceMode`, `peopleCount`,
+/// `instanceKeys`, `errorMessage`). Free with [`xdremux_free_string`].
+///
+/// On macOS 27+ Apple Silicon, executes full native inference + assembly +
+/// `NeutrinoCore` readback and fails cleanly without overwriting `output_path`
+/// on error. On non-supported hosts, writes Standard 12-matte placeholders.
+#[no_mangle]
+pub extern "C" fn xdremux_apply_styles3(
+    input_path: *const c_char,
+    output_path: *const c_char,
+    grain_seed: u64,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        xdremux_apply_styles3_impl(input_path, output_path, grain_seed)
+    })
+}
+
+fn xdremux_apply_styles3_impl(
+    input_path: *const c_char,
+    output_path: *const c_char,
+    grain_seed: u64,
+) -> *mut c_char {
+    let run = (|| -> Result<serde_json::Value, String> {
+        let input = ffi_guard::read_cstr(input_path).ok_or("bad input path")?;
+        let output = ffi_guard::read_cstr(output_path).ok_or("bad output path")?;
+        let data = std::fs::read(&input).map_err(|e| format!("read input: {e}"))?;
+        if texture_styles::has_texture_style_metadata(&data) {
+            return Err("source already carries Photographic Styles 3 metadata".into());
         }
+        if !verify_photographic_styles(&data) {
+            return Err("source is missing base Photographic Styles (Styles 2) metadata".into());
+        }
+        let src_meta =
+            isobmff::parse_source_meta(&data).map_err(|e| format!("parse input: {e}"))?;
+        let has_hdr = isobmff::primary_tone_map(&src_meta).is_some();
+        if has_hdr && !verify_iso_gain_map(&data) {
+            return Err("source HDR gain map verification failed before Styles 3 upgrade".into());
+        }
+        let prepared = styles_scaffold::ensure_smart_style_flags(&data)
+            .map_err(|e| format!("PS3 SmartStyle completion failed: {e}"))?;
+        verify_photographic_styles_strict(&prepared, 2)
+            .map_err(|e| format!("Styles 2 precheck failed: {e}"))?;
+        let contour = portrait::huawei_person_contour(&prepared);
+        let res = texture_styles::apply_styles3_texture_with_contour(
+            &prepared,
+            grain_seed,
+            contour.as_ref(),
+            apple_texture::TextureInferenceMode::Auto,
+        )?;
+        let out_path = std::path::Path::new(&output);
+        let mut publication = live_photo_publish::Publication::new(true);
+        publication.stage_file(out_path, &res.bytes)?;
+        publication
+            .finish("still", || {
+                live_photo_publish::compare_file(out_path, &res.bytes)?;
+                verify_photographic_styles_strict(&res.bytes, 3)?;
+                if !has_semantic_mattes(&res.bytes) {
+                    return Err("Styles 3 output missing semantic mattes".into());
+                }
+                if has_hdr && !verify_iso_gain_map(&res.bytes) {
+                    return Err("Styles 3 output HDR gain map verification failed".into());
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "success": true,
+            "stage": "done",
+            "usedNativeInference": res.used_native_inference,
+            "usedHuaweiContour": res.used_huawei_contour,
+            "inferenceMode": if res.used_native_inference { "native" } else { "standard" },
+            "peopleCount": res.people_count,
+            "instanceKeys": res.instance_keys,
+        }))
+    })();
+    let json = match run {
+        Ok(v) => v.to_string(),
+        Err(msg) => serde_json::json!({
+            "success": false,
+            "stage": "styles3",
+            "errorMessage": msg,
+        })
+        .to_string(),
     };
     CString::new(json)
         .map(|s| s.into_raw())
@@ -1099,8 +1196,15 @@ fn xdremux_writeback_returned_photo_impl(
                     let _ = std::fs::remove_file(&iso_path);
                     watermark_codec::record_phase("iso_write", t);
                     let t = std::time::Instant::now();
-                    let mut styled = styles_native::styles_native(&base)
-                        .map_err(|e| format!("Rust Apple Styles writeback: {e}"))?;
+                    // The donor's gain pixels are already decoded above; hand
+                    // them to the thumbnail so the fresh Styles preview
+                    // carries the restored HDR (plan 0.5.0-C), instead of an
+                    // SDR-only preview over an HDR primary.
+                    let gain_map = thumbnail_gain_map(&extracted, &source)?;
+                    let gain_plane = gain_map.as_ref().map(|g| g.plane());
+                    let mut styled =
+                        styles_native::styles_native_with_gain_map(&base, gain_plane.as_ref())
+                            .map_err(|e| format!("Rust Apple Styles writeback: {e}"))?;
                     watermark_codec::record_phase("styles", t);
                     // Apple Photos return files drop the Exif item; graft the
                     // donor's Exif (incl. GPS) back onto the final output.
@@ -3139,6 +3243,19 @@ pub extern "C" fn xdremux_verify_output(path: *const c_char) -> bool {
     })
 }
 
+/// Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
+#[no_mangle]
+pub extern "C" fn xdremux_verify_hdr_jpeg_output(path: *const c_char) -> bool {
+    if path.is_null() {
+        return false;
+    }
+    ffi_guard::catch_or(false, || {
+        ffi_guard::borrow_cstr(path)
+            .and_then(|path| std::fs::read(path).ok())
+            .is_some_and(|data| pipeline::verify_hdr_jpeg_bytes(&data))
+    })
+}
+
 /// Verifies a Rust Photographic Styles output in addition to the ordinary
 /// ISO gain-map structure. This remains a structural validator; Photos is the
 /// final authority for edit behaviour.
@@ -4085,6 +4202,14 @@ mod tests {
         // Idempotent: a second ensure changes nothing.
         let again = styles_scaffold::ensure_smart_style_flags(&ensured).unwrap();
         assert_eq!(again, ensured);
+        let upgraded = texture_styles::apply_styles3_texture_with_contour(
+            &ensured,
+            1,
+            None,
+            apple_texture::TextureInferenceMode::Standard,
+        )
+        .unwrap();
+        assert!(verify_photographic_styles_strict(&upgraded.bytes, 3).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5083,17 +5208,4 @@ mod tests {
     // Real-photo conversions live in `tests/local_samples.rs`. They are
     // opt-in, discover their input through XDREMUX_SAMPLE_DIR, and only write
     // under the operating system temporary directory.
-}
-
-/// Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
-#[no_mangle]
-pub extern "C" fn xdremux_verify_hdr_jpeg_output(path: *const c_char) -> bool {
-    if path.is_null() {
-        return false;
-    }
-    ffi_guard::catch_or(false, || {
-        ffi_guard::borrow_cstr(path)
-            .and_then(|path| std::fs::read(path).ok())
-            .is_some_and(|data| pipeline::verify_hdr_jpeg_bytes(&data))
-    })
 }

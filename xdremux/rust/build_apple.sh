@@ -187,4 +187,13 @@ echo "==> Build record"
     echo "$(basename "$d")=$(shasum -a 256 "$d/libXDRemuxCore.a" | cut -d' ' -f1)"
   done
 } | tee "$OUT/XDRemuxCore.xcframework/BUILD_RECORD.txt"
+
+if [[ " $SLICES " == *" macos "* ]] && [[ " $ARCHS " == *" arm64 "* ]] \
+  && [ "$(uname -s)" = "Darwin" ] \
+  && [ -f "../apple-texture-adapter/Package.swift" ]; then
+  echo "==> Apple Texture Adapter (macos arm64)"
+  swift build --package-path ../apple-texture-adapter -c release --arch arm64 >&2
+  cp "../apple-texture-adapter/.build/release/xdremux-texture-adapter" "$OUT/xdremux-texture-adapter"
+fi
+
 echo "done: $OUT/XDRemuxCore.xcframework"

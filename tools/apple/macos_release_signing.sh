@@ -119,10 +119,19 @@ sign_macos_bundle_developer_id() {
   local app="$1"
   local identity="$2"
   local entitlements="$3"
+  local helper_entitlements="${4:-}"
   local fw="$app/Contents/Frameworks/XDRemuxTransferCore.framework"
+  local helper="$app/Contents/Helpers/xdremux-texture-adapter"
 
   if [ -d "$fw" ]; then
     codesign --force --timestamp --sign "$identity" "$fw"
+  fi
+  if [ -f "$helper" ]; then
+    local helper_args=(--force --options runtime --timestamp)
+    if [ -n "$helper_entitlements" ] && [ -f "$helper_entitlements" ]; then
+      helper_args+=(--entitlements "$helper_entitlements")
+    fi
+    codesign "${helper_args[@]}" --sign "$identity" "$helper"
   fi
   codesign --force --options runtime --timestamp --entitlements "$entitlements" --sign "$identity" "$app"
 }
@@ -130,7 +139,8 @@ sign_macos_bundle_developer_id() {
 verify_macos_developer_id_signature() {
   local app="$1"
   local fw="$app/Contents/Frameworks/XDRemuxTransferCore.framework"
-  local app_info fw_info
+  local helper="$app/Contents/Helpers/xdremux-texture-adapter"
+  local app_info fw_info helper_info
 
   app_info="$(codesign -dvv "$app" 2>&1)"
   printf '%s\n' "$app_info" | /usr/bin/grep -q 'Authority=Developer ID Application' || {
@@ -162,6 +172,26 @@ verify_macos_developer_id_signature() {
     }
     if printf '%s\n' "$fw_info" | /usr/bin/grep -q 'Timestamp=none'; then
       echo "XDRemuxTransferCore.framework signature has Timestamp=none" >&2
+      return 1
+    fi
+  fi
+
+  if [ -f "$helper" ]; then
+    helper_info="$(codesign -dvv "$helper" 2>&1)"
+    printf '%s\n' "$helper_info" | /usr/bin/grep -q 'Authority=Developer ID Application' || {
+      echo "xdremux-texture-adapter helper is not signed with Developer ID Application" >&2
+      return 1
+    }
+    printf '%s\n' "$helper_info" | /usr/bin/grep -Eq 'flags=.*\(runtime\)' || {
+      echo "xdremux-texture-adapter helper does not have Hardened Runtime enabled" >&2
+      return 1
+    }
+    printf '%s\n' "$helper_info" | /usr/bin/grep -q 'Timestamp=' || {
+      echo "xdremux-texture-adapter helper signature is missing a secure timestamp" >&2
+      return 1
+    }
+    if printf '%s\n' "$helper_info" | /usr/bin/grep -q 'Timestamp=none'; then
+      echo "xdremux-texture-adapter helper signature has Timestamp=none" >&2
       return 1
     fi
   fi

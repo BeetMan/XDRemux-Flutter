@@ -113,4 +113,32 @@ void main() {
     expect(result.toMap(), containsPair('backend', 'swift'));
     expect(result.outputValid, isNull);
   });
+
+  test('RustConversionBackend PS3 failure preserves pre-existing target atomically', () async {
+    final tmp = Directory.systemTemp.createTempSync('flutter_ps3_atomic_');
+    try {
+      final target = File('${tmp.path}/existing.heic')
+        ..writeAsBytesSync([0x11, 0x22, 0x33, 0x44]);
+      final missingInput = '${tmp.path}/missing.heic';
+      final backend = RustConversionBackend();
+      final result = await backend.convert(
+        ConversionRequest(
+          id: 'ps3-missing',
+          backend: ConversionBackend.rust,
+          outputMode: OutputMode.apple,
+          inputPath: missingInput,
+          outputPath: target.path,
+          oppoCompat: 0,
+          oppoCameraTail: 0,
+          applePhotographicStyles: true,
+          applePhotographicStyles3: true,
+        ),
+      );
+      expect(result.success, isFalse);
+      expect(result.errorMessage, isNotEmpty);
+      expect(target.readAsBytesSync(), [0x11, 0x22, 0x33, 0x44]);
+    } finally {
+      tmp.deleteSync(recursive: true);
+    }
+  });
 }
