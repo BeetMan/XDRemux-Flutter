@@ -9,3 +9,8 @@ resolver = "2"
 opt-level = "s"
 lto = true
 panic = "unwind"
+
+# heif-oxide and the item-level gain-map decoder must share the vendored
+# rust_h265 copy carrying the monochrome, colour-metadata and signed-QP fixes.
+[patch.crates-io]
+rust_h265 = { path = "xdremux/rust/vendor/rust_h265" }

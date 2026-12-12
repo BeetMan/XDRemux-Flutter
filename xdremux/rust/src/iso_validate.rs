@@ -351,7 +351,7 @@ fn associated_property<'a>(
     Ok(property)
 }
 
-fn parse_grid_payload(payload: &[u8]) -> Result<(u32, u32, u32, u32), String> {
+pub(crate) fn parse_grid_payload(payload: &[u8]) -> Result<(u32, u32, u32, u32), String> {
     if payload.len() < 4 {
         return Err(invalid("grid payload is shorter than its header"));
     }

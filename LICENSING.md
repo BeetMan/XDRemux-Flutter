@@ -18,7 +18,7 @@ XDRemux-Flutter 的源代码按 **GNU General Public License 第 3 版（仅第 
 
 本项目基于 [21Z121Z1/XDRemux](https://github.com/21Z121Z1/XDRemux) 的研究与原版实现做跨平台移植，部分模块按上游代码重写或移植，例如：
 
-- `xdremux/rust/src/styles_fit.rs`、`linear_thumbnail.rs`、`apple_log.rs`、`live_photo.rs`、`motion_photo.rs`、`iso_validate.rs`
+- `xdremux/rust/src/styles_fit.rs`、`linear_thumbnail.rs`、`apple_log.rs`、`live_photo.rs`、`motion_photo.rs`、`iso_validate.rs`、`jpeg_export.rs`
 - `apps/flutter/ios/SwiftBackend/Sources/XDremuxAppleProviders/` 下的 Semantic Style 校验、VideoToolbox HEVC 编码与 Vision 遮罩
 
 上游作者自 2026-10-29 起以 GPL-3.0-only 授权其原创代码（含 v1.0–v1.4 历史版本），见上游 [LICENSING.md](https://github.com/21Z121Z1/XDRemux/blob/main/LICENSING.md)。这些部分的版权归上游作者所有，本项目按 GPL-3.0-only 使用和再分发。上游的样片（`fixtures/`）与 Core ML 模型不在 GPL 授权范围内，本仓库不包含这些内容。
@@ -28,6 +28,7 @@ XDRemux-Flutter 的源代码按 **GNU General Public License 第 3 版（仅第 
 第三方组件保留各自的原始许可，被包含在 GPL 作品中并不改变它们自身的许可：
 
 - **x265**：GPL-2.0-or-later，静态链接进各平台的转换核心；源码与许可见 [x265](https://bitbucket.org/multicoreware/x265_git)。
+- **rust_h265**：MIT OR Apache-2.0。`xdremux/rust/vendor/rust_h265/` 收录 0.1.0 源码并带有本项目 still-image 解码修正，原许可全文随附于同目录。
 - **LocalSend core**：Apache-2.0。`crates/xdremux-transfer/vendor/localsend/` 是 [LocalSend](https://github.com/localsend/localsend) v1.18.2（提交 `af0416be`）`packages/core` 的源码子集，用于设备间局域网传输，经本项目修改，修改内容与来源见 [UPSTREAM.md](crates/xdremux-transfer/UPSTREAM.md)，原许可全文随附于同目录 `LICENSE`。Apache-2.0 可并入 GPL-3.0 作品；上游没有 NOTICE 文件。App 内「开源许可」页也列出了它的许可全文。
 - **libheif / libde265**（可选解码功能，默认不启用）：各自的许可见其上游项目，分发时保留其许可声明并遵守 LGPL 的重新链接要求。
 - **Rust crates、Flutter / Dart 包与平台插件**：许可以各自包的声明为准（多为 MIT、BSD 或 Apache-2.0）。

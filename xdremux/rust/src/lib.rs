@@ -15,6 +15,7 @@ mod ffi_guard;
 pub mod gainmap;
 #[cfg(any(feature = "libheif-decoder", test))]
 mod heif_decode;
+mod heif_item_decode;
 pub mod hevc;
 pub mod huawei_heic;
 pub mod iso21496;
@@ -23,6 +24,8 @@ pub mod isobmff;
 pub mod isobmff_write;
 mod jpeg_color;
 pub mod jpeg_decode;
+pub mod jpeg_export;
+mod jpeg_export_heif;
 mod jpeg_gainmap_metadata;
 pub mod linear_thumbnail;
 pub mod live_photo;
