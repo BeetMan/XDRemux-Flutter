@@ -424,12 +424,12 @@ pub(crate) fn oppo_portrait_rejection(data: &[u8], names: &[String]) -> Option<P
     Some(if edited {
         PortraitRejection {
             code: "oppo-edited-no-depth",
-            message: "这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「Apple 人像」继续转换 HDR。",
+            message: "这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「人像模式」继续转换 HDR。",
         }
     } else {
         PortraitRejection {
             code: "oppo-no-depth",
-            message: "这张照片缺少原始景深。请使用人像原图，或关闭「Apple 人像」继续转换 HDR。",
+            message: "这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。",
         }
     })
 }

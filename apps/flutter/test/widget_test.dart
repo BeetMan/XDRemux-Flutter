@@ -61,9 +61,9 @@ void main() {
     // Settings sheet should show its title and the sections that now exist.
     expect(find.text('转换设置'), findsOneWidget);
     expect(find.text('输出目标'), findsOneWidget);
-    expect(find.text('通用 HDR JPEG'), findsOneWidget);
-    expect(find.text('Apple 标准'), findsOneWidget);
-    expect(find.text('Apple 人像模式'), findsOneWidget);
+    expect(find.text('ISO HDR JPEG'), findsOneWidget);
+    expect(find.text('Apple 标准 HEIC'), findsOneWidget);
+    expect(find.text('人像模式'), findsOneWidget);
     expect(find.text('跳过已有有效输出'), findsOneWidget);
     // The Swift "conversion engine" selector was retired (commit 6e6a184):
     // Apple platforms always convert through the packaged Rust core, so the
@@ -81,12 +81,49 @@ void main() {
     expect(find.text('OPPO 兼容模式'), findsOneWidget);
   });
 
+  testWidgets('Only Apple Standard HEIC enables editable photo features', (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const XdRemuxApp());
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+
+    Future<void> select(String label) async {
+      final text = find.text(label);
+      await tester.ensureVisible(text);
+      await tester.pumpAndSettle();
+      await tester.tap(text);
+      await tester.pumpAndSettle();
+    }
+
+    SwitchListTile tile(String label) => tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, label),
+    );
+    expect(find.textContaining('调整背景虚化强度'), findsOneWidget);
+    for (final target in ['OPPO 兼容 HEIC', 'ISO HDR JPEG']) {
+      await select('Apple 标准 HEIC');
+      await select('摄影风格 3');
+      expect(tile('摄影风格 2').value, isTrue);
+      expect(tile('摄影风格 2').onChanged, isNull);
+      await select('人像模式');
+      expect(tile('人像模式').value, isTrue);
+      await select(target);
+      expect(find.textContaining('选择「Apple 标准 HEIC」'), findsOneWidget);
+      for (final label in ['摄影风格 2', '摄影风格 3', '人像模式']) {
+        expect(tile(label).value, isFalse);
+        expect(tile(label).onChanged, isNull);
+      }
+    }
+  });
+
   testWidgets('HDR JPEG target exposes adjustable primary quality', (tester) async {
     await tester.pumpWidget(const XdRemuxApp());
     await tester.tap(find.byIcon(Icons.tune));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('通用 HDR JPEG'));
-    await tester.tap(find.text('通用 HDR JPEG'));
+    await tester.ensureVisible(find.text('ISO HDR JPEG'));
+    await tester.tap(find.text('ISO HDR JPEG'));
     await tester.pumpAndSettle();
 
     expect(find.text('JPEG 质量'), findsOneWidget);
