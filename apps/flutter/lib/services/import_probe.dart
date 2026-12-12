@@ -89,6 +89,14 @@ class ImportProbeResult {
     this.plan,
   });
 
+  bool get hasAppleLivePair =>
+      appleLiveDiscovery?['found'] == true &&
+      (appleLiveDiscovery?['moviePath'] as String?)?.isNotEmpty == true;
+
+  // A verified pair can still be exported as a Motion Photo even when the
+  // still already contains every requested editing layer.
+  bool get isExistingStill => isIsoOutput && !hasAppleLivePair;
+
   /// The input is a complete ISO gain-map file, so it reads as one of this
   /// app's outputs. An iPhone original is one as well.
   final bool isIsoOutput;
@@ -172,15 +180,29 @@ class ImportProbe {
         (isJpegTarget
             ? XdRemuxFFI.verifyHdrJpegOutput(path)
             : XdRemuxFFI.verifyOutput(path));
+    final plan = layers.planOf(path);
+    final classification = plan['classification'] is Map
+        ? Map<String, dynamic>.from(plan['classification'] as Map)
+        : XdRemuxService.classifySync(path);
+    // Conversion may synthesize an identity gain map for SDR JPEG. Only
+    // report layers present in the source on the queue card.
+    final details = XdRemuxFFI.inspectPhotoDetails(path);
+    classification['hdrKind'] = switch (details['hdrKind']) {
+      final String kind => kind,
+      _ when details['hdrParseError'] != null => 'unknown',
+      _ when classification['hdrKind'] == 'iso' => 'iso',
+      _ when details['width'] != null && details['height'] != null => 'sdr',
+      _ => null,
+    };
+    classification['sourcePortrait'] = details['applePortrait'] == true;
+    if (details['applePhotographicStyles'] == true) {
+      classification['sourceStyles'] = XdRemuxFFI.verifyStyles3Output(path) ? 3 : 2;
+    }
     final requestedOutput = isoOutput &&
         (isJpegTarget ||
-            XdRemuxFFI.carriesRequestedOutput(
-              path,
-              applePhotographicStyles: layers.styles,
-              applePhotographicStyles3: layers.styles3,
-              applePortrait: layers.portrait,
-            ));
-    final classification = XdRemuxService.classifySync(path);
+            ((!layers.styles || details['applePhotographicStyles'] == true) &&
+                (!layers.styles3 || classification['sourceStyles'] == 3) &&
+                (!layers.portrait || XdRemuxFFI.verifyPortraitOutput(path))));
     final lower = path.toLowerCase();
     final isHeic = lower.endsWith('.heic') || lower.endsWith('.heif');
     final huaweiReport = isHeic
@@ -232,7 +254,7 @@ class ImportProbe {
       huaweiReport: huaweiReport,
       motionReport: motionReport,
       appleLiveDiscovery: appleLiveDiscovery,
-      plan: layers.planOf(path),
+      plan: plan,
     );
   }
 }

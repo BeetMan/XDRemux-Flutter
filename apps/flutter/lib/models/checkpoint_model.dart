@@ -82,6 +82,8 @@ class CheckpointItem {
   final String? captureModeFolderName;
   final String? classificationStatus;
   final String? hdrKind;
+  final int sourceStyles;
+  final bool sourcePortrait;
   final String? family;
   final bool huaweiHdr;
   final bool huaweiHasXtstyle;
@@ -110,6 +112,8 @@ class CheckpointItem {
     this.captureModeFolderName,
     this.classificationStatus,
     this.hdrKind,
+    this.sourceStyles = 0,
+    this.sourcePortrait = false,
     this.family,
     this.huaweiHdr = false,
     this.huaweiHasXtstyle = false,
@@ -136,6 +140,8 @@ class CheckpointItem {
         if (classificationStatus != null)
           'classificationStatus': classificationStatus,
         if (hdrKind != null) 'hdrKind': hdrKind,
+        if (sourceStyles != 0) 'sourceStyles': sourceStyles,
+        if (sourcePortrait) 'sourcePortrait': true,
         if (family != null) 'family': family,
         if (huaweiHdr) 'huaweiHdr': true,
         if (huaweiHasXtstyle) 'huaweiHasXtstyle': true,
@@ -164,6 +170,8 @@ class CheckpointItem {
       captureModeFolderName: json['captureModeFolderName'] as String?,
       classificationStatus: json['classificationStatus'] as String?,
       hdrKind: json['hdrKind'] as String?,
+      sourceStyles: json['sourceStyles'] as int? ?? 0,
+      sourcePortrait: json['sourcePortrait'] == true,
       family: json['family'] as String?,
       huaweiHdr: json['huaweiHdr'] as bool? ?? false,
       huaweiHasXtstyle: json['huaweiHasXtstyle'] as bool? ?? false,

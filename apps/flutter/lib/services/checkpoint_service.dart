@@ -372,6 +372,8 @@ class CheckpointService {
         captureModeFolderName: item.captureModeFolderName,
         classificationStatus: item.classificationStatus,
         hdrKind: item.hdrKind,
+        sourceStyles: item.sourceStyles,
+        sourcePortrait: item.sourcePortrait,
         family: item.family,
         huaweiHdr: item.huaweiHdr,
         huaweiHasXtstyle: item.huaweiHasXtstyle,
