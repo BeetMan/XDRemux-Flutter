@@ -77,6 +77,12 @@ fn main() {
     if want_vt {
         build_videotoolbox_backend();
     }
+    // VideoToolbox *decode* (4:4:4 gain tiles) is compiled on every Apple
+    // target, independent of the encode backend choice; when the VT encode
+    // backend is already compiled in, its copy of vt_hevc.c provides the
+    // decode symbols too.
+    build_videotoolbox_decode(&target_os, want_vt);
+    println!("cargo:rustc-check-cfg=cfg(xdremux_hevc_vt_decode)");
     // Declared unconditionally so cfg-off builds do not warn (the cfg is only
     // set below when a 10-bit archive is present).
     println!("cargo:rustc-check-cfg=cfg(xdremux_main10)");
@@ -325,6 +331,30 @@ fn build_videotoolbox_backend() {
         .flag("-fvisibility=default")
         .warnings(true)
         .compile("xdremux_vt_hevc");
+    for framework in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+}
+
+/// Compile `vt_hevc.c` for the decode entry points on Apple targets.
+/// `cfg(xdremux_hevc_vt_decode)` is set on macOS/iOS regardless of the
+/// encode backend; the archive is only built when the VT encode backend
+/// did not already compile the same file.
+fn build_videotoolbox_decode(target_os: &str, want_vt_backend: bool) {
+    if !matches!(target_os, "macos" | "ios") {
+        return;
+    }
+    println!("cargo:rustc-cfg=xdremux_hevc_vt_decode");
+    if want_vt_backend {
+        return;
+    }
+    println!("cargo:rerun-if-changed=src/vt_hevc.c");
+    cc::Build::new()
+        .file("src/vt_hevc.c")
+        .opt_level(2)
+        .flag("-fvisibility=default")
+        .warnings(true)
+        .compile("xdremux_vt_hevc_decode");
     for framework in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

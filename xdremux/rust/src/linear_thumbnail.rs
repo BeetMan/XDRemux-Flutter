@@ -14,10 +14,14 @@
 //! 4. divide by the Styles baseline exposure (`styleData` plist key 4), apply
 //!    the Apple Log curve, and encode 8-bit 4:2:0 HEVC.
 //!
-//! Remaining gaps vs native (tracked in `docs/modules/styles-pipeline.md`):
-//! the encoder is 8-bit (MAIN10 would remove the code-range quantization), and
-//! no gain map is applied because the port has no HEVC decoder for the tmap
-//! grid, so the thumbnail carries SDR range only.
+//! HDR headroom comes from the ISO 21496-1 gain map when the caller supplies
+//! one (plan 0.5.0-C): the conversion pipeline passes the gain pixels it
+//! already decoded, and the preserved-HDR path decodes the gain item from
+//! the source container (`decode_iso_gain_map`). Reconstruction follows
+//! ISO 21496-1 §6.2–6.3: unnormalize per channel in the log2 domain with
+//! the channel gamma, then `Alternate = (Baseline + k_baseline) * 2^G -
+//! k_alternate`. Remaining gap vs native: the 8-bit encoder path (MAIN10
+//! removes the code-range quantization when linked).
 
 #[derive(Debug, Clone)]
 pub struct LinearThumbnailOutput {
@@ -60,51 +64,205 @@ pub fn generate_linear_thumbnail(
     .map(|out| (out.stream, out.hvcc, out.width, out.height))
 }
 
-/// Borrowed ISO 21496 gain-map luma plane, at whatever resolution the source
-/// carries  it (base resolution or half of it).
+/// Per-channel ISO 21496-1 gain parameters (`tmap` metadata), log2 domain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GainChannelParams {
+    /// `gain_map_min` in stops (log2 gain at stored code 0).
+    pub min_log2: f32,
+    /// `gain_map_max` in stops (log2 gain at the maximum code).
+    pub max_log2: f32,
+    /// Stored-code gamma: unnormalization raises `code/max_code` to `1/gamma`.
+    pub gamma: f32,
+    /// `k_baseline` (base offset).
+    pub offset_sdr: f32,
+    /// `k_alternate` (alternate offset).
+    pub offset_hdr: f32,
+}
+
+impl GainChannelParams {
+    /// Unit gain with no offsets — validity anchor for the numeric tests.
+    pub const IDENTITY: Self = Self {
+        min_log2: 0.0,
+        max_log2: 0.0,
+        gamma: 1.0,
+        offset_sdr: 0.0,
+        offset_hdr: 0.0,
+    };
+
+    /// Build the per-channel parameters from parsed `tmap` metadata.
+    /// `plane_channels` is the sample layout (1 = monochrome, 3 = RGB); the
+    /// metadata channel count must match it exactly — an RGB metadata set is
+    /// never collapsed onto a monochrome plane or vice versa.
+    pub fn from_iso_meta(
+        meta: &crate::iso21496::IsoMeta,
+        plane_channels: u8,
+    ) -> Result<Vec<Self>, String> {
+        if meta.channel_count != plane_channels as usize {
+            return Err(format!(
+                "gain map metadata describes {} channel(s) but the plane carries {plane_channels}",
+                meta.channel_count
+            ));
+        }
+        let pick = |values: &[f32], channel: usize| -> Result<f32, String> {
+            values
+                .get(channel)
+                .copied()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| "gain map metadata has a missing/non-finite channel value".into())
+        };
+        let mut out = Vec::with_capacity(plane_channels as usize);
+        for c in 0..plane_channels as usize {
+            let gamma = pick(&meta.gamma, c)?;
+            if !(gamma > 0.0) {
+                return Err(format!(
+                    "gain map channel {c} gamma must be > 0, got {gamma}"
+                ));
+            }
+            out.push(Self {
+                min_log2: pick(&meta.gain_map_min, c)?,
+                max_log2: pick(&meta.gain_map_max, c)?,
+                gamma,
+                offset_sdr: pick(&meta.offset_sdr, c)?,
+                offset_hdr: pick(&meta.offset_hdr, c)?,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Borrowed ISO 21496 gain-map plane, at whatever resolution the source
+/// carries it (base resolution or half of it).
 ///
 /// Path 3 of `docs/research/gainmap-decode-feasibility-20261025.md`: the
 /// conversion pipeline already holds the reconstructed gain map in memory, so
 /// the linear thumbnail can apply HDR headroom without decoding the HEVC-coded
-/// gain-map item.
+/// gain-map item. The preserved-HDR path decodes that item instead
+/// (`decode_iso_gain_map` below).
+///
+/// Samples are raw codes at the plane's own `bit_depth` (never prematurely
+/// squeezed to 8 bit). `channels` is 1 (monochrome: one gain per pixel,
+/// applied to every base channel) or 3 (RGB: per-channel gains, never
+/// averaged into a single luma gain).
 #[derive(Debug, Clone, Copy)]
 pub struct GainMapPlane<'a> {
-    pub luma: &'a [u8],
+    pub samples: &'a [u16],
     pub width: u32,
     pub height: u32,
-    /// Linear gain corresponding to code 0 (>= 1.0 when headroom exists).
-    pub min_gain: f32,
-    /// Linear gain corresponding to code 255.
-    pub max_gain: f32,
+    pub channels: u8,
+    /// Bits per stored code (8/10/12…); the maximum code is `2^bit_depth - 1`.
+    pub bit_depth: u8,
+    /// One parameter set per channel (`params.len() == channels`).
+    pub params: &'a [GainChannelParams],
+    /// True when the primary already is the HDR rendition (positive base
+    /// headroom in the metadata): the scene value is the base itself and no
+    /// gain is applied on top.
+    pub base_rendition_is_hdr: bool,
 }
 
 impl GainMapPlane<'_> {
-    /// Linear gain for `code` in `0..=255`.
-    pub fn gain_from_code(&self, code: u8) -> f32 {
-        let span = (self.max_gain - self.min_gain).max(0.0);
-        (self.min_gain + span * (f32::from(code) / 255.0)).max(0.0)
+    pub fn max_code(&self) -> f32 {
+        ((1u32 << self.bit_depth) - 1) as f32
     }
 
-    /// Gain at base-image pixel `(x, y)` in a `base_width × base_height`
-    /// raster, by nearest-neighbour lookup in the (smaller) gain-map plane.
-    pub fn gain_at(&self, x: u32, y: u32, base_width: u32, base_height: u32) -> f32 {
-        if self.luma.is_empty()
-            || self.width == 0
-            || self.height == 0
-            || base_width == 0
-            || base_height == 0
-        {
-            return 1.0;
+    /// Structural validation with stage-tagged errors, run before any pixel
+    /// math so a malformed plane fails the thumbnail instead of silently
+    /// degrading to SDR.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.width == 0 || self.height == 0 {
+            return Err("gain map plane has zero extent".into());
         }
-        let gx = ((u64::from(x) * u64::from(self.width)) / u64::from(base_width))
-            .min(u64::from(self.width - 1)) as usize;
-        let gy = ((u64::from(y) * u64::from(self.height)) / u64::from(base_height))
-            .min(u64::from(self.height - 1)) as usize;
-        let index = gy * self.width as usize + gx;
-        match self.luma.get(index) {
-            Some(&code) => self.gain_from_code(code),
-            None => 1.0,
+        if !(1..=16).contains(&self.bit_depth) {
+            return Err(format!(
+                "gain map bit depth {} out of range",
+                self.bit_depth
+            ));
         }
+        let channels = self.channels as usize;
+        if channels != 1 && channels != 3 {
+            return Err(format!(
+                "gain map channels must be 1 or 3, got {}",
+                self.channels
+            ));
+        }
+        if self.params.len() != channels {
+            return Err(format!(
+                "gain map has {channels} channel(s) but {} parameter set(s)",
+                self.params.len()
+            ));
+        }
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|n| n.checked_mul(channels))
+            .ok_or("gain map sample count overflow")?;
+        if self.samples.len() != expected {
+            return Err(format!(
+                "gain map has {} samples for {}x{}x{}",
+                self.samples.len(),
+                self.width,
+                self.height,
+                channels
+            ));
+        }
+        for (c, p) in self.params.iter().enumerate() {
+            if ![p.min_log2, p.max_log2, p.gamma, p.offset_sdr, p.offset_hdr]
+                .iter()
+                .all(|v| v.is_finite())
+            {
+                return Err(format!("gain map channel {c} parameters are non-finite"));
+            }
+            if !(p.gamma > 0.0) {
+                return Err(format!("gain map channel {c} gamma must be > 0"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Log2 gain for `channel` at base-image pixel `(x, y)` in a
+    /// `base_width × base_height` raster, by nearest-neighbour lookup in the
+    /// (possibly smaller) gain plane — ISO 21496-1 §6.2.1 formula (1):
+    /// `G = min + (max - min) * (code/max_code)^(1/gamma)`.
+    pub fn gain_log2_at(
+        &self,
+        x: u32,
+        y: u32,
+        base_width: u32,
+        base_height: u32,
+        channel: usize,
+    ) -> f32 {
+        let params = self.params[channel.min(self.params.len().saturating_sub(1))];
+        let sample_channel = if self.channels == 1 { 0 } else { channel };
+        let channels = self.channels.max(1) as usize;
+        let gx = ((u64::from(x) * u64::from(self.width)) / u64::from(base_width.max(1)))
+            .min(u64::from(self.width.saturating_sub(1))) as usize;
+        let gy = ((u64::from(y) * u64::from(self.height)) / u64::from(base_height.max(1)))
+            .min(u64::from(self.height.saturating_sub(1))) as usize;
+        let Some(&code) = self
+            .samples
+            .get((gy * self.width as usize + gx) * channels + sample_channel)
+        else {
+            return params.min_log2;
+        };
+        let p = (f32::from(code) / self.max_code().max(1.0)).clamp(0.0, 1.0);
+        params.min_log2 + (params.max_log2 - params.min_log2) * p.powf(1.0 / params.gamma)
+    }
+
+    /// Scene-linear value for one base channel sample — ISO 21496-1 §6.3
+    /// formula (2) at full weight: `(base + k_baseline) * 2^G - k_alternate`.
+    pub fn scene_sample(
+        &self,
+        base_linear: f32,
+        x: u32,
+        y: u32,
+        base_width: u32,
+        base_height: u32,
+        channel: usize,
+    ) -> f32 {
+        if self.base_rendition_is_hdr {
+            return base_linear;
+        }
+        let params = self.params[channel.min(self.params.len().saturating_sub(1))];
+        let gain_log2 = self.gain_log2_at(x, y, base_width, base_height, channel);
+        (base_linear + params.offset_sdr) * gain_log2.exp2() - params.offset_hdr
     }
 }
 
@@ -113,22 +271,553 @@ impl GainMapPlane<'_> {
 /// output, then hands it to the thumbnail generator).
 #[derive(Debug, Clone)]
 pub struct OwnedGainMap {
-    pub luma: Vec<u8>,
+    pub samples: Vec<u16>,
     pub width: u32,
     pub height: u32,
-    pub min_gain: f32,
-    pub max_gain: f32,
+    pub channels: u8,
+    pub bit_depth: u8,
+    pub params: Vec<GainChannelParams>,
+    pub base_rendition_is_hdr: bool,
 }
 
 impl OwnedGainMap {
     pub fn plane(&self) -> GainMapPlane<'_> {
         GainMapPlane {
-            luma: &self.luma,
+            samples: &self.samples,
             width: self.width,
             height: self.height,
-            min_gain: self.min_gain,
-            max_gain: self.max_gain,
+            channels: self.channels,
+            bit_depth: self.bit_depth,
+            params: &self.params,
+            base_rendition_is_hdr: self.base_rendition_is_hdr,
         }
+    }
+
+    /// Assemble from raw decoded codes plus parsed `tmap` metadata.
+    pub fn from_iso_meta(
+        samples: Vec<u16>,
+        width: u32,
+        height: u32,
+        channels: u8,
+        bit_depth: u8,
+        meta: &crate::iso21496::IsoMeta,
+    ) -> Result<Self, String> {
+        let owned = Self {
+            samples,
+            width,
+            height,
+            channels,
+            bit_depth,
+            params: GainChannelParams::from_iso_meta(meta, channels)?,
+            base_rendition_is_hdr: meta.base_rendition_is_hdr,
+        };
+        owned.plane().validate()?;
+        Ok(owned)
+    }
+}
+
+/// Decode the ISO 21496-1 gain map of a preserved-HDR HEIC (plan 0.5.0-C1).
+///
+/// The gain item is located through the primary's `tmap` dimg pair, its
+/// `tmap` payload is parsed as [`crate::iso21496::IsoMeta`], and the coded
+/// gain tiles (grid `dimg` order, or a single direct `hvc1` item) are decoded
+/// with the vendored `rust_h265` — including monochrome 4:0:0 tiles and
+/// 10/12-bit `U16` planes at their native depth. Tiles are stitched in coded
+/// order and cropped to the gain item's declared output size, which drops
+/// the grid's edge padding. The returned plane is in coded (storage)
+/// orientation, matching the primary's coded frame; both items of a native
+/// file share the same transform chain (e.g. one `irot` property index).
+///
+/// Every failure names its stage (locate / tmap payload / tmap metadata /
+/// tile decode / stitch): a preserved-HDR Styles request must fail loudly
+/// rather than publish a thumbnail that silently dropped the HDR.
+struct LocatedGainMap {
+    iso_meta: crate::iso21496::IsoMeta,
+    width: u32,
+    height: u32,
+    tile_ids: Vec<u32>,
+    columns: u32,
+}
+
+/// Shared first half of gain decoding (and of the plan-time probe): locate
+/// the primary's tmap/gain pair, parse the tmap metadata, and resolve the
+/// gain item (grid tiles in `dimg` order, or one direct coded item) with
+/// its declared output size. Stage-tagged errors match execution exactly.
+fn locate_iso_gain_map(
+    source: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+) -> Result<LocatedGainMap, String> {
+    let (tmap_id, gain_id) = crate::isobmff::primary_tone_map(meta)
+        .ok_or("gain decode locate: no primary tmap/gain pair")?;
+    let tmap_payload = crate::iso_validate::read_item_payload(source, meta, tmap_id)
+        .map_err(|e| format!("gain decode tmap payload: {e}"))?;
+    let iso_meta = crate::iso21496::parse_heif_tmap_payload(&tmap_payload)
+        .map_err(|e| format!("gain decode tmap metadata: {e}"))?;
+    let gain_item = meta
+        .items
+        .iter()
+        .find(|item| item.item_id == gain_id)
+        .ok_or("gain decode locate: gain item missing from iinf")?;
+
+    let ispe_dims = |item_id: u32| -> Option<(u32, u32)> {
+        let entry = meta.ipma_entries.iter().find(|e| e.item_id == item_id)?;
+        entry.associations.iter().find_map(|(index, _)| {
+            let property = meta.props.iter().find(|p| p.index == *index)?;
+            if property.ptype == "ispe" && property.raw.len() >= 20 {
+                Some((
+                    u32::from_be_bytes(property.raw[12..16].try_into().ok()?),
+                    u32::from_be_bytes(property.raw[16..20].try_into().ok()?),
+                ))
+            } else {
+                None
+            }
+        })
+    };
+
+    let (width, height, tile_ids, columns) = match gain_item.itype.as_str() {
+        "grid" => {
+            let payload = crate::iso_validate::read_item_payload(source, meta, gain_id)
+                .map_err(|e| format!("gain decode grid payload: {e}"))?;
+            let (rows, cols, w, h) = crate::iso_validate::parse_grid_payload(&payload)
+                .map_err(|e| format!("gain decode grid payload: {e}"))?;
+            let tiles = crate::isobmff::gain_map_tiles(&meta.refs, gain_id);
+            if tiles.len() as u32 != rows * cols {
+                return Err(format!(
+                    "gain decode stitch: grid declares {rows}x{cols} tiles but dimg lists {}",
+                    tiles.len()
+                ));
+            }
+            (w, h, tiles, cols)
+        }
+        "hvc1" => {
+            let (w, h) =
+                ispe_dims(gain_id).ok_or("gain decode locate: direct gain item has no ispe")?;
+            (w, h, vec![gain_id], 1)
+        }
+        other => {
+            return Err(format!(
+                "gain decode locate: gain item {gain_id} has unsupported type {other:?}"
+            ))
+        }
+    };
+    Ok(LocatedGainMap {
+        iso_meta,
+        width,
+        height,
+        tile_ids,
+        columns,
+    })
+}
+
+/// Planning probe (plan 0.5.0联调）: statically check the gain layouts this
+/// build cannot reconstruct — unparseable `tmap` payloads, RGB metadata
+/// over monochrome/4:2:0/4:4:4 coding, and 4:4:4 coding the HEVC decoder
+/// rejects — with the same stage-tagged reasons execution produces.
+/// Pixel-level decode stays an execution-stage check.
+pub fn iso_gain_map_probe(source: &[u8], meta: &crate::isobmff::ParsedMeta) -> Result<(), String> {
+    let located = locate_iso_gain_map(source, meta)?;
+    let Some(&first_tile) = located.tile_ids.first() else {
+        return Err("gain decode stitch: no gain tiles".into());
+    };
+    // (chroma_format_idc, luma_bit_depth_minus8, nal_length_size) from the
+    // first tile's hvcC (raw includes the 8-byte box header).
+    let (chroma, bit_depth_minus8, length_size) = meta
+        .ipma_entries
+        .iter()
+        .find(|entry| entry.item_id == first_tile)
+        .and_then(|entry| {
+            entry.associations.iter().find_map(|(index, _)| {
+                let property = meta.props.iter().find(|p| p.index == *index)?;
+                if property.ptype != "hvcC" || property.raw.len() <= 29 {
+                    return None;
+                }
+                Some((
+                    property.raw[24] & 0x03,
+                    property.raw[25] & 0x07,
+                    (property.raw[29] & 0x03) as usize + 1,
+                ))
+            })
+        })
+        .ok_or_else(|| format!("gain decode tile {first_tile}: no hvcC property"))?;
+    if chroma == 3 {
+        // Mirror decode_gain_tile_444's checks, in execution order, so a
+        // 10-bit or odd-length 4:4:4 tile refuses at plan time with the
+        // run's reason instead of passing the plan (acceptance round 2).
+        if length_size != 4 {
+            return Err(format!(
+                "gain decode tile {first_tile}: 4:4:4 gain tile uses {length_size}-byte NAL lengths, expected 4"
+            ));
+        }
+        if bit_depth_minus8 != 0 {
+            return Err(format!(
+                "gain decode tile {first_tile}: 4:4:4 gain tile is not 8-bit; the VideoToolbox 444 path is 8-bit only"
+            ));
+        }
+        if !cfg!(xdremux_hevc_vt_decode) {
+            return Err(format!(
+                "gain decode tile {first_tile}: 4:4:4-coded gain samples are not supported by the HEVC decoder on this platform"
+            ));
+        }
+    } else if located.iso_meta.channel_count == 3 {
+        let coding = match chroma {
+            0 => "monochrome (4:0:0)",
+            1 => "4:2:0",
+            _ => "unknown chroma",
+        };
+        return Err(format!(
+            "gain decode tile {first_tile}: RGB metadata over {coding}-coded gain samples cannot be reconstructed per-channel (only single-channel maps are supported)"
+        ));
+    }
+    Ok(())
+}
+
+pub fn decode_iso_gain_map(
+    source: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+) -> Result<OwnedGainMap, String> {
+    let located = locate_iso_gain_map(source, meta)?;
+    let iso_meta = &located.iso_meta;
+    let (out_w, out_h, tile_ids, columns) = (
+        located.width,
+        located.height,
+        &located.tile_ids,
+        located.columns,
+    );
+
+    let channels = iso_meta.channel_count as u8;
+    let mut samples = vec![0u16; (out_w * out_h) as usize * channels as usize];
+    let mut plane_bit_depth: Option<u8> = None;
+    let mut tile_w = 0u32;
+    let mut tile_h = 0u32;
+    for (index, tile_id) in tile_ids.iter().enumerate() {
+        let decoded = decode_gain_tile(source, meta, *tile_id)?;
+        if channels == 3 && decoded.chroma_planes.is_none() {
+            let coding = match decoded.chroma {
+                0 => "monochrome (4:0:0)",
+                1 => "4:2:0",
+                3 => "4:4:4",
+                _ => "unknown chroma",
+            };
+            return Err(format!(
+                "gain decode tile {tile_id}: RGB metadata over {coding}-coded gain samples cannot be reconstructed per-channel (only single-channel maps are supported)"
+            ));
+        }
+        match plane_bit_depth {
+            None => {
+                plane_bit_depth = Some(decoded.bit_depth);
+                tile_w = decoded.width;
+                tile_h = decoded.height;
+            }
+            Some(depth) if depth != decoded.bit_depth => {
+                return Err(format!(
+                    "gain decode stitch: tile {tile_id} bit depth {depth} != first tile {}",
+                    decoded.bit_depth
+                ));
+            }
+            _ => {}
+        }
+        if decoded.width != tile_w || decoded.height != tile_h {
+            return Err(format!(
+                "gain decode stitch: tile {tile_id} is {}x{} but the first tile is {tile_w}x{tile_h}",
+                decoded.width, decoded.height
+            ));
+        }
+        let origin_x = (index as u32 % columns) * tile_w;
+        let origin_y = (index as u32 / columns) * tile_h;
+        for y in 0..decoded.height {
+            let dst_y = origin_y + y;
+            if dst_y >= out_h {
+                break;
+            }
+            for x in 0..decoded.width {
+                let dst_x = origin_x + x;
+                if dst_x >= out_w {
+                    break;
+                }
+                let src_at = (y * decoded.width + x) as usize;
+                let dst_at = ((dst_y * out_w + dst_x) * channels as u32) as usize;
+                if channels == 3 {
+                    // 4:4:4 RGB metadata: invert the encoder's BT.709
+                    // full-range YUV444 to per-channel gain codes.
+                    let (u_plane, v_plane) = decoded.chroma_planes.as_ref().unwrap();
+                    let (r, g, b) = yuv444_bt709_full_to_rgb(
+                        decoded.samples[src_at] as u8,
+                        u_plane[src_at],
+                        v_plane[src_at],
+                    );
+                    samples[dst_at] = u16::from(r);
+                    samples[dst_at + 1] = u16::from(g);
+                    samples[dst_at + 2] = u16::from(b);
+                } else {
+                    samples[dst_at] = decoded.samples[src_at];
+                }
+            }
+        }
+    }
+    let bit_depth = plane_bit_depth.ok_or("gain decode stitch: no gain tiles")?;
+    OwnedGainMap::from_iso_meta(samples, out_w, out_h, channels, bit_depth, iso_meta)
+        .map_err(|e| format!("gain decode metadata: {e}"))
+}
+
+/// Inverse of the encoder's BT.709 full-range RGB→YUV444 conversion
+/// (`hevc::rgb_to_yuv444`): recover per-channel gain codes from a decoded
+/// 4:4:4 tile's planes.
+fn yuv444_bt709_full_to_rgb(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
+    let (y, u, v) = (f32::from(y), f32::from(u) - 128.0, f32::from(v) - 128.0);
+    let r = y + v / 0.6350;
+    let b = y + u / 0.5389;
+    let g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
+    let clamp = |c: f32| c.round().clamp(0.0, 255.0) as u8;
+    (clamp(r), clamp(g), clamp(b))
+}
+
+struct DecodedGainTile {
+    /// Luma codes (the whole sample set for monochrome/4:2:0 coding).
+    samples: Vec<u16>,
+    /// Cb/Cr planes for 4:4:4 coding (8-bit, from VideoToolbox).
+    chroma_planes: Option<(Vec<u8>, Vec<u8>)>,
+    width: u32,
+    height: u32,
+    bit_depth: u8,
+    chroma: u8,
+}
+
+/// Decode one HEVC gain tile (length-prefixed slices + its `hvcC` parameter
+/// sets) to luma codes at the tile's native bit depth.
+fn decode_gain_tile(
+    source: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+    tile_id: u32,
+) -> Result<DecodedGainTile, String> {
+    let stage = |detail: String| format!("gain decode tile {tile_id}: {detail}");
+    let hvcc_raw = meta
+        .ipma_entries
+        .iter()
+        .find(|entry| entry.item_id == tile_id)
+        .and_then(|entry| {
+            entry.associations.iter().find_map(|(index, _)| {
+                meta.props
+                    .iter()
+                    .find(|p| p.index == *index && p.ptype == "hvcC")
+                    .map(|property| property.raw.as_slice())
+            })
+        })
+        .ok_or_else(|| stage("no hvcC property".into()))?;
+    // PropertyInfo::raw carries the 8-byte box header ahead of the hvcC body.
+    let hvcc = if hvcc_raw.len() > 8 && &hvcc_raw[4..8] == b"hvcC" {
+        &hvcc_raw[8..]
+    } else {
+        hvcc_raw
+    };
+    if hvcc.len() <= 21 {
+        return Err(stage("hvcC too short".into()));
+    }
+    let chroma = hvcc[16] & 0x03;
+    let length_size = (hvcc[21] & 0x03) as usize + 1;
+
+    let payload = crate::iso_validate::read_item_payload(source, meta, tile_id).map_err(stage)?;
+    // First VPS/SPS/PPS of each kind, for the VideoToolbox 4:4:4 path.
+    let (mut vps, mut sps, mut pps) = (Vec::new(), Vec::new(), Vec::new());
+    let mut annex_b = Vec::new();
+    {
+        let array_count = hvcc[22] as usize;
+        let mut position = 23usize;
+        for _ in 0..array_count {
+            if position + 3 > hvcc.len() {
+                return Err(stage("hvcC array truncated".into()));
+            }
+            let nal_type = hvcc[position] & 0x3f;
+            position += 1;
+            let count = u16::from_be_bytes([hvcc[position], hvcc[position + 1]]) as usize;
+            position += 2;
+            for _ in 0..count {
+                if position + 2 > hvcc.len() {
+                    return Err(stage("hvcC array truncated".into()));
+                }
+                let length = u16::from_be_bytes([hvcc[position], hvcc[position + 1]]) as usize;
+                position += 2;
+                if position + length > hvcc.len() {
+                    return Err(stage("hvcC NAL extends past the property".into()));
+                }
+                let nal = &hvcc[position..position + length];
+                match nal_type {
+                    32 if vps.is_empty() => vps = nal.to_vec(),
+                    33 if sps.is_empty() => sps = nal.to_vec(),
+                    34 if pps.is_empty() => pps = nal.to_vec(),
+                    _ => {}
+                }
+                annex_b.extend_from_slice(&[0, 0, 0, 1]);
+                annex_b.extend_from_slice(nal);
+                position += length;
+            }
+        }
+    }
+    if chroma == 3 {
+        return decode_gain_tile_444(
+            &stage,
+            meta,
+            tile_id,
+            hvcc,
+            length_size,
+            &vps,
+            &sps,
+            &pps,
+            &payload,
+        );
+    }
+    let mut position = 0usize;
+    while position + length_size <= payload.len() {
+        let mut nal_length = 0usize;
+        for b in &payload[position..position + length_size] {
+            nal_length = (nal_length << 8) | *b as usize;
+        }
+        position += length_size;
+        if position + nal_length > payload.len() {
+            return Err(stage(
+                "length-prefixed NAL extends past the tile payload".into(),
+            ));
+        }
+        annex_b.extend_from_slice(&[0, 0, 0, 1]);
+        annex_b.extend_from_slice(&payload[position..position + nal_length]);
+        position += nal_length;
+    }
+
+    let mut decoder = rust_h265::Decoder::new();
+    let mut frame = None;
+    for nal in rust_h265::parse_annex_b(&annex_b) {
+        match decoder.decode_nal(&nal) {
+            Ok(Some(decoded)) => {
+                frame = Some(decoded);
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => return Err(stage(format!("HEVC decode failed: {error:?}"))),
+        }
+    }
+    let frame = frame
+        .or_else(|| decoder.flush())
+        .ok_or_else(|| stage("HEVC decode produced no frame".into()))?;
+    let samples: Vec<u16> = match &frame.y {
+        rust_h265::PixelData::U8(values) => values.iter().map(|&v| u16::from(v)).collect(),
+        rust_h265::PixelData::U16(values) => values.clone(),
+    };
+    if samples.len() != (frame.width * frame.height) as usize {
+        return Err(stage(format!(
+            "decoded luma has {} samples for {}x{}",
+            samples.len(),
+            frame.width,
+            frame.height
+        )));
+    }
+    Ok(DecodedGainTile {
+        samples,
+        chroma_planes: None,
+        width: frame.width,
+        height: frame.height,
+        bit_depth: frame.bit_depth,
+        chroma,
+    })
+}
+
+/// Decode one 4:4:4 gain tile via VideoToolbox (Apple platforms).
+/// The vendored software decoder covers monochrome/4:2:0 only; without the
+/// VT backend this is a stage-named refusal, never an identity-gain
+/// substitute (acceptance 0.5.0-C/D返修）.
+#[allow(clippy::too_many_arguments)]
+fn decode_gain_tile_444(
+    stage: &dyn Fn(String) -> String,
+    meta: &crate::isobmff::ParsedMeta,
+    tile_id: u32,
+    hvcc: &[u8],
+    length_size: usize,
+    vps: &[u8],
+    sps: &[u8],
+    pps: &[u8],
+    payload: &[u8],
+) -> Result<DecodedGainTile, String> {
+    if length_size != 4 {
+        return Err(stage(format!(
+            "4:4:4 gain tile uses {length_size}-byte NAL lengths, expected 4"
+        )));
+    }
+    if (hvcc[17] & 0x07) != 0 {
+        return Err(stage(
+            "4:4:4 gain tile is not 8-bit; the VideoToolbox 444 path is 8-bit only".into(),
+        ));
+    }
+    #[cfg(not(xdremux_hevc_vt_decode))]
+    {
+        let _ = (meta, tile_id, vps, sps, pps, payload);
+        Err(stage(
+            "4:4:4-coded gain samples are not supported by the HEVC decoder on this platform"
+                .into(),
+        ))
+    }
+    #[cfg(xdremux_hevc_vt_decode)]
+    {
+        if vps.is_empty() || sps.is_empty() || pps.is_empty() {
+            return Err(stage("4:4:4 gain tile hvcC lacks VPS/SPS/PPS".into()));
+        }
+        // Buffer sizing from the tile's ispe (coded tile size).
+        let (expected_w, expected_h) = meta
+            .ipma_entries
+            .iter()
+            .find(|e| e.item_id == tile_id)
+            .and_then(|entry| {
+                entry.associations.iter().find_map(|(index, _)| {
+                    let property = meta.props.iter().find(|p| p.index == *index)?;
+                    if property.ptype == "ispe" && property.raw.len() >= 20 {
+                        Some((
+                            u32::from_be_bytes(property.raw[12..16].try_into().ok()?),
+                            u32::from_be_bytes(property.raw[16..20].try_into().ok()?),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .ok_or_else(|| stage("4:4:4 gain tile has no ispe".into()))?;
+        // SPS VUI full-range signalling decides whether the VT output
+        // surface's limited-range representation needs inverting.
+        let full_range = {
+            // hvcC stores the full NAL unit; parse_sps wants the RBSP
+            // (2-byte header skipped, emulation-prevention bytes removed).
+            let body = if sps.len() > 2 { &sps[2..] } else { sps };
+            let mut rbsp = Vec::with_capacity(body.len());
+            let mut i = 0;
+            while i < body.len() {
+                if i + 2 < body.len() && body[i] == 0 && body[i + 1] == 0 && body[i + 2] == 3 {
+                    rbsp.extend_from_slice(&body[i..i + 2]);
+                    i += 3;
+                } else {
+                    rbsp.push(body[i]);
+                    i += 1;
+                }
+            }
+            // Distinguish "SPS says limited/unspecified" (no inversion)
+            // from "SPS could not be parsed" (refuse rather than silently
+            // treating full-range samples as limited — acceptance
+            // 0.5.0-C/D round 2).
+            match rust_h265::parse_sps(&rbsp) {
+                Ok(parsed) => parsed.video_full_range_flag.unwrap_or(false),
+                Err(e) => return Err(stage(format!("4:4:4 gain tile SPS parse failed: {e:?}"))),
+            }
+        };
+        let (y, u, v, width, height) = crate::hevc::vt_decode::decode_hevc_444_tile(
+            vps, sps, pps, payload, expected_w, expected_h, full_range,
+        )
+        .map_err(stage)?;
+        if width == 0 || height == 0 {
+            return Err(stage("VideoToolbox returned empty geometry".into()));
+        }
+        Ok(DecodedGainTile {
+            samples: y.into_iter().map(u16::from).collect(),
+            chroma_planes: Some((u, v)),
+            width,
+            height,
+            bit_depth: 8,
+            chroma: 3,
+        })
     }
 }
 
@@ -148,9 +837,24 @@ pub fn generate_linear_thumbnail_and_light_maps(
     )
 }
 
-/// Like [`generate_linear_thumbnail_and_light_maps`], but multiplies the
-/// scene-linear base by the supplied ISO 21496 gain map before resampling, so
-/// the Apple Log codes carry the file's HDR headroom.
+/// One display transform property from the primary's `ipma` association
+/// list, in association order. Readers apply the chain in that order to
+/// the coded image; the thumbnail generator undoes it in reverse to reach
+/// coded (storage) coordinates — where the gain map also lives — and
+/// replays it forward for the display-order fit rasters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemTransform {
+    /// `irot`: counter-clockwise quarter turns at display time.
+    RotateCcw(u32),
+    /// `imir`: axis 0 mirrors left↔right, axis 1 top↔bottom.
+    Mirror(u8),
+}
+
+/// Like [`generate_linear_thumbnail_and_light_maps`], but reconstructs the
+/// scene-linear HDR base through the supplied ISO 21496 gain map before
+/// resampling, so the Apple Log codes carry the file's HDR headroom. A
+/// malformed gain plane is an error here — never a silent SDR fallback.
+///
 pub fn generate_linear_thumbnail_and_light_maps_with_gain_map(
     source_heic: &[u8],
     rotate_cw_quarter_turns: u32,
@@ -158,31 +862,82 @@ pub fn generate_linear_thumbnail_and_light_maps_with_gain_map(
     baseline_exposure: f32,
     gain_map: Option<&GainMapPlane<'_>>,
 ) -> Result<LinearThumbnailOutput, String> {
+    let chain = if rotate_cw_quarter_turns % 4 == 0 {
+        Vec::new()
+    } else {
+        vec![ItemTransform::RotateCcw(rotate_cw_quarter_turns)]
+    };
+    generate_linear_thumbnail_and_light_maps_with_chain(
+        source_heic,
+        &chain,
+        orientation,
+        baseline_exposure,
+        gain_map,
+    )
+}
+
+/// [`generate_linear_thumbnail_and_light_maps_with_gain_map`] with the
+/// primary's full transform chain (rotation *and* mirror, in `ipma`
+/// order) instead of rotation alone. The decoded display base is undone
+/// through the reversed chain into storage coordinates, so the gain map
+/// (coded frame), the stored thumbnail, the light maps and the
+/// display-order fit rasters all share one geometry (acceptance
+/// 0.5.0-C/D镜像返修）.
+pub fn generate_linear_thumbnail_and_light_maps_with_chain(
+    source_heic: &[u8],
+    chain: &[ItemTransform],
+    orientation: u16,
+    baseline_exposure: f32,
+    gain_map: Option<&GainMapPlane<'_>>,
+) -> Result<LinearThumbnailOutput, String> {
     const LINEAR_THUMBNAIL_MAX_SIZE: u32 = 1024;
+
+    if let Some(plane) = gain_map {
+        plane
+            .validate()
+            .map_err(|e| format!("linear thumb gain map: {e}"))?;
+    }
 
     let (rgb, w, h) = decode_primary_rgb8(source_heic)?;
 
-    // Dynamic 32×32 photographic styles light maps derived from decoded primary pixels.
-    let (light_c, light_d) = compute_storage_light_maps(&rgb, w, h, orientation);
+    // Undo the primary's full transform chain (reverse order: mirrors are
+    // self-inverse, rotations invert CW) to reach coded/storage
+    // coordinates — the frame the gain map and the stored thumbnail share.
+    let (rgb_storage, sw, sh) = undo_transform_chain_rgb8(rgb.clone(), w, h, chain);
 
-    // Undo the display rotation: rotate CW by the primary's irot amount so
-    // the stored (pre-irot) orientation matches the primary's storage.
-    let (rgb, w, h) = rotate_cw_rgb8(rgb, w, h, rotate_cw_quarter_turns);
+    // Light map "c" (tone guide) comes from the displayed primary; map "d"
+    // (linear guide) is derived below from the resized scene-linear raster
+    // that the linear thumbnail encodes, per plan 0.5.0-C2. With a mirror
+    // in the chain, the EXIF-based presentation→storage remap no longer
+    // describes the storage frame, so "c" is computed directly on the
+    // storage raster (cell means in storage order).
+    let has_mirror = chain
+        .iter()
+        .any(|op| matches!(op, ItemTransform::Mirror(_)));
+    let light_c = if has_mirror {
+        compute_presentation_light_maps(&rgb_storage, sw, sh).0
+    } else {
+        compute_storage_light_maps(&rgb, w, h, orientation).0
+    };
+
+    let (rgb, w, h) = (rgb_storage, sw, sh);
 
     // Linearize the display-referred sRGB samples, because Apple Log codes are
     // defined over linear light. Skipping this would make the Photos consumer
     // decode log over sRGB (double transfer -> washed-out style preview).
+    // With a gain plane, each channel reconstructs independently through
+    // ISO 21496-1 §6.3 (a monochrome plane applies its one gain to all three).
     let linearize = |gain_map: Option<&GainMapPlane<'_>>| -> Vec<f32> {
         let mut linear = Vec::with_capacity(rgb.len());
         for (pixel_index, chunk) in rgb.chunks_exact(3).enumerate() {
             let x = (pixel_index % w as usize) as u32;
             let y = (pixel_index / w as usize) as u32;
-            let gain = match gain_map {
-                Some(plane) => plane.gain_at(x, y, w, h),
-                None => 1.0,
-            };
-            for &sample in chunk {
-                linear.push(crate::apple_log::srgb8_to_linear(sample) as f32 * gain);
+            for (channel, &sample) in chunk.iter().enumerate() {
+                let base = crate::apple_log::srgb8_to_linear(sample) as f32;
+                linear.push(match gain_map {
+                    Some(plane) => plane.scene_sample(base, x, y, w, h, channel),
+                    None => base,
+                });
             }
         }
         linear
@@ -192,6 +947,10 @@ pub fn generate_linear_thumbnail_and_light_maps_with_gain_map(
     // aspect preserved (no 4:3 crop), never upscaled.
     let (out_w, out_h) = fitted_even_dimensions(w, h, LINEAR_THUMBNAIL_MAX_SIZE)?;
     let resized = area_resize_linear_rgb(&linearize(gain_map), w, h, out_w, out_h)?;
+    // "d" tracks the linear thumbnail itself: 32×32 storage-order cell means
+    // of the scene-linear luma (relative to the same baseline exposure the
+    // Apple Log encode divides by), with the existing d calibration.
+    let light_d = light_map_d_from_scene(&resized, out_w, out_h, baseline_exposure)?;
     // The Styles fits pair the scene-linear thumbnail with the displayed
     // primary at the same footprint. One full-resolution buffer at a time.
     let primary_resized = if gain_map.is_some() {
@@ -199,11 +958,12 @@ pub fn generate_linear_thumbnail_and_light_maps_with_gain_map(
     } else {
         resized.clone()
     };
-    // Fits run in display order (upstream `bb66981b`); undo the storage
-    // rotation applied above on the small buffers.
-    let turns = rotate_cw_quarter_turns % 4;
-    let (fit_w, fit_h, scene_display) = rotate_ccw_rgb_f32(&resized, out_w, out_h, turns);
-    let (_, _, primary_display) = rotate_ccw_rgb_f32(&primary_resized, out_w, out_h, turns);
+    // Fits run in display order (upstream `bb66981b`); replay the primary's
+    // transform chain forward on the small storage buffers.
+    let (fit_w, fit_h, scene_display) =
+        apply_transform_chain_rgb_f32(&resized, out_w, out_h, chain);
+    let (_, _, primary_display) =
+        apply_transform_chain_rgb_f32(&primary_resized, out_w, out_h, chain);
     let fit_raster = crate::styles_fit::StyleFitRaster {
         width: fit_w as usize,
         height: fit_h as usize,
@@ -377,6 +1137,94 @@ fn rotate_ccw_rgb_f32(rgb: &[f32], w: u32, h: u32, turns: u32) -> (u32, u32, Vec
         std::mem::swap(&mut w, &mut h);
     }
     (w as u32, h as u32, data)
+}
+
+/// Mirror an interleaved RGB8 raster: axis 0 flips left↔right (mirror about
+/// the vertical axis), axis 1 flips top↔bottom. Self-inverse.
+fn mirror_rgb8(rgb: Vec<u8>, w: u32, h: u32, axis: u8) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0u8; rgb.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = if axis == 0 {
+                (w - 1 - x, y)
+            } else {
+                (x, h - 1 - y)
+            };
+            let src = (y * w + x) * 3;
+            let dst = (dy * w + dx) * 3;
+            out[dst..dst + 3].copy_from_slice(&rgb[src..src + 3]);
+        }
+    }
+    out
+}
+
+/// Mirror an interleaved f32 RGB raster (see [`mirror_rgb8`]).
+fn mirror_rgb_f32(rgb: &[f32], w: u32, h: u32, axis: u8) -> Vec<f32> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0.0f32; rgb.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = if axis == 0 {
+                (w - 1 - x, y)
+            } else {
+                (x, h - 1 - y)
+            };
+            let src = (y * w + x) * 3;
+            let dst = (dy * w + dx) * 3;
+            out[dst..dst + 3].copy_from_slice(&rgb[src..src + 3]);
+        }
+    }
+    out
+}
+
+/// Undo a display transform chain on an RGB8 raster: ops reversed,
+/// rotations inverted (CCW→CW), mirrors self-inverse.
+fn undo_transform_chain_rgb8(
+    rgb: Vec<u8>,
+    w: u32,
+    h: u32,
+    chain: &[ItemTransform],
+) -> (Vec<u8>, u32, u32) {
+    let (mut data, mut w, mut h) = (rgb, w, h);
+    for op in chain.iter().rev() {
+        match *op {
+            ItemTransform::RotateCcw(turns) => {
+                let (out, ow, oh) = rotate_cw_rgb8(data, w, h, turns);
+                data = out;
+                w = ow;
+                h = oh;
+            }
+            ItemTransform::Mirror(axis) => {
+                data = mirror_rgb8(data, w, h, axis);
+            }
+        }
+    }
+    (data, w, h)
+}
+
+/// Replay a display transform chain forward on an f32 RGB raster.
+fn apply_transform_chain_rgb_f32(
+    rgb: &[f32],
+    w: u32,
+    h: u32,
+    chain: &[ItemTransform],
+) -> (u32, u32, Vec<f32>) {
+    let (mut data, mut w, mut h) = (rgb.to_vec(), w, h);
+    for op in chain {
+        match *op {
+            ItemTransform::RotateCcw(turns) => {
+                let (ow, oh, out) = rotate_ccw_rgb_f32(&data, w, h, turns);
+                data = out;
+                w = ow;
+                h = oh;
+            }
+            ItemTransform::Mirror(axis) => {
+                data = mirror_rgb_f32(&data, w, h, axis);
+            }
+        }
+    }
+    (w, h, data)
 }
 
 /// Encode Apple Log codes with the best encoder this build has.
@@ -710,41 +1558,297 @@ pub fn compute_storage_light_maps(
     )
 }
 
+/// Compute the linear light map ("d") from the resized scene-linear raster
+/// in storage order: per-cell Rec.709 luma of `scene / baseline_exposure`
+/// (the same exposure normalization the Apple Log encode applies), then the
+/// existing "d" calibration (`LINEAR_*` in
+/// [`compute_presentation_light_maps`]). Taking `d` from the scene raster —
+/// not the SDR primary — is what makes an HDR gain change move the map.
+pub fn light_map_d_from_scene(
+    scene_linear: &[f32],
+    width: u32,
+    height: u32,
+    baseline_exposure: f32,
+) -> Result<Vec<u8>, String> {
+    const SIDE: usize = 32;
+    const LINEAR_SCALE: f32 = 0.93942103;
+    const LINEAR_OFFSET: f32 = 0.06494295;
+    const LINEAR_MIN: f32 = 0.040740966796875;
+    const LINEAR_MAX: f32 = 0.75830078125;
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || scene_linear.len() != w * h * 3 {
+        return Err(format!(
+            "linear thumb light map d: raster has {} samples for {width}x{height}x3",
+            scene_linear.len()
+        ));
+    }
+    if !baseline_exposure.is_finite() || baseline_exposure <= 0.0 {
+        return Err("linear thumb light map d: baseline exposure must be finite and > 0".into());
+    }
+    let mut out = Vec::with_capacity(SIDE * SIDE * 2);
+    for ty in 0..SIDE {
+        let y0 = ty * h / SIDE;
+        let y1 = ((ty + 1) * h / SIDE).max(y0 + 1).min(h);
+        for tx in 0..SIDE {
+            let x0 = tx * w / SIDE;
+            let x1 = ((tx + 1) * w / SIDE).max(x0 + 1).min(w);
+            let mut sum = 0.0f64;
+            let mut count = 0usize;
+            for y in y0..y1 {
+                let row = y * w * 3;
+                for x in x0..x1 {
+                    let at = row + x * 3;
+                    let luma = (0.2126 * scene_linear[at]
+                        + 0.7152 * scene_linear[at + 1]
+                        + 0.0722 * scene_linear[at + 2])
+                        / baseline_exposure;
+                    if !luma.is_finite() {
+                        return Err("linear thumb light map d: non-finite scene luma".into());
+                    }
+                    sum += f64::from(luma.max(0.0));
+                    count += 1;
+                }
+            }
+            let avg = if count > 0 {
+                (sum / count as f64) as f32
+            } else {
+                0.0
+            };
+            let value = (avg * LINEAR_SCALE + LINEAR_OFFSET).clamp(LINEAR_MIN, LINEAR_MAX);
+            out.extend_from_slice(&f32_to_f16(value).to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn gain_map_plane_maps_codes_and_samples_nearest() {
+        let params = [GainChannelParams {
+            min_log2: 0.0,
+            max_log2: 2.0,
+            gamma: 1.0,
+            offset_sdr: 0.0,
+            offset_hdr: 0.0,
+        }];
         let plane = GainMapPlane {
-            luma: &[0u8, 255u8],
+            samples: &[0u16, 255u16],
             width: 2,
             height: 1,
-            min_gain: 1.0,
-            max_gain: 4.0,
+            channels: 1,
+            bit_depth: 8,
+            params: &params,
+            base_rendition_is_hdr: false,
         };
-        assert!((plane.gain_from_code(0) - 1.0).abs() < 1e-6);
-        assert!((plane.gain_from_code(255) - 4.0).abs() < 1e-6);
-        assert!((plane.gain_at(0, 0, 4, 1) - 1.0).abs() < 1e-6);
-        assert!((plane.gain_at(2, 0, 4, 1) - 4.0).abs() < 1e-6);
-        assert!((plane.gain_at(3, 0, 4, 1) - 4.0).abs() < 1e-6);
+        assert!(plane.validate().is_ok());
+        assert!((plane.gain_log2_at(0, 0, 4, 1, 0) - 0.0).abs() < 1e-6);
+        assert!((plane.gain_log2_at(2, 0, 4, 1, 0) - 2.0).abs() < 1e-6);
+        assert!((plane.gain_log2_at(3, 0, 4, 1, 0) - 2.0).abs() < 1e-6);
+        assert!((plane.scene_sample(0.5, 2, 0, 4, 1, 0) - 2.0).abs() < 1e-5);
 
         let empty = GainMapPlane {
-            luma: &[],
+            samples: &[],
             width: 0,
             height: 0,
-            min_gain: 1.0,
-            max_gain: 4.0,
+            channels: 1,
+            bit_depth: 8,
+            params: &params,
+            base_rendition_is_hdr: false,
         };
-        assert_eq!(empty.gain_at(3, 3, 10, 10), 1.0);
+        assert!(empty.validate().is_err());
+
+        let identity_params = [GainChannelParams::IDENTITY];
         let no_headroom = GainMapPlane {
-            luma: &[255u8],
+            samples: &[255u16],
             width: 1,
             height: 1,
-            min_gain: 1.0,
-            max_gain: 1.0,
+            channels: 1,
+            bit_depth: 8,
+            params: &identity_params,
+            base_rendition_is_hdr: false,
         };
-        assert_eq!(no_headroom.gain_from_code(255), 1.0);
+        assert!(no_headroom.validate().is_ok());
+        assert!((no_headroom.scene_sample(0.25, 0, 0, 1, 1, 0) - 0.25).abs() < 1e-6);
+    }
+
+    /// Plan 0.5.0-C1.4 numeric cases. Expected values are hand-computed from
+    /// the ISO 21496-1 formulas in the test body — never by calling the
+    /// reconstruction under test.
+    #[test]
+    fn gain_reconstruction_matches_hand_computed_iso_values() {
+        // Case 1: unit gain (min == max == 0 stops) keeps the base at any
+        // code, with zero offsets.
+        let identity = [GainChannelParams::IDENTITY];
+        let unit = GainMapPlane {
+            samples: &[0u16, 128u16, 255u16],
+            width: 3,
+            height: 1,
+            channels: 1,
+            bit_depth: 8,
+            params: &identity,
+            base_rendition_is_hdr: false,
+        };
+        for x in 0..3u32 {
+            let expected = 0.4f32; // (0.4 + 0) * 2^0 - 0
+            assert!((unit.scene_sample(0.4, x, 0, 3, 1, 0) - expected).abs() < 1e-6);
+        }
+
+        // Case 2: non-unit gamma and non-zero offsets, 10-bit codes.
+        // code 256 of 1023 -> p = 256/1023; gamma 2 -> p^(1/2);
+        // G = -0.5 + (1.5 - (-0.5)) * sqrt(p); scene = (base + 0.25) * 2^G - 0.125.
+        let params = [GainChannelParams {
+            min_log2: -0.5,
+            max_log2: 1.5,
+            gamma: 2.0,
+            offset_sdr: 0.25,
+            offset_hdr: 0.125,
+        }];
+        let plane = GainMapPlane {
+            samples: &[256u16],
+            width: 1,
+            height: 1,
+            channels: 1,
+            bit_depth: 10,
+            params: &params,
+            base_rendition_is_hdr: false,
+        };
+        let p = 256.0f32 / 1023.0;
+        let g_expected = -0.5 + 2.0 * p.sqrt();
+        let scene_expected = (0.5f32 + 0.25) * g_expected.exp2() - 0.125;
+        assert!((plane.gain_log2_at(0, 0, 1, 1, 0) - g_expected).abs() < 1e-6);
+        assert!((plane.scene_sample(0.5, 0, 0, 1, 1, 0) - scene_expected).abs() < 1e-6);
+
+        // Case 3: RGB plane where only the red channel carries gain.
+        // Green and blue must pass through their own (identity) parameters
+        // unchanged at the same pixel — no luma collapse.
+        let rgb_params = [
+            GainChannelParams {
+                min_log2: 0.0,
+                max_log2: 2.0,
+                gamma: 1.0,
+                offset_sdr: 0.0,
+                offset_hdr: 0.0,
+            },
+            GainChannelParams::IDENTITY,
+            GainChannelParams::IDENTITY,
+        ];
+        let rgb_plane = GainMapPlane {
+            samples: &[255u16, 255u16, 255u16],
+            width: 1,
+            height: 1,
+            channels: 3,
+            bit_depth: 8,
+            params: &rgb_params,
+            base_rendition_is_hdr: false,
+        };
+        assert!((rgb_plane.scene_sample(0.25, 0, 0, 1, 1, 0) - 1.0).abs() < 1e-6); // 0.25 * 2^2
+        assert!((rgb_plane.scene_sample(0.25, 0, 0, 1, 1, 1) - 0.25).abs() < 1e-6);
+        assert!((rgb_plane.scene_sample(0.25, 0, 0, 1, 1, 2) - 0.25).abs() < 1e-6);
+
+        // A malformed plane reports an error instead of guessing.
+        let broken = GainMapPlane {
+            samples: &[0u16, 0u16],
+            width: 2,
+            height: 2,
+            channels: 1,
+            bit_depth: 8,
+            params: &identity,
+            base_rendition_is_hdr: false,
+        };
+        assert!(broken.validate().is_err());
+    }
+
+    #[test]
+    fn transform_chain_undo_and_replay_are_inverse() {
+        // 3x2 raster, distinct value per pixel (R channel).
+        let src: Vec<u8> = (0..6).flat_map(|i| [i as u8, 0, 0]).collect();
+        let chains: Vec<Vec<ItemTransform>> = vec![
+            vec![ItemTransform::Mirror(0)],
+            vec![ItemTransform::Mirror(1)],
+            vec![ItemTransform::RotateCcw(1), ItemTransform::Mirror(0)],
+            vec![ItemTransform::Mirror(1), ItemTransform::RotateCcw(3)],
+            vec![ItemTransform::RotateCcw(2)],
+            vec![],
+        ];
+        for chain in chains {
+            // Coded → display (forward), then display → coded (undo).
+            let (dw, dh, display_f32) = apply_transform_chain_rgb_f32(
+                &src.iter().map(|&v| f32::from(v)).collect::<Vec<_>>(),
+                3,
+                2,
+                &chain,
+            );
+            let display8: Vec<u8> = display_f32.iter().map(|&v| v as u8).collect();
+            let (back, bw, bh) = undo_transform_chain_rgb8(display8, dw, dh, &chain);
+            assert_eq!((bw, bh), (3, 2), "chain {chain:?}");
+            assert_eq!(back, src, "round trip for {chain:?}");
+        }
+        // Mirror(0) alone flips left↔right: row0 becomes [2,1,0], row1 [5,4,3].
+        let (_, _, flipped) = apply_transform_chain_rgb_f32(
+            &src.iter().map(|&v| f32::from(v)).collect::<Vec<_>>(),
+            3,
+            2,
+            &[ItemTransform::Mirror(0)],
+        );
+        let r: Vec<f32> = flipped.chunks_exact(3).map(|p| p[0]).collect();
+        assert_eq!(r, vec![2.0, 1.0, 0.0, 5.0, 4.0, 3.0]);
+    }
+
+    #[test]
+    fn yuv444_bt709_inverse_round_trips_encoder_values() {
+        // Forward is the encoder's own conversion (hevc::rgb_to_yuv444);
+        // the inverse must recover each channel within quantization error
+        // (±1 from the two roundings), especially off-gray colours where
+        // channel order mistakes would show up immediately.
+        let cases: [[u8; 3]; 6] = [
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [10, 200, 90],
+            [240, 30, 130],
+            [128, 128, 128],
+        ];
+        for [r, g, b] in cases {
+            let rgb = [r, g, b];
+            let (y_plane, u_plane, v_plane) = crate::hevc::rgb_to_yuv444(&rgb, 1, 1);
+            let back = yuv444_bt709_full_to_rgb(y_plane[0], u_plane[0], v_plane[0]);
+            for (want, got) in rgb.iter().zip([back.0, back.1, back.2].iter()) {
+                assert!(
+                    (*want as i32 - *got as i32).abs() <= 1,
+                    "{rgb:?} -> {back:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn light_map_d_tracks_scene_raster_not_sdr_primary() {
+        // Same footprint, two scene rasters differing only in the bright
+        // corner: "d" must differ there, and stay put elsewhere.
+        let (w, h) = (32u32, 32u32);
+        let mut flat = vec![0.1f32; (w * h * 3) as usize];
+        let mut bright_corner = flat.clone();
+        for y in 0..8usize {
+            for x in 0..8usize {
+                let at = (y * w as usize + x) * 3;
+                bright_corner[at] = 0.9;
+                bright_corner[at + 1] = 0.9;
+                bright_corner[at + 2] = 0.9;
+            }
+        }
+        let d_flat = light_map_d_from_scene(&flat, w, h, 1.0).unwrap();
+        let d_bright = light_map_d_from_scene(&bright_corner, w, h, 1.0).unwrap();
+        assert_eq!(d_flat.len(), 32 * 32 * 2);
+        let cell = |bytes: &[u8], tx: usize, ty: usize| -> u16 {
+            let at = (ty * 32 + tx) * 2;
+            u16::from_le_bytes([bytes[at], bytes[at + 1]])
+        };
+        assert_ne!(cell(&d_flat, 2, 2), cell(&d_bright, 2, 2));
+        assert_eq!(cell(&d_flat, 30, 30), cell(&d_bright, 30, 30));
+        assert!(light_map_d_from_scene(&flat[..10], w, h, 1.0).is_err());
     }
 
     #[test]

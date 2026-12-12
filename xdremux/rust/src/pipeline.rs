@@ -309,25 +309,36 @@ impl Drop for PipelineProgressGuard {
 }
 
 fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32) -> Value {
+    let _progress_guard = PipelineProgressGuard(handle);
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "errorMessage": e,
+        });
+    }
     if cfg.output_container == OutputContainer::Jpeg {
-        let _progress_guard = PipelineProgressGuard(handle);
-        if let Err(e) = crate::progress::check_cancelled_for(handle) {
-            return json!({
-                "success": false, "stage": "convert", "cancelled": true,
-                "errorMessage": e,
-            });
-        }
         return run_hdr_jpeg_pipeline(input, output, cfg, handle);
     }
-    let (c_in, c_out) = match (CString::new(input), CString::new(output)) {
+    let stage = match TempStageFile::for_output(output) {
+        Ok(s) => s,
+        Err(e) => return json!({ "success": false, "stage": "config", "errorMessage": e }),
+    };
+    let (c_in, c_stage) = match (
+        CString::new(input),
+        CString::new(stage.0.to_string_lossy().as_bytes()),
+    ) {
         (Ok(a), Ok(b)) => (a, b),
         _ => {
             return json!({ "success": false, "stage": "config", "errorMessage": "path contains NUL" })
         }
     };
     let bytes = cfg.convert_config();
-    let result =
-        crate::xdremux_convert_with_progress(c_in.as_ptr(), c_out.as_ptr(), &bytes, handle);
+    let result = crate::convert_with_progress_keeping_handle(
+        c_in.as_ptr(),
+        c_stage.as_ptr(),
+        &bytes,
+        handle,
+    );
     let take = |p: *mut std::os::raw::c_char| -> Option<String> {
         if p.is_null() {
             None
@@ -348,77 +359,142 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
     unsafe { crate::xdremux_free_result(result) };
 
     if !success {
-        let cancelled = error.as_deref() == Some(crate::progress::CANCELLED_MESSAGE);
+        let cancelled = error.as_deref() == Some(crate::progress::CANCELLED_MESSAGE)
+            || crate::progress::is_cancelled_for(handle);
         return json!({
             "success": false, "stage": "convert", "cancelled": cancelled,
-            "errorMessage": error, "mode": mode, "family": family,
+            "errorMessage": if cancelled { Some(crate::progress::CANCELLED_MESSAGE.to_string()) } else { error },
+            "mode": mode, "family": family,
+        });
+    }
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "errorMessage": e, "mode": mode, "family": family,
         });
     }
 
-    let mut data = match std::fs::read(output) {
+    let data = match std::fs::read(&stage.0) {
         Ok(d) => d,
         Err(e) => {
             return json!({ "success": false, "stage": "verify", "outputValid": false,
-                           "errorMessage": format!("core reported success but the output is unreadable: {e}") })
+                           "errorMessage": format!("core reported success but the staged output is unreadable: {e}") })
         }
     };
+    let _ = std::fs::remove_file(&stage.0);
     let mut verified: Vec<&str> = Vec::new();
-    let verify = |data: &[u8], verified: &mut Vec<&str>| -> Result<(), String> {
-        if !crate::verify_iso_gain_map(data) {
-            return Err("output failed the ISO gain-map structure check".into());
-        }
-        verified.push("iso");
-        if cfg.wants_styles() {
-            if !crate::verify_photographic_styles(data) {
-                return Err("output is missing Apple Photographic Styles data".into());
+    let verify =
+        |data: &[u8], verified: &mut Vec<&str>, strict_level: Option<u8>| -> Result<(), String> {
+            if !crate::verify_iso_gain_map(data) {
+                return Err("output failed the ISO gain-map structure check".into());
             }
-            verified.push("styles");
-        }
-        if cfg.wants_portrait() {
-            if !crate::verify_portrait_graph(data) {
-                return Err("output is missing Apple Portrait data".into());
+            verified.push("iso");
+            if cfg.wants_styles() {
+                if let Some(level) = strict_level {
+                    crate::verify_photographic_styles_strict(data, level).map_err(|e| {
+                        format!("output Photographic Styles verification failed: {e}")
+                    })?;
+                } else if !crate::verify_photographic_styles(data) {
+                    return Err("output is missing Apple Photographic Styles data".into());
+                }
+                verified.push("styles");
             }
-            verified.push("portrait");
-        }
-        Ok(())
-    };
-    if let Err(e) = verify(&data, &mut verified) {
+            if cfg.wants_portrait() {
+                if !crate::verify_portrait_graph(data) {
+                    return Err("output is missing Apple Portrait data".into());
+                }
+                verified.push("portrait");
+            }
+            Ok(())
+        };
+    // Intermediate strictness: a Styles 3 upgrade source may carry a legacy
+    // SmartStyle key set (e.g. keys 0-5) that the completion step below
+    // fills in before its own strict Styles 2 check — deferring strict
+    // verification to the final file avoids rejecting those upgrades
+    // (acceptance 0.5.0-C/D IMG_E3730 case).
+    let intermediate_level = if cfg.wants_styles3() { None } else { Some(2) };
+    if let Err(e) = verify(&data, &mut verified, intermediate_level) {
         return json!({ "success": false, "stage": "verify", "outputValid": false, "errorMessage": e,
                        "mode": mode, "family": family, "edrScale": edr_scale, "gainMapMax": gain_map_max });
     }
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({ "success": false, "stage": "verify", "cancelled": true, "errorMessage": e,
+                       "mode": mode, "family": family });
+    }
 
     let mut styles3_applied = false;
-    if cfg.wants_styles3() {
+    let final_bytes = if cfg.wants_styles3() {
         let seed = grain_seed(file_name(input));
         let step = (|| -> Result<Vec<u8>, String> {
-            let textured = crate::texture_styles::inject_texture_styles(&data, seed)
-                .map_err(|e| format!("PS3 texture_styles injection failed: {e}"))?;
+            crate::progress::check_cancelled_for(handle)?;
+            let ensured = crate::styles_scaffold::ensure_smart_style_flags(&data)
+                .map_err(|e| format!("PS3 SmartStyle completion failed: {e}"))?;
+            crate::verify_photographic_styles_strict(&ensured, 2)
+                .map_err(|e| format!("PS3 base Styles 2 validation failed: {e}"))?;
+            let textured = crate::texture_styles::inject_texture_styles(&ensured, seed)?;
             crate::semantic_mattes::inject_semantic_mattes(&textured)
-                .map_err(|e| format!("PS3 semantic matte injection failed: {e}"))
         })();
         match step {
-            Ok(patched) => {
-                let path = std::path::Path::new(output);
-                let mut publication = crate::live_photo_publish::Publication::new(true);
-                if let Err(e) = publication.stage_file(path, &patched) {
-                    return json!({ "success": false, "stage": "styles3", "errorMessage": e });
-                }
-                verified.clear();
-                if let Err(e) = publication.finish("still", || {
-                    crate::live_photo_publish::compare_file(path, &patched)?;
-                    verify(&patched, &mut verified)
-                }) {
-                    return json!({ "success": false, "stage": "styles3", "outputValid": false,
-                                   "errorMessage": e.to_string() });
-                }
+            Ok(applied) => {
                 styles3_applied = true;
+                applied
             }
-            Err(e) => return json!({ "success": false, "stage": "styles3", "errorMessage": e }),
+            Err(e) => {
+                let cancelled = e == crate::progress::CANCELLED_MESSAGE
+                    || crate::progress::is_cancelled_for(handle);
+                return json!({
+                    "success": false, "stage": "styles3", "cancelled": cancelled,
+                    "errorMessage": e
+                });
+            }
         }
+    } else {
+        data
+    };
+
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        let st = if cfg.wants_styles3() {
+            "styles3"
+        } else {
+            "verify"
+        };
+        return json!({ "success": false, "stage": st, "cancelled": true, "errorMessage": e });
+    }
+
+    // Publish atomically ONLY after base conversion, Styles 2/3, and native readback succeed.
+    // Any failure or cancellation preserves pre-existing `output` intact.
+    let out_path = std::path::Path::new(output);
+    let mut publication = crate::live_photo_publish::Publication::new(true);
+    if let Err(e) = publication.stage_file(out_path, &final_bytes) {
+        let st = if cfg.wants_styles3() {
+            "styles3"
+        } else {
+            "verify"
+        };
+        return json!({ "success": false, "stage": st, "errorMessage": e });
+    }
+    verified.clear();
+    if let Err(e) = publication.finish("still", || {
+        crate::progress::check_cancelled_for(handle)?;
+        crate::live_photo_publish::compare_file(out_path, &final_bytes)?;
+        let final_level = if cfg.wants_styles3() { 3 } else { 2 };
+        verify(&final_bytes, &mut verified, Some(final_level))
+    }) {
+        let st = if cfg.wants_styles3() {
+            "styles3"
+        } else {
+            "verify"
+        };
+        let msg = e.to_string();
+        let cancelled = msg.contains(crate::progress::CANCELLED_MESSAGE)
+            || crate::progress::is_cancelled_for(handle);
+        return json!({ "success": false, "stage": st, "cancelled": cancelled,
+                       "outputValid": false, "errorMessage": msg });
     }
 
     json!({
         "success": true, "stage": "done", "cancelled": false,
+        "container": "heic", "lossy": false,
         "mode": mode, "family": family, "edrScale": edr_scale, "gainMapMax": gain_map_max,
         "outputValid": true, "verified": verified, "styles3Applied": styles3_applied,
         "grainSeed": if styles3_applied { Some(grain_seed(file_name(input))) } else { None },
@@ -576,7 +652,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                 } else {
                     let config = cfg.convert_config();
                     let styles = config.apple_photographic_styles;
-                    let refused: Option<String> = crate::iso_source::action(
+                    let mut refused: Option<String> = crate::iso_source::action(
                         &data,
                         meta,
                         styles != 0,
@@ -586,6 +662,40 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                     )
                     .err()
                     .map(str::to_string);
+                    // Plan 0.5.0联调： a Styles request the MakerNote merge cannot
+                    // serve (e.g. IMG_0015's unknown out-of-line UNDEFINED payload
+                    // with no room to grow the directory) must be refused at plan
+                    // time with the same reason execution would give — not planned
+                    // convertible and failed mid-conversion.
+                    if refused.is_none() && styles != 0 {
+                        // Shared "new thumbnail needed?" judgement (acceptance
+                        // 0.5.0-C/D返修）: a file that already carries Styles reuses
+                        // its existing linear thumbnail on upgrade, so no gain
+                        // decode is needed — skip the gain probe (a 4:4:4-coded
+                        // gain map must not block a Styles 2→3 upgrade) but keep
+                        // the linkage and MakerNote checks execution will run.
+                        // A fresh Styles request mirrors execution order
+                        // (preserved-HDR path decodes the gain map before
+                        // scaffolding): statically unsupported gain layouts refuse.
+                        let already_styled = crate::photographic_styles_item(meta).is_some();
+                        if already_styled {
+                            if let Err(e) = crate::verify_styles_linkage(&data, meta) {
+                                refused = Some(e);
+                            } else if let Err(e) =
+                                crate::styles_scaffold::maker_note_merge_probe(&data, true)
+                            {
+                                refused = Some(e);
+                            }
+                        } else if let Err(e) =
+                            crate::linear_thumbnail::iso_gain_map_probe(&data, meta)
+                        {
+                            refused = Some(e);
+                        } else if let Err(e) =
+                            crate::styles_scaffold::maker_note_merge_probe(&data, false)
+                        {
+                            refused = Some(e);
+                        }
+                    }
                     (
                         Some("iso".to_string()),
                         refused.is_none().then(|| "iso".to_string()),

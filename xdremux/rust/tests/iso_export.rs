@@ -769,6 +769,145 @@ fn staged(scratch: &Scratch, spec: Spec, name: &str) -> (PathBuf, Vec<u8>, PathB
     (source, bytes, target)
 }
 
+/// A genuinely decodable ISO HDR HEIC (real HEVC primary and monochrome
+/// gain tiles, real 62-byte tmap), built through the public writers.
+/// Styles addition now decodes the primary and the gain map for the
+/// linear thumbnail (plan 0.5.0-C), so the positive Styles tests need
+/// real streams; the synthetic `Spec` containers remain for the
+/// structural ones (export-as-is, graph refusal), which never decode.
+/// Minimal little-endian TIFF with DateTime + DateTimeOriginal (mirrors the
+/// crate-internal `sdr_source::minimal_exif_tiff`, unavailable here).
+fn minimal_exif_tiff() -> Vec<u8> {
+    let dt = b"2020:01:01 00:00:00\0";
+    let ifd0 = 8usize;
+    let exif_ifd = ifd0 + 2 + 2 * 12 + 4;
+    let date_off = exif_ifd + 2 + 12 + 4;
+    let original_off = date_off + 20;
+    let mut out = Vec::with_capacity(original_off + 20);
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&42u16.to_le_bytes());
+    out.extend_from_slice(&(ifd0 as u32).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&0x0132u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&20u32.to_le_bytes());
+    out.extend_from_slice(&(date_off as u32).to_le_bytes());
+    out.extend_from_slice(&0x8769u16.to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(exif_ifd as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0x9003u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&20u32.to_le_bytes());
+    out.extend_from_slice(&(original_off as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(dt);
+    out.extend_from_slice(dt);
+    out
+}
+
+/// Primary tiles + gain tiles + tmap payloads of a file, for "HDR layers
+/// untouched" comparisons on real writer output (whose gain pixi declares
+/// RGB over a monochrome stream, so the strict structure validator —
+/// rightly — refuses it; see `iso_source` admission notes).
+fn hdr_payloads(data: &[u8]) -> Vec<Vec<u8>> {
+    let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parses");
+    let tmap = meta
+        .items
+        .iter()
+        .find(|item| item.itype == "tmap")
+        .expect("tone map")
+        .item_id;
+    let pair = targets(&meta, tmap, "dimg");
+    assert_eq!(pair.len(), 2, "tmap dimg pair");
+    let gain = pair[1];
+    let targets = |from: u32| {
+        meta.refs
+            .iter()
+            .filter(|r| r.rtype == "dimg" && r.from == from)
+            .flat_map(|r| r.to.iter().copied())
+            .collect::<Vec<u32>>()
+    };
+    let mut items = targets(meta.primary_id);
+    if items.is_empty() {
+        items.push(meta.primary_id);
+    }
+    items.extend(targets(gain));
+    items.push(gain);
+    items.push(tmap);
+    // Local multi-extent payload reader (the `payload_of` helper asserts
+    // mdat construction, but real writer output stores the tmap in idat).
+    let idat_start = xdremux_core::isobmff::find_idat_box(data)
+        .map(|b| b.data_start as u64)
+        .unwrap_or(0);
+    items
+        .iter()
+        .map(|&id| {
+            let entry = meta
+                .iloc_entries
+                .iter()
+                .find(|e| e.item_id == id)
+                .expect("iloc entry");
+            let base = if entry.construction_method == 1 {
+                idat_start
+            } else {
+                0
+            };
+            let mut payload = Vec::new();
+            for &(off, len) in &entry.extents {
+                let start = (base + off) as usize;
+                payload.extend_from_slice(&data[start..start + len as usize]);
+            }
+            payload
+        })
+        .collect()
+}
+
+fn real_staged(scratch: &Scratch, name: &str) -> (PathBuf, Vec<u8>, PathBuf) {
+    use xdremux_core::{container, exif, isobmff_write, uhdr_jpeg};
+    let (w, h) = (128u32, 96u32);
+    let mut rgb = vec![0u8; (w * h * 3) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let at = ((y * w + x) * 3) as usize;
+            rgb[at] = (x * 255 / w) as u8;
+            rgb[at + 1] = (y * 255 / h) as u8;
+            rgb[at + 2] = ((x + y) * 255 / (w + h)) as u8;
+        }
+    }
+    let source_container = uhdr_jpeg::synthesize_source_container_from_rgb(
+        &rgb,
+        w,
+        h,
+        Some(minimal_exif_tiff()),
+        true,
+    )
+    .expect("synthesize source container");
+    let mut meta_floats = vec![0.0f32; 36];
+    meta_floats[0] = 3.0;
+    meta_floats[33] = 4.0; // precomputed EDR bypass
+    let mask: Vec<u8> = (0..64 * 48).map(|i| (i % 256) as u8).collect();
+    let source = scratch.0.join(name);
+    isobmff_write::write_lhdr_iso_output(
+        &source_container,
+        &mask,
+        64,
+        48,
+        &meta_floats,
+        4.0,
+        exif::OppoCompat::Off,
+        container::OppoCameraTail::default_for_compat(exif::OppoCompat::Off),
+        source.to_str().expect("UTF-8 path"),
+    )
+    .expect("write real ISO HDR HEIC");
+    let bytes = std::fs::read(&source).expect("read real ISO");
+    let target = scratch.0.join("out.heic");
+    std::fs::write(&target, b"earlier output").expect("earlier output");
+    (source, bytes, target)
+}
+
 #[test]
 fn plain_export_publishes_the_file_as_it_is() {
     let scratch = Scratch::new("plain");
@@ -863,6 +1002,57 @@ fn bit_depth_channel_layout_and_colour_are_kept() {
 }
 
 #[test]
+fn styles_are_added_around_untouched_hdr_layers() {
+    let scratch = Scratch::new("styles");
+    // Real decodable fixture (see `real_staged`): the former synthetic
+    // 10-bit/RGB-gain spec cannot be decoded by any HEVC decoder in this
+    // build, and Styles addition now refuses such inputs at the gain
+    // stage instead of publishing an SDR thumbnail over them.
+    let (source, bytes, target) = real_staged(&scratch, "source.heic");
+    let before = hdr_payloads(&bytes);
+
+    // Styles 2.
+    let report = convert(&source, &target, config(0, 1, 0));
+    assert!(report.success, "{}", report.error.unwrap_or_default());
+    assert_eq!(report.mode.as_deref(), Some("iso"));
+    let styled = std::fs::read(&target).expect("styled output");
+    assert!(verify(&target));
+    assert!(verify_styles(&target));
+    assert_eq!(
+        hdr_payloads(&styled),
+        before,
+        "HDR layers survive the styles"
+    );
+    assert_eq!(
+        described_by_exif(&styled),
+        described_by_exif(&bytes),
+        "the Exif item still describes the primary image and the tone map"
+    );
+    // (The strict structure validator rejects this writer's gain pixi —
+    // RGB declared over a monochrome stream — so bit-depth assertions on
+    // the real fixture go through `verify` admission instead, above.)
+
+    // Styles 2 to 3 keeps them too.
+    let upgraded = scratch.0.join("styles3.heic");
+    let report = convert(&target, &upgraded, config(0, 2, 0));
+    assert!(report.success, "{}", report.error.unwrap_or_default());
+    let upgraded_bytes = std::fs::read(&upgraded).expect("styles 3 output");
+    assert_eq!(hdr_payloads(&upgraded_bytes), before);
+    assert!(verify(&upgraded));
+
+    // A plain export of a file that already carries styles keeps them.
+    let copied = scratch.0.join("copied.heic");
+    let report = convert(&target, &copied, config(0, 0, 0));
+    assert!(report.success);
+    assert_eq!(std::fs::read(&copied).unwrap(), styled);
+
+    // Asking for styles again is still refused.
+    let refused = convert(&target, &scratch.0.join("twice.heic"), config(0, 1, 0));
+    assert!(!refused.success);
+    assert!(!scratch.0.join("twice.heic").exists());
+}
+
+#[test]
 fn an_unusable_hdr_graph_fails_and_leaves_everything_as_it_was() {
     let scratch = Scratch::new("unusable");
     let mut earlier_sources: Vec<String> = Vec::new();
@@ -894,6 +1084,8 @@ fn an_unusable_hdr_graph_fails_and_leaves_everything_as_it_was() {
         let plan = plan_for(&source, r#"{"outputMode":"apple"}"#);
         assert_eq!(plan["convertible"], false, "{fault:?}: {plan}");
         assert!(plan["convertError"].is_string(), "{fault:?}: {plan}");
+        // A front-end shows this as a damaged file, not as a refused request.
+        assert_eq!(plan["refusalKind"], "unusable", "{fault:?}: {plan}");
         // The client's own check does not call such a file a valid output,
         // so it is neither skipped as done nor left in place.
         assert!(
@@ -928,6 +1120,7 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     // OPPO-compatible output needs an OPPO photo to start from.
     let plan = plan_for(&source, r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#);
     assert_eq!(plan["convertible"], false, "{plan}");
+    assert_eq!(plan["refusalKind"], "request", "{plan}");
     for compat in [1u8, 2, 3, 4, 5, 6] {
         let report = convert(&source, &target, config(compat, 0, 0));
         assert!(!report.success, "compat {compat}: {report:?}");
@@ -937,6 +1130,7 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     // Portrait layers would need the picture decoded, which drops HDR.
     let plan = plan_for(&source, r#"{"outputMode":"apple","applePortrait":true}"#);
     assert_eq!(plan["convertible"], false, "{plan}");
+    assert_eq!(plan["refusalKind"], "request", "{plan}");
     for (styles, portrait) in [(0u8, 1u8), (1, 1)] {
         let report = convert(&source, &target, config(0, styles, portrait));
         assert!(
@@ -949,6 +1143,7 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     // The plan accepts what the entry does.
     let plan = plan_for(&source, r#"{"outputMode":"apple"}"#);
     assert_eq!(plan["convertible"], true, "{plan}");
+    assert!(plan["refusalKind"].is_null(), "{plan}");
     assert_eq!(plan["classification"]["hdrKind"], "iso");
     assert_eq!(plan["classification"]["family"], "iso");
 }
@@ -1094,5 +1289,375 @@ fn a_gain_map_coded_as_one_image_is_exported_as_it_is() {
         assert_eq!(std::fs::read(&target).expect("output"), bytes);
         assert!(verify(&target));
         assert_eq!(layers(&bytes), layers(&std::fs::read(&target).unwrap()));
+
+        // Styles on this synthetic container refuse at the gain stage, in
+        // the plan as in the run: its 12-byte tmap payload is not a real
+        // ISO 21496 payload and its tiles are not decodable streams, so no
+        // HDR thumbnail can be reconstructed from it (plan 0.5.0-C2). The
+        // decodable-fixture Styles flow is covered by
+        // `styles_are_added_around_untouched_hdr_layers`.
+        let plan = plan_for(
+            &source,
+            r#"{"outputMode":"apple","applePhotographicStyles":true}"#,
+        );
+        assert_eq!(plan["convertible"], false, "{plan}");
+        let reason = plan["convertError"].as_str().expect("a reason").to_string();
+        assert!(reason.contains("gain decode"), "{plan}");
+        let styled = scratch.0.join(format!("styled{index}.heic"));
+        let report = convert(&source, &styled, config(0, 1, 0));
+        assert!(!report.success, "{report:?}");
+        assert!(
+            report.error.as_deref().is_some_and(|e| e.contains(&reason)),
+            "run refuses with the plan's reason: {report:?} vs {reason}"
+        );
+        assert!(!styled.exists(), "nothing is written for a refused request");
     }
+}
+
+/// The plan says of a Styles request exactly what a run does with it, so a
+/// file that already carries Styles is not queued for a request that would
+/// be refused, and Styles 2 to 3 stays possible.
+#[test]
+fn the_plan_and_the_run_agree_on_every_styles_request() {
+    const STYLES: &str = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+    const STYLES_3: &str = r#"{"outputMode":"apple","applePhotographicStyles3":true}"#;
+    const PLAIN: &str = r#"{"outputMode":"apple"}"#;
+    let scratch = Scratch::new("plan-run");
+    // Real decodable fixture: Styles requests now decode the gain map, so
+    // the synthetic Spec container would (correctly) refuse at both the
+    // plan probe and the run — see `real_staged`.
+    let (source, bytes, target) = real_staged(&scratch, "source.heic");
+
+    // A file without Styles is given them.
+    let plan = plan_for(&source, STYLES);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    let report = convert(&source, &target, config(0, 1, 0));
+    assert!(report.success, "{}", report.error.unwrap_or_default());
+    let styled = std::fs::read(&target).expect("styled output");
+    assert_ne!(styled, bytes, "Styles were added");
+
+    // Asking for Styles 2 again is refused, by the plan as by the run, and
+    // the run leaves the target as it was.
+    let plan = plan_for(&target, STYLES);
+    assert_eq!(plan["convertible"], false, "{plan}");
+    assert!(
+        plan["convertError"]
+            .as_str()
+            .is_some_and(|error| error.contains("already carries Photographic Styles")),
+        "{plan}"
+    );
+    let again = scratch.0.join("again.heic");
+    let report = convert(&target, &again, config(0, 1, 0));
+    assert!(!report.success, "{report:?}");
+    assert!(!again.exists(), "nothing is written for a refused request");
+    assert_eq!(std::fs::read(&target).unwrap(), styled);
+
+    // Styles 3 on a file that carries Styles 2 is still an open request.
+    let plan = plan_for(&target, STYLES_3);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    let upgraded = scratch.0.join("upgraded.heic");
+    let report = xdremux_core::pipeline::run_pipeline(
+        target.to_str().unwrap(),
+        upgraded.to_str().unwrap(),
+        STYLES_3,
+        0,
+    );
+    assert_eq!(report["success"], true, "{report}");
+    let upgraded_bytes = std::fs::read(&upgraded).expect("Styles 3 output");
+    assert_eq!(hdr_payloads(&upgraded_bytes), hdr_payloads(&styled));
+
+    // With Styles 3 in the file no Styles request changes it, in the plan
+    // as in a run.
+    for config_json in [STYLES, STYLES_3] {
+        let plan = plan_for(&upgraded, config_json);
+        assert_eq!(plan["convertible"], false, "{config_json}: {plan}");
+        assert!(
+            plan["convertError"]
+                .as_str()
+                .is_some_and(|error| error.contains("already carries Photographic Styles")),
+            "{config_json}: {plan}"
+        );
+    }
+    for styles_mode in [1u8, 2u8] {
+        let refused = scratch.0.join(format!("refused{styles_mode}.heic"));
+        let report = convert(&upgraded, &refused, config(0, styles_mode, 0));
+        assert!(!report.success, "{report:?}");
+        assert!(!refused.exists());
+    }
+
+    // A plain export keeps the Styles the file carries.
+    let plan = plan_for(&upgraded, PLAIN);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    let copied = scratch.0.join("copied.heic");
+    let report = convert(&upgraded, &copied, config(0, 0, 0));
+    assert!(report.success, "{report:?}");
+    assert_eq!(std::fs::read(&copied).unwrap(), upgraded_bytes);
+}
+
+// ---------------------------------------------------------------------------
+// Real files
+// ---------------------------------------------------------------------------
+
+/// `xdremux_verify_styles3_output` through the public entry.
+fn verify_styles3(path: &Path) -> bool {
+    let path = CString::new(path.to_str().expect("UTF-8 path")).expect("path");
+    xdremux_core::xdremux_verify_styles3_output(path.as_ptr())
+}
+
+/// Run the pipeline that the plan belongs to, as a queue does.
+fn run_pipeline(source: &Path, target: &Path, config_json: &str) -> serde_json::Value {
+    xdremux_core::pipeline::run_pipeline(
+        source.to_str().expect("UTF-8 path"),
+        target.to_str().expect("UTF-8 path"),
+        config_json,
+        0,
+    )
+}
+
+/// Native iPhone photos that are standard ISO HDR HEICs, met the way a queue
+/// with "skip existing results" on meets them: the photo reads as an output,
+/// so it is skipped when nothing more is requested, and converted when
+/// Photographic Styles are.
+///
+/// ```sh
+/// XDREMUX_NATIVE_ISO_SAMPLES="<photo>[:<photo>…]" \
+///   cargo test -p xdremux-core --test iso_export native_iso -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs XDREMUX_NATIVE_ISO_SAMPLES"]
+fn native_iso_photos_follow_the_plan_in_every_styles_request() {
+    const PLAIN: &str = r#"{"outputMode":"apple"}"#;
+    const STYLES: &str = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+    const STYLES_3: &str =
+        r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
+    let list = std::env::var("XDREMUX_NATIVE_ISO_SAMPLES")
+        .expect("set XDREMUX_NATIVE_ISO_SAMPLES to the native ISO HDR HEICs to check");
+    let scratch = Scratch::new("native-iso");
+    for (index, sample) in list.split(':').filter(|s| !s.is_empty()).enumerate() {
+        let bytes = std::fs::read(sample).unwrap_or_else(|e| panic!("{sample}: {e}"));
+        let name = Path::new(sample)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        // A copy, as the queue keeps a copy of a picked file before it runs.
+        let source = scratch.write(&format!("source{index}.heic"), &bytes);
+
+        // The photo reads as one of this app's outputs. With nothing more
+        // requested that makes it the requested result, and a run would only
+        // publish it as it is.
+        assert!(verify(&source), "{name}: a complete ISO HDR HEIC");
+        let plan = plan_for(&source, PLAIN);
+        assert_eq!(plan["convertible"], true, "{name}: {plan}");
+        let target = scratch.0.join(format!("plain{index}.heic"));
+        let report = convert(&source, &target, config(0, 0, 0));
+        assert!(report.success, "{name}: {report:?}");
+        assert_eq!(std::fs::read(&target).expect("output"), bytes, "{name}");
+
+        // A Styles 2 request. The plan and the run say the same.
+        let plan = plan_for(&source, STYLES);
+        let styled = scratch.0.join(format!("styles{index}.heic"));
+        let report = convert(&source, &styled, config(0, 1, 0));
+        let carried = plan["convertible"] == false;
+        println!(
+            "{name}: Styles 2 → plan convertible={}, run success={}",
+            plan["convertible"], report.success
+        );
+        if carried {
+            // The plan refuses: either the photo already carries Styles, or
+            // its MakerNote cannot be merged (IMG_0015-class layout, plan
+            // 0.5.0 probe). Both refuse in the run with the plan's reason,
+            // and nothing is written.
+            let reason = plan["convertError"].as_str().expect("a reason");
+            assert!(
+                reason.contains("already carries Photographic Styles")
+                    || reason.contains("cannot expand Apple MakerNote"),
+                "{plan}"
+            );
+            assert!(!report.success, "{name}: {report:?}");
+            assert!(
+                report.error.as_deref().is_some_and(|e| e.contains(reason)),
+                "{name}: the run refuses with the plan's reason: {report:?}"
+            );
+            assert!(!styled.exists(), "{name}: nothing is written");
+        } else if !report.success {
+            // The one open request the engine cannot serve yet: a MakerNote
+            // with an out-of-line UNDEFINED payload (tracked in
+            // docs/validation/v0.4.9-hdr-20261212.md). The photo is left as
+            // it is; the field is never dropped to make the request pass.
+            assert!(
+                report
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("cannot expand Apple MakerNote")),
+                "{name}: {report:?}"
+            );
+            assert!(!styled.exists(), "{name}: nothing is written");
+            println!(
+                "{name}: Styles 2 refused by the engine: {}",
+                report.error.unwrap_or_default()
+            );
+        } else {
+            assert!(verify_styles(&styled), "{name}: Styles 2 output");
+            assert_eq!(layers(&std::fs::read(&styled).unwrap()), layers(&bytes));
+            let again = plan_for(&styled, STYLES);
+            assert_eq!(again["convertible"], false, "{name}: {again}");
+        }
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            bytes,
+            "{name}: the input is not written"
+        );
+
+        // Styles 3 on what the photo is now. Styles 2 to 3 stays an open
+        // request; Styles 3 is not asked for twice.
+        let styles2 = if styled.exists() { &styled } else { &source };
+        let plan = plan_for(styles2, STYLES_3);
+        let upgraded = scratch.0.join(format!("styles3-{index}.heic"));
+        let report = run_pipeline(styles2, &upgraded, STYLES_3);
+        println!(
+            "{name}: Styles 3 → plan convertible={}, run success={}{}",
+            plan["convertible"],
+            report["success"],
+            report["errorMessage"]
+                .as_str()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
+        );
+        if plan["convertible"] == true && report["success"] == true {
+            assert!(verify_styles3(&upgraded), "{name}: Styles 3 output");
+            let again = plan_for(&upgraded, STYLES_3);
+            assert_eq!(again["convertible"], false, "{name}: {again}");
+        } else {
+            // A request that is refused, or that the engine cannot serve yet,
+            // leaves no file behind.
+            assert!(
+                !upgraded.exists(),
+                "{name}: a failed Styles 3 request wrote a file: {report}"
+            );
+        }
+    }
+}
+
+/// IMG_0015 regression: a native iPhone 16e front-camera ISO HDR HEIC carrying
+/// Apple MakerNote tag 49 (44-byte `[1, 8, 9 x f32]` matrix) now plans
+/// convertible and produces a valid Styles 2 output while preserving the
+/// source untouched.
+///
+/// ```sh
+/// XDREMUX_IMG0015_SAMPLE="../test-media/conversions/16e-examples/原图/IMG_0015/IMG_0015.HEIC" \
+///   cargo test -p xdremux-core --test iso_export img0015 -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs XDREMUX_IMG0015_SAMPLE"]
+fn img0015_tag49_note_plans_and_converts_to_styles2() {
+    const STYLES: &str = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+    let sample = std::env::var("XDREMUX_IMG0015_SAMPLE")
+        .expect("set XDREMUX_IMG0015_SAMPLE to the IMG_0015-class native ISO HEIC");
+    let bytes = std::fs::read(&sample).expect("read sample");
+    let scratch = Scratch::new("img0015");
+    let source = scratch.write("input.heic", &bytes);
+
+    let plan = plan_for(&source, STYLES);
+    assert_eq!(
+        plan["convertible"], true,
+        "IMG_0015 with relocatable tag 49 should plan convertible: {plan}"
+    );
+
+    let target = scratch.0.join("styled.heic");
+    let report = convert(&source, &target, config(0, 1, 0));
+    assert!(report.success, "{report:?}");
+    let target_c = std::ffi::CString::new(target.to_str().unwrap()).unwrap();
+    assert!(xdremux_core::xdremux_verify_output(target_c.as_ptr()));
+    assert!(xdremux_core::xdremux_verify_styles_output(
+        target_c.as_ptr()
+    ));
+    assert_eq!(std::fs::read(&source).unwrap(), bytes, "input untouched");
+}
+
+/// Round-2 numeric regression: the self-produced full-range 4:4:4 gain
+/// map must decode through the VideoToolbox range inversion back to the
+/// coded values — zero gain stays zero (no limited-range lift), mean
+/// matches the FFmpeg-read plane (62.90) within quantization tolerance.
+///
+/// ```sh
+/// XDREMUX_P0_SAMPLES="../test-media/conversions/p0-20261212" \
+///   cargo test -p xdremux-core --test iso_export uhdr_444 -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs XDREMUX_P0_SAMPLES (uhdrapple.heic) and VideoToolbox"]
+fn uhdr_444_gain_codes_keep_zero_at_zero() {
+    let root = std::env::var("XDREMUX_P0_SAMPLES")
+        .expect("set XDREMUX_P0_SAMPLES to the p0-20261212 sample directory");
+    let path = Path::new(&root).join("uhdrapple.heic");
+    let data = std::fs::read(&path).expect("read uhdrapple.heic");
+    let meta = xdremux_core::isobmff::parse_source_meta(&data).expect("parse meta");
+    let plane =
+        xdremux_core::linear_thumbnail::decode_iso_gain_map(&data, &meta).expect("decode gain");
+    assert_eq!(plane.channels, 1);
+    assert_eq!(plane.bit_depth, 8);
+    let min = plane.samples.iter().min().copied().unwrap();
+    let max = plane.samples.iter().max().copied().unwrap();
+    let mean =
+        plane.samples.iter().map(|&v| f64::from(v)).sum::<f64>() / plane.samples.len() as f64;
+    assert_eq!(min, 0, "zero gain codes must stay zero (no range lift)");
+    assert_eq!(max, 155, "coded maximum preserved");
+    assert!(
+        (58.0..68.0).contains(&mean),
+        "plane mean {mean} vs FFmpeg 62.90"
+    );
+    let view = plane.plane();
+    let corner = view.scene_sample(0.25, 0, 0, plane.width, plane.height, 0);
+    assert!(
+        (corner - 0.25).abs() < 1e-4,
+        "zero-gain corner reconstructs the base: {corner}"
+    );
+}
+
+/// Acceptance 0.5.0-C/D linkage negatives: styled files with exactly one
+/// severed Styles link (styleMetadata cdsc, thumbnail auxl, thumbnail
+/// auxC type) must be refused by plan and run alike while a pre-existing
+/// target stays byte-identical; the intact control upgrades fine.
+///
+/// ```sh
+/// XDREMUX_CD_SAMPLES="../test-media/conversions/cd-20261212" \
+///   cargo test -p xdremux-core --test iso_export cd_acceptance -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs XDREMUX_CD_SAMPLES"]
+fn cd_acceptance_linkage_negatives_refuse_and_keep_target() {
+    const STYLES_3: &str =
+        r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
+    let root = std::env::var("XDREMUX_CD_SAMPLES")
+        .expect("set XDREMUX_CD_SAMPLES to the cd-20261212 sample directory");
+    let scratch = Scratch::new("cd-linkage");
+    for name in ["nometa", "nolink", "notype", "tag0"] {
+        let source = Path::new(&root).join("inputs").join(format!("{name}.heic"));
+        let plan = plan_for(&source, STYLES_3);
+        let target = scratch.write(&format!("{name}.heic"), b"KEEP");
+        let report = run_pipeline(&source, &target, STYLES_3);
+        assert_eq!(report["success"], false, "{name}: {report}");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"KEEP",
+            "{name}: pre-existing target must survive a refused upgrade"
+        );
+        if name != "tag0" {
+            assert_eq!(plan["convertible"], false, "{name}: plan refuses: {plan}");
+            let reason = plan["convertError"].as_str().expect("plan reason");
+            assert!(reason.contains("styles linkage"), "{name}: {plan}");
+            assert!(
+                report["errorMessage"]
+                    .as_str()
+                    .is_some_and(|e| e.contains(reason)),
+                "{name}: run refuses with the plan's reason: {report} vs {reason}"
+            );
+        }
+    }
+    // The intact control upgrades cleanly.
+    let source = Path::new(&root).join("inputs/lhdrstyled.heic");
+    let upgraded = scratch.0.join("upgraded.heic");
+    let report = run_pipeline(&source, &upgraded, STYLES_3);
+    assert_eq!(report["success"], true, "{report}");
+    assert!(verify_styles(&upgraded));
 }
