@@ -85,6 +85,8 @@ void main() {
         captureModeFolderName: '人像',
         classificationStatus: null,
         hdrKind: 'x7',
+        sourcePortrait: true,
+        sourceStyles: 2,
         family: 'x7',
         motionPhoto: const {
           'kind': 'oppoLivePhotoDualStream',
@@ -101,6 +103,8 @@ void main() {
       expect(restored.captureModeKey, 'portrait');
       expect(restored.captureModeFolderName, '人像');
       expect(restored.hdrKind, 'x7');
+      expect(restored.sourcePortrait, isTrue);
+      expect(restored.sourceStyles, 2);
       expect(restored.motionPhoto, isNotNull);
       expect(restored.motionPhoto!['kind'], 'oppoLivePhotoDualStream');
       expect(restored.motionPhoto!['streamCount'], 2);

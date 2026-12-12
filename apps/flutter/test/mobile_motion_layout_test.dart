@@ -72,7 +72,11 @@ void main() {
               );
               await tester.pump();
               expect(tester.takeException(), isNull);
-              expect(find.textContaining('1728'), findsOneWidget);
+              expect(find.textContaining('1728'), findsNothing);
+              final dual = find.text(
+                language == AppLanguage.chinese ? '双码流' : 'Dual stream',
+              );
+              expect(dual, findsOneWidget);
               final menu = find.byWidgetPredicate(
                 (widget) => widget is PopupMenuButton<MotionPhotoMode>,
               );
@@ -81,9 +85,7 @@ void main() {
               final nextRect = tester.getRect(
                 find.byKey(const ValueKey('following-item')),
               );
-              final resolutionRect = tester.getRect(
-                find.textContaining('1728'),
-              );
+              final dualRect = tester.getRect(dual);
               Rect? popupRect;
               // Actually rebuild after each choice, not just check the callback.
               // A valid, non-overflowing layout can still move the entire queue.
@@ -104,7 +106,12 @@ void main() {
                   reason:
                       'Popup must open at the same position for every selection',
                 );
-                await tester.tap(find.text(next.displayName).last);
+                await tester.tap(
+                  find.byWidgetPredicate(
+                    (w) =>
+                        w is PopupMenuItem<MotionPhotoMode> && w.value == next,
+                  ),
+                );
                 await tester.pumpAndSettle();
                 expect(selected, next);
                 expect(item.motionPhotoMode, next);
@@ -119,10 +126,7 @@ void main() {
                   menuRect,
                   reason: 'Mode button must not resize or move',
                 );
-                expect(
-                  tester.getRect(find.textContaining('1728')),
-                  resolutionRect,
-                );
+                expect(tester.getRect(dual), dualRect);
                 expect(
                   tester.getRect(find.byKey(const ValueKey('following-item'))),
                   nextRect,
