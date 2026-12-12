@@ -55,7 +55,7 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
         NSMutableDictionary *report = [@{
             @"schema": @"texture-image-statistics-v1", @"stage": @"begin", @"input_sha256": SHA([NSData dataWithContentsOfFile:input]),
             @"apple_implementation_patched": @NO, @"provided_capture_image_stats": @NO,
-            @"landmark_type_control": @(landmarkType), @"color_domain": @"newly derived extended linear Display P3 from upright SDR input",
+            @"landmark_type_control": @(landmarkType), @"color_domain": @"non-linear Display P3 from upright SDR input",
             @"parameter_source_control": parameterSource, @"exposure_EV_control": @(exposure),
             @"producer_effect": effectKind,
         } mutableCopy];
@@ -115,9 +115,14 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
             MTKTextureLoader *loader = [[MTKTextureLoader alloc] initWithDevice:device];
             id<MTLTexture> encoded = [loader newTextureWithCGImage:image options:@{MTKTextureLoaderOptionOrigin: MTKTextureLoaderOriginTopLeft, MTKTextureLoaderOptionSRGB: @NO} error:&error];
             if (!encoded) @throw [NSException exceptionWithName:@"ImageTexture" reason:error.description userInfo:nil];
-            CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGColorSpaceRef working = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
-            CIImage *ciImage = [CIImage imageWithMTLTexture:encoded options:@{kCIImageColorSpace: (__bridge id)srgb}];
+            CGColorSpaceRef srcColorSpace = CGImageGetColorSpace(image);
+            CGColorSpaceRef fallbackSpace = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+            if (!fallbackSpace) fallbackSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            // CMITextureStyles _calculateStats averages texture RGB samples directly in
+            // gamma-encoded Display P3; feeding linear light crushes darker faces to zero.
+            CGColorSpaceRef working = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+            if (!working) working = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CIImage *ciImage = [CIImage imageWithMTLTexture:encoded options:@{kCIImageColorSpace: (__bridge id)(srcColorSpace ?: fallbackSpace)}];
             if (exposure != 0) ciImage = [ciImage imageByApplyingFilter:@"CIExposureAdjust" withInputParameters:@{kCIInputEVKey: @(exposure)}];
             id<MTLTexture> inputTexture = Texture(device, MTLPixelFormatRGBA16Float, width, height);
             id<MTLTexture> outputTexture = Texture(device, MTLPixelFormatRGBA16Float, width, height);
@@ -145,7 +150,7 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
             report[@"image_pixels"] = @{@"sha256": SHA(imagePixels), @"mean_rgb": @[@(mean[0]), @(mean[1]), @(mean[2])], @"maximum": @(maxValue), @"nonfinite": @(nonfinite)};
             if(linearOnly) {
                 report[@"linearization_only"]=@YES;report[@"stage"]=@"finished";Write(report,out);
-                CGImageRelease(image);CFRelease(source);CGColorSpaceRelease(srgb);CGColorSpaceRelease(working);return 0;
+                CGImageRelease(image);CFRelease(source);CGColorSpaceRelease(fallbackSpace);CGColorSpaceRelease(working);return 0;
             }
             NSMutableDictionary *nativeStats = [NSMutableDictionary new];
             if (storedPerson) [nativeStats addEntriesFromDictionary:storedPerson[@"imageStats"][@"Mattify"]];
@@ -279,7 +284,7 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
             report[@"native_returned_empty_statistics"]=@(operationsCompleted && !nativeStats.count);
             report[@"stage"]=@"finished";
             CGImageRelease(image); CFRelease(source);
-            CGColorSpaceRelease(srgb); CGColorSpaceRelease(working);
+            CGColorSpaceRelease(fallbackSpace); CGColorSpaceRelease(working);
         } @catch (NSException *exception) {
             report[@"exception"] = @{@"name": exception.name, @"reason": exception.reason ?: @""};
         }

@@ -24,7 +24,8 @@ use crate::styles_bplist::{self, BplistWriter, PlistValue};
 use crate::texture_styles::{TextureMaskCarrier, TEXTURE_STYLES_URI};
 
 pub const TEXTURE_ADAPTER_SCHEMA_VERSION: i64 = 2;
-pub const ANALYSIS_MAX_DIMENSION: u32 = 1024;
+pub const ANALYSIS_MAX_DIMENSION: u32 = 4096;
+pub const MASK_CARRIER_MAX_DIMENSION: u32 = 768;
 pub const MIN_FACE_INSTANCE_OVERLAP: f64 = 0.02;
 const ADAPTER_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -972,10 +973,11 @@ pub fn infer_texture_styles_with_cancel(
 
     // Collect/encode L8 codec carriers aligned to primary storage orientation
     let t_e = Instant::now();
+    let (mask_w, mask_h) = mask_carrier_dims(analysis_w, analysis_h);
     let (storage_w, storage_h) = if matches!(exif_orient, 5..=8) {
-        (analysis_h, analysis_w)
+        (mask_h, mask_w)
     } else {
-        (analysis_w, analysis_h)
+        (mask_w, mask_h)
     };
 
     let load_or_encode_carrier = |role: &str,
@@ -1006,8 +1008,9 @@ pub fn infer_texture_styles_with_cancel(
             std::fs::read(&cp_path)
                 .map_err(|e| format!("encode_l8: read {}: {e}", cp_path.display()))?
         } else {
+            let scaled = downsample_l8(&l8_bytes, analysis_w, analysis_h, mask_w, mask_h);
             let (rot_bytes, rw, rh) =
-                transform_l8_upright_to_storage(&l8_bytes, analysis_w, analysis_h, exif_orient)?;
+                transform_l8_upright_to_storage(&scaled, mask_w, mask_h, exif_orient)?;
             let rot_l8 = work.path().join(format!("rot-{role}.l8"));
             let rot_heic = work.path().join(format!("codec-rot-{role}.heic"));
             std::fs::write(&rot_l8, &rot_bytes)
@@ -1136,6 +1139,51 @@ pub fn encode_l8_plane_with_native_adapter(
         cancel_handle,
     )?;
     std::fs::read(&heic_path).map_err(|e| format!("encode_l8: read contour heic: {e}"))
+}
+
+fn mask_carrier_dims(w: u32, h: u32) -> (u32, u32) {
+    let limit = MASK_CARRIER_MAX_DIMENSION;
+    if w <= limit && h <= limit {
+        return (w, h);
+    }
+    if w >= h {
+        let th = ((h as f64) * (limit as f64) / (w as f64)).round() as u32;
+        (limit, (th.saturating_add(1) & !1).max(2))
+    } else {
+        let tw = ((w as f64) * (limit as f64) / (h as f64)).round() as u32;
+        ((tw.saturating_add(1) & !1).max(2), limit)
+    }
+}
+
+fn downsample_l8(src: &[u8], sw: u32, sh: u32, tw: u32, th: u32) -> Vec<u8> {
+    if sw == tw && sh == th {
+        return src.to_vec();
+    }
+    let (sw, sh, tw, th) = (sw as usize, sh as usize, tw as usize, th as usize);
+    let mut out = vec![0u8; tw * th];
+    for y in 0..th {
+        let sy0 = (y * sh) / th;
+        let sy1 = (((y + 1) * sh) / th).max(sy0 + 1).min(sh);
+        for x in 0..tw {
+            let sx0 = (x * sw) / tw;
+            let sx1 = (((x + 1) * sw) / tw).max(sx0 + 1).min(sw);
+            let mut sum = 0u64;
+            let mut cnt = 0u64;
+            for sy in sy0..sy1 {
+                let row = &src[sy * sw..];
+                for &v in &row[sx0..sx1] {
+                    sum += v as u64;
+                    cnt += 1;
+                }
+            }
+            out[y * tw + x] = if cnt > 0 {
+                ((sum + cnt / 2) / cnt) as u8
+            } else {
+                0
+            };
+        }
+    }
+    out
 }
 
 fn plist_dict_get<'a>(entries: &'a [(String, PlistValue)], key: &str) -> Option<&'a PlistValue> {

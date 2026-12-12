@@ -62,10 +62,10 @@ static id PersonFromVisionFace(VNFaceObservation *face, size_t width, size_t hei
     id person = Make(@"CMITextureStylesPersonInputData");
     Call(person,@"setFaceID:",@[@1]); Call(person,@"setFaceROI:",@[[NSValue valueWithRect:roi]]);
     Call(person,@"setFaceSkinROI:",@[[NSValue valueWithRect:roi]]); Call(person,@"setInstanceROI:",@[[NSValue valueWithRect:CGRectMake(0,0,width,height)]]);
-    Call(person,@"setFaceLandmarkType:",@[@1]); Call(person,@"setUnitOfAngle:",@[@0]);
+    Call(person,@"setFaceLandmarkType:",@[@1]); Call(person,@"setUnitOfAngle:",@[@1]);
     for (NSString *key in @[@"pitch",@"yaw",@"roll"]) {
         NSNumber *value = [face valueForKey:key];
-        if (value) Call(person,[NSString stringWithFormat:@"setFace%@%@:",[[key substringToIndex:1] uppercaseString],[key substringFromIndex:1]],@[@(value.doubleValue * 180.0/M_PI)]);
+        if (value) Call(person,[NSString stringWithFormat:@"setFace%@%@:",[[key substringToIndex:1] uppercaseString],[key substringFromIndex:1]],@[@(value.doubleValue)]);
     }
     NSMutableArray *landmarks = [NSMutableArray new]; VNFaceLandmarkRegion2D *points = face.landmarks.allPoints;
     for (NSUInteger i=0;i<points.pointCount;i++) {

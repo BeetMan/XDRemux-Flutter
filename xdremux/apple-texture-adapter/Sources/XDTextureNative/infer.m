@@ -46,6 +46,64 @@ static NSDictionary *LandmarkMask(NSArray<VNFaceObservation *> *faces, NSArray<N
     return @{@"data": data, @"width": @(width), @"height": @(height)};
 }
 
+static CGRect MaskTightBBox(const uint8_t *a, const uint8_t *b, size_t width, size_t height, CGRect fallback) {
+    if (!a || width == 0 || height == 0) return fallback;
+    size_t minX = width, minY = height, maxX = 0, maxY = 0;
+    BOOL found = NO;
+    for (size_t y = 0; y < height; y++) {
+        for (size_t x = 0; x < width; x++) {
+            size_t idx = y * width + x;
+            if (a[idx] > 12 && (!b || b[idx] > 12)) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+                found = YES;
+            }
+        }
+    }
+    if (!found) return fallback;
+    return CGRectMake((double)minX, (double)minY, (double)(maxX - minX + 1), (double)(maxY - minY + 1));
+}
+
+static void MaskCarrierDims(size_t w, size_t h, size_t *outW, size_t *outH) {
+    const size_t limit = 768;
+    if (w <= limit && h <= limit) { *outW = w; *outH = h; return; }
+    if (w >= h) {
+        size_t th = (size_t)llround((double)h * (double)limit / (double)w);
+        th = MAX((size_t)2, (th + 1) & ~(size_t)1);
+        *outW = limit; *outH = th;
+    } else {
+        size_t tw = (size_t)llround((double)w * (double)limit / (double)h);
+        tw = MAX((size_t)2, (tw + 1) & ~(size_t)1);
+        *outW = tw; *outH = limit;
+    }
+}
+
+static NSData *DownsampleL8(NSData *src, size_t sw, size_t sh, size_t tw, size_t th) {
+    if (sw == tw && sh == th) return src;
+    const uint8_t *inPx = src.bytes;
+    NSMutableData *out = [NSMutableData dataWithLength:tw * th];
+    uint8_t *outPx = out.mutableBytes;
+    for (size_t y = 0; y < th; y++) {
+        size_t sy0 = (y * sh) / th;
+        size_t sy1 = MAX(sy0 + 1, ((y + 1) * sh) / th);
+        if (sy1 > sh) sy1 = sh;
+        for (size_t x = 0; x < tw; x++) {
+            size_t sx0 = (x * sw) / tw;
+            size_t sx1 = MAX(sx0 + 1, ((x + 1) * sw) / tw);
+            if (sx1 > sw) sx1 = sw;
+            uint64_t sum = 0, cnt = 0;
+            for (size_t sy = sy0; sy < sy1; sy++) {
+                const uint8_t *row = inPx + sy * sw;
+                for (size_t sx = sx0; sx < sx1; sx++) { sum += row[sx]; cnt++; }
+            }
+            outPx[y * tw + x] = cnt ? (uint8_t)((sum + cnt / 2) / cnt) : 0;
+        }
+    }
+    return out;
+}
+
 static NSDictionary *Mask(CVPixelBufferRef buffer, size_t targetWidth, size_t targetHeight) {
     size_t w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer);
     OSType format = CVPixelBufferGetPixelFormatType(buffer);
@@ -137,22 +195,6 @@ int xdremux_texture_infer(const char *inputPath, const char *directoryPath) {
             }
             NSDictionary *matched=SelectFaceInstances(edges,[[individualMasks allKeys] sortedArrayUsingSelector:@selector(compare:)],faces.results.count);
             report[@"matching_algorithm"]=@"maximum-total-overlap bipartite assignment with explicit unmatched columns";
-            NSMutableArray *people=[NSMutableArray new],*unmatched=[NSMutableArray new],*instanceRows=[NSMutableArray new];
-            for(NSUInteger f=0;f<faces.results.count;f++) {
-                NSDictionary *edge=matched[@(f)];
-                if(!edge){[unmatched addObject:@{@"face_index":@(f),@"reason":@"no distinct native person instance overlaps the detected face"}];continue;}
-                id nativePerson=PersonFromVisionFace(faces.results[f],w,h);
-                Call(nativePerson,@"setFaceID:",@[@(people.count+1)]);
-                NSMutableDictionary *person=PersonDictionary(nativePerson);
-                [person removeObjectForKey:@"faceROIAndLandmarksROIRelativeScalingROI"];
-                NSString *key=[NSString stringWithFormat:@"DerivedVisionInstance%lu",(unsigned long)people.count+1];
-                NSString *role=edge[@"instance_role"]; NSDictionary *mask=individualMasks[role];
-                [people addObject:@{@"face_index":@(f),@"instance_role":role,@"instance_reference_key":key,@"face_probability_overlap":edge[@"face_probability_overlap"],@"native_person_without_stats":person,@"unadjusted_native_dictionary":Call(nativePerson,@"dictionaryRepresentation",@[])}];
-                [instanceRows addObject:@{@"role":role,@"uri":@"tag:apple.com,2026:photo:aux:semanticpersoninstances",@"reference_key":key,@"file":[role stringByAppendingString:@".l8"],@"width":@(w),@"height":@(h),@"sha256":SHA(mask[@"data"]),@"size":@(w*h)}];
-            }
-            report[@"people"] = people; report[@"unmatched_faces"] = unmatched; report[@"matching_candidates"] = edges;
-            report[@"instance_resources"] = instanceRows;
-            if(people.count==1)report[@"native_person_without_stats"]=people[0][@"native_person_without_stats"];
             NSMutableSet *zeroRoles=[NSMutableSet new];
             for(NSString *role in @[@"semanticskinmattev2",@"semantichairmatte",@"semanticteethmattev2",@"semanticglassesmattev2",@"semanticpersonmatte",@"semanticfaceskinmatte"])
                 if(!masks[role]){masks[role]=@{@"data":[NSMutableData dataWithLength:w*h],@"width":@(w),@"height":@(h)};[zeroRoles addObject:role];}
@@ -162,13 +204,42 @@ int xdremux_texture_infer(const char *inputPath, const char *directoryPath) {
                 NSMutableData *data = [skin[@"data"] mutableCopy]; size_t mw = [skin[@"width"] unsignedLongValue], mh = [skin[@"height"] unsignedLongValue];
                 for (size_t y = 0; y < mh; y++) for (size_t x = 0; x < mw; x++) {
                     BOOL inside = NO;
-                    for (VNFaceObservation *face in faces.results) inside |= CGRectContainsPoint(face.boundingBox, CGPointMake((x + 0.5) / mw, 1 - (y + 0.5) / mh));
+                    for (VNFaceObservation *face in faces.results) {
+                        CGRect b = face.boundingBox;
+                        // Slightly expand face bounds so forehead/chin skin stays attached, matching Apple's faceSkinROI coverage.
+                        CGRect expanded = CGRectInset(b, -b.size.width * 0.15, -b.size.height * 0.25);
+                        inside |= CGRectContainsPoint(expanded, CGPointMake((x + 0.5) / mw, 1 - (y + 0.5) / mh));
+                    }
                     if (!inside) ((uint8_t *)data.mutableBytes)[y * mw + x] = 0;
                 }
                 masks[@"semanticfaceskinmatte"] = @{@"data": data, @"width": @(mw), @"height": @(mh)};
                 [zeroRoles removeObject:@"semanticfaceskinmatte"];
                 report[@"face_skin_source"] = @"inferred skin intersected with measured face bounds";
             }
+            const uint8_t *faceSkinBytes = [masks[@"semanticfaceskinmatte"][@"data"] bytes];
+            NSMutableArray *people=[NSMutableArray new],*unmatched=[NSMutableArray new],*instanceRows=[NSMutableArray new];
+            for(NSUInteger f=0;f<faces.results.count;f++) {
+                NSDictionary *edge=matched[@(f)];
+                if(!edge){[unmatched addObject:@{@"face_index":@(f),@"reason":@"no distinct native person instance overlaps the detected face"}];continue;}
+                id nativePerson=PersonFromVisionFace(faces.results[f],w,h);
+                Call(nativePerson,@"setFaceID:",@[@(people.count+1)]);
+                NSString *key=[NSString stringWithFormat:@"DerivedVisionInstance%lu",(unsigned long)people.count+1];
+                NSString *role=edge[@"instance_role"]; NSDictionary *mask=individualMasks[role];
+                const uint8_t *instBytes = [mask[@"data"] bytes];
+                CGRect fullRect = CGRectMake(0, 0, w, h);
+                CGRect faceRect = [Call(nativePerson, @"faceROI", @[]) rectValue];
+                CGRect instROI = MaskTightBBox(instBytes, NULL, w, h, fullRect);
+                CGRect skinROI = MaskTightBBox(faceSkinBytes, instBytes, w, h, faceRect);
+                Call(nativePerson, @"setInstanceROI:", @[[NSValue valueWithRect:instROI]]);
+                Call(nativePerson, @"setFaceSkinROI:", @[[NSValue valueWithRect:skinROI]]);
+                NSMutableDictionary *person=PersonDictionary(nativePerson);
+                [person removeObjectForKey:@"faceROIAndLandmarksROIRelativeScalingROI"];
+                [people addObject:@{@"face_index":@(f),@"instance_role":role,@"instance_reference_key":key,@"face_probability_overlap":edge[@"face_probability_overlap"],@"native_person_without_stats":person,@"unadjusted_native_dictionary":Call(nativePerson,@"dictionaryRepresentation",@[])}];
+                [instanceRows addObject:@{@"role":role,@"uri":@"tag:apple.com,2026:photo:aux:semanticpersoninstances",@"reference_key":key,@"file":[role stringByAppendingString:@".l8"],@"width":@(w),@"height":@(h),@"sha256":SHA(mask[@"data"]),@"size":@(w*h)}];
+            }
+            report[@"people"] = people; report[@"unmatched_faces"] = unmatched; report[@"matching_candidates"] = edges;
+            report[@"instance_resources"] = instanceRows;
+            if(people.count==1)report[@"native_person_without_stats"]=people[0][@"native_person_without_stats"];
             NSMutableDictionary *resourceSources = [NSMutableDictionary new];
             for (NSString *role in masks) resourceSources[role] = [role isEqual:@"semanticfaceskinmatte"] ? @"derived skin/face intersection" : @"native Vision segmentation";
             for(NSString *role in zeroRoles)resourceSources[role]=@"explicit empty context after no native observation; no detected-absence claim";
@@ -216,26 +287,37 @@ int xdremux_texture_infer(const char *inputPath, const char *directoryPath) {
             NSMutableArray *codecRows = [NSMutableArray new];
             NSMutableArray *codecResources=[resourceRows mutableCopy];[codecResources addObjectsFromArray:instanceRows];
             for(NSDictionary *row in instanceRows)[individualMasks[row[@"role"]][@"data"] writeToFile:[directory stringByAppendingPathComponent:row[@"file"]] atomically:YES];
+            size_t cw = w, ch = h;
+            MaskCarrierDims(w, h, &cw, &ch);
+            CGColorSpaceRef carrierCs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef carrierCtx = CGBitmapContextCreate(NULL, cw, ch, 8, cw * 4, carrierCs,
+                                                            (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+            CGImageRef carrierImage = carrierCtx ? CGBitmapContextCreateImage(carrierCtx) : NULL;
+            if (carrierCtx) CGContextRelease(carrierCtx);
+            if (carrierCs) CGColorSpaceRelease(carrierCs);
             for (NSDictionary *row in codecResources) {
                 // Public ImageIO only writes recognized auxiliary identifiers.
-                // Encode each actual mask through its supported L8 carrier; the
-                // assembler later assigns that distinct payload its final role.
+                // Encode each actual mask (downsampled to Apple's native <=768px
+                // matte carrier size) on a compact dummy carrier; statistics still
+                // consume the full-resolution .l8 files written above.
                 NSString *codecFile = [@"codec-" stringByAppendingFormat:@"%@.heic", row[@"role"]];
                 NSString *path = [directory stringByAppendingPathComponent:codecFile];
                 CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.heic"), 1, NULL);
-                CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)@{(__bridge id)kCGImageDestinationLossyCompressionQuality: @0.95});
+                CGImageDestinationAddImage(destination, carrierImage ?: image, (__bridge CFDictionaryRef)@{(__bridge id)kCGImageDestinationLossyCompressionQuality: @0.5});
                 CGMutableImageMetadataRef metadata = CGImageMetadataCreateMutable(); CFErrorRef metadataError = NULL;
                 CGImageMetadataRegisterNamespaceForPrefix(metadata, CFSTR("http://ns.apple.com/semanticSegmentationMatte/1.0/"), CFSTR("semanticSegmentationMatte"), &metadataError);
                 CGImageMetadataSetValueWithPath(metadata, NULL, CFSTR("semanticSegmentationMatte:SemanticSegmentationMatteVersion"), CFSTR("65536"));
                 NSDictionary *mask = masks[row[@"role"]] ?: individualMasks[row[@"role"]];
-                NSDictionary *aux = @{(__bridge id)kCGImageAuxiliaryDataInfoData: mask[@"data"], (__bridge id)kCGImageAuxiliaryDataInfoDataDescription: @{(__bridge id)kCGImagePropertyWidth: row[@"width"], (__bridge id)kCGImagePropertyHeight: row[@"height"], (__bridge id)kCGImagePropertyBytesPerRow: row[@"width"], (__bridge id)kCGImagePropertyPixelFormat: @(kCVPixelFormatType_OneComponent8)}, (__bridge id)kCGImageAuxiliaryDataInfoMetadata: (__bridge id)metadata};
+                NSData *encodedL8 = DownsampleL8(mask[@"data"], w, h, cw, ch);
+                NSDictionary *aux = @{(__bridge id)kCGImageAuxiliaryDataInfoData: encodedL8, (__bridge id)kCGImageAuxiliaryDataInfoDataDescription: @{(__bridge id)kCGImagePropertyWidth: @(cw), (__bridge id)kCGImagePropertyHeight: @(ch), (__bridge id)kCGImagePropertyBytesPerRow: @(cw), (__bridge id)kCGImagePropertyPixelFormat: @(kCVPixelFormatType_OneComponent8)}, (__bridge id)kCGImageAuxiliaryDataInfoMetadata: (__bridge id)metadata};
                 CGImageDestinationAddAuxiliaryDataInfo(destination, kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte, (__bridge CFDictionaryRef)aux);
                 BOOL finalized = CGImageDestinationFinalize(destination); CFRelease(destination); CFRelease(metadata);
                 CGImageSourceRef encoded = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
                 CFDictionaryRef read = encoded ? CGImageSourceCopyAuxiliaryDataInfoAtIndex(encoded, 0, kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte) : NULL;
-                [codecRows addObject:@{@"role": row[@"role"], @"file": codecFile, @"finalized": @(finalized), @"native_auxiliary_readback": @(read != NULL), @"readback": read ? JSONCompatible((__bridge id)read) : @{}}];
+                [codecRows addObject:@{@"role": row[@"role"], @"file": codecFile, @"width": @(cw), @"height": @(ch), @"finalized": @(finalized), @"native_auxiliary_readback": @(read != NULL), @"readback": read ? JSONCompatible((__bridge id)read) : @{}}];
                 if (read) CFRelease(read); if (encoded) CFRelease(encoded);
             }
+            if (carrierImage) CGImageRelease(carrierImage);
             report[@"native_mask_codec_controls"] = codecRows;
             CGImageRelease(image); CFRelease(source);
             report[@"stage"] = @"finished";
