@@ -1371,6 +1371,57 @@ fn jpeg_motion_xmp_merge_preserves_unrelated_primary_xmp() {
 }
 
 #[test]
+fn motion_xmp_only_primary_item_declares_padding() {
+    let (_still, video) = valid_pair(SyntheticMovieSpec::default());
+    for gainmap_len in [None, Some(17)] {
+        let xmp = google_jpeg_motion_xmp(gainmap_len, "video/quicktime", video.len() as u64, None)
+            .unwrap();
+        let text = String::from_utf8(xmp).unwrap();
+        let mut saw_primary = false;
+        let mut secondary_count = 0usize;
+        for block in text
+            .split("<rdf:li")
+            .skip(1)
+            .filter_map(|tail| tail.split("</rdf:li>").next())
+        {
+            if block.contains("Item:Semantic=\"Primary\"") {
+                saw_primary = true;
+                assert!(
+                    block.contains("Item:Padding=\"0\""),
+                    "JPEG primary padding declaration missing: {text}"
+                );
+            } else {
+                secondary_count += 1;
+                assert!(
+                    !block.contains("Item:Padding"),
+                    "secondary Motion Photo item must omit padding: {text}"
+                );
+            }
+        }
+        assert!(saw_primary, "primary item missing: {text}");
+        assert_eq!(
+            secondary_count,
+            if gainmap_len.is_some() { 2 } else { 1 },
+            "{text}"
+        );
+        assert_eq!(text.matches("Item:Padding").count(), 1, "{text}");
+    }
+
+    let pair = verify_apple_pair(&_still, &video).unwrap();
+    let export = export_google_heic(pair).unwrap();
+    let output_text = String::from_utf8_lossy(&export.bytes);
+    assert_eq!(
+        output_text.matches("Item:Padding").count(),
+        1,
+        "HEIC output must declare padding only on its primary item"
+    );
+    assert!(
+        output_text.contains("Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"8\""),
+        "HEIC primary padding declaration missing"
+    );
+}
+
+#[test]
 fn jpeg_xmp_rejects_zero_gainmap_or_video_lengths_without_panicking() {
     assert!(google_jpeg_motion_xmp(Some(0), "video/quicktime", 10, None).is_err());
     assert!(google_jpeg_motion_xmp(None, "video/quicktime", 0, None).is_err());
