@@ -201,27 +201,51 @@ public final class HdrProbe extends Instrumentation {
             }
             Object gain = Bitmap.class.getMethod("getGainmap").invoke(bitmap);
             Bitmap contents = (Bitmap) gain.getClass().getMethod("getGainmapContents").invoke(gain);
-            return out.put("present", true)
+            out.put("present", true)
                     .put("width", contents.getWidth())
                     .put("height", contents.getHeight())
                     .put("displayRatioForFullHdr", gain.getClass().getMethod("getDisplayRatioForFullHdr").invoke(gain))
-                    .put("epsilonHdr", gain.getClass().getMethod("getEpsilonHdr").invoke(gain))
-                    .put("epsilonSdr", gain.getClass().getMethod("getEpsilonSdr").invoke(gain));
+                    .put("ratioMax", floatArray(gain.getClass().getMethod("getRatioMax").invoke(gain)))
+                    .put("gamma", floatArray(gain.getClass().getMethod("getGamma").invoke(gain)))
+                    .put("epsilonHdr", floatArray(gain.getClass().getMethod("getEpsilonHdr").invoke(gain)))
+                    .put("epsilonSdr", floatArray(gain.getClass().getMethod("getEpsilonSdr").invoke(gain)));
+            return out;
         } catch (Exception error) {
             return out.put("present", JSONObject.NULL).put("error", String.valueOf(error));
         }
     }
 
-    /** Mean colour of the decoded picture; hardware bitmaps report no value. */
+    private static Object floatArray(Object value) throws Exception {
+        if (value instanceof float[]) {
+            JSONArray array = new JSONArray();
+            for (float item : (float[]) value) {
+                array.put((double) item);
+            }
+            return array;
+        }
+        return value;
+    }
+
+    /** Mean colour of the decoded picture; copies hardware bitmaps to software for pixel reads. */
     private static JSONObject pixelMean(Bitmap bitmap) throws Exception {
         JSONObject out = new JSONObject();
+        Bitmap readable = bitmap;
+        boolean copied = false;
         try {
-            int step = Math.max(1, (int) Math.sqrt((double) bitmap.getWidth() * bitmap.getHeight() / 16384));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && bitmap.getConfig() == Bitmap.Config.HARDWARE) {
+                readable = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+                if (readable == null) {
+                    return out.put("error", "unable to copy hardware bitmap to software");
+                }
+                copied = true;
+            }
+            int step = Math.max(1, (int) Math.sqrt((double) readable.getWidth() * readable.getHeight() / 16384));
             long red = 0, green = 0, blue = 0, count = 0;
             int[] pixel = new int[1];
-            for (int y = 0; y < bitmap.getHeight(); y += step) {
-                for (int x = 0; x < bitmap.getWidth(); x += step) {
-                    bitmap.getPixels(pixel, 0, 1, x, y, 1, 1);
+            for (int y = 0; y < readable.getHeight(); y += step) {
+                for (int x = 0; x < readable.getWidth(); x += step) {
+                    readable.getPixels(pixel, 0, 1, x, y, 1, 1);
                     red += (pixel[0] >> 16) & 0xFF;
                     green += (pixel[0] >> 8) & 0xFF;
                     blue += pixel[0] & 0xFF;
@@ -237,6 +261,10 @@ public final class HdrProbe extends Instrumentation {
                     .put("samples", count);
         } catch (Exception error) {
             return out.put("error", String.valueOf(error));
+        } finally {
+            if (copied && readable != null) {
+                readable.recycle();
+            }
         }
     }
 }

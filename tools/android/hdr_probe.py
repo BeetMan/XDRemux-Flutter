@@ -68,7 +68,8 @@ def build(sdk, work):
         package.write(dex / "classes.dex", "classes.dex")
     aligned = work / "probe-aligned.apk"
     run([build_tools / "zipalign", "-f", "4", unsigned, aligned])
-    keystore = work / "debug.keystore"
+    default_keystore = Path.home() / ".android" / "debug.keystore"
+    keystore = default_keystore if default_keystore.is_file() else work / "debug.keystore"
     if not keystore.exists():
         run(["keytool", "-genkeypair", "-keystore", keystore, "-storepass", "android",
              "-alias", "androiddebugkey", "-keypass", "android", "-keyalg", "RSA",
@@ -135,11 +136,34 @@ def colour_of(row):
     return " ".join(parts + flags)
 
 
+def _format_metric(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{value:.2f}"
+    if isinstance(value, list) and value and all(
+        isinstance(item, (int, float)) and not isinstance(item, bool)
+        for item in value
+    ):
+        if max(value) - min(value) < 1e-4:
+            return f"{value[0]:.2f}"
+        return "/".join(f"{item:.2f}" for item in value)
+    return None
+
+
 def gain_text(row):
     gain = row.get("gainMap") or {}
     present = gain.get("present")
     if present is True:
-        return f"有 {gain.get('width')}x{gain.get('height')} 上限 {gain.get('maxRatio')} gamma {gain.get('gamma')}"
+        parts = [f"有 {gain.get('width')}x{gain.get('height')}"]
+        full_hdr = _format_metric(gain.get("displayRatioForFullHdr"))
+        if full_hdr is not None:
+            parts.append(f"fullHdr {full_hdr}x")
+        max_ratio = _format_metric(gain.get("ratioMax") or gain.get("maxRatio"))
+        if max_ratio is not None:
+            parts.append(f"上限 {max_ratio}x")
+        gamma = _format_metric(gain.get("gamma"))
+        if gamma is not None:
+            parts.append(f"gamma {gamma}")
+        return " ".join(parts)
     if present is None:
         return "系统未报告"
     return "无"
@@ -192,7 +216,14 @@ def main():
         if not sample.is_file():
             raise SystemExit(f"Sample not found: {sample}")
 
+    subprocess.run(
+        [str(sdk / "platform-tools" / "adb"),
+         *(["-s", arguments.serial] if arguments.serial else []),
+         "uninstall", PACKAGE],
+        capture_output=True, text=True, check=False,
+    )
     adb(sdk, arguments.serial, "install", "-r", "-t", apk)
+    adb(sdk, arguments.serial, "shell", "rm", "-rf", f"{REMOTE_DIR}/samples")
     adb(sdk, arguments.serial, "shell", "mkdir", "-p", f"{REMOTE_DIR}/samples")
     for sample in arguments.samples:
         adb(sdk, arguments.serial, "push", sample, f"{REMOTE_DIR}/samples/")
