@@ -62,6 +62,7 @@ post_install do |installer|
   ffisyms = %w[
     _xdremux_assemble_tiles _xdremux_classify _xdremux_convert
     _xdremux_convert_with_progress _xdremux_convert_pipeline _xdremux_diagnose_portrait
+    _xdremux_plan_output _xdremux_verify_hdr_jpeg_output
     _xdremux_extract_thumbnail _xdremux_free_classification_result
     _xdremux_free_prepared _xdremux_free_result _xdremux_free_string
     _xdremux_free_thumbnail _xdremux_inspect _xdremux_prepare_tiles
@@ -74,6 +75,9 @@ post_install do |installer|
     _xdremux_huawei_inspect _xdremux_remux_huawei_portrait
     _xdremux_verify_huawei_portrait_output _xdremux_inspect_photo_details
     _xdremux_motion_photo_inspect _xdremux_motion_photo_split
+    _xdremux_discover_apple_live_movie _xdremux_verify_apple_live_pair
+    _xdremux_export_google_motion_photo_with_quality _xdremux_verify_google_motion_photo_output
+    _xdremux_pair_apple_live_movie
     _xdremux_make_live_photo _xdremux_live_photo_pair_valid
     _xdremux_make_live_photo_bundle _xdremux_live_photo_bundle_valid
     _xdremux_publish_live_photo_pair

@@ -402,6 +402,48 @@ char *xdremux_plan_output(const char *input_path,
                           const char *config_json);
 
 /**
+ * Discover a verified same-stem Apple Live Photo companion video next to
+ * `still_path`. Free returned JSON string with [xdremux_free_string].
+ */
+char *xdremux_discover_apple_live_movie(const char *still_path);
+
+/**
+ * Verify an explicit Apple Live Photo `(still_path, movie_path)` pair by
+ * content identifier. Free returned JSON string with [xdremux_free_string].
+ */
+char *xdremux_verify_apple_live_pair(const char *still_path,
+                                     const char *movie_path);
+
+/**
+ * Export a verified Apple Live Photo pair as one Google Motion Photo
+ * (`target`: `"google-heic"` or `"google-jpeg"`). Free returned JSON string
+ * with [xdremux_free_string].
+ */
+char *xdremux_export_google_motion_photo(const char *still_path,
+                                         const char *movie_path,
+                                         const char *output_path,
+                                         const char *target);
+
+/**
+ * Same as [xdremux_export_google_motion_photo], with configurable JPEG
+ * primary quality (`1..=100`, ignored for `"google-heic"`).
+ */
+char *xdremux_export_google_motion_photo_with_quality(const char *still_path,
+                                                      const char *movie_path,
+                                                      const char *output_path,
+                                                      const char *target,
+                                                      uint8_t jpeg_quality);
+
+/**
+ * Pair an already-converted Apple Live Photo still with its source MOV,
+ * adding Photographic Styles companion movie tracks when needed, and publish
+ * as a `.pvt` bundle (`bundle != 0`) or sibling `.heic` + `.mov`.
+ */
+char *xdremux_pair_apple_live_movie(const char *still_path,
+                                    const char *source_movie_path,
+                                    uint8_t bundle);
+
+/**
  * Ask the conversion running under `handle` (from
  * [xdremux_progress_begin]) to stop. Safe from any thread. The worker
  * checks the flag between tiles and returns a failed [ConversionResult]
@@ -464,6 +506,18 @@ void xdremux_progress_report(uint32_t handle,
  * Verifies the output's `tmap` links the primary and gain-map image items.
  */
 bool xdremux_verify_output(const char *path);
+
+/**
+ * Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
+ */
+bool xdremux_verify_hdr_jpeg_output(const char *path);
+
+/**
+ * Verifies a Google Motion Photo output for `target` (`"google-heic"` or
+ * `"google-jpeg"`).
+ */
+bool xdremux_verify_google_motion_photo_output(const char *path,
+                                               const char *target);
 
 /**
  * Verifies a Rust Photographic Styles output in addition to the ordinary
