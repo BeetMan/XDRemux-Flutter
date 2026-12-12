@@ -130,6 +130,27 @@ void main() {
           final item = tester
               .widget<QueueOutputRow>(find.byType(QueueOutputRow))
               .item;
+          if (!preserve) {
+            expect(find.byTooltip('照片详情'), findsOneWidget);
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = const Size(480, 760);
+            addTearDown(tester.view.reset);
+            await tester.pumpAndSettle();
+            expect(find.byType(MobileQueueCard), findsOneWidget);
+            final detailsButton = find.descendant(
+              of: find.byType(MobileQueueCard),
+              matching: find.byTooltip('照片详情'),
+            );
+            await tester.tap(detailsButton);
+            await tester.pumpAndSettle();
+            final sheet = find.byType(PhotoDetailsContent);
+            expect(tester.widget<PhotoDetailsContent>(sheet).item, same(item));
+            Navigator.of(tester.element(sheet)).pop();
+            await tester.pumpAndSettle();
+            tester.view.reset();
+            await tester.pumpAndSettle();
+            expect(find.byTooltip('照片详情'), findsOneWidget);
+          }
           expect(item.appleLivePhotoMode, AppleLivePhotoMode.appleLivePhoto);
           for (final mode in [
             AppleLivePhotoMode.googleHeic,
