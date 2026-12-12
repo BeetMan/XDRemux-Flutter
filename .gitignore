@@ -107,6 +107,14 @@ tools/ohos/*
 !tools/ohos/build_hap.sh
 # Packaging scripts under tools/ are source, not artifacts - keep them tracked.
 !tools/installer/
+# HDR 回归实验室（研究分支 research/hdr-regression-lab）：脚本、探针与示例清单是源码。
+!tools/hdr-lab/
+tools/hdr-lab/*
+!tools/hdr-lab/*.py
+!tools/hdr-lab/*.swift
+!tools/hdr-lab/*.md
+!tools/hdr-lab/manifest.example.json
+!tools/hdr-lab/.gitignore
 # Linux desktop packaging (AppImage/tar.gz) is source, not downloaded artifacts.
 !tools/linux/
 # Apple SDK preflight sources (not generated probes or bytecode).

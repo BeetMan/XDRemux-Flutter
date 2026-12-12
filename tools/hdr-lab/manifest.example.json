@@ -1,0 +1,150 @@
+{
+  "$comment": "跨系统 HDR 回归实验室的黄金样本清单模板。复制为 tools/hdr-lab/manifest.json 后按本机实际路径修改；manifest.json 不入 Git。",
+  "mediaRoot": "/Volumes/MacData/XDRemux/test-media",
+  "outputRoot": "/Volumes/MacData/XDRemux/test-media/hdr-lab-out",
+  "recipes": {
+    "apple-heic": {
+      "outputMode": "apple"
+    },
+    "oppo-heic": {
+      "outputMode": "oppo",
+      "oppoCompatibility": "tail",
+      "oppoCameraTail": "automatic"
+    },
+    "apple-heic-styles3": {
+      "outputMode": "apple",
+      "applePhotographicStyles3": true
+    },
+    "hdr-jpeg-q95": {
+      "outputContainer": "jpeg",
+      "jpegQuality": 95
+    },
+    "hdr-jpeg-q75": {
+      "outputContainer": "jpeg",
+      "jpegQuality": 75
+    }
+  },
+  "samples": [
+    {
+      "id": "oppo-lhdr",
+      "category": "1 · OPPO LHDR",
+      "path": "sources/oppo-camera-heic/IMG20260802135928.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic",
+        "hdr-jpeg-q95",
+        "hdr-jpeg-q75"
+      ]
+    },
+    {
+      "id": "oppo-uhdr",
+      "category": "2 · OPPO UHDR（强色区）",
+      "path": "sources/oppo-camera-heic/IMG20260807144352.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic",
+        "hdr-jpeg-q95",
+        "hdr-jpeg-q75"
+      ]
+    },
+    {
+      "id": "oppo-uhdr-4k",
+      "category": "2 · OPPO UHDR（横构图）",
+      "path": "sources/oppo-camera-heic/IMG20260814202514.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic"
+      ]
+    },
+    {
+      "id": "iphone-16e",
+      "category": "5 · iPhone 16e 原片（Tag 49 MakerNote）",
+      "path": "conversions/16e-examples/原图/IMG_0015/IMG_0015.HEIC",
+      "recipes": [
+        "apple-heic",
+        "hdr-jpeg-q95"
+      ]
+    },
+    {
+      "id": "iphone-18pro-styles3",
+      "category": "7 · iPhone 18 Pro GM Styles 3 原片",
+      "path": "sources/iphone-18-pro-live/IMG_0004/IMG_0004.HEIC",
+      "recipes": [
+        "apple-heic"
+      ],
+      "note": "原片已带 Photographic Styles 3，再套 Styles 3 配方会被核心拒绝（source already carries Photographic Styles 3）。"
+    },
+    {
+      "id": "iphone-3715-styles3",
+      "category": "6 · iPhone Styles 2 实况静帧 → Styles 3",
+      "path": "sources/iphone-live-3715/IMG_3715.HEIC",
+      "recipes": [
+        "apple-heic-styles3"
+      ],
+      "note": "Styles 3 纹理后处理需要 xdremux/apple-texture-adapter 的 release 构建。"
+    },
+    {
+      "id": "broken-1",
+      "category": "8 · 异常/损坏样本（fail-closed）",
+      "path": "conversions/failed/IMG_20260913_154619.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic"
+      ],
+      "expectFailure": true
+    },
+    {
+      "id": "broken-2",
+      "category": "8 · 异常/损坏样本（fail-closed）",
+      "path": "conversions/failed/IMG_20260914_113446.heic",
+      "recipes": [
+        "apple-heic"
+      ],
+      "expectFailure": true
+    }
+  ],
+  "livePairs": [
+    {
+      "id": "live-3715",
+      "category": "6 · iPhone Styles 2 实况",
+      "still": "sources/iphone-live-3715/IMG_3715.HEIC",
+      "movie": "sources/iphone-live-3715/IMG_3715.mov",
+      "stillRecipes": [
+        "apple-heic"
+      ],
+      "motionTargets": [
+        "google-heic",
+        "google-jpeg"
+      ],
+      "pvt": true,
+      "note": "OPPO 兼容配方对 ISO 源会被核心拒绝，因此本组不产出 oppo-heic 静帧。"
+    },
+    {
+      "id": "live-0004",
+      "category": "7 · iPhone 18 Pro GM Styles 3 实况",
+      "still": "sources/iphone-18-pro-live/IMG_0004/IMG_0004.HEIC",
+      "movie": "sources/iphone-18-pro-live/IMG_0004/IMG_0004.MOV",
+      "stillRecipes": [
+        "apple-heic"
+      ],
+      "motionTargets": [
+        "google-heic"
+      ],
+      "pvt": false
+    }
+  ],
+  "unavailable": [
+    {
+      "category": "3 · OPPO 人像 + 动态照片",
+      "reason": "test-media/sources 里没有 OPPO 人像原片（只有 conversions/by-mode/人像 的转换件），动态照片原片是 sources/oppo-motion-photos 下的 JPG + MP4，未纳入本轮矩阵。"
+    },
+    {
+      "category": "4 · 华为 XMAGE HDR / 人像",
+      "reason": "本机没有华为 XMAGE 原片样本，待补样本后加入。"
+    },
+    {
+      "category": "Step 3 变体 ② · 带 OPPO 兼容标记的 Google Motion Photo HEIC",
+      "reason": "共享管线拒绝把 ISO 源导出为 OPPO 兼容 HEIC（a standard ISO HDR HEIC is exported unchanged only with OPPO compatibility off），需手工构造容器标记后才能上机。"
+    }
+  ]
+}
