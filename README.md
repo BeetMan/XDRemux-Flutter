@@ -1,246 +1,232 @@
 # XDRemux
 
-**让照片跨越设备，也保留继续创作的可能。**
+[English](README.en.md) | 简体中文
 
-XDRemux 是一款跨平台照片格式转换工具。它将 OPPO、一加、realme 拍摄的 ProXDR 照片转换为标准 HDR HEIC，并根据后续使用场景选择「OPPO 兼容」或「Apple 标准」输出。
+XDRemux 是一款跨平台照片格式转换与管理工具，可将 OPPO、一加、realme 拍摄的 ProXDR 照片转换为 ISO/TS 21496-1 标准 HDR HEIC，也支持将受支持的 Android / OpenHarmony 动态照片转换为 Apple Live Photo 配对，以及符合条件的人像、Apple 摄影风格与 OPPO ↔ Apple 往返编辑工作流。
 
-除了 HDR 转换，还支持符合条件的 OPPO / 华为人像转换、Apple 摄影风格数据写入，以及动态照片拆分与 Live Photo 配对。你可以在不同设备之间管理、编辑和回传照片，而不只是得到一张能显示的图片。
-
-Flutter 跨平台版采用 **Flutter 界面 + Rust 图像处理引擎**，覆盖 Windows、macOS、Linux、Android、iOS 和 HarmonyOS。HarmonyOS 另有共用 Rust 引擎的 ArkUI 原生预览版；iOS / iPadOS / macOS 另有共用同一引擎的 SwiftUI 原生版（预发布）。
+应用由共享的 **Rust 图像处理核心**驱动，提供 Flutter 跨平台版（Windows、macOS、Linux、Android、iOS、HarmonyOS），并同仓维护共用同一核心的 **HarmonyOS ArkUI 原生版**与 **Apple SwiftUI 原生版（iOS / iPadOS / macOS）**。能否转换取决于照片的实际容器结构与内嵌资源，不能仅按设备型号判断。
 
 [官网 xdremux.app](https://xdremux.app) · [下载最新版本](https://github.com/BeetMan/XDRemux-Flutter/releases/latest) · [问题反馈](https://github.com/BeetMan/XDRemux-Flutter/issues) · [技术文档](docs/README.md) · [鸿蒙原生版](apps/harmony/README.md) · [苹果原生版](apps/apple/README.md)
 
-> 当前已发布跨平台版本：**v0.4.8（0.4.8+42）**。鸿蒙原生版：**0.5.5**，苹果 SwiftUI 原生版：**0.1.2（预发布）**，各自使用独立发布标签与安装包。
-> 本轮接入 macOS / iOS VideoToolbox 硬件编码、统一写入规范 ISO 21496-1 `tmap`、修复 ColorOS 17.24 人像与大师水印并加固 Live Photo 事务发布，同时将 Flutter 版 macOS / iOS / 鸿蒙桌面显示名统一为 **`XDRemux Flutter`** 以与原生版区分，见 [0.4.8 更新说明](tools/installer/RELEASE_NOTES_v0.4.8.md)。
-> Apple 摄影风格、人像及 Live Photo 等能力包含实验性实现，实际效果取决于原始照片结构、系统版本和目标设备。请保留原图，先用少量照片验证自己的工作流。
+> [!IMPORTANT]
+> 当前已发布版本：Flutter 跨平台版 **[v0.4.8（0.4.8+42）](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/v0.4.8)**（[更新记录](tools/installer/RELEASE_NOTES_v0.4.8.md)）、鸿蒙 ArkUI 原生版 **[0.5.5](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5)**、苹果 SwiftUI 原生版 **[0.1.2（预发布）](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/apple-v0.1.2)**（[发布说明](tools/installer/RELEASE_NOTES_apple-v0.1.2.md)）。
+> Apple 摄影风格、人像及 Live Photo 等编辑能力包含实验性实现，实际效果取决于原始照片结构、系统版本与目标设备。请务必保留原图，先用少量照片验证自己的工作流。
+
+## 支持的任务
+
+| 任务 | 说明或产物 |
+| --- | --- |
+| 转换 ProXDR 静图 | 将受支持的 OPPO / 一加 / realme LHDR 与 UHDR 照片转换为符合 ISO/TS 21496-1 规范 `tmap` 的 HDR HEIC，可选「OPPO 兼容」或「Apple 标准」输出。 |
+| 识别华为原生 HDR | 已验证的 Mate 70 系列原生 HDR 照片默认提示「无需转换」保留原文件，按需再附加摄影风格、人像或动态照片处理。 |
+| 转换动态照片 | 识别受支持的 Android / OPPO / 华为 OpenHarmony 动态照片，输出仅静帧、静帧 + 视频拆分，或带配对标识与封面时刻的 Apple Live Photo 配对（HEIC + MOV / `.pvt`）。 |
+| 添加 Apple 摄影风格 | 在 Apple 标准输出下写入摄影风格（Styles 2）或摄影风格 3（质感 + 颗粒），并支持为已转换的 ISO HDR HEIC 追加风格或将 Styles 2 升级到 Styles 3。 |
+| 转换人像深度 | 从真实存在且可读取的 OPPO 后摄 / 前摄深度数据或已验证的华为 Mate 70 人像数据生成 Apple 人像结构，不在普通照片上伪造景深。 |
+| OPPO ↔ Apple 往返编辑 | 生成 Apple 编辑副本，在 iPhone 上调整摄影风格或人像后配对原图回传，按需恢复原机水印、OPPO 元数据与私有尾部。 |
+| 批量处理与整理 | 转换队列支持批量导入、事务式发布、检查点恢复、分类输出、照片详情检查，以及基于 LocalSend 核心的内置局域网互传。 |
+
+跨平台核心在 macOS / iOS 上支持 Rust 核心内置的 VideoToolbox 硬件编码（异常时自动回退软件编码），Android 支持 MediaCodec 分块路径，Windows / Linux 使用静态链接的 x265。选择编辑功能前，建议先查阅[设备兼容矩阵](docs/validation/device-compat-matrix.md)与[平台行为矩阵](docs/validation/platform-behavior-matrix.md)。
 
 ## 下载与安装
 
-Flutter 跨平台版见 [v0.4.8 发布页](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/v0.4.8)，鸿蒙原生 0.5.5 见其[独立发布页](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5)，苹果 SwiftUI 原生 0.1.2 见 [apple-v0.1.2 预发布页](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/apple-v0.1.2)。请选择对应平台的文件，侧载和 macOS 授权步骤见[安装说明](docs/operations/installing.md)：
+请从官方 GitHub Releases 页面下载对应平台的安装包；完整侧载、签名与 macOS 授权步骤见[安装说明](docs/operations/installing.md)：
 
-| 平台 / 版本 | 安装包 | 安装方式 |
-|---|---|---|
-| Windows x64 · Flutter | [0.4.8 Setup.exe](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Windows-0.4.8-Setup.exe) | 运行安装器，无需另装 ffmpeg |
-| macOS · Apple Silicon · Flutter | [0.4.8 DMG](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-macOS-0.4.8.dmg) | 将 `XDRemux Flutter.app` 拖入 Applications（可与原生版 `XDRemux.app` 并存）；当前包不支持 Intel Mac 转换 |
-| Linux x64 · Flutter（预览） | [0.4.8 AppImage](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Linux-0.4.8-x64.AppImage) · [tar.gz](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Linux-0.4.8-x64.tar.gz) | AppImage 赋予执行权限后运行；tar.gz 解压后运行 `./run.sh` 或 `./install.sh`（用户级安装）。需 GTK3 与 glibc ≥ 2.35（Ubuntu 22.04+） |
-| Android ARM64 · Flutter | [0.4.8 APK](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Android-0.4.8.apk) | Android API 24+，相同签名可覆盖升级；不支持 32 位或 x86_64 设备 |
-| iOS · Flutter | [0.4.8 未签名 IPA](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-iOS-0.4.8-unsigned.ipa) | iOS 15+，桌面显示名 `XDRemux Flutter`（保留 `io.github.beetman.xdremux`），需自行签名侧载；Duo 功能要求相应新系统 |
-| HarmonyOS · Flutter | [0.4.8 未签名 HAP](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-HarmonyOS-0.4.8-unsigned.hap) | Profile / AOT、`debug:true`，桌面显示名 `XDRemux Flutter`，需开发自签；注意下方导出限制 |
-| HarmonyOS · ArkUI 原生版 | [0.5.5 未签名 HAP](https://github.com/BeetMan/XDRemux-Flutter/releases/download/harmony-v0.5.5/XDRemux-HarmonyOS-Native-0.5.5-unsigned.hap) | Debug / `debug:true`，Rust 核心保持 Release 优化，要求 HarmonyOS 7 / API 26+，需开发自签 |
-| macOS · Apple Silicon · SwiftUI 原生版（预发布） | [0.1.2 DMG](https://github.com/BeetMan/XDRemux-Flutter/releases/download/apple-v0.1.2/XDRemux-Apple-macOS-0.1.2.dmg) | macOS 14+，已用 Developer ID（`W94G5B6VGC`）签名并完成 Apple 公证装订，拖入「应用程序」即可打开，可与 `XDRemux Flutter.app` 并存 |
-| iOS / iPadOS · SwiftUI 原生版（预发布） | [0.1.2 未签名 IPA](https://github.com/BeetMan/XDRemux-Flutter/releases/download/apple-v0.1.2/XDRemux-Apple-iOS-0.1.2-unsigned.ipa) | iOS 17+，可通过 [TestFlight](https://testflight.apple.com/join/hPrW1UWn) 公测或自行签名侧载；分享面板入口依赖签名工具签上 App Group |
+| 平台 / 版本 | 安装包 | 安装方式与边界 |
+| --- | --- | --- |
+| Windows x64 · Flutter | [0.4.8 Setup.exe](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Windows-0.4.8-Setup.exe) | 运行安装器，无需另装 ffmpeg；当前不提供 Windows ARM64 包。 |
+| macOS · Apple Silicon · Flutter | [0.4.8 DMG](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-macOS-0.4.8.dmg) | 将 `XDRemux Flutter.app` 拖入 Applications（可与原生版 `XDRemux.app` 并存）；当前不支持 Intel Mac 转换。 |
+| Linux x64 · Flutter（预览） | [0.4.8 AppImage](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Linux-0.4.8-x64.AppImage) · [tar.gz](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Linux-0.4.8-x64.tar.gz) | AppImage 赋予执行权限运行；tar.gz 解压后运行 `./run.sh` 或 `./install.sh`。需 GTK3 与 glibc ≥ 2.35（Ubuntu 22.04+）。 |
+| Android ARM64 · Flutter | [0.4.8 APK](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-Android-0.4.8.apk) | Android API 24+，同签名可覆盖升级；不支持 32 位或 x86_64 设备。 |
+| iOS · Flutter | [0.4.8 未签名 IPA](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-iOS-0.4.8-unsigned.ipa) | iOS 15+，桌面显示名 `XDRemux Flutter`（保留 `io.github.beetman.xdremux`），需自行签名侧载；Duo 特性需对应新系统。 |
+| HarmonyOS · Flutter | [0.4.8 未签名 HAP](https://github.com/BeetMan/XDRemux-Flutter/releases/download/v0.4.8/XDRemux-HarmonyOS-0.4.8-unsigned.hap) | Profile / AOT、`debug:true`，桌面显示名 `XDRemux Flutter`，需开发自签；注意下方导出限制。 |
+| HarmonyOS · ArkUI 原生版 | [0.5.5 未签名 HAP](https://github.com/BeetMan/XDRemux-Flutter/releases/download/harmony-v0.5.5/XDRemux-HarmonyOS-Native-0.5.5-unsigned.hap) | Debug / `debug:true`，Rust 核心为 Release 优化，要求 HarmonyOS 7 / API 26+，需开发自签。 |
+| macOS · Apple Silicon · SwiftUI 原生版（预发布） | [0.1.2 DMG](https://github.com/BeetMan/XDRemux-Flutter/releases/download/apple-v0.1.2/XDRemux-Apple-macOS-0.1.2.dmg) | macOS 14+，已用 Developer ID（`W94G5B6VGC`）签名并完成 Apple 公证装订，拖入「应用程序」即可打开。 |
+| iOS / iPadOS · SwiftUI 原生版（预发布） | [0.1.2 未签名 IPA](https://github.com/BeetMan/XDRemux-Flutter/releases/download/apple-v0.1.2/XDRemux-Apple-iOS-0.1.2-unsigned.ipa) | iOS 17+，可通过 [TestFlight](https://testflight.apple.com/join/hPrW1UWn) 公测或自行签名侧载；分享面板入口依赖签名保留 App Group。 |
 
-当前发布不提供 Windows ARM64 安装包。Linux x64 随 v0.4.8 提供 AppImage / tar.gz，已纳入统一构建与发布资产检查，但仍按预览支持发布，不代表所有发行版和桌面功能已完整验收；构建与打包方式见[构建指南的 Linux 小节](docs/operations/building.md#linux-桌面本地开发)。请从上述官方发布页下载安装包。
-
-iOS 与 HarmonyOS 安装包未签名，不能直接按普通商店应用安装。HarmonyOS 两个当前附件都供开发自签使用，证书与 Profile 需匹配包名和目标设备，且受设备范围与有效期约束；它们不是免签包或应用市场上架包。Flutter 与原生版包名不同（鸿蒙 `.arkui`、苹果 `.swiftui`），签名配置不能直接混用。iOS 请使用适合自己设备的签名与侧载方式。
-
-Flutter macOS 包（`v0.4.8`，`XDRemux Flutter.app`）未做 Developer ID 签名与公证；Apple SwiftUI 原生版 macOS 包（`apple-v0.1.2`，`XDRemux.app`）已完成 Developer ID 签名与 Apple 公证。未公证的 Flutter macOS 包将应用拖入「应用程序」并确认下载来源可信后，可双击 DMG 底部的「打开隐私与安全性 (Privacy & Security)」快捷入口点「仍要打开」，或在 Mac 终端执行后打开应用：
+- **macOS 授权说明**：Apple SwiftUI 原生版 DMG（`XDRemux.app`）已完成签名与 Apple 公证；Flutter macOS 包（`XDRemux Flutter.app`）未公证。将 Flutter 版拖入「应用程序」并确认来源可信后，可双击 DMG 底部的「打开隐私与安全性」快捷入口点击「仍要打开」，或在终端执行：
 
 ```bash
 sudo xattr -rd com.apple.quarantine "/Applications/XDRemux Flutter.app"
 ```
 
-此命令仅清除该 App 的下载隔离标记；照片、文件访问权限仍需按系统提示单独授权。完整步骤见[安装与侧载说明](docs/operations/installing.md)。
+该命令仅移除该应用的下载隔离标记；照片与文件访问权限仍需按系统提示授权。
 
-## 0.4.8 本轮更新
+- **侧载与包名共存**：iOS 与 HarmonyOS 附件均为未签名包，不可直接按应用商店应用安装。HarmonyOS 两个 HAP 仅用于开发自签，证书与 Profile 需匹配包名与目标设备。Flutter 版与原生版包名互相独立（鸿蒙 `.arkui`、苹果 `.swiftui`），可同机共存但签名配置不可混用。
+- **Linux 预览边界**：Linux x64 包已纳入统一发布与构建检查，但仍按预览状态提供，不代表所有发行版与桌面集成已完成完整验收。
 
-- **规范 ISO `tmap` 与摄影风格增强**：移除旧「严格 ISO tmap」选项，所有输出统一写符合 ISO 21496-1 的 `62/142` 字节 `tmap`；已转换的 ISO HDR HEIC 可追加风格 2 或 3，已有风格 2 的照片可升级到风格 3，均保留原有 HDR 增益图；较大主图 delta map 按约 5/7 尺寸计算，修复 Apple「照片」编辑出现绿色网格问题。
-- **VideoToolbox 硬件编码**：Flutter macOS 与 iOS 接入 Rust 核心内的 VideoToolbox 后端（批内异常自动回退软件编码）；SwiftUI 原生版默认启用 VideoToolbox，GitHub 包保留 `vt+x265` 双编码器切换。
-- **ColorOS 17.24 人像与 Live Photo 加固**：修复 17.24 人像横屏布局、前摄镜像与深度读取，新增大师水印边框还原与动态照片 MP4 尾部裁剪；Live Photo 改走事务式发布与回滚，Apple 平台「实况 + 摄影风格」改为逐视频帧生成缩略图。
-- **多端共存命名与同步发布**：Flutter 的 macOS / iOS / 鸿蒙桌面显示名统一为 **`XDRemux Flutter`**（保留既有包名与升级兼容）；鸿蒙原生版同步发布 **[0.5.5](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5)**（API 26 基线、长按对比 SDR、新图标），SwiftUI 原生版同步发布 **[0.1.2（预发布）](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/apple-v0.1.2)**（全屏查看器、按压对比 SDR、公证 DMG）。
+## 输出模式与工作流
 
-完整变化见 [Flutter 0.4.8 更新记录](tools/installer/RELEASE_NOTES_v0.4.8.md)，上一版见 [0.4.7 更新记录](tools/installer/RELEASE_NOTES_v0.4.7.md) 与 [0.4.6 更新记录](tools/installer/RELEASE_NOTES_v0.4.6.md)。
+### 两种输出模式
 
-## 选择照片的输出方式
-
-应用提供两种主要输出模式。**它们面向不同的照片管理生态，不是画质高低的选择。**
+两种输出模式面向不同的照片管理生态，**不是画质高低的选择**：
 
 | 输出模式 | 适用场景 |
-|---|---|
-| **OPPO 兼容** | 继续在 OPPO / 一加 / realme 图库管理照片，可按设置保留相机元数据、私有尾部数据与继续编辑所需的信息。 |
-| **Apple 标准** | 面向 Apple 照片与标准 HDR 工作流，不追加 OPPO 私有尾部数据，并可按照片条件写入摄影风格或人像编辑数据。 |
+| --- | --- |
+| **OPPO 兼容** | 继续在 OPPO / 一加 / realme 图库中管理照片，按设置保留相机元数据、私有尾部数据与继续编辑所需信息。 |
+| **Apple 标准** | 面向 Apple「照片」与标准 ISO HDR 工作流，不追加 OPPO 私有尾部，可按照片条件写入摄影风格或人像编辑数据。 |
 
-ProXDR 转换支持 LHDR / UHDR 容器，将原有增益图转换为 ISO 21496-1 HDR 数据。HDR 能否显示、图库是否允许继续编辑，仍取决于目标应用与设备。
+ProXDR 转换支持 LHDR / UHDR 容器，统一写出符合 ISO/TS 21496-1 的规范 `62/142` 字节 `tmap`。目标图库是否触发 HDR 显示或支持再次编辑，仍取决于接收端系统与应用版本。
 
-## 从导入到导出
+### 从导入到导出
 
-Flutter 版以转换队列为主要入口：导入照片、查看详情、选择选项，再集中处理和导出。
+Flutter 版以转换队列为主入口，提供队列检查点恢复、分类输出、完成通知与中英文界面：
 
-1. **添加照片**：通过系统选择器导入 HEIC、HEIF 或 JPEG；支持的平台也可通过系统分享或桌面拖放添加。
-2. **查看详情**：检查文件格式、尺寸、EXIF、HDR 类型、拍摄模式，以及识别到的动态照片信息。
-3. **选择转换方式**：在设置中选择输出模式，按需开启摄影风格、人像或动态照片处理。
-4. **开始转换**：在队列中查看进度与结果，失败项目可重试，也可调整设置后重新转换。
-5. **导出结果**：桌面端使用输出目录；Android / iOS 可保存到相册或分享原文件。Live Photo 的系统保存方式因平台而异，见下方说明；鸿蒙 Flutter 当前仍有导出限制。
-
-应用还提供队列检查点恢复、分类输出、完成通知和中英文界面。移动端采用紧凑队列与底部操作栏，桌面端提供更宽的队列和详情布局；文件访问与后台运行能力按平台有所不同。
+1. **添加照片**：通过系统选择器导入 HEIC、HEIF 或 JPEG；支持平台也可通过系统分享或桌面拖放添加。
+2. **查看详情**：查看格式、尺寸、EXIF、HDR 类型、拍摄模式、OPPO 私有信息与识别到的动态照片详情。
+3. **选择方式**：按目标生态选择输出模式，按需开启摄影风格、人像或动态照片处理。
+4. **执行转换**：实时查看队列进度，失败项支持单独重试或修改配置后重新转换。
+5. **导出或互传**：桌面端写入输出目录；Android / iOS 可保存至相册或分享原文件；也可直接通过内置局域网互传发送到其他设备。
 
 ### 界面预览
 
-| Windows | macOS | Linux（本地开发目标） |
-|---|---|---|
+| Windows | macOS | Linux（预览） |
+| --- | --- | --- |
 | ![Windows 主界面](screenshots/windows.png) | ![macOS 主界面](screenshots/macos.png) | ![Linux 主界面](screenshots/linux.png) |
 
 | Android | iOS |
-|---|---|
+| --- | --- |
 | ![Android 主界面](screenshots/android.jpg) | ![iOS 主界面](screenshots/ios.jpg) |
 
-### iPhone Duo 适配
+<details>
+<summary>iPhone Duo 适配截图（展开查看）</summary>
 
-iPhone Duo（`iPhone19,4`，iOS 27.1）在屏幕右侧保留了 84pt 宽的系统竖栏区（`UITraitCollection.verticalBarEdge == trailing`）。应用把工具操作放进这条区域，内容仍按 382pt 排版，并按列表长度与折叠状态切换主操作位置；展开后队列改为网格（竖屏 2 列、横屏 3 列）。横屏时竖栏若转到左侧，工具操作随之移到左侧，内容同样避开该区域。
+iPhone Duo（`iPhone19,4`，iOS 27.1）在屏幕侧边保留 84pt 宽的系统竖栏区（`UITraitCollection.verticalBarEdge == trailing`）。应用将工具操作放入竖栏，主内容仍按 382pt 排版，并随列表长度与折叠状态调整主操作位置；展开后队列切换为多列网格（竖屏 2 列、横屏 3 列），横屏竖栏换边时自动跟随避让。
 
 | 合上 · 空队列 | 合上 · 队列 ≥ 4 |
-|---|---|
+| --- | --- |
 | ![合上竖屏](screenshots/duo-folded.png) | ![合上竖屏，主操作浮动](screenshots/duo-folded-queue.png) |
 
 | 展开 · 竖屏（669×951） | 展开 · 横屏（951×669） |
-|---|---|
+| --- | --- |
 | ![展开竖屏](screenshots/duo-unfolded-portrait.png) | ![展开横屏](screenshots/duo-unfolded-landscape.png) |
 
-## Apple 摄影风格：让照片可以继续编辑
+</details>
 
-选择 Apple 标准输出后，可为支持的照片生成摄影风格编辑数据，让照片在支持的 Apple 照片版本与设备上继续调整。
+## Apple 编辑功能
 
-- **摄影风格**：写入完整的风格编辑结构，而不只是改变照片的显示效果。
-- **摄影风格 3（质感 + 颗粒）**：在基础摄影风格上加入用于质感、胶片颗粒与光晕编辑的数据；开启时会同时启用基础摄影风格。
-- **普通照片也可使用**：支持的普通 HEIC / HEIF / JPEG 可通过重编码生成完整风格容器，不限于 OPPO ProXDR。
+当前所有产品转换统一走共享 Rust 引擎，不再提供旧版 Swift 转换后端切换。
 
-当前产品转换统一使用 Rust 引擎，不再提供 Swift 转换后端切换。仓库中的 Apple 平台原生接口与研究代码不等于另一个可选产品引擎。
+### 摄影风格（Photographic Styles）
 
-需要注意：
+选择「Apple 标准」输出后，可为受支持的照片写入摄影风格编辑结构，使其在受支持的 Apple「照片」版本与设备上继续调整：
 
-- OPPO ProXDR 走 HDR 转换路径；已验证的华为原生 HDR 走专用保留路径。其他普通照片的风格重建路径输出 SDR + 风格，不保证保留原有 HDR 增益图。
-- 普通照片的语义分区蒙版仍包含占位实现，柔肤效果尚未完整实现；不代表具有与 Apple 原生照片相同的主体分割能力。
-- 部分非 Standard 风格的调节参数尚未支持，效果不承诺与 Apple 原生逐像素等价。
+- **摄影风格（Styles 2）**：写入完整的风格编辑结构，而不只是静态滤镜渲染。
+- **摄影风格 3（质感 + 颗粒）**：在基础风格上附加质感、胶片颗粒与光晕编辑数据；开启时自动包含基础风格。
+- **增量追加与普通照片支持**：已转换的 ISO HDR HEIC 可直接追加 Styles 2 / 3，已有 Styles 2 的照片可升级到 Styles 3，均保留原有 HDR 增益映射；普通 HEIC / HEIF / JPEG 也可通过重编码构建完整风格容器。
 
-## 人像：保留景深，交给 Apple 照片继续调整
+已知边界：
 
-人像转换依赖原始照片中真实存在、且可读取的深度信息。应用不会从普通照片中自动生成景深，也不会伪造人像数据。
+- OPPO ProXDR 走 HDR 转换路径，已验证的华为原生 HDR 走专用保留路径；其他普通照片的风格重建路径输出 SDR + 风格，不保证保留原有 HDR 增益映射。
+- 普通照片的语义分区蒙版仍包含占位实现，柔肤效果尚未完整实现，不等同于 Apple 原生主体分割能力。
+- 部分非 Standard 风格的调节参数尚未支持，结果不承诺与 Apple 原生拍摄逐像素等价。
 
-### OPPO 人像
+### 人像深度转换
 
-支持带 `rear.depth` 的 OPPO 后摄人像照片，以及带受支持 `front.depth` / 标定信息的前摄人像原图（0.4.4 新增），包括受支持的 HEIC 与 JPEG 结构。后摄转换优先使用尾部 `src.image` 中未虚化、未裁切、无品牌水印的相机底图，结合每张照片的深度标定数据生成 Apple 人像结构。前摄与后摄结构不同，并非所有导出或重编码后的照片都保留所需数据。
+人像转换只使用原图中真实存在且可读取的深度信息，不会对普通照片合成景深。
 
-在 Apple 照片中关闭人像效果时可查看清晰底图，开启后由景深数据渲染虚化。**人像效果通常需要在 Apple 照片中手动开启**。缺少可用 `src.image` 时会回退到 OPPO 主图；缺少受支持深度数据则跳过人像转换。
+- **OPPO 人像**：支持带 `rear.depth` 的后摄人像原图与带受支持 `front.depth` / 标定信息的前摄人像原图（HEIC / JPEG），包含 ColorOS 17.24 横屏布局、前摄镜像与大师水印边框还原。后摄优先提取 `src.image` 清晰底图结合深度标定生成 Apple 人像结构；在 Apple「照片」中**通常需手动开启人像效果**。缺少可用 `src.image` 时回退主图，缺少受支持深度数据时跳过人像转换。
+- **华为人像**：支持已验证的 **Mate 70 人像 HEIC → Apple 人像**路径（视差、对焦区域、人像光效与主体蒙版），并支持叠加摄影风格数据。该能力基于现有 Mate 70 原始样片验证，不代表所有华为机型与模式均已适配。实现边界见[人像管线](docs/modules/portrait-pipeline.md)。
 
-### 华为人像
+## 动态照片与 Live Photo
 
-支持已验证的 **Mate 70 人像 HEIC → Apple 人像** 路径，包含视差、对焦区域、人像光效与主体蒙版，并支持在该路径上追加摄影风格数据。
+XDRemux 可识别受支持的 OPPO / Android Motion Photo（Android V1 / legacy MicroVideo、HEIF `mpvd`、OPPO LPEX）与已验证的华为 OpenHarmony 追加视频动态照片，读取视频规格、时长与音轨信息，并按需选择输出模式：
 
-这项支持以现有 Mate 70 原始样片为依据，不代表所有华为机型与拍摄模式都已适配。实现与验证范围见[人像管线](docs/modules/portrait-pipeline.md)和[设备兼容矩阵](docs/validation/device-compat-matrix.md)。
+- **仅静帧**：仅提取并处理静态照片画面。
+- **静帧 + 视频**：拆分静态图与视频文件（含 ColorOS 17.24 MP4 厂商尾字节裁剪），不附加 Apple 配对标识。
+- **Live Photo 配对**：采用事务式发布与回滚，生成带配对标识与封面时刻的同名 HEIC + MOV 文件对（或 `.pvt` 目录包），供 Apple「照片」导入。
 
-## 动态照片：拆分资源，或生成 Live Photo 配对
-
-XDRemux 可识别受支持的 OPPO / Android Motion Photo，以及华为 OpenHarmony 动态照片，查看其中可读取的视频规格、时长和音轨信息。
-
-你可以按后续使用需求选择：
-
-- **仅静帧**：提取并处理照片画面。
-- **静帧 + 视频**：拆分资源，分别保存和使用。
-- **Live Photo 配对**：生成带配对标识与封面时刻的同名 HEIC + MOV，供 Apple 照片导入。
-
-已支持的结构包括 Android V1 / legacy MicroVideo、HEIF `mpvd`、OPPO LPEX，以及已验证的华为追加视频结构。
-
-**Live Photo 配对包含 HEIC + MOV 两份资源，不是一张 HEIC。** 「拆分静帧 + 视频」只是提取资源，不等于生成 Apple 配对标识。
+**Live Photo 配对由 HEIC + MOV 两份资源组成，不是单张 HEIC。** 各平台保存与传输行为如下：
 
 | 平台 | 当前保存与传输方式 |
-|---|---|
-| iOS · Flutter | 在应用内「保存到相册」通过 PhotoKit 将照片与配对视频写入同一个 Live Photo 资产；需要相册添加权限。 |
-| Android · Flutter | 保存 HEIF + MOV 两个独立媒体文件，或一起分享配对原文件；不承诺 Android 图库将其显示为本机实况。 |
-| Windows / macOS · Flutter | 保留输出目录中的配对文件，一起导入 macOS「照片」；文件存在不代表任意接收软件都会识别配对。 |
-| HarmonyOS · Flutter | 当前统一相册保存入口尚未接入（包括普通静图），双文件分享也未实现；成对文档导出建议使用鸿蒙原生版。 |
-| HarmonyOS · 原生 | 可从队列导出配对 HEIC + MOV 文档；与 Flutter 的 iOS PhotoKit 保存不是同一机制。 |
+| --- | --- |
+| iOS · Flutter / SwiftUI 原生 | 通过 PhotoKit 将静帧与配对视频写入同一个 Live Photo 相册资产（需相册添加权限）。 |
+| Android · Flutter | 保存 HEIF + MOV 两个独立文件或成对分享原文件；不承诺 Android 图库按本机实况播放。 |
+| Windows / macOS · Flutter & macOS 原生 | 输出目录保留配对文件，一起导入 macOS「照片」；文件存在不代表任意接收软件均识别配对。 |
+| HarmonyOS · Flutter | 当前统一相册保存入口（含普通静图）与双文件分享尚未接入；成对导出建议使用鸿蒙原生版。 |
+| HarmonyOS · ArkUI 原生 | 可从队列导出配对 HEIC + MOV 文档；与 iOS PhotoKit 写入机制不同。 |
 
-向 iPhone 传输时不要只发静图，也不要经会压缩、重编码或丢弃元数据的途径。iPhone「文件」App 中选中两个文件后保存，不保证自动合成 Live Photo；已验证可通过 macOS「照片」导入配对后再 AirDrop 到 iPhone。实际播放、声音与编辑能力仍以目标设备验收为准。
+向 iPhone 传输时请勿只发静帧，也勿经过会压缩、重编码或剥离元数据的通道。在 iPhone「文件」App 中直接多选保存不保证自动合成实况；已验证的可靠途径是通过 macOS「照片」导入配对后再 AirDrop 到 iPhone。
 
-## 华为 HDR：已经兼容的照片，不必重复转换
+## 华为 HDR 与往返工作流
 
-已验证的 Mate 70 系列原生 HDR 照片包含标准增益图，默认会提示「无需转换」，保留原文件。需要添加 Apple 摄影风格、转换人像或处理动态照片时，再使用相应功能。
+### 华为原生 HDR
 
-华为照片的识别、风格附加、人像及动态照片处理共用 Rust 管线，在五个平台上使用同一套核心逻辑。**共用逻辑不等于所有设备都已完成真机验收**，具体样片与平台验证记录见[华为支持计划](docs/plans/huawei-to-apple-plan.md)。
+已验证的 Mate 70 系列原生 HDR 照片已自带标准增益映射，默认提示「无需转换」以保留原图；仅在需要附加 Apple 摄影风格、转换人像或处理动态照片时启用对应功能。XMAGE `xtstyle` 目前仅用于只读诊断，尚未实现向 Apple 摄影风格的语义映射。详见[华为支持计划](docs/plans/huawei-to-apple-plan.md)。
 
-XMAGE `xtstyle` 目前用于只读诊断，尚未实现华为色彩风格到 Apple 摄影风格的语义映射。
+### 一帧影像，动用两台手机（OPPO ↔ Apple 往返）
 
-## 一帧影像，动用两台手机
+希望用 OPPO 拍摄、在 iPhone 上编辑，再把成品带回 OPPO 图库时，可使用独立的往返工作流：
 
-如果你希望用 OPPO 拍摄、在 iPhone 上编辑，再把照片带回 OPPO，应用提供独立的往返工作流：
-
-1. 保留 OPPO 原始照片，生成 Apple 照片编辑副本。
-2. 将副本发送到 iPhone，在 Apple 照片中调整摄影风格或人像效果。
-3. 将编辑后的照片回传 XDRemux，并配对原始照片。
-4. 按需恢复原机水印、OPPO 元数据和私有尾部数据，选择 OPPO 兼容或 Apple 标准输出。
+1. 保留 OPPO 原始照片，生成 Apple 编辑副本。
+2. 将副本传至 iPhone，在 Apple「照片」中调整摄影风格或人像效果。
+3. 将编辑后的照片回传 XDRemux，与原始照片配对。
+4. 按需恢复原机水印、OPPO 元数据与私有尾部，选择「OPPO 兼容」或「Apple 标准」导出。
 
 ![一帧影像，动用两台手机](https://github.com/user-attachments/assets/bc4cda3d-16b7-4776-a848-c6e1081429c6)
 
-原图是恢复信息的依据，请不要只保留编辑副本。OPPO 图库对兼容文件再次编辑后，HDR 增益图仍可能丢失，建议先确认目标设备的表现。
+原图是恢复元数据的唯一依据，请勿在往返完成前删除原图。OPPO 图库对兼容文件再次编辑保存后，HDR 增益映射仍可能丢失。
 
-## 平台差异与原生版
+## 多端平台与原生应用
 
-跨平台版共用 Rust 核心，导入、预览、导出与后台运行则使用各平台的集成方式：
+所有前端共用同一个 `xdremux/rust/` 转换核心与 `crates/xdremux-transfer/` 局域网互传核心（基于 LocalSend），导入、预览、相册写入与后台调度按平台分别集成：
 
-- **Windows**：支持原生拖放；缩略图涉及系统 WIC，另有 Rust 主图预览与编解码诊断。预览失败不等于转换一定失败，系统预览解码能力与 Rust 转换能力应分别检查。
-- **macOS**：使用 Rust 转换核心，并通过 ImageIO 等原生接口集成预览；当前发布包的转换核心仅支持 Apple Silicon。
-- **Android**：使用系统文件选择器导入，支持分享接收、保存图库与前台服务后台转换；系统省电策略仍可能影响任务运行。
-- **iOS**：支持相册、文件与分享扩展导入，使用 Rust 转换核心，PhotoKit 保存 Live Photo；提供自行签名的 IPA，未通过 App Store / TestFlight 分发。
-- **HarmonyOS（Flutter）**：通过独立鸿蒙 Flutter 引擎与插件接入系统选择器和单文件分享，使用 Rust 转换核心；当前统一相册保存与配对双文件分享仍未接入。
-- **Linux（本地开发 / 预览）**：使用 GTK 拖放与命令行参数导入照片，Rust FFI + 静态链接 x265 完成转换；文件选择走 XDG Desktop Portal。已提供 AppImage 与 tar.gz 预览包；系统托盘与完成通知暂未接入。
+- **Flutter 跨平台版（`apps/flutter/`，v0.4.8）**：
+  - **Windows**：支持原生拖放；系统缩略图走 WIC，另有 Rust 主图预览与编解码诊断（系统预览失败不等于 Rust 转换失败）。
+  - **macOS**：Rust 核心 + VideoToolbox 硬件编码 + ImageIO 预览；当前发布包仅支持 Apple Silicon。
+  - **Linux（预览）**：GTK 拖放、命令行导入、XDG Desktop Portal 文件选择与静态链接 x265；系统托盘与完成通知暂未接入。
+  - **Android**：系统选择器、分享接收、保存相册与前台服务后台转换（仍受系统省电策略影响）。
+  - **iOS**：相册 / 文件 / 分享扩展导入、VideoToolbox 硬件编码与 PhotoKit 保存 Live Photo；提供未签名 IPA 自行侧载。
+  - **HarmonyOS（Flutter）**：通过独立鸿蒙 Flutter SDK 接入选择器与单文件分享；统一相册保存与双文件分享尚未接入。
+- **鸿蒙 ArkUI 原生版（[`apps/harmony/`](apps/harmony/README.md)，0.5.5）**：面向 HarmonyOS 7 / API 26+，以「图库、队列、互传、设置」组织原生界面，支持长按对比 SDR 与配对文档导出。独立包名 `io.github.beetman.xdremux.arkui`，可与 Flutter 版共存。
+- **苹果 SwiftUI 原生版（[`apps/apple/`](apps/apple/README.md)，0.1.2 预发布）**：单一多平台 SwiftUI 工程同时产出 iOS / iPadOS 17+ 与 macOS 14+ 应用（及 macOS CLI `xdremux`），支持全屏查看器、按压对比 SDR、转换后自动存入照片、Flutter 检查点互读（macOS）与局域网互传。独立 Bundle ID `io.github.beetman.xdremux.swiftui`，macOS DMG 已公证，iOS 提供 TestFlight 与未签名 IPA。
 
-**鸿蒙原生预览版**位于 [`apps/harmony/`](apps/harmony/README.md)，采用 ArkTS / ArkUI，围绕「图库、队列、互传、设置」组织界面。它共用 Rust 引擎，提供 HDR、摄影风格、人像与动态照片等核心能力；图库浏览、任务管理和导出交互则采用原生实现。
+> [!NOTE]
+> 各前端独立发版并维护各自版本号（`harmony-v0.5.5`、`apple-v0.1.2` 不代表跨平台主线版本号）。共享核心不等于一端的真机验收自动覆盖其他端。
 
-原生版使用独立包名 `io.github.beetman.xdremux.arkui`，可与 Flutter 版 `io.github.beetman.xdremux` 共存。当前版本为 **0.5.5**，独立标签 `harmony-v0.5.5` 不代表跨平台主线已经升级到 0.5.5。两端共享转换核心，但界面、预览、相册和文件导出分别集成，不能把一端的验收视为另一端已经通过。原生界面、构建方式与兼容边界请以[原生版 README](apps/harmony/README.md)为准。
+## 使用前须知与边界
 
-**苹果 SwiftUI 原生版**在主线 [`apps/apple/`](apps/apple/README.md) 开发，一个多平台 SwiftUI 工程同时产出 iOS / iPadOS 与 macOS 应用，共用同一个 Rust 引擎与局域网互传核心。iPhone 上是列表 + 详情，iPad 与 Mac 是两栏；详情优先展示识别结果与 HDR 预览，再选转换选项；支持相册 / 文件 / 分享面板导入、单张与批量转换、Live Photo 配对、转换后自动存入照片、Flutter 检查点互读（macOS）与局域网互传，中英双语。
+- **保留原图**：请尽量导入未经社交软件压缩或图库转存的原始文件，压缩重编码会丢失私有尾部、深度与动态视频。
+- **格式与结构边界**：文件选择器接受 HEIC / HEIF / JPEG，不代表所有该扩展名的文件都支持全部转换能力。
+- **HEVC 解码限制**：纯 Rust 解码路径暂不支持 4:2:2 / 4:4:4，部分 iPhone HEIC 截图可能转换失败，进展见[解码平台覆盖计划](docs/plans/sdr-decode-platform-coverage.md)。
+- **按样片增量验证**：已有样片通过验证不构成对整个品牌、全系机型或未来系统版本的全面背书。
 
-苹果原生版使用独立 Bundle ID `io.github.beetman.xdremux.swiftui`，可与 Flutter 版并存；最低 iOS 17 / macOS 14，旧系统仍用 Flutter 版。当前版本 **0.1.2（预发布）**，独立标签 `apple-v0.1.2`，不接管 Latest；macOS 包使用 Developer ID 签名并完成 Apple 公证，iOS 提供未签名 IPA 与 TestFlight 公测通道。构建与打包见 [apps/apple/README.md](apps/apple/README.md)，计划与验收记录见 [docs/plans/apple-native.md](docs/plans/apple-native.md)。
+提交 Issue 时，请尽量附上运行平台、设备型号、系统与应用版本、转换选项、错误信息，以及可复现问题的原始样片（分享前注意检查位置等隐私信息）。
 
-## 使用前需要了解
+## 代码与文档
 
-- **保留原始照片**：尽量导入未经社交软件压缩或图库重编码的原文件，私有尾部、深度或动态资源可能在转存时丢失。
-- **输入受照片结构限制**：当前 App 选择器接受 HEIC / HEIF / JPEG，不等于所有这些扩展名的照片都可完成所有转换。
-- **部分 HEVC 输入尚不支持**：纯 Rust 解码路径暂不支持 4:2:2 / 4:4:4，部分 iPhone HEIC 截图可能失败。进展见[解码平台覆盖计划](docs/plans/sdr-decode-platform-coverage.md)。
-- **Apple 编辑能力属于实验功能**：以支持的系统、设备与照片结构为准，不保证与原生拍摄结果完全等价。
-- **设备兼容性按样片增量验证**：已有样片通过并非整个平台或品牌的全面背书。
+常规 Flutter 构建固定 **Flutter 3.50.0 / Dart 3.14.0**（见 `apps/flutter/.fvmrc`）；鸿蒙 Flutter 使用独立适配 SDK。Linux 本地开发与打包依赖 clang、cmake、ninja、pkg-config、GTK3、libayatana-appindicator、libnotify 及静态链接 x265 4.2（glibc 2.35 基线，打包工具见 [tools/linux/README.md](tools/linux/README.md)）。
 
-反馈问题时，请附上运行平台、设备型号、系统与应用版本、转换选项、错误信息，以及可用于复现的原始样片。照片可能包含位置等隐私信息，分享前请确认授权与隐私范围。
+### 文档索引
 
-## 开发与技术文档
+| 文档 | 用途 |
+| --- | --- |
+| [技术文档索引](docs/README.md) | 架构、数据流、FFI 契约、格式逆向与 Rust 模块说明。 |
+| [当前开发状态](docs/operations/current-status.md) | 主线发布核对、近期合并改动、分支地图与维护重点。 |
+| [安装与侧载说明](docs/operations/installing.md) | 各平台安装包授权、开发自签与侧载步骤。 |
+| [构建指南](docs/operations/building.md) | Rust、x265、Flutter、Linux 本地开发与鸿蒙构建流程。 |
+| [发版指南](docs/operations/releasing.md) | 打包流程、签名边界与发布前检查清单。 |
+| [一致性测试](docs/testing/conformance-suite.md) | 结构校验、golden corpus 与样片回归测试。 |
+| [设备兼容矩阵](docs/validation/device-compat-matrix.md) | 已验证机型样片、平台证据与已知问题。 |
+| [鸿蒙原生工程说明](apps/harmony/README.md) | ArkUI 原生版构建、签名、安装与更新记录。 |
+| [苹果原生工程说明](apps/apple/README.md) | SwiftUI 工程、XCFramework 构建、CLI 与发布打包。 |
 
-当前主线常规 Flutter 构建固定 **Flutter 3.50.0 / Dart 3.14.0**，与 CI 一致；版本记录在 `apps/flutter/.fvmrc`。鸿蒙 Flutter 仍使用独立适配 SDK，不直接替换为官方 SDK。国内开发沿用 `PUB_HOSTED_URL=https://pub.flutter-io.cn`、`FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn`。
-
-Linux 桌面本地开发使用同一 Flutter 3.50.0。系统依赖为 clang、cmake、ninja、pkg-config、GTK3、libayatana-appindicator 与 libnotify；Rust 核心按 CI 方式静态链接 x265 4.2，再由 `apps/flutter/linux/CMakeLists.txt` 打包进 `bundle/lib`。构建与运行步骤见[构建指南的 Linux 小节](docs/operations/building.md#linux-桌面本地开发)；发布用 AppImage / tar.gz 由 `tools/linux/package_linux.sh` 生成（详见 [tools/linux/README.md](tools/linux/README.md)），产物保持 glibc 2.35（Ubuntu 22.04+）基线。
-
-产品说明与工程细节分开维护，构建和研究资料请从以下入口查阅：
-
-- [技术文档索引](docs/README.md)：架构、后端、FFI、照片格式与模块说明。
-- [构建指南（Flutter / Rust / 鸿蒙，含 Linux 本地开发）](docs/operations/building.md)：Rust、x265、Flutter 与鸿蒙构建。
-- [发版指南](docs/operations/releasing.md)：打包、签名边界与发布检查。
-- [一致性测试](docs/testing/conformance-suite.md)：结构验证、样片回归与测试流程。
-- [设备兼容矩阵](docs/validation/device-compat-matrix.md)：已验证样片、平台证据和已知问题。
-- [v0.4.8 更新记录](tools/installer/RELEASE_NOTES_v0.4.8.md)：VideoToolbox 硬件编码、统一 ISO `tmap`、ColorOS 17.24 人像与水印、Live Photo 事务发布、多端共存更名。
-- [v0.4.7 更新记录](tools/installer/RELEASE_NOTES_v0.4.7.md)：局域网互传（LocalSend）、摄影风格下实况配对修复、GPL 许可声明。
-- [v0.4.6 更新记录](tools/installer/RELEASE_NOTES_v0.4.6.md)：Live Photo `.pvt`、摄影风格与实况编辑、Styles HDR 缩略图、Duo 安全区修复。
-- [v0.4.5 更新记录](tools/installer/RELEASE_NOTES_v0.4.5.md)：JPEG HDR/ICC、Duo、Apple 缩略图、Linux 及 Android ABI 修复。
-- [v0.4.4 更新记录](tools/installer/RELEASE_NOTES_v0.4.4.md)：Live Photo 导出、前摄人像、诊断、工具链与打包修复。
-- [鸿蒙原生工程说明](apps/harmony/README.md)：原生版构建、本地签名与设备安装。
-- [苹果原生工程说明](apps/apple/README.md)：SwiftUI 工程、xcframework 构建、模拟器 / 真机运行与发布打包；更新记录见 [apple-v0.1.2 发布说明](tools/installer/RELEASE_NOTES_apple-v0.1.2.md)。
-
-主线仓库结构：
+### 仓库结构
 
 | 路径 | 用途 |
-|---|---|
-| `xdremux/rust/` | Rust 图像处理核心、容器解析、风格 / 人像 / 动态照片与 FFI |
-| `apps/flutter/` | Flutter App 与各平台集成 |
-| `apps/apple/` | SwiftUI 原生 App（iOS / iPadOS / macOS）与 XDRemuxKit Swift 包 |
-| `tests/conformance/` | 一致性与结构验证 |
-| `docs/` | 技术文档、研究计划与验证记录 |
-| `tools/` | 平台构建、安装器与发布工具 |
+| --- | --- |
+| `xdremux/rust/` | 共享 Rust 图像处理核心、容器解析、风格 / 人像 / 动态照片与 C FFI |
+| `crates/` | 共享 Rust 支持 crate（含基于 LocalSend 的局域网互传核心） |
+| `apps/flutter/` | Flutter 跨平台应用与六端平台集成 |
+| `apps/apple/` | Apple SwiftUI 原生应用（iOS / iPadOS / macOS）、`XDRemuxKit` 与 macOS CLI |
+| `apps/harmony/` | HarmonyOS ArkUI 原生应用 |
+| `tests/conformance/` | 一致性与容器结构回归测试 |
+| `docs/` | 技术文档、格式研究、路线图与验证记录 |
+| `tools/` | 多平台构建、签名、安装器与发布脚本 |
 
-鸿蒙原生工程位于 `apps/harmony/`，与 Flutter 应用 `apps/flutter/`、苹果原生应用 `apps/apple/` 并列，共用 `xdremux/rust/` 引擎。
+## 致谢与许可证
 
-## 致谢与许可
+本项目基于上游 [21Z121Z1/XDRemux](https://github.com/21Z121Z1/XDRemux) 的格式研究与原版实现开展跨平台移植与多端产品化，感谢上游作者以及所有提供真机样片、验证和反馈的贡献者。
 
-本项目基于 [21Z121Z1/XDRemux](https://github.com/21Z121Z1/XDRemux) 的研究与原版 Swift / Python 实现开展跨平台移植，感谢上游作者及提供样片、验证与反馈的贡献者。
-
-本项目按 [GPL-3.0-only](LICENSE) 授权；历史版本、来自上游的代码与第三方组件的许可说明见 [LICENSING.md](LICENSING.md)。Apple 私有框架相关路径用于 macOS / iOS 侧载研究，不用于 App Store 分发。
+本项目源代码按 **[GPL-3.0-only](LICENSE)** 授权。历史版本说明、源自上游的代码归属、第三方组件许可（包括 GPL-2.0-or-later 的 x265 与 Apache-2.0 的 LocalSend core）以及分发要求见 [LICENSING.md](LICENSING.md)。涉及 Apple 私有框架的研究路径仅用于 macOS / iOS 侧载与验证，不用于 App Store 分发。
 
 ## Star History
 
