@@ -223,7 +223,7 @@ class CheckpointService {
       'applePhotographicStyles': config.applePhotographicStyles,
       'applePhotographicStyles3': config.applePhotographicStyles3,
       'applePortrait': config.applePortrait,
-      'appleLivePhotoDefaultMode': config.appleLivePhotoDefaultMode.name,
+      'appleLivePhotoDefaultPolicy': config.appleLivePhotoDefaultPolicy.name,
       'outputDirectory': config.outputDirectory,
       'fileNameSuffix': config.fileNameSuffix,
     });

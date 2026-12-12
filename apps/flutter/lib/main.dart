@@ -561,7 +561,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       final appleLiveMode = AppleLivePhotoMode.values.firstWhere(
         (e) => e.name == cpItem.appleLivePhotoMode,
-        orElse: () => _config.appleLivePhotoDefaultMode,
+        orElse: () => _config.effectiveAppleLivePhotoMode,
       );
 
       final restoredItem = QueueItem(
@@ -597,8 +597,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // matches the converted still. A missing/invalid MOV downgrades the
       // item to failed so the next batch run re-composes it.
       if (restoredItem.status == QueueItemStatus.converted &&
-          restoredItem.motionPhoto != null &&
-          mpMode == MotionPhotoMode.livePhotoPair) {
+          ((restoredItem.motionPhoto != null &&
+                  mpMode == MotionPhotoMode.livePhotoPair) ||
+              restoredItem.preservesAppleLivePhoto)) {
         // Checkpoints record the planned flat path; a .pvt item's pair
         // lives in the sibling bundle instead.
         final bundled = livePhotoBundledPath(cpItem.outputPath);
@@ -1314,7 +1315,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             (appleLive?['mismatch'] == true || appleLive?['conflict'] == true)
         ? appleLive!['errorMessage'] as String?
         : null;
-    final appleLiveMode = _config.appleLivePhotoDefaultMode;
+    final appleLiveMode = _config.effectiveAppleLivePhotoMode;
     final hasAppleLive =
         appleLiveMoviePath != null && appleLiveMoviePath.isNotEmpty;
     final outputPath = _config.outputPathFor(
@@ -1330,8 +1331,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? Map<String, dynamic>.from(huaweiReport['huaweiPortrait'] as Map)
         : null;
     final huaweiHasXtstyle = huaweiReport['hasXtstyle'] == true;
+    final exportsGoogleMotion =
+        hasAppleLive &&
+        (appleLiveMode == AppleLivePhotoMode.googleHeic ||
+            appleLiveMode == AppleLivePhotoMode.googleJpeg);
     final admission = _config.outputContainer == OutputContainer.jpeg ||
-            (hasAppleLive && appleLiveMode != AppleLivePhotoMode.stillOnly)
+            exportsGoogleMotion
         ? (QueueItemStatus.pending, null)
         : _huaweiHdrAdmission(
             reportedHuaweiHdr: reportedHuaweiHdr,
@@ -1528,9 +1533,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       try {
         String effectivePath = path;
         var probe = await input.probeResult();
+        final defaultAppleMode = _config.effectiveAppleLivePhotoMode;
         final wantsGoogleMotion =
             probe.appleLiveDiscovery?['found'] == true &&
-            _config.appleLivePhotoDefaultMode != AppleLivePhotoMode.stillOnly;
+            (defaultAppleMode == AppleLivePhotoMode.googleHeic ||
+                defaultAppleMode == AppleLivePhotoMode.googleJpeg);
         if (probe.isIsoOutput && !wantsGoogleMotion) {
           final donor = _findOriginalDonorForConvertedFile(path);
           if (donor != null && !existing.contains(donor)) {
@@ -1607,7 +1614,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               (verified['presentationTimestampUs'] as num?)?.toInt();
           item.appleLiveTimestampSource =
               verified['presentationTimestampSource'] as String?;
-          item.appleLivePhotoMode = _config.appleLivePhotoDefaultMode;
+          item.appleLivePhotoMode = _config.effectiveAppleLivePhotoMode;
           item.outputPath = _config.outputPathFor(
             item.inputPath,
             fallbackDir: _androidOutputDir,
@@ -2222,7 +2229,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       }
 
-      final isJpegContainer = runConfig.outputContainer == OutputContainer.jpeg;
+      final isJpegContainer =
+          runConfig.outputContainer == OutputContainer.jpeg &&
+          !item.preservesAppleLivePhoto;
       if ((item.huaweiHdr || item.huaweiPortrait != null) &&
           outputWouldOverwriteInput(inputPath, outputPath)) {
         throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
@@ -2390,7 +2399,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           id: item.id,
           backend: runConfig.backend,
           outputMode: runConfig.outputMode,
-          outputContainer: runConfig.outputContainer,
+          outputContainer: isJpegContainer
+              ? OutputContainer.jpeg
+              : OutputContainer.heic,
           inputPath: inputPath,
           outputPath: outputPath,
           oppoCompat: effectiveOppoCompatibility.rustValue,
@@ -2467,6 +2478,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             item.status = QueueItemStatus.failed;
             item.errorMessage = t('Live Photo 合成失败: $e', 'Live Photo composition failed: $e');
             debugPrint('[XDRemux][motion] live photo compose failed: $e');
+          }
+        }
+        // Preserve Apple Live Photo (`HEIC + MOV` or `.pvt`): after the still
+        // converts (adding Photographic Styles 2/3 when enabled while keeping
+        // ContentIdentifier), attach matching style tracks to the MOV when
+        // needed and publish the pair.
+        if (!isJpegContainer && item.preservesAppleLivePhoto) {
+          try {
+            final paired = await Isolate.run(
+              () => XdRemuxFFI.pairAppleLiveMovie(
+                outputPath,
+                item.appleLiveMoviePath!,
+                bundle: runConfig.livePhotoBundle,
+              ),
+            );
+            if (paired['success'] != true || paired['stillPath'] == null) {
+              throw StateError(
+                '${paired['errorMessage'] ?? 'Apple Live Photo pairing failed'}',
+              );
+            }
+            item.outputPath = paired['stillPath'] as String;
+          } catch (e) {
+            item.status = QueueItemStatus.failed;
+            item.errorMessage = t(
+              'Apple 实况配对失败: $e',
+              'Apple Live Photo pairing failed: $e',
+            );
+            debugPrint('[XDRemux][motion] apple live pair failed: $e');
           }
         }
       } else {
@@ -3128,9 +3167,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       try {
         String effectivePath = path;
         var probe = await input.probeResult();
+        final defaultAppleMode = _config.effectiveAppleLivePhotoMode;
         final wantsGoogleMotion =
             probe.appleLiveDiscovery?['found'] == true &&
-            _config.appleLivePhotoDefaultMode != AppleLivePhotoMode.stillOnly;
+            (defaultAppleMode == AppleLivePhotoMode.googleHeic ||
+                defaultAppleMode == AppleLivePhotoMode.googleJpeg);
         if (probe.isIsoOutput && !wantsGoogleMotion) {
           final donor = transferInput == null
               ? _findOriginalDonorForConvertedFile(path)
@@ -3195,7 +3236,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               (verified['presentationTimestampUs'] as num?)?.toInt();
           item.appleLiveTimestampSource =
               verified['presentationTimestampSource'] as String?;
-          item.appleLivePhotoMode = _config.appleLivePhotoDefaultMode;
+          item.appleLivePhotoMode = _config.effectiveAppleLivePhotoMode;
           item.outputPath = _config.outputPathFor(
             item.inputPath,
             fallbackDir: transferInput?.outputDirectory ?? _androidOutputDir,
@@ -4966,20 +5007,38 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.autoSaveToGallery = _cfg.autoSaveToGallery;
     widget.config.hardwareEncode = _cfg.hardwareEncode;
     widget.config.motionPhotoDefaultMode = _cfg.motionPhotoDefaultMode;
-    widget.config.appleLivePhotoDefaultMode = _cfg.appleLivePhotoDefaultMode;
+    widget.config.appleLivePhotoDefaultPolicy = _cfg.appleLivePhotoDefaultPolicy;
     widget.config.livePhotoBundle = _cfg.livePhotoBundle;
     widget.onChanged();
     setState(() {});
   }
 
-  void _setOutputContainer(OutputContainer container) {
+  void _setOutputTarget(OutputTarget target) {
     setState(() {
-      _cfg.outputContainer = container;
-      if (container == OutputContainer.jpeg) {
-        _cfg.applePhotographicStyles = false;
-        _cfg.applePhotographicStyles3 = false;
-        _cfg.applePortrait = false;
-        _cfg.oppoCameraTail = OppoCameraTailMode.automatic;
+      switch (target) {
+        case OutputTarget.oppoHeic:
+          _cfg.outputContainer = OutputContainer.heic;
+          _cfg.outputMode = OutputMode.oppo;
+          _cfg.applePhotographicStyles = false;
+          _cfg.applePhotographicStyles3 = false;
+          _cfg.applePortrait = false;
+          if (_cfg.oppoCompatibility == OppoCompatMode.off) {
+            _cfg.oppoCompatibility = OppoCompatMode.on;
+          }
+          if (_cfg.oppoCameraTail == OppoCameraTailMode.off) {
+            _cfg.oppoCameraTail = OppoCameraTailMode.automatic;
+          }
+        case OutputTarget.appleHeic:
+          _cfg.outputContainer = OutputContainer.heic;
+          _cfg.outputMode = OutputMode.apple;
+          _cfg.oppoCompatibility = OppoCompatMode.off;
+          _cfg.oppoCameraTail = OppoCameraTailMode.off;
+        case OutputTarget.hdrJpeg:
+          _cfg.outputContainer = OutputContainer.jpeg;
+          _cfg.applePhotographicStyles = false;
+          _cfg.applePhotographicStyles3 = false;
+          _cfg.applePortrait = false;
+          _cfg.oppoCameraTail = OppoCameraTailMode.automatic;
       }
     });
     _emit();
@@ -5219,61 +5278,27 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      _t('输出模式', 'Output mode'),
+                      _t('输出目标', 'Output target'),
                       style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: 4),
-                    SegmentedButton<OutputMode>(
-                      segments: OutputMode.values
+                    SegmentedButton<OutputTarget>(
+                      segments: OutputTarget.values
                           .map(
-                            (mode) => ButtonSegment<OutputMode>(
-                              value: mode,
-                              label: Text(_outputTitle(mode)),
+                            (target) => ButtonSegment<OutputTarget>(
+                              value: target,
+                              label: Text(target.appTitle),
                             ),
                           )
                           .toList(),
-                      selected: {_cfg.outputMode},
+                      selected: {_cfg.outputTarget},
                       onSelectionChanged: (value) {
-                        _setOutputMode(value.first);
+                        _setOutputTarget(value.first);
                       },
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      t(
-                        _cfg.outputMode == OutputMode.oppo
-                            ? '兼容 OPPO/一加相册的标准文件格式，支持后续编辑'
-                            : '面向 Apple 照片的兼容文件格式，支持继续调节摄影风格',
-                        _cfg.outputMode == OutputMode.oppo
-                            ? 'Choose this for OPPO/OnePlus Gallery. Keeps compatibility metadata for further editing.'
-                            : 'Apple Photos-compatible standard file format. Supports next-generation Photographic Styles.',
-                      ),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      _t('输出格式', 'Output format'),
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    SegmentedButton<OutputContainer>(
-                      segments: OutputContainer.values
-                          .map(
-                            (container) => ButtonSegment<OutputContainer>(
-                              value: container,
-                              label: Text(container.appTitle),
-                            ),
-                          )
-                          .toList(),
-                      selected: {_cfg.outputContainer},
-                      onSelectionChanged: (value) {
-                        _setOutputContainer(value.first);
-                      },
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _cfg.outputContainer.appHelp,
+                      _cfg.outputTarget.appHelp,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -5770,13 +5795,13 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                t('Apple 实况默认导出', 'Default Apple Live Photo export'),
+                                t('Apple 实况默认处理', 'Default Apple Live Photo handling'),
                                 style: theme.textTheme.bodyLarge,
                               ),
                               Text(
                                 t(
-                                  '拖入或选择 Apple HEIC + MOV 时默认导出为 Android 可读的单个 Google 动态照片，可在卡片上逐张切换。',
-                                  'When importing Apple HEIC + MOV pairs, export as one Android-readable Google Motion Photo by default; editable per card.',
+                                  '拖入或选择 Apple HEIC + MOV 时的默认策略；默认自动跟随输出目标（Apple 标准保留苹果实况并支持摄影风格，OPPO/JPEG 导出 Google 动态照片），卡片上可逐张切换。',
+                                  'Default handling for Apple HEIC + MOV pairs; auto follows the output target (Apple preserves Live Photo with Styles, OPPO/JPEG exports Google Motion Photo), editable per card.',
                                 ),
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: theme.colorScheme.onSurfaceVariant,
@@ -5785,20 +5810,20 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                             ],
                           ),
                         ),
-                        DropdownButton<AppleLivePhotoMode>(
-                          value: _cfg.appleLivePhotoDefaultMode,
-                          onChanged: (mode) {
-                            if (mode == null) return;
+                        DropdownButton<AppleLivePhotoDefaultPolicy>(
+                          value: _cfg.appleLivePhotoDefaultPolicy,
+                          onChanged: (policy) {
+                            if (policy == null) return;
                             setState(
-                              () => _cfg.appleLivePhotoDefaultMode = mode,
+                              () => _cfg.appleLivePhotoDefaultPolicy = policy,
                             );
                             _emit();
                           },
-                          items: AppleLivePhotoMode.values
+                          items: AppleLivePhotoDefaultPolicy.values
                               .map(
-                                (mode) => DropdownMenuItem(
-                                  value: mode,
-                                  child: Text(mode.displayName),
+                                (policy) => DropdownMenuItem(
+                                  value: policy,
+                                  child: Text(policy.displayName),
                                 ),
                               )
                               .toList(),

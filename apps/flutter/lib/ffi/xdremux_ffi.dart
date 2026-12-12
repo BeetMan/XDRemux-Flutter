@@ -509,6 +509,18 @@ class XdRemuxFFI {
     'xdremux_verify_google_motion_photo_output',
   );
 
+  static final _pairAppleLiveMovie = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Uint8,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        int,
+      )>('xdremux_pair_apple_live_movie');
+
   static final _writebackReturnedPhoto = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>,
           ffi.Pointer<Utf8>, ffi.Uint8, ffi.Uint8),
@@ -1291,6 +1303,42 @@ class XdRemuxFFI {
     } finally {
       calloc.free(p);
       calloc.free(t);
+    }
+  }
+
+  /// Pair an already-converted Apple Live Photo still with its source MOV,
+  /// adding Photographic Styles companion movie tracks when needed, and
+  /// publish as a `.pvt` bundle ([bundle] == true) or sibling `.heic` + `.mov`.
+  static Map<String, dynamic> pairAppleLiveMovie(
+    String stillPath,
+    String sourceMoviePath, {
+    bool bundle = false,
+  }) {
+    final s = stillPath.toNativeUtf8();
+    final m = sourceMoviePath.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _pairAppleLiveMovie(s, m, bundle ? 1 : 0);
+      if (ptr == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'errorMessage': 'Rust pair_apple_live_movie returned null',
+        };
+      }
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'errorMessage': 'Malformed JSON from pair_apple_live_movie',
+      };
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'errorMessage': '$e'};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(s);
+      calloc.free(m);
     }
   }
 

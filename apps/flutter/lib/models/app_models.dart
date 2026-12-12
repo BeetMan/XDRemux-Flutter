@@ -113,9 +113,55 @@ enum OutputContainer {
   }
 }
 
-/// Per-card and default handling for Apple Live Photo pairs (HEIC + MOV) in
-/// the main conversion queue.
+/// Unified 3-way output target shown in Settings, mapping cleanly to the
+/// underlying `(OutputMode, OutputContainer)` pair without breaking legacy
+/// saved configs or the Rust pipeline JSON schema.
+enum OutputTarget {
+  oppoHeic,
+  appleHeic,
+  hdrJpeg;
+
+  String get appTitle {
+    switch (this) {
+      case OutputTarget.oppoHeic:
+        return t('OPPO 兼容', 'OPPO HEIC');
+      case OutputTarget.appleHeic:
+        return t('Apple 标准', 'Apple HEIC');
+      case OutputTarget.hdrJpeg:
+        return t('通用 HDR JPEG', 'HDR JPEG');
+    }
+  }
+
+  String get appHelp {
+    switch (this) {
+      case OutputTarget.oppoHeic:
+        return t(
+          'HEIC 输出：兼容 OPPO/一加相册，保留兼容标记与相机附加信息以便继续编辑。',
+          'HEIC output: compatible with OPPO/OnePlus Gallery, keeping compatibility metadata and camera extras.',
+        );
+      case OutputTarget.appleHeic:
+        return t(
+          'HEIC 输出：面向 Apple 照片的标准格式，支持继续调节摄影风格与人像模式。',
+          'HEIC output: standard Apple Photos format supporting Photographic Styles and Portrait mode.',
+        );
+      case OutputTarget.hdrJpeg:
+        return t(
+          '双层 ISO 21496-1 HDR JPEG（8 位有损，质量 95）：跨平台通用，同时兼容 Apple 与 Android/OPPO 相册；不支持摄影风格、人像图层与 OPPO 私有尾部。',
+          'Dual-layer ISO 21496-1 HDR JPEG (8-bit lossy, quality 95): universal across Apple and Android/OPPO; does not carry Styles, Portrait layers, or OPPO private tails.',
+        );
+    }
+  }
+}
+
+/// Per-card handling for Apple Live Photo pairs (HEIC + MOV) in the main
+/// conversion queue.
 enum AppleLivePhotoMode {
+  /// Preserve as Apple Live Photo (`HEIC + MOV` or `.pvt`): the still runs
+  /// through the normal HEIC pipeline (including Photographic Styles 2/3 when
+  /// enabled), and the paired MOV gets matching style companion tracks when
+  /// needed.
+  appleLivePhoto,
+
   /// Export one Android-readable Google Motion Photo HEIC (`*_MP.heic`),
   /// preserving compressed HEVC still and original MOV losslessly.
   googleHeic,
@@ -133,6 +179,7 @@ enum AppleLivePhotoMode {
         return 'google-heic';
       case AppleLivePhotoMode.googleJpeg:
         return 'google-jpeg';
+      case AppleLivePhotoMode.appleLivePhoto:
       case AppleLivePhotoMode.stillOnly:
         return null;
     }
@@ -140,12 +187,42 @@ enum AppleLivePhotoMode {
 
   String get displayName {
     switch (this) {
+      case AppleLivePhotoMode.appleLivePhoto:
+        return t('Apple 实况（保留）', 'Apple Live Photo');
       case AppleLivePhotoMode.googleHeic:
         return t('Google HEIC（无损）', 'Google HEIC (Lossless)');
       case AppleLivePhotoMode.googleJpeg:
         return t('Google JPEG（HDR 有损）', 'Google JPEG (HDR Lossy)');
       case AppleLivePhotoMode.stillOnly:
         return t('仅静帧', 'Still only');
+    }
+  }
+}
+
+/// Default policy for Apple Live Photo pairs (`HEIC + MOV`) in Settings.
+enum AppleLivePhotoDefaultPolicy {
+  /// Automatically follow the active [OutputTarget]:
+  /// - Apple HEIC → [AppleLivePhotoMode.appleLivePhoto]
+  /// - OPPO HEIC → [AppleLivePhotoMode.googleHeic]
+  /// - Universal HDR JPEG → [AppleLivePhotoMode.googleJpeg]
+  auto,
+  appleLivePhoto,
+  googleHeic,
+  googleJpeg,
+  stillOnly;
+
+  String get displayName {
+    switch (this) {
+      case AppleLivePhotoDefaultPolicy.auto:
+        return t('自动（跟随输出目标）', 'Auto (follow output target)');
+      case AppleLivePhotoDefaultPolicy.appleLivePhoto:
+        return AppleLivePhotoMode.appleLivePhoto.displayName;
+      case AppleLivePhotoDefaultPolicy.googleHeic:
+        return AppleLivePhotoMode.googleHeic.displayName;
+      case AppleLivePhotoDefaultPolicy.googleJpeg:
+        return AppleLivePhotoMode.googleJpeg.displayName;
+      case AppleLivePhotoDefaultPolicy.stillOnly:
+        return AppleLivePhotoMode.stillOnly.displayName;
     }
   }
 }
@@ -561,8 +638,36 @@ class ConversionConfig {
   /// Default per-card handling for Motion Photos (per-card choice overrides).
   MotionPhotoMode motionPhotoDefaultMode;
 
-  /// Default per-card handling for Apple Live Photo pairs (HEIC + MOV).
-  AppleLivePhotoMode appleLivePhotoDefaultMode;
+  /// Default policy for Apple Live Photo pairs (HEIC + MOV).
+  AppleLivePhotoDefaultPolicy appleLivePhotoDefaultPolicy;
+
+  /// Unified 3-way output target view of `(outputMode, outputContainer)`.
+  OutputTarget get outputTarget {
+    if (outputContainer == OutputContainer.jpeg) return OutputTarget.hdrJpeg;
+    return outputMode == OutputMode.apple
+        ? OutputTarget.appleHeic
+        : OutputTarget.oppoHeic;
+  }
+
+  /// Effective default per-card mode for newly imported Apple Live Photos.
+  AppleLivePhotoMode get effectiveAppleLivePhotoMode {
+    switch (appleLivePhotoDefaultPolicy) {
+      case AppleLivePhotoDefaultPolicy.auto:
+        return switch (outputTarget) {
+          OutputTarget.appleHeic => AppleLivePhotoMode.appleLivePhoto,
+          OutputTarget.oppoHeic => AppleLivePhotoMode.googleHeic,
+          OutputTarget.hdrJpeg => AppleLivePhotoMode.googleJpeg,
+        };
+      case AppleLivePhotoDefaultPolicy.appleLivePhoto:
+        return AppleLivePhotoMode.appleLivePhoto;
+      case AppleLivePhotoDefaultPolicy.googleHeic:
+        return AppleLivePhotoMode.googleHeic;
+      case AppleLivePhotoDefaultPolicy.googleJpeg:
+        return AppleLivePhotoMode.googleJpeg;
+      case AppleLivePhotoDefaultPolicy.stillOnly:
+        return AppleLivePhotoMode.stillOnly;
+    }
+  }
 
   /// Package Live Photo pairs as Apple `.pvt` bundles (`<stem>.pvt/` holding
   /// the HEIC, MOV and metadata.plist) instead of loose sibling files. On by
@@ -588,7 +693,7 @@ class ConversionConfig {
     this.autoSaveToGallery = false,
     this.hardwareEncode = false,
     this.motionPhotoDefaultMode = MotionPhotoMode.livePhotoPair,
-    this.appleLivePhotoDefaultMode = AppleLivePhotoMode.googleHeic,
+    this.appleLivePhotoDefaultPolicy = AppleLivePhotoDefaultPolicy.auto,
     this.livePhotoBundle = true,
   });
 
@@ -612,11 +717,15 @@ class ConversionConfig {
     'autoSaveToGallery': autoSaveToGallery,
     'hardwareEncode': hardwareEncode,
     'motionPhotoDefaultMode': motionPhotoDefaultMode.name,
-    'appleLivePhotoDefaultMode': appleLivePhotoDefaultMode.name,
+    'appleLivePhotoDefaultPolicy': appleLivePhotoDefaultPolicy.name,
     'livePhotoBundle': livePhotoBundle,
   };
 
   factory ConversionConfig.fromJson(Map<String, dynamic> json) {
+    final policyRaw =
+        (json['appleLivePhotoDefaultPolicy'] ??
+                json['appleLivePhotoDefaultMode'])
+            as String?;
     return ConversionConfig(
       language: AppLanguage.values.firstWhere(
         (e) => e.name == json['language'],
@@ -659,9 +768,9 @@ class ConversionConfig {
         (e) => e.name == json['motionPhotoDefaultMode'],
         orElse: () => MotionPhotoMode.livePhotoPair,
       ),
-      appleLivePhotoDefaultMode: AppleLivePhotoMode.values.firstWhere(
-        (e) => e.name == json['appleLivePhotoDefaultMode'],
-        orElse: () => AppleLivePhotoMode.googleHeic,
+      appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy.values.firstWhere(
+        (e) => e.name == policyRaw,
+        orElse: () => AppleLivePhotoDefaultPolicy.auto,
       ),
       livePhotoBundle: json['livePhotoBundle'] as bool? ?? true,
     );
@@ -686,7 +795,7 @@ class ConversionConfig {
     autoSaveToGallery: autoSaveToGallery,
     hardwareEncode: hardwareEncode,
     motionPhotoDefaultMode: motionPhotoDefaultMode,
-    appleLivePhotoDefaultMode: appleLivePhotoDefaultMode,
+    appleLivePhotoDefaultPolicy: appleLivePhotoDefaultPolicy,
     livePhotoBundle: livePhotoBundle,
   );
 
@@ -737,12 +846,17 @@ class ConversionConfig {
       '',
     );
     if (hasAppleLiveMovie &&
-        appleLivePhotoMode != null &&
-        appleLivePhotoMode != AppleLivePhotoMode.stillOnly) {
+        (appleLivePhotoMode == AppleLivePhotoMode.googleHeic ||
+            appleLivePhotoMode == AppleLivePhotoMode.googleJpeg)) {
       final ext = appleLivePhotoMode == AppleLivePhotoMode.googleJpeg
           ? 'jpg'
           : 'heic';
       return '$dir${Platform.pathSeparator}${stem}_MP.$ext';
+    }
+    if (hasAppleLiveMovie &&
+        appleLivePhotoMode == AppleLivePhotoMode.appleLivePhoto) {
+      // Apple Live Photo pairs always keep a HEIC still (never JPEG).
+      return '$dir${Platform.pathSeparator}$stem$fileNameSuffix.heic';
     }
     final effectiveContainer = container ?? outputContainer;
     return '$dir${Platform.pathSeparator}$stem$fileNameSuffix.${effectiveContainer.extension}';
@@ -996,7 +1110,13 @@ class QueueItem {
       appleLiveMoviePath != null && appleLiveMoviePath!.isNotEmpty;
 
   bool get exportsGoogleMotionPhoto =>
-      hasAppleLivePair && appleLivePhotoMode != AppleLivePhotoMode.stillOnly;
+      hasAppleLivePair &&
+      (appleLivePhotoMode == AppleLivePhotoMode.googleHeic ||
+          appleLivePhotoMode == AppleLivePhotoMode.googleJpeg);
+
+  bool get preservesAppleLivePhoto =>
+      hasAppleLivePair &&
+      appleLivePhotoMode == AppleLivePhotoMode.appleLivePhoto;
 
   /// Backend captured when this item starts, so progress/cancellation remain
   /// tied to the request even if settings change for a later batch.
@@ -1049,7 +1169,7 @@ class QueueItem {
     this.appleLivePairError,
     this.appleLiveTimestampUs,
     this.appleLiveTimestampSource,
-    this.appleLivePhotoMode = AppleLivePhotoMode.googleHeic,
+    this.appleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto,
     this.backend = ConversionBackend.rust,
     this.startedAt,
     this.finishedAt,

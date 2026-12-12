@@ -8,19 +8,44 @@ import 'package:xdremux/services/plan_admission.dart';
 
 void main() {
   group('OutputContainer & AppleLivePhotoMode config', () {
-    test('defaults stay HEIC and Google HEIC for legacy JSON configs', () {
+    test('defaults stay HEIC and auto Apple Live policy for legacy JSON configs', () {
       final legacy = ConversionConfig.fromJson(const {'outputMode': 'apple'});
       expect(legacy.outputContainer, OutputContainer.heic);
-      expect(legacy.appleLivePhotoDefaultMode, AppleLivePhotoMode.googleHeic);
+      expect(legacy.outputTarget, OutputTarget.appleHeic);
+      expect(
+        legacy.appleLivePhotoDefaultPolicy,
+        AppleLivePhotoDefaultPolicy.auto,
+      );
+      expect(
+        legacy.effectiveAppleLivePhotoMode,
+        AppleLivePhotoMode.appleLivePhoto,
+      );
+
+      final oppoCfg = ConversionConfig(outputMode: OutputMode.oppo);
+      expect(oppoCfg.outputTarget, OutputTarget.oppoHeic);
+      expect(
+        oppoCfg.effectiveAppleLivePhotoMode,
+        AppleLivePhotoMode.googleHeic,
+      );
+
+      final jpegCfg = ConversionConfig(outputContainer: OutputContainer.jpeg);
+      expect(jpegCfg.outputTarget, OutputTarget.hdrJpeg);
+      expect(
+        jpegCfg.effectiveAppleLivePhotoMode,
+        AppleLivePhotoMode.googleJpeg,
+      );
 
       final roundTrip = ConversionConfig.fromJson(
         ConversionConfig(
           outputContainer: OutputContainer.jpeg,
-          appleLivePhotoDefaultMode: AppleLivePhotoMode.googleJpeg,
+          appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy.googleJpeg,
         ).toJson(),
       );
       expect(roundTrip.outputContainer, OutputContainer.jpeg);
-      expect(roundTrip.appleLivePhotoDefaultMode, AppleLivePhotoMode.googleJpeg);
+      expect(
+        roundTrip.appleLivePhotoDefaultPolicy,
+        AppleLivePhotoDefaultPolicy.googleJpeg,
+      );
     });
 
     test('outputPathFor uses actual container and Motion Photo suffix', () {
@@ -54,6 +79,15 @@ void main() {
           hasAppleLiveMovie: true,
         ),
         '/tmp/out/IMG_3715_MP.jpg',
+      );
+      expect(
+        cfg.outputPathFor(
+          '/tmp/in/IMG_3715.HEIC',
+          container: OutputContainer.jpeg,
+          appleLivePhotoMode: AppleLivePhotoMode.appleLivePhoto,
+          hasAppleLiveMovie: true,
+        ),
+        '/tmp/out/IMG_3715_iso.heic',
       );
       expect(
         cfg.outputPathFor(
@@ -178,6 +212,57 @@ void main() {
           expect(jpgRep['lossy'], isTrue);
           expect(
             XdRemuxFFI.verifyGoogleMotionPhotoOutput(jpgOut, 'google-jpeg'),
+            isTrue,
+          );
+
+          // Preserving Apple Live Photo with Styles 3 upgrade via
+          // convertPipeline + pairAppleLiveMovie (`.pvt` bundle + loose pair).
+          final styledStill = '${tmp.path}/IMG_3715_styled.heic';
+          final styleRep = XdRemuxFFI.convertPipeline(
+            liveStill.path,
+            styledStill,
+            outputMode: 'apple',
+            outputContainer: 'heic',
+            oppoCompatibility: 'off',
+            oppoCameraTail: 'off',
+            applePhotographicStyles: true,
+            applePhotographicStyles3: true,
+          );
+          expect(styleRep['success'], isTrue, reason: '$styleRep');
+          final pairRep = XdRemuxFFI.pairAppleLiveMovie(
+            styledStill,
+            liveMovie.path,
+            bundle: true,
+          );
+          expect(pairRep['success'], isTrue, reason: '$pairRep');
+          expect(
+            XdRemuxFFI.livePhotoBundleValid(pairRep['bundlePath'] as String),
+            isTrue,
+          );
+
+          final looseStill = '${tmp.path}/IMG_3715_loose.heic';
+          final looseStyleRep = XdRemuxFFI.convertPipeline(
+            liveStill.path,
+            looseStill,
+            outputMode: 'apple',
+            outputContainer: 'heic',
+            oppoCompatibility: 'off',
+            oppoCameraTail: 'off',
+            applePhotographicStyles: true,
+            applePhotographicStyles3: true,
+          );
+          expect(looseStyleRep['success'], isTrue, reason: '$looseStyleRep');
+          final loosePairRep = XdRemuxFFI.pairAppleLiveMovie(
+            looseStill,
+            liveMovie.path,
+            bundle: false,
+          );
+          expect(loosePairRep['success'], isTrue, reason: '$loosePairRep');
+          expect(
+            XdRemuxFFI.livePhotoPairValid(
+              loosePairRep['stillPath'] as String,
+              loosePairRep['videoPath'] as String,
+            ),
             isTrue,
           );
         } finally {
