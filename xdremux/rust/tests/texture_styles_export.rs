@@ -2331,17 +2331,22 @@ fn partial_layer_completion_replaces_placeholders_reports_native_vision_and_refu
     assert_refused_keeps_target("altered_semantic_urn", &altered_urn);
 
     // 4d) Native semanticpersoninstances present alongside partial mattes/texture.
-    let mut with_inst_urn = p2_7_bytes;
-    // Strip texture_styles conceptually by corrupting its URI so only mattes + instances remain.
-    let tex_uri = b"tag:apple.com,2026:photo:metadata:texture_styles\0";
-    let fake_uri = b"tag:apple.com,2026:photo:metadata:other___styles\0";
-    if let Some(tp) = with_inst_urn
-        .windows(tex_uri.len())
-        .position(|w| w == tex_uri)
-    {
-        with_inst_urn[tp..tp + fake_uri.len()].copy_from_slice(fake_uri);
+    // On non-macOS hosts, `p2_7_bytes` carries only Standard placeholder mattes
+    // (no semanticpersoninstances), so stripping `texture_styles` leaves a
+    // replaceable placeholder state rather than a real partial Native asset.
+    if native_texture_os_supported() {
+        let mut with_inst_urn = p2_7_bytes;
+        // Strip texture_styles conceptually by corrupting its URI so only mattes + instances remain.
+        let tex_uri = b"tag:apple.com,2026:photo:metadata:texture_styles\0";
+        let fake_uri = b"tag:apple.com,2026:photo:metadata:other___styles\0";
+        if let Some(tp) = with_inst_urn
+            .windows(tex_uri.len())
+            .position(|w| w == tex_uri)
+        {
+            with_inst_urn[tp..tp + fake_uri.len()].copy_from_slice(fake_uri);
+        }
+        assert_refused_keeps_target("partial_without_texture", &with_inst_urn);
     }
-    assert_refused_keeps_target("partial_without_texture", &with_inst_urn);
 
     // 4e) Partial 12 semantic mattes carrying a non-black semanticpersonmatte without Huawei contour.
     let white_contour = (vec![255u8; 768 * 576], 768u32, 576u32);
