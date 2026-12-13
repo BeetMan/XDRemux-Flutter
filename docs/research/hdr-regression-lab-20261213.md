@@ -3,7 +3,8 @@
 > 分支 `research/hdr-regression-lab`（worktree `/Volumes/MacData/XDRemux/wt-hdr-lab`），基线 `dev/0.5.0 @ cf76e3b4`。
 > 立项文档：[proposals/07-cross-platform-hdr-regression-lab.md](proposals/07-cross-platform-hdr-regression-lab.md)。
 > 原始产物（均在 `/Volumes/MacData/XDRemux/test-media/hdr-lab-out/`，不入 Git）：
-> `r2/`（首轮全矩阵）、`variant2/`（变体 ② 与因子隔离）、`r4-final/`（常规回归模式最终验证）。
+> `r2/`（首轮全矩阵）、`variant2/`（变体 ② 与因子隔离）、`r4-final/`（常规回归模式最终验证）、
+> `variant3/`（相册层验收的两个产物与作业描述）。
 
 ---
 
@@ -12,7 +13,7 @@
 | 退出标准 | 结论 |
 | --- | --- |
 | **回归实验室**：一条命令跑完「批量转换 → 像素校验 → macOS 探针 → Android ADB 探针」并出 Markdown 报告 | **[已实测] 达成**。一条命令跑通全链路（`python3 tools/hdr-lab/run_lab.py`），35 个任务、28 个文件两端都有结果，回归标记 0 条；常规回归模式总墙钟 **258 秒**（门槛 300 秒），P0-1 像素阶段已默认并入（见 §6）。 |
-| **ColorOS 排查**：给出 Google Motion Photo HEIC 点亮 HDR 的最小充分条件，或确认为平台边界 | **[已实测] 充分条件已确定**：ColorOS 17 / Android 17 的 `ImageDecoder` 要求 **增益图本身能解出 3 通道**、且 **Exif 带 OPPO Ultra HDR 标记位**，两者同时成立才把 ISO 21496-1 `tmap` 识别为 GainMap；**OPPO 私有尾部既不必要也不充分**，追加 MP4 也不是原因（见 §4）。 |
+| **ColorOS 排查**：给出 Google Motion Photo HEIC 点亮 HDR 的最小充分条件，或确认为平台边界 | **[已实测] 充分条件已确定**：ColorOS 17 / Android 17 的 `ImageDecoder` 要求 **增益图本身能解出 3 通道**、且 **Exif 带 OPPO Ultra HDR 标记位**，两者同时成立才把 ISO 21496-1 `tmap` 识别为 GainMap；**OPPO 私有尾部既不必要也不充分**，追加 MP4 也不是原因（见 §4）。相册层同样成立：同一张 UHDR 源，无尾部的 OPPO 模式产物亮出 ProXDR 徽标，Apple 标准产物没有（§4.3 第 6 条）。 |
 
 > **更正**：本报告初版（首轮全矩阵后）曾写「决定因素是 OPPO 私有尾部」。变体 ② 的因子隔离实测推翻了这一结论——
 > 当时的比对只覆盖 item 图 / iref / `auxC` URN（结构层面一致），没有比对条目载荷与属性取值。§4 已按实测重写。
@@ -103,8 +104,21 @@
    （3 通道增益图 + Exif 标记位），而不是合成 OPPO 私有尾部。唯一阻塞点是管线那条规则
    （`a standard ISO HDR HEIC is exported unchanged only with OPPO compatibility off`），
    iPhone 源用 `{"outputMode":"oppo"}` 会被拒绝——这是范围明确的管线改动。
-6. 相册肉眼验收沿用 2026-12-12 的结论：当时探针判定与相册实看一致（[v0.5.0-device-acceptance-20261212.md](../validation/v0.5.0-device-acceptance-20261212.md)），本轮未重复肉眼验收。
-   **[未验证]** 私有尾部是否仍为相册自身的 ProXDR 渲染路径所需——本轮只验证了系统层 `ImageDecoder` 增益映射接口。
+6. **[已实测] 相册层验收（补做）**：把同一份 UHDR 源 `IMG20260807144352.heic`（真实场景，capacity 0–2.30）按两种配方导出，
+   推入 Find X8 Ultra 的 `/sdcard/DCIM/Camera/` 后用 ColorOS 相册（`com.coloros.gallery3d`）打开：
+   - `IMG20260807144352_oppo-tail-off.heic`（3 通道 + Exif 标记位、**无尾部**）→ 相册左下角亮出 **ProXDR** 徽标；
+   - `IMG20260807144352_apple-std.heic`（同一张、同一源，Apple 标准）→ **无徽标**。
+
+   同一张照片只换配方，差异干净：**无尾部照样点亮，Apple 标准产物不点亮**，与系统层 `ImageDecoder` 判定一致。
+   截图是 SDR 抓屏，只能证明徽标有无；高光是否真的被拉亮要在手机屏上目视（相册里还有相机原片可作第三方参照）。
+7. **[已实测] 隔离实验为何用 LHDR 源，以及它不适合做观感验收**：「单色 vs 3 通道」这个因子差异只在 LHDR 源上出现
+   （UHDR 源的 Apple 产物 `pixi` / `hvcC` 本来就自洽），而管线又拒绝把 ISO 源导出为 OPPO 兼容 HEIC，
+   所以能同时走 `apple` / `oppo` 两个模式的只剩 OPPO 相机 LHDR 原片 `IMG20260802135928.heic`。
+   它的增益图**对齐是好的**（像素阶段：相关系数 1.000、最大差 0.0113 stop、HDR 重建通过），但**内容几乎是空的**
+   （capacity 0–0.239，四角增益 `0.238/0.000/0.000/0.000`，亮区重建 0.5255 → 0.5256），加上原片是翻拍屏幕，
+   不适合做观感验收——所以相册层验收改用上面的 UHDR 样本。隔离判定的是「系统有没有增益映射」这种二值结果，不受此影响。
+8. **[未验证]** 无尾部时相册 ProXDR 的**渲染结果**是否与带尾部完全一致——本轮只确认了徽标有无（识别层），没有做渲染像素对比。
+   2026-12-12 的相册实看结论见 [v0.5.0-device-acceptance-20261212.md](../validation/v0.5.0-device-acceptance-20261212.md)。
 
 ### 4.4 Apple 标准与 OPPO 兼容产物的逐条目差异（[已实测]）
 
