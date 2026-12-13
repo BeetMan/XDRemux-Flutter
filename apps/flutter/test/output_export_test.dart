@@ -110,6 +110,13 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  test('JPEG still from a Motion Photo exports without a MOV', () async {
+    pair.outputPath = '${temp.path}/still.jpg';
+    await File(pair.outputPath).writeAsBytes([1]);
+    expect(await service.filesFor(pair), [pair.outputPath]);
+    expect(validations, 0);
+  });
+
   test('Android saves both resources with the selected album', () async {
     final result = await service.save(pair, album: 'Portrait');
     expect(result.success, true);

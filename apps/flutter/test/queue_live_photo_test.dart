@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -224,6 +225,28 @@ void main() {
             expect(item.status, QueueItemStatus.pending);
             await convert();
             expect(item.status, QueueItemStatus.skippedExisting);
+            if (preserve) {
+              // A different pair with the same filenames still validates internally.
+              final still = File(item.outputPath);
+              final movie = File(item.outputPath.replaceFirst('.heic', '.mov'));
+              final mov = latin1.decode(await movie.readAsBytes());
+              final heic = latin1.decode(await still.readAsBytes());
+              final id = RegExp(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+                  .allMatches(mov)
+                  .map((m) => m.group(0)!)
+                  .firstWhere(heic.contains);
+              const other = '12345678-1234-1234-1234-123456789ABC';
+              await movie.writeAsBytes(latin1.encode(mov.replaceAll(id, other)));
+              await still.writeAsBytes(latin1.encode(heic.replaceAll(id, other)));
+              expect(XdRemuxFFI.livePhotoPairValid(still.path, movie.path), isTrue);
+              await tester.pump(const Duration(milliseconds: 400));
+              await tester.tap(find.byTooltip('按当前设置重新转换'));
+              await tester.pump();
+              await convert();
+              expect(item.status, QueueItemStatus.failed);
+              expect(item.errorMessage, contains('已有实况照片与原片不匹配'));
+              expect(XdRemuxFFI.livePhotoPairValid(photo.path, movie.path), isFalse);
+            }
           });
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());

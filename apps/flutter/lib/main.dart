@@ -599,14 +599,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // when the sibling MOV still exists and its content identifier
       // matches the converted still. A missing/invalid MOV downgrades the
       // item to failed so the next batch run re-composes it.
-      if (restoredItem.status == QueueItemStatus.converted &&
-          ((restoredItem.motionPhoto != null &&
-                  mpMode == MotionPhotoMode.livePhotoPair) ||
-              restoredItem.preservesAppleLivePhoto)) {
-        // Checkpoints record the planned flat path; a .pvt item's pair
-        // lives in the sibling bundle instead.
+      if ((status == QueueItemStatus.converted ||
+              status == QueueItemStatus.skippedExisting) &&
+          hasLivePhotoOutput(restoredItem)) {
+        // Older checkpoints can contain the planned flat path for a bundle.
         final bundled = livePhotoBundledPath(cpItem.outputPath);
-        if (!File(cpItem.outputPath).existsSync() &&
+        if (livePhotoBundleDir(cpItem.outputPath) == null &&
+            !File(cpItem.outputPath).existsSync() &&
             File(bundled).existsSync()) {
           restoredItem.outputPath = bundled;
         }
@@ -621,6 +620,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     restoredItem.outputPath,
                     movPath,
                   );
+            if (pairOk && restoredItem.preservesAppleLivePhoto) {
+              pairOk = XdRemuxFFI.livePhotoPairValid(cpItem.inputPath, movPath);
+            }
           } catch (_) {
             pairOk = false;
           }
@@ -2284,6 +2286,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     : XdRemuxFFI.livePhotoPairValid(candidate, livePhotoMoviePath(candidate)),
                 label: 'verify-live-output',
               ))) {
+        if (item.preservesAppleLivePhoto &&
+            !await BackgroundFfi.run(
+              () => XdRemuxFFI.livePhotoPairValid(
+                inputPath,
+                livePhotoMoviePath(candidate),
+              ),
+              label: 'verify-live-source',
+            )) {
+          throw StateError(t(
+            '已有实况照片与原片不匹配，请更换输出目录。',
+            'The existing Live Photo belongs to a different source. Choose another output folder.',
+          ));
+        }
         if (checkDestination) item.outputPath = candidate;
         item.status = QueueItemStatus.skippedExisting;
         item.finishedAt = DateTime.now();
@@ -2817,6 +2832,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _checkpoint!,
       item.inputPath,
       cpStatus,
+      outputPath: item.outputPath,
       error: item.errorMessage,
     );
     _saveCheckpoint();

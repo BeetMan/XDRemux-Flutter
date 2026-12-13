@@ -161,6 +161,33 @@ void main() {
       );
     });
 
+    test('skipped Live Photo retains its published bundle path', () {
+      final checkpoint = Checkpoint(
+        header: CheckpointHeader(
+          configHash: 'abc',
+          totalJobs: 1,
+          startedAt: DateTime.utc(2026),
+          appVersion: '0.5.0',
+        ),
+        items: [
+          CheckpointItem(
+            inputPath: '/in/a.heic',
+            outputPath: '/out/a.heic',
+            status: CheckpointItemStatus.pending,
+          ),
+        ],
+      );
+      CheckpointService.updateItemStatus(
+        checkpoint,
+        '/in/a.heic',
+        CheckpointItemStatus.skippedExisting,
+        outputPath: '/out/a.pvt/a.heic',
+      );
+      final restored = Checkpoint.fromJsonl(checkpoint.toJsonl())!.items.single;
+      expect(restored.status, CheckpointItemStatus.skippedExisting);
+      expect(restored.outputPath, '/out/a.pvt/a.heic');
+    });
+
     test('old checkpoint JSONL without new fields still restores', () {
       final legacy = jsonEncode({
         'type': 'item',

@@ -68,7 +68,7 @@ enum CheckpointItemStatus {
 
 class CheckpointItem {
   final String inputPath;
-  final String outputPath;
+  String outputPath;
   CheckpointItemStatus status;
   final int inputSize;
   final int inputMtimeMs;

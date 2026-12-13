@@ -391,11 +391,13 @@ class CheckpointService {
     Checkpoint checkpoint,
     String inputPath,
     CheckpointItemStatus status, {
+    required String outputPath,
     String? error,
   }) {
     for (final item in checkpoint.items) {
       if (item.inputPath == inputPath) {
         item.status = status;
+        item.outputPath = outputPath;
         item.error = error;
         item.finishedAt = DateTime.now();
         break;
