@@ -148,6 +148,7 @@
    增益图与主图错位（亮区重心水平偏移约 3.5% 画幅，最大差 0.71 stop），而主图解码、方向声明、增益参数均通过；
    同批另外 5 个样本全部通过。研究分支相对基线只新增了 `xdremux/rust/src/bin/hdr_lab.rs`，因此是 `dev/0.5.0` 既有行为。
    已立单：[defects/20261213-uhdr-landscape-gainmap-misalignment.md](defects/20261213-uhdr-landscape-gainmap-misalignment.md)。
+   **后续定位（`1985e93f` 已修复并关闭）**：转换管线无几何错位；系 `tests/hdr_pixels.rs` 中 `colr` 盒偏移错 4 字节、`best_fit` 误选 `BT.709 limited` 与 `centre()` 只取红通道造成，修复后 OPPO 模式全项通过（均差 `0.0051 stop`），Apple 模式仅余已知单通道 `tmap` 强色区误差（归入研究 02）。
 5. **[已实测] Google Motion Photo 输出文件名必须在扩展名前以 `MP` 结尾**（核心校验），编排器已按此命名。
 6. **[已实测] 已带 Photographic Styles 3 的原片再套 Styles 3 配方会被核心拒绝**；Styles 3 纹理后处理需要 `xdremux/apple-texture-adapter` 的 release 构建。
 7. **[已实测] Motion Photo JPEG 尾部带视频，严格的双层 JPEG 校验不再适用**（会误判失败），应以 Motion Photo 校验为准。
@@ -176,5 +177,5 @@
 - **待办**：
   1. 管线改动：允许 ISO 源导出 OPPO 兼容 HEIC（3 通道增益图 + Exif OPPO 标记位），让 google-heic 能在 OPPO / 一加上点亮 HDR（§4.3 第 5 条）；
   2. 补 OPPO 人像 / 动态照片原片与华为 XMAGE 原片；
-  3. 两张缺陷单：[defects/](defects/) 下的 `pixi` / `hvcC`（需产品决策，验证 Google Photos 行为后再改）与 UHDR 横构图增益图错位；
+  3. 两张缺陷单：[defects/](defects/) 下的 `pixi` / `hvcC`（需产品决策，验证 Google Photos 行为后再改）与 UHDR 横构图增益图错位（已定位为 `hdr_pixels.rs` 测试缺陷并在 `1985e93f` 修复关闭）；
   4. 评估核心侧 `parse_manifest` 是否要像 `oppo_tail.py` 一样用 `jxrs` 页脚锚定（§5 第 8 条）。

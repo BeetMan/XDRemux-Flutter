@@ -19,9 +19,9 @@
 ## 准备
 
 ```sh
-cd /Volumes/MacData/XDRemux/wt-hdr-lab
+cd <repo-root>
 cp tools/hdr-lab/manifest.example.json tools/hdr-lab/manifest.json   # 按本机改路径
-ln -sfn /Volumes/MacData/XDRemux/XDRemux-Flutter/xdremux/rust/vendor/x265 xdremux/rust/vendor/x265
+ln -sfn <main-checkout>/xdremux/rust/vendor/x265 xdremux/rust/vendor/x265   # 仅独立 worktree 需要
 cargo build -p xdremux-core --bin hdr_lab
 (cd xdremux/apple-texture-adapter && swift build -c release)          # 只有 Styles 3 配方需要
 ```

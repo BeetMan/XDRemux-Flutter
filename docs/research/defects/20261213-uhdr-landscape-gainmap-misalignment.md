@@ -1,12 +1,26 @@
 # 缺陷单：UHDR 横构图样本导出的增益图与主图错位（P0-1 像素阶段新发现）
 
-- 状态：待定位
+- 状态：**已定位并关闭（无几何错位）** — 测试框架 `hdr_pixels.rs` 3 处缺陷已修复；剩余 Apple 模式单通道强色偏差归入研究 02（UHDR 三通道 `tmap` 决策）
 - 发现：跨系统 HDR 回归实验室（研究分支 `research/hdr-regression-lab`，2026-12-13），首次开启 `--pixels` 后暴露
-- 基线：`dev/0.5.0 @ cf76e3b4`（研究分支只新增了 `xdremux/rust/src/bin/hdr_lab.rs`，转换代码未改动，
-  因此这是基线行为，不是实验室引入的）
-- 关联：研究 07 报告 `docs/research/hdr-regression-lab-20261213.md`
+- 基线：`dev/0.5.0 @ cf76e3b4`（研究分支只新增了 `xdremux/rust/src/bin/hdr_lab.rs`，转换代码未改动）
+- 关联：研究 07 报告 `docs/research/hdr-regression-lab-20261213.md`；研究 02 提案 `docs/research/proposals/02-uhdr-3ch-tmap.md`
 
-## 复现
+## 根因结论（2026-12-13 实测定位）
+
+转换管线**不存在任何几何错位或裁剪偏移**。原报告现象由两类独立原因叠加造成：
+
+1. **`tests/hdr_pixels.rs` 测试框架的 3 处缺陷（已修复）**：
+   - **`declared_colour()` 偏移错 4 字节**：`raw` 为完整 ISOBMFF 盒（`[0..4]` size、`[4..8]` `"colr"`、`[8..12]` `"nclx"`），原代码误查 `raw[4..8] == b"nclx"` 导致永远返回 `None`，忽略了成品实际写出的 `BT.601 full`（`matrix=6, full_range=1`）声明。
+   - **`best_fit()` 仅用 Pearson 相关系数打分**：相关性对线性缩放和平移不变，导致 `BT.709 limited` 与 `BT.709 full` 打平并误选 `BT.709 limited`，使 OPPO 模式整图下沉约 `-0.11 stop`（均差 `0.0931 stop`，四角 `0.280→0.164`）。改为最小 MAE 后准确识别为 `BT.601 full`。
+   - **`centre()` 硬编码只取通道 0**：对未转换原片 `local.uhdr.gainmap.data` 直接测算，R 通道亮区重心为 `0.356/0.340`，G/B/Y(601) 亮区重心为 `0.322/0.346`；拿源片 R 通道比 Apple 1 通道亮度输出凭空产生了 3.5% 水平差。改为对 3 通道统一按 BT.601 亮度计算重心后，对齐差降至 `0.001`–`0.004`。
+2. **修复测试框架后的真实数据（`IMG20260814202514.heic`）**：
+   - **OPPO 模式**：✅ 全项通过（`BT.601 full`，亮区重心 `0.318/0.346 → 0.319/0.350`，增益均差 `0.0051 stop`、p99.9 `0.0506`，HDR 重建均差 `0.0035 stop`、p99.9 `0.0246`）。
+   - **Apple 模式（按码流 4:4:4 `BT.601 full` 3 通道读）**：✅ 增益均差 `0.0047 stop`（p99.9 `0.0340`），HDR 重建均差 `0.0034 stop`（p99.9 `0.0197`、最大 `0.0789`）。
+   - **Apple 模式（按 62B `tmap` 1 通道读）**：亮区重心 `0.318/0.346 → 0.318/0.345` 完全对齐；仅因单通道 `tmap` 丢弃已编码的色度增益分量，导致彩色高光区 p99.9 为 `0.2436 stop`（HDR 重建 `0.1001 stop`，刚过 `0.1000` 门禁）。此项与 P0-1 已记录的已知决策一致，归入研究 02（UHDR 是否启用 142B 三通道 `tmap`）。
+
+---
+
+## 原始复现记录
 
 样本：`/Volumes/MacData/XDRemux/test-media/sources/oppo-camera-heic/IMG20260814202514.heic`（UHDR，横构图）
 

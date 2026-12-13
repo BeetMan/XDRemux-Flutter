@@ -1,7 +1,7 @@
 //! HDR 回归实验室的批处理驱动（研究分支 `research/hdr-regression-lab`）。
 //!
 //! ```sh
-//! cargo run -p xdremux-core --example hdr_lab -- <jobs.json> <results.json>
+//! cargo run -p xdremux-core --bin hdr_lab -- <jobs.json> <results.json>
 //! ```
 //!
 //! `jobs.json` 形如 `{"jobs": [ … ]}`，每条任务一种 `kind`：
@@ -27,8 +27,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use xdremux_core::exif;
-use xdremux_core::isobmff;
 use xdremux_core::iso_validate;
+use xdremux_core::isobmff;
 use xdremux_core::photo_details;
 use xdremux_core::pipeline;
 
@@ -64,9 +64,7 @@ fn jpeg_exif_orientation(bytes: &[u8]) -> Option<u16> {
         }
         if marker == 0xE1 && bytes[body_start..].starts_with(b"Exif\0\0") {
             let tiff = &bytes[body_start + 6..body_end];
-            return exif::parse_exif_orientation(tiff)
-                .ok()
-                .map(|o| o.to_u16());
+            return exif::parse_exif_orientation(tiff).ok().map(|o| o.to_u16());
         }
         if marker == 0xDA {
             return None; // 图像数据开始，之后不再有 Exif
@@ -83,7 +81,10 @@ fn heic_readback(bytes: &[u8], out: &mut Map<String, Value>) {
         .map(|b| String::from_utf8_lossy(&b.btype).to_string())
         .collect();
     out.insert("topLevelBoxes".into(), json!(box_types));
-    out.insert("hasMotionTrailer".into(), json!(box_types.iter().any(|t| t == "mpvd")));
+    out.insert(
+        "hasMotionTrailer".into(),
+        json!(box_types.iter().any(|t| t == "mpvd")),
+    );
 
     let meta = match isobmff::parse_source_meta(bytes) {
         Ok(meta) => meta,
@@ -131,7 +132,11 @@ fn heic_readback(bytes: &[u8], out: &mut Map<String, Value>) {
         .filter(|property| property.ptype == "auxC")
         .map(|property| {
             let payload = &property.raw;
-            let body = if payload.len() > 12 { &payload[12..] } else { &[][..] };
+            let body = if payload.len() > 12 {
+                &payload[12..]
+            } else {
+                &[][..]
+            };
             let end = body.iter().position(|b| *b == 0).unwrap_or(body.len());
             String::from_utf8_lossy(&body[..end]).to_string()
         })
@@ -141,7 +146,9 @@ fn heic_readback(bytes: &[u8], out: &mut Map<String, Value>) {
     let idat = top
         .iter()
         .find(|b| &b.btype == b"meta")
-        .and_then(|meta_box| isobmff::find_box(bytes, b"idat", meta_box.data_start + 4, meta_box.data_end));
+        .and_then(|meta_box| {
+            isobmff::find_box(bytes, b"idat", meta_box.data_start + 4, meta_box.data_end)
+        });
 
     match exif::read_heif_exif_orientation(bytes, &meta.items, &meta.iloc_entries, idat.as_ref()) {
         Ok(orientation) => {
@@ -155,7 +162,11 @@ fn heic_readback(bytes: &[u8], out: &mut Map<String, Value>) {
     // 主图的容器变换：镜像在前、旋转在后，与写入端的顺序一致。
     let mut imir: Option<u8> = None;
     let mut irot: Option<u8> = None;
-    if let Some(entry) = meta.ipma_entries.iter().find(|e| e.item_id == meta.primary_id) {
+    if let Some(entry) = meta
+        .ipma_entries
+        .iter()
+        .find(|e| e.item_id == meta.primary_id)
+    {
         for (index, _essential) in &entry.associations {
             let Some(property) = meta.props.iter().find(|p| p.index == *index) else {
                 continue;
@@ -167,7 +178,10 @@ fn heic_readback(bytes: &[u8], out: &mut Map<String, Value>) {
             }
         }
     }
-    out.insert("containerTransform".into(), json!({"imir": imir, "irot": irot}));
+    out.insert(
+        "containerTransform".into(),
+        json!({"imir": imir, "irot": irot}),
+    );
 
     match iso_validate::validate_gain_map_structure(bytes) {
         Ok(structure) => {
@@ -185,7 +199,10 @@ fn heic_readback(bytes: &[u8], out: &mut Map<String, Value>) {
             );
         }
         Err(error) => {
-            out.insert("gainMapStructure".into(), json!({"valid": false, "error": error}));
+            out.insert(
+                "gainMapStructure".into(),
+                json!({"valid": false, "error": error}),
+            );
         }
     };
 }
@@ -221,8 +238,14 @@ fn readback(path: &Path, hint: &str) -> Value {
         heic_readback(&bytes, &mut out);
     }
     if looks_jpeg {
-        out.insert("exifOrientation".into(), json!(jpeg_exif_orientation(&bytes)));
-        out.insert("hdrJpegValid".into(), json!(pipeline::verify_hdr_jpeg_bytes(&bytes)));
+        out.insert(
+            "exifOrientation".into(),
+            json!(jpeg_exif_orientation(&bytes)),
+        );
+        out.insert(
+            "hdrJpegValid".into(),
+            json!(pipeline::verify_hdr_jpeg_bytes(&bytes)),
+        );
     }
     if hint.starts_with("google-") {
         out.insert(
@@ -234,8 +257,16 @@ fn readback(path: &Path, hint: &str) -> Value {
 }
 
 fn run_job(job: &Value) -> Value {
-    let id = job.get("id").and_then(Value::as_str).unwrap_or("?").to_string();
-    let kind = job.get("kind").and_then(Value::as_str).unwrap_or("?").to_string();
+    let id = job
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    let kind = job
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("?")
+        .to_string();
     let started = Instant::now();
     let mut result = Map::new();
     result.insert("id".into(), json!(id));
@@ -253,7 +284,13 @@ fn run_job(job: &Value) -> Value {
             let hint = value
                 .get("container")
                 .and_then(Value::as_str)
-                .map(|c| if c == "jpeg" { "hdr-jpeg".to_string() } else { "heic".to_string() })
+                .map(|c| {
+                    if c == "jpeg" {
+                        "hdr-jpeg".to_string()
+                    } else {
+                        "heic".to_string()
+                    }
+                })
                 .unwrap_or_else(|| "heic".to_string());
             Ok((value, Some(output), Some(hint)))
         })(),
@@ -262,7 +299,10 @@ fn run_job(job: &Value) -> Value {
             let movie = string_field(job, "movie")?;
             let output = string_field(job, "output")?;
             let target = string_field(job, "target")?;
-            let quality = job.get("jpegQuality").and_then(Value::as_u64).map(|q| q as u8);
+            let quality = job
+                .get("jpegQuality")
+                .and_then(Value::as_u64)
+                .map(|q| q as u8);
             let value = match quality {
                 Some(q) => pipeline::export_google_motion_photo_with_quality(
                     &still, &movie, &output, &target, q,
@@ -312,7 +352,10 @@ fn run_job(job: &Value) -> Value {
                         readback(path, hint.as_deref().unwrap_or("")),
                     );
                 } else {
-                    result.insert("readback".into(), json!({"error": "output file is missing"}));
+                    result.insert(
+                        "readback".into(),
+                        json!({"error": "output file is missing"}),
+                    );
                 }
             }
         }
@@ -321,7 +364,10 @@ fn run_job(job: &Value) -> Value {
             result.insert("errorMessage".into(), json!(error));
         }
     }
-    result.insert("durationMs".into(), json!(started.elapsed().as_millis() as u64));
+    result.insert(
+        "durationMs".into(),
+        json!(started.elapsed().as_millis() as u64),
+    );
     Value::Object(result)
 }
 
@@ -360,8 +406,14 @@ fn main() {
     for job in &jobs {
         let result = run_job(job);
         let id = result.get("id").and_then(Value::as_str).unwrap_or("?");
-        let ok = result.get("success").and_then(Value::as_bool).unwrap_or(false);
-        let ms = result.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
+        let ok = result
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let ms = result
+            .get("durationMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         println!("[{id}] {} ({ms} ms)", if ok { "ok" } else { "FAILED" });
         results.push(result);
     }
@@ -375,5 +427,9 @@ fn main() {
         .iter()
         .filter(|r| !r.get("success").and_then(Value::as_bool).unwrap_or(false))
         .count();
-    println!("{}/{} job(s) ok → {results_path}", results.len() - failed, results.len());
+    println!(
+        "{}/{} job(s) ok → {results_path}",
+        results.len() - failed,
+        results.len()
+    );
 }

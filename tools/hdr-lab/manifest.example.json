@@ -1,7 +1,7 @@
 {
   "$comment": "跨系统 HDR 回归实验室的黄金样本清单模板。复制为 tools/hdr-lab/manifest.json 后按本机实际路径修改；manifest.json 不入 Git。",
-  "mediaRoot": "/Volumes/MacData/XDRemux/test-media",
-  "outputRoot": "/Volumes/MacData/XDRemux/test-media/hdr-lab-out",
+  "mediaRoot": "/path/to/test-media",
+  "outputRoot": "/path/to/hdr-lab-out",
   "recipes": {
     "apple-heic": {
       "outputMode": "apple"
