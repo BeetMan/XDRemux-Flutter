@@ -12,9 +12,10 @@ import 'file_action_service.dart';
 
 /// A Live Photo is an output bundle, never just the still at outputPath.
 bool hasLivePhotoOutput(QueueItem item) =>
-    item.motionPhoto != null &&
-    item.motionPhotoMode == MotionPhotoMode.livePhotoPair &&
-    !item.actionUsesInput;
+    !item.actionUsesInput &&
+    ((item.motionPhoto != null &&
+            item.motionPhotoMode == MotionPhotoMode.livePhotoPair) ||
+        item.preservesAppleLivePhoto);
 
 String livePhotoMoviePath(String still) =>
     still.replaceFirst(RegExp(r'\.[^./\\]+$'), '.mov');

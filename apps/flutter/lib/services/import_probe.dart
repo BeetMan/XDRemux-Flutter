@@ -12,6 +12,7 @@ class RequestedLayers {
     this.styles3 = false,
     this.portrait = false,
     this.outputMode = 'apple',
+    this.outputContainer = OutputContainer.heic,
     this.oppoCompat = 0,
     this.oppoCameraTail = 0,
   });
@@ -19,13 +20,19 @@ class RequestedLayers {
   /// What [config] asks a conversion to add. Styles 3 is built on Styles 2,
   /// so asking for it asks for both.
   factory RequestedLayers.of(ConversionConfig config) => RequestedLayers(
-        styles: config.applePhotographicStyles ||
+        styles: config.outputContainer == OutputContainer.heic &&
+            (config.applePhotographicStyles ||
+                config.applePhotographicStyles3),
+        styles3: config.outputContainer == OutputContainer.heic &&
             config.applePhotographicStyles3,
-        styles3: config.applePhotographicStyles3,
-        portrait: config.applePortrait,
+        portrait: config.outputContainer == OutputContainer.heic &&
+            config.applePortrait,
         outputMode: config.outputMode == OutputMode.apple ? 'apple' : 'oppo',
+        outputContainer: config.outputContainer,
         oppoCompat: config.oppoCompatibility.rustValue,
-        oppoCameraTail: config.oppoCameraTail.rustValue,
+        oppoCameraTail: config.outputContainer == OutputContainer.jpeg
+            ? 255
+            : config.oppoCameraTail.rustValue,
       );
 
   /// Photographic Styles (the 2023 styles item), alone or with Styles 3.
@@ -37,9 +44,10 @@ class RequestedLayers {
   /// Apple Portrait.
   final bool portrait;
 
-  /// Output mode and the OPPO routing and camera-tail options, as a run
-  /// would use them. Apple output ignores the two OPPO options.
+  /// Output mode, container, and the OPPO routing and camera-tail options, as
+  /// a run would use them. Apple output ignores the two OPPO options.
   final String outputMode;
+  final OutputContainer outputContainer;
   final int oppoCompat;
   final int oppoCameraTail;
 
@@ -51,8 +59,13 @@ class RequestedLayers {
       return XdRemuxFFI.planOutput(
         path,
         outputMode: outputMode,
+        outputContainer: outputContainer.wire,
         oppoCompatibility: RustConversionBackend.oppoCompatName(oppo ? oppoCompat : 0),
-        oppoCameraTail: RustConversionBackend.oppoCameraTailName(oppo ? oppoCameraTail : 0),
+        oppoCameraTail: RustConversionBackend.oppoCameraTailName(
+          outputContainer == OutputContainer.jpeg
+              ? 255
+              : (oppo ? oppoCameraTail : 0),
+        ),
         applePhotographicStyles: styles,
         applePhotographicStyles3: styles3,
         applePortrait: portrait,
@@ -72,6 +85,7 @@ class ImportProbeResult {
     required this.classification,
     required this.huaweiReport,
     this.motionReport,
+    this.appleLiveDiscovery,
     this.plan,
   });
 
@@ -91,6 +105,10 @@ class ImportProbeResult {
 
   /// Raw Motion Photo report, or null when inspection failed.
   final Map<String, dynamic>? motionReport;
+
+  /// Apple Live Photo companion video discovery/verification result for HEIC
+  /// stills (`found: true, moviePath: ...` or `mismatch`/`conflict`).
+  final Map<String, dynamic>? appleLiveDiscovery;
 
   /// The core's plan under the probed settings (see [RequestedLayers.planOf]).
   final Map<String, dynamic>? plan;
@@ -123,12 +141,14 @@ class ImportProbe {
     String path, {
     bool checkConverted = true,
     RequestedLayers layers = const RequestedLayers(),
+    String? explicitAppleLiveMoviePath,
   }) {
     return BackgroundFfi.run(
       () => probeSync(
         path,
         checkConverted: checkConverted,
         layers: layers,
+        explicitAppleLiveMoviePath: explicitAppleLiveMoviePath,
       ),
       label: 'import-probe',
     );
@@ -140,18 +160,26 @@ class ImportProbe {
     String path, {
     bool checkConverted = true,
     RequestedLayers layers = const RequestedLayers(),
+    String? explicitAppleLiveMoviePath,
   }) {
     // Reading a file as an output does not make it the requested result. An
     // iPhone original reads as one and still lacks the Styles a request asks
     // for; such a photo is queued, and the run adds what is missing.
-    final isoOutput = checkConverted && XdRemuxFFI.verifyOutput(path);
+    // When exporting dual-layer HDR JPEG, a HEIC input is never already the
+    // requested JPEG result.
+    final isJpegTarget = layers.outputContainer == OutputContainer.jpeg;
+    final isoOutput = checkConverted &&
+        (isJpegTarget
+            ? XdRemuxFFI.verifyHdrJpegOutput(path)
+            : XdRemuxFFI.verifyOutput(path));
     final requestedOutput = isoOutput &&
-        XdRemuxFFI.carriesRequestedOutput(
-          path,
-          applePhotographicStyles: layers.styles,
-          applePhotographicStyles3: layers.styles3,
-          applePortrait: layers.portrait,
-        );
+        (isJpegTarget ||
+            XdRemuxFFI.carriesRequestedOutput(
+              path,
+              applePhotographicStyles: layers.styles,
+              applePhotographicStyles3: layers.styles3,
+              applePortrait: layers.portrait,
+            ));
     final classification = XdRemuxService.classifySync(path);
     final lower = path.toLowerCase();
     final isHeic = lower.endsWith('.heic') || lower.endsWith('.heif');
@@ -165,12 +193,45 @@ class ImportProbe {
       // Best-effort, like the previous fire-and-forget inspection: a failure
       // leaves the item a static photo.
     }
+    Map<String, dynamic>? appleLiveDiscovery;
+    if (isHeic) {
+      try {
+        if (explicitAppleLiveMoviePath != null &&
+            explicitAppleLiveMoviePath.isNotEmpty) {
+          final verified = XdRemuxFFI.verifyAppleLivePair(
+            path,
+            explicitAppleLiveMoviePath,
+          );
+          if (verified['paired'] == true) {
+            appleLiveDiscovery = <String, dynamic>{
+              'found': true,
+              'moviePath': explicitAppleLiveMoviePath,
+              'presentationTimestampUs': verified['presentationTimestampUs'],
+              'presentationTimestampSource':
+                  verified['presentationTimestampSource'],
+            };
+          } else {
+            appleLiveDiscovery = <String, dynamic>{
+              'found': false,
+              'mismatch': true,
+              'candidatePath': explicitAppleLiveMoviePath,
+              'errorMessage': verified['errorMessage'],
+            };
+          }
+        } else {
+          appleLiveDiscovery = XdRemuxFFI.discoverAppleLiveMovie(path);
+        }
+      } catch (_) {
+        // Best-effort companion discovery; never blocks still import.
+      }
+    }
     return ImportProbeResult(
       isIsoOutput: isoOutput,
       isRequestedOutput: requestedOutput,
       classification: classification,
       huaweiReport: huaweiReport,
       motionReport: motionReport,
+      appleLiveDiscovery: appleLiveDiscovery,
       plan: layers.planOf(path),
     );
   }

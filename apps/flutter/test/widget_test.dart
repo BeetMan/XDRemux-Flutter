@@ -60,7 +60,8 @@ void main() {
 
     // Settings sheet should show its title and the sections that now exist.
     expect(find.text('转换设置'), findsOneWidget);
-    expect(find.text('输出模式'), findsOneWidget);
+    expect(find.text('输出目标'), findsOneWidget);
+    expect(find.text('通用 HDR JPEG'), findsOneWidget);
     expect(find.text('Apple 标准'), findsOneWidget);
     expect(find.text('Apple 人像模式'), findsOneWidget);
     expect(find.text('跳过已有有效输出'), findsOneWidget);
@@ -78,6 +79,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('输入照片类型'), findsOneWidget);
     expect(find.text('OPPO 兼容模式'), findsOneWidget);
+  });
+
+  testWidgets('HDR JPEG target exposes adjustable primary quality', (tester) async {
+    await tester.pumpWidget(const XdRemuxApp());
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('通用 HDR JPEG'));
+    await tester.tap(find.text('通用 HDR JPEG'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('JPEG 质量'), findsOneWidget);
+    final quality = find.byWidgetPredicate(
+      (widget) => widget is Slider && widget.min == 50 && widget.max == 100,
+    );
+    expect(tester.widget<Slider>(quality).value, 95);
+    await tester.ensureVisible(quality);
+    await tester.tap(quality);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Slider>(quality).value, 75);
   });
 
   testWidgets('Add files button is visible and enabled', (

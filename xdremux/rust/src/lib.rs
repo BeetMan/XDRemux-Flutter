@@ -34,6 +34,7 @@ pub mod live_photo_bundle;
 mod live_photo_publish;
 pub mod live_photo_styles;
 pub mod motion_photo;
+pub mod motion_photo_export;
 pub mod oppo_details;
 pub mod photo_details;
 pub mod pipeline;
@@ -1882,6 +1883,121 @@ pub extern "C" fn xdremux_plan_output(
     })
 }
 
+/// Discover a verified same-stem Apple Live Photo companion video next to
+/// `still_path`. Free returned JSON string with [xdremux_free_string].
+#[no_mangle]
+pub extern "C" fn xdremux_discover_apple_live_movie(still_path: *const c_char) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match ffi_guard::read_cstr(still_path) {
+            Some(s) => pipeline::discover_apple_live_movie(&s),
+            None => serde_json::json!({ "found": false }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Verify an explicit Apple Live Photo `(still_path, movie_path)` pair by
+/// content identifier. Free returned JSON string with [xdremux_free_string].
+#[no_mangle]
+pub extern "C" fn xdremux_verify_apple_live_pair(
+    still_path: *const c_char,
+    movie_path: *const c_char,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match (
+            ffi_guard::read_cstr(still_path),
+            ffi_guard::read_cstr(movie_path),
+        ) {
+            (Some(s), Some(m)) => pipeline::verify_apple_live_pair(&s, &m),
+            _ => serde_json::json!({
+                "paired": false,
+                "errorMessage": "still or movie path is missing or not UTF-8",
+            }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Export a verified Apple Live Photo pair as one Google Motion Photo
+/// (`target`: `"google-heic"` or `"google-jpeg"`). Free returned JSON string
+/// with [xdremux_free_string].
+#[no_mangle]
+pub extern "C" fn xdremux_export_google_motion_photo(
+    still_path: *const c_char,
+    movie_path: *const c_char,
+    output_path: *const c_char,
+    target: *const c_char,
+) -> *mut c_char {
+    xdremux_export_google_motion_photo_with_quality(
+        still_path,
+        movie_path,
+        output_path,
+        target,
+        jpeg_export::JPEG_QUALITY,
+    )
+}
+
+/// Same as [xdremux_export_google_motion_photo], with configurable JPEG
+/// primary quality (`1..=100`, ignored for `"google-heic"`).
+#[no_mangle]
+pub extern "C" fn xdremux_export_google_motion_photo_with_quality(
+    still_path: *const c_char,
+    movie_path: *const c_char,
+    output_path: *const c_char,
+    target: *const c_char,
+    jpeg_quality: u8,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match (
+            ffi_guard::read_cstr(still_path),
+            ffi_guard::read_cstr(movie_path),
+            ffi_guard::read_cstr(output_path),
+            ffi_guard::read_cstr(target),
+        ) {
+            (Some(s), Some(m), Some(o), Some(t)) => {
+                pipeline::export_google_motion_photo_with_quality(&s, &m, &o, &t, jpeg_quality)
+            }
+            _ => serde_json::json!({
+                "success": false,
+                "errorMessage": "path or target is missing or not UTF-8",
+            }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Pair an already-converted Apple Live Photo still with its source MOV,
+/// adding Photographic Styles companion movie tracks when needed, and publish
+/// as a `.pvt` bundle (`bundle != 0`) or sibling `.heic` + `.mov`.
+#[no_mangle]
+pub extern "C" fn xdremux_pair_apple_live_movie(
+    still_path: *const c_char,
+    source_movie_path: *const c_char,
+    bundle: u8,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let report = match (
+            ffi_guard::read_cstr(still_path),
+            ffi_guard::read_cstr(source_movie_path),
+        ) {
+            (Some(s), Some(m)) => pipeline::pair_apple_live_movie(&s, &m, bundle != 0),
+            _ => serde_json::json!({
+                "success": false,
+                "errorMessage": "still or movie path is missing or not UTF-8",
+            }),
+        };
+        CString::new(report.to_string())
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 /// Ask the conversion running under `handle` (from
 /// [xdremux_progress_begin]) to stop. Safe from any thread. The worker
 /// checks the flag between tiles and returns a failed [ConversionResult]
@@ -3253,6 +3369,26 @@ pub extern "C" fn xdremux_verify_hdr_jpeg_output(path: *const c_char) -> bool {
         ffi_guard::borrow_cstr(path)
             .and_then(|path| std::fs::read(path).ok())
             .is_some_and(|data| pipeline::verify_hdr_jpeg_bytes(&data))
+    })
+}
+
+/// Verifies a Google Motion Photo output for `target` (`"google-heic"` or
+/// `"google-jpeg"`).
+#[no_mangle]
+pub extern "C" fn xdremux_verify_google_motion_photo_output(
+    path: *const c_char,
+    target: *const c_char,
+) -> bool {
+    if path.is_null() || target.is_null() {
+        return false;
+    }
+    ffi_guard::catch_or(false, || {
+        match (ffi_guard::borrow_cstr(path), ffi_guard::borrow_cstr(target)) {
+            (Some(p), Some(t)) => std::fs::read(p)
+                .ok()
+                .is_some_and(|data| pipeline::verify_google_motion_photo_bytes(&data, t)),
+            _ => false,
+        }
     })
 }
 

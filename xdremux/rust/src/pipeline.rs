@@ -225,6 +225,24 @@ pub fn verify_hdr_jpeg_bytes(data: &[u8]) -> bool {
         && crate::uhdr_jpeg::parse(data).ok().flatten().is_some()
 }
 
+/// Verify that `data` is a readable Google Motion Photo in the requested
+/// container (`"google-heic"` or `"google-jpeg"`).
+pub fn verify_google_motion_photo_bytes(data: &[u8], target: &str) -> bool {
+    let Ok(Some(asset)) = crate::motion_photo::parse_motion_photo(data) else {
+        return false;
+    };
+    if asset.video_range.end <= asset.video_range.start
+        || asset.video_range.end as usize > data.len()
+    {
+        return false;
+    }
+    match target {
+        "google-heic" => data.len() >= 12 && &data[4..8] == b"ftyp",
+        "google-jpeg" => data.starts_with(&[0xFF, 0xD8]),
+        _ => false,
+    }
+}
+
 /// Grain seed for the Styles 3 texture item: Dart's `_grainSeedFor` (Java
 /// string hash over UTF-16 units, 31-bit mask) so the same file name gives
 /// the same grain on every platform.
@@ -620,6 +638,313 @@ fn run_hdr_jpeg_pipeline(input: &str, output: &str, cfg: &PipelineConfig, handle
         "outputValid": true, "verified": ["iso-jpeg"],
         "styles3Applied": false,
     })
+}
+
+/// Discover a verified same-stem Apple Live Photo companion video next to
+/// `still_path`. Returns JSON:
+/// - `{found: true, moviePath, presentationTimestampUs, presentationTimestampSource}`
+/// - `{found: false, conflict: true, errorMessage}` when >1 verified videos match
+/// - `{found: false, mismatch: true, candidatePath, errorMessage}` when a same-stem
+///   video exists but its content identifier does not match
+/// - `{found: false}` when no companion video exists.
+pub fn discover_apple_live_movie(still_path: &str) -> Value {
+    let still = std::path::Path::new(still_path);
+    let Some(parent) = still.parent() else {
+        return json!({ "found": false });
+    };
+    let Some(stem) = still.file_stem().and_then(|s| s.to_str()) else {
+        return json!({ "found": false });
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return json!({ "found": false });
+    };
+    let mut candidates: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("mp4"))
+        })
+        .filter(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(stem))
+        })
+        .collect();
+    candidates.sort();
+    if candidates.is_empty() {
+        return json!({ "found": false });
+    }
+    let still_bytes = match std::fs::read(still) {
+        Ok(b) => b,
+        Err(_) => return json!({ "found": false }),
+    };
+    let mut matched: Vec<(std::path::PathBuf, Option<i64>, &'static str)> = Vec::new();
+    let mut first_mismatch: Option<(std::path::PathBuf, String)> = None;
+    for candidate in candidates {
+        let Ok(video_bytes) = std::fs::read(&candidate) else {
+            continue;
+        };
+        match crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes) {
+            Ok(_) => {
+                let (ts, src) = crate::motion_photo_export::cover_timestamp_us(&video_bytes)
+                    .unwrap_or((
+                        None,
+                        crate::motion_photo_export::PresentationTimestampSource::Unknown,
+                    ));
+                matched.push((candidate, ts, src.as_str()));
+            }
+            Err(reason) => {
+                if first_mismatch.is_none() {
+                    first_mismatch = Some((candidate, reason));
+                }
+            }
+        }
+    }
+    if matched.len() == 1 {
+        let (path, ts, src) = matched.remove(0);
+        return json!({
+            "found": true,
+            "moviePath": path.to_string_lossy(),
+            "presentationTimestampUs": ts,
+            "presentationTimestampSource": src,
+        });
+    }
+    if matched.len() > 1 {
+        return json!({
+            "found": false,
+            "conflict": true,
+            "errorMessage": "同目录存在多个匹配的实况视频候选，请手动确认配对",
+        });
+    }
+    if let Some((candidate, reason)) = first_mismatch {
+        return json!({
+            "found": false,
+            "mismatch": true,
+            "candidatePath": candidate.to_string_lossy(),
+            "errorMessage": reason,
+        });
+    }
+    json!({ "found": false })
+}
+
+/// Verify an explicit Apple Live Photo `(still_path, movie_path)` pair.
+pub fn verify_apple_live_pair(still_path: &str, movie_path: &str) -> Value {
+    let still_bytes = match std::fs::read(still_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return json!({ "paired": false, "errorMessage": format!("cannot read still: {e}") })
+        }
+    };
+    let video_bytes = match std::fs::read(movie_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return json!({ "paired": false, "errorMessage": format!("cannot read movie: {e}") })
+        }
+    };
+    if let Err(reason) = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes) {
+        return json!({ "paired": false, "errorMessage": reason });
+    }
+    let (ts, src) = crate::motion_photo_export::cover_timestamp_us(&video_bytes).unwrap_or((
+        None,
+        crate::motion_photo_export::PresentationTimestampSource::Unknown,
+    ));
+    json!({
+        "paired": true,
+        "stillPath": still_path,
+        "moviePath": movie_path,
+        "presentationTimestampUs": ts,
+        "presentationTimestampSource": src.as_str(),
+    })
+}
+
+/// Export a verified Apple Live Photo pair as a single Google Motion Photo
+/// (`target`: `"google-heic"` or `"google-jpeg"`).
+///
+/// For `"google-jpeg"`, combines Task A's dual-layer ISO HDR JPEG export
+/// (preserving Exif, ICC and exact ISO gain-map metadata) with Task B's
+/// Motion Photo XMP and trailing video publication.
+pub fn export_google_motion_photo(
+    still_path: &str,
+    movie_path: &str,
+    output_path: &str,
+    target: &str,
+) -> Value {
+    export_google_motion_photo_with_quality(
+        still_path,
+        movie_path,
+        output_path,
+        target,
+        crate::jpeg_export::JPEG_QUALITY,
+    )
+}
+
+pub fn export_google_motion_photo_with_quality(
+    still_path: &str,
+    movie_path: &str,
+    output_path: &str,
+    target: &str,
+    jpeg_quality: u8,
+) -> Value {
+    let parsed_target = match target {
+        "google-heic" => crate::motion_photo_export::GoogleMotionPhotoTarget::Heic,
+        "google-jpeg" => crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg,
+        other => {
+            return json!({
+                "success": false,
+                "errorMessage": format!("unknown Google Motion Photo target: {other}"),
+            })
+        }
+    };
+    if parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg
+        && !(1..=100).contains(&jpeg_quality)
+    {
+        return json!({
+            "success": false,
+            "errorMessage": format!("jpegQuality must be in 1..=100, got {jpeg_quality}"),
+        });
+    }
+    let still = std::path::Path::new(still_path);
+    let movie = std::path::Path::new(movie_path);
+    let out = std::path::Path::new(output_path);
+
+    let result = match parsed_target {
+        crate::motion_photo_export::GoogleMotionPhotoTarget::Heic => {
+            crate::motion_photo_export::export_apple_pair_files_to(
+                still,
+                movie,
+                out,
+                parsed_target,
+                None,
+            )
+        }
+        crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg => (|| {
+            let still_bytes = std::fs::read(still)
+                .map_err(|e| format!("failed to read {}: {e}", still.display()))?;
+            let video_bytes = std::fs::read(movie)
+                .map_err(|e| format!("failed to read {}: {e}", movie.display()))?;
+            let _pair = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes)?;
+            let prepared_export =
+                crate::jpeg_export::export_static_hdr_jpeg_from_heif_with_xmp_and_quality(
+                    &still_bytes,
+                    jpeg_quality,
+                    |gain_len| {
+                        let xmp = crate::motion_photo_export::google_jpeg_motion_xmp_for_video(
+                            &video_bytes,
+                            Some(gain_len as u64),
+                        )?;
+                        Ok(Some(xmp.xmp))
+                    },
+                )?;
+            let prepared = crate::motion_photo_export::PreparedJpegInput {
+                bytes: &prepared_export.bytes,
+                video_offset: prepared_export.gain_map_range.end,
+            };
+            crate::motion_photo_export::export_apple_pair_files_to(
+                still,
+                movie,
+                out,
+                parsed_target,
+                Some(prepared),
+            )
+        })(),
+    };
+
+    match result {
+        Ok(exported) => json!({
+            "success": true,
+            "outputPath": exported.output_path.to_string_lossy(),
+            "container": exported.container,
+            "lossy": parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg,
+            "jpegQuality": if parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg { Some(jpeg_quality) } else { None },
+            "videoMime": exported.video_mime,
+            "videoStart": exported.video_range.start,
+            "videoEnd": exported.video_range.end,
+            "presentationTimestampUs": exported.presentation_timestamp_us,
+            "presentationTimestampSource": exported.presentation_timestamp_source.as_str(),
+        }),
+        Err(error) => json!({
+            "success": false,
+            "errorMessage": error,
+        }),
+    }
+}
+
+/// Pair an already-converted Apple Live Photo still at `still_path` with its
+/// original companion video at `source_movie_path`, attaching Apple
+/// Photographic Styles companion movie tracks when `still_path` carries Styles
+/// and `source_movie_path` does not yet have them, then publishing either as a
+/// `<stem>.pvt` bundle (`bundle == true`) or sibling `.heic` + `.mov`.
+pub fn pair_apple_live_movie(still_path: &str, source_movie_path: &str, bundle: bool) -> Value {
+    let still_p = std::path::Path::new(still_path);
+    let src_mov_p = std::path::Path::new(source_movie_path);
+    let result = (|| -> Result<Value, String> {
+        let still_bytes = std::fs::read(still_p)
+            .map_err(|e| format!("failed to read converted still {}: {e}", still_p.display()))?;
+        let movie_bytes = std::fs::read(src_mov_p)
+            .map_err(|e| format!("failed to read source MOV {}: {e}", src_mov_p.display()))?;
+        if !crate::live_photo::existing_pair_is_valid(&still_bytes, &movie_bytes) {
+            return Err(
+                "converted still and source MOV do not share a valid Apple ContentIdentifier"
+                    .into(),
+            );
+        }
+        let mut movie_styles_attached = false;
+        let final_movie = if crate::live_photo_styles::still_has_styles(&still_bytes)
+            && !crate::live_photo_styles::movie_has_style_tracks(&movie_bytes)
+        {
+            let level = crate::live_photo_styles::MovieStyleLevel::from_env();
+            let attached =
+                crate::live_photo_styles::attach_style_tracks(&movie_bytes, &still_bytes, level)?;
+            movie_styles_attached = level != crate::live_photo_styles::MovieStyleLevel::Off;
+            attached
+        } else {
+            movie_bytes
+        };
+        if !crate::live_photo::existing_pair_is_valid(&still_bytes, &final_movie) {
+            return Err("styled MOV lost Apple Live Photo ContentIdentifier pairing".into());
+        }
+        if bundle {
+            let bundle_path = still_p.with_extension("pvt");
+            let temp_mov = TempStageFile::for_output(
+                still_p.with_extension("mov").to_string_lossy().as_ref(),
+            )?;
+            std::fs::write(&temp_mov.0, &final_movie)
+                .map_err(|e| format!("failed to stage MOV: {e}"))?;
+            let paths = crate::live_photo_bundle::write_bundle(still_p, &temp_mov.0, &bundle_path)?;
+            let _ = std::fs::remove_file(still_p);
+            Ok(json!({
+                "success": true,
+                "bundlePath": paths.bundle.to_string_lossy(),
+                "stillPath": paths.still.to_string_lossy(),
+                "videoPath": paths.movie.to_string_lossy(),
+                "movieStylesAttached": movie_styles_attached,
+            }))
+        } else {
+            let out_mov = still_p.with_extension("mov");
+            let same_mov = std::fs::canonicalize(src_mov_p)
+                .ok()
+                .zip(std::fs::canonicalize(&out_mov).ok())
+                .is_some_and(|(a, b)| a == b)
+                || src_mov_p == out_mov;
+            if same_mov {
+                return Err("paired MOV output must not overwrite the original MOV".into());
+            }
+            crate::live_photo_publish::publish_replacing_file(&out_mov, &final_movie)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "success": true,
+                "stillPath": still_p.to_string_lossy(),
+                "videoPath": out_mov.to_string_lossy(),
+                "movieStylesAttached": movie_styles_attached,
+            }))
+        }
+    })();
+    match result {
+        Ok(v) => v,
+        Err(e) => json!({ "success": false, "errorMessage": e }),
+    }
 }
 
 /// Pre-conversion plan for one input: classification, Huawei admission,

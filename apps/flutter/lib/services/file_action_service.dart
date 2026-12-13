@@ -86,6 +86,7 @@ class FileActionService {
   static Future<void> shareFiles(
     List<String> paths, {
     bool asOriginalFiles = false,
+    Rect? sharePositionOrigin,
   }) async {
     if (paths.isEmpty) throw ArgumentError('No files to share');
     for (final path in paths) {
@@ -123,12 +124,18 @@ class FileActionService {
             ? 'image/heif'
             : lower.endsWith('.heic')
             ? 'image/heic'
+            : (lower.endsWith('.jpg') || lower.endsWith('.jpeg'))
+            ? 'image/jpeg'
             : null,
       );
     }).toList();
+    // On macOS, NSSharingServicePicker needs a non-zero origin rect inside the
+    // window; omitting it anchors the popover at (0, 0, 0, 0).
+    final origin = sharePositionOrigin ??
+        (Platform.isMacOS ? const Rect.fromLTWH(240, 240, 1, 1) : null);
     // Shared API supported by both mainline v13 and the OHOS v10 fork.
     // ignore: deprecated_member_use
-    await Share.shareXFiles(files);
+    await Share.shareXFiles(files, sharePositionOrigin: origin);
   }
 
   /// Save to a user-selected location on desktop, or to the system photo
@@ -174,7 +181,16 @@ class FileActionService {
   /// application/octet-stream, for which no gallery app registers.
   static Future<bool> openFile(String filePath) async {
     try {
-      if (!File(filePath).existsSync()) return false;
+      final exists =
+          File(filePath).existsSync() || Directory(filePath).existsSync();
+      if (!exists) return false;
+      if (Platform.isMacOS) {
+        final proc = await Process.run('open', [filePath]);
+        if (proc.exitCode != 0) {
+          debugPrint('openFile macOS failed (${proc.exitCode}): ${proc.stderr}');
+        }
+        return proc.exitCode == 0;
+      }
       final lower = filePath.toLowerCase();
       final isHeic = lower.endsWith('.heic') || lower.endsWith('.heif');
       final isIOS = Platform.isIOS;
