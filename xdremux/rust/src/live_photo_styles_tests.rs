@@ -412,6 +412,52 @@ fn full_level_without_texture_skips_texture_track() {
 }
 
 #[test]
+fn upgrade_adds_texturestyle_track_to_styled_movie() {
+    let mov = paired_movie();
+    let seen = std::cell::Cell::new(None);
+    // A Styles 2 styled MOV: style tracks attached at Info level carry no
+    // texturestyle-info track (texture tracks are Full-only).
+    let styled = attach_still(
+        &mov,
+        &styles(true),
+        MovieStyleLevel::Info,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
+    assert!(movie_has_style_tracks(&styled));
+    assert!(!movie_has_texture_tracks(&styled));
+    let styled_traks = traks(moov_of(&styled)).len();
+
+    let upgraded = upgrade_with(&styled, &styles(true), MovieStyleLevel::Full).unwrap();
+    assert!(movie_has_texture_tracks(&upgraded));
+    let moov = moov_of(&upgraded);
+    assert_eq!(traks(moov).len(), styled_traks + 1);
+    assert!(contains(moov, TEXTURESTYLE_INFO_KEY));
+    assert!(contains(moov, b"com.apple.quicktime.texturestyle.preset"));
+    assert!(contains(moov, b"com.apple.quicktime.texturestyle.grain"));
+    // Source samples and pairing survive: the pre-moov prefix is untouched.
+    assert!(upgraded.starts_with(&styled[..styled.len() - moov_of(&styled).len()]));
+    assert_eq!(
+        crate::live_photo::read_movie_content_identifier(&upgraded).as_deref(),
+        Some(CID)
+    );
+
+    // Idempotent, and no-ops below Full level or without texture styles.
+    assert_eq!(
+        upgrade_with(&upgraded, &styles(true), MovieStyleLevel::Full).unwrap(),
+        upgraded
+    );
+    assert_eq!(
+        upgrade_with(&styled, &styles(false), MovieStyleLevel::Full).unwrap(),
+        styled
+    );
+    assert_eq!(
+        upgrade_with(&styled, &styles(true), MovieStyleLevel::Info).unwrap(),
+        styled
+    );
+}
+
+#[test]
 fn second_attach_is_rejected() {
     let mov = paired_movie();
     let seen = std::cell::Cell::new(None);

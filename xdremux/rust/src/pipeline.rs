@@ -891,14 +891,34 @@ pub fn pair_apple_live_movie(still_path: &str, source_movie_path: &str, bundle: 
             );
         }
         let mut movie_styles_attached = false;
-        let final_movie = if crate::live_photo_styles::still_has_styles(&still_bytes)
-            && !crate::live_photo_styles::movie_has_style_tracks(&movie_bytes)
-        {
+        let final_movie = if crate::live_photo_styles::still_has_styles(&still_bytes) {
             let level = crate::live_photo_styles::MovieStyleLevel::from_env();
-            let attached =
-                crate::live_photo_styles::attach_style_tracks(&movie_bytes, &still_bytes, level)?;
-            movie_styles_attached = level != crate::live_photo_styles::MovieStyleLevel::Off;
-            attached
+            if !crate::live_photo_styles::movie_has_style_tracks(&movie_bytes) {
+                let attached = crate::live_photo_styles::attach_style_tracks(
+                    &movie_bytes,
+                    &still_bytes,
+                    level,
+                )?;
+                movie_styles_attached = level != crate::live_photo_styles::MovieStyleLevel::Off;
+                attached
+            } else if level == crate::live_photo_styles::MovieStyleLevel::Full {
+                // Already styled (e.g. a native Styles 2 MOV paired with a
+                // Styles 3 still): add only the missing texturestyle-info
+                // track + texturestyle.* keys. No-op when the still carries
+                // no texture styles or the track is already present.
+                let had_texture = crate::live_photo_styles::movie_has_texture_tracks(&movie_bytes);
+                let upgraded = crate::live_photo_styles::upgrade_styled_movie(
+                    &movie_bytes,
+                    &still_bytes,
+                    level,
+                )?;
+                // The upgrade is a no-op (same length) or appends a track
+                // (longer); length comparison avoids diffing megabytes.
+                movie_styles_attached = !had_texture && upgraded.len() != movie_bytes.len();
+                upgraded
+            } else {
+                movie_bytes
+            }
         } else {
             movie_bytes
         };

@@ -1102,6 +1102,114 @@ pub fn attach_style_tracks(
     })
 }
 
+/// True when the MOV already carries the per-frame `texturestyle-info`
+/// metadata track (native iPhone 18 Pro Styles 3 Live Photos).
+pub fn movie_has_texture_tracks(mov: &[u8]) -> bool {
+    mov.windows(TEXTURESTYLE_INFO_KEY.len())
+        .any(|w| w == TEXTURESTYLE_INFO_KEY)
+}
+
+/// Upgrade a MOV that already carries Styles companion tracks (but no
+/// `texturestyle-info` track) to the Styles 3 companion shape.
+///
+/// Native dissection (research/live-photo-styles3-mov, 2026-12-13) shows the
+/// only structural delta between a Styles 2 and a Styles 3 Apple Live Photo
+/// MOV is that one extra per-frame `mebx` track plus the four
+/// `texturestyle.*` movie keys — no extra auxiliary video track. Source
+/// samples keep their exact bytes; the new track's samples go into an
+/// appended `mdat` and a rebuilt `moov` replaces the old one. Returns the
+/// movie unchanged when the level is below [`MovieStyleLevel::Full`], the
+/// still carries no texture styles, or the track is already present. A
+/// movie with no style tracks at all delegates to [`attach_style_tracks`].
+pub fn upgrade_styled_movie(
+    mov: &[u8],
+    still_heic: &[u8],
+    level: MovieStyleLevel,
+) -> Result<Vec<u8>, String> {
+    if level == MovieStyleLevel::Off {
+        return Ok(mov.to_vec());
+    }
+    let styles = read_still_styles(still_heic)
+        .ok_or("paired still has no readable Photographic Styles plist")?;
+    if !movie_has_style_tracks(mov) {
+        return attach_style_tracks(mov, still_heic, level);
+    }
+    upgrade_with(mov, &styles, level)
+}
+
+fn upgrade_with(
+    mov: &[u8],
+    styles: &StillStyles,
+    level: MovieStyleLevel,
+) -> Result<Vec<u8>, String> {
+    if level < MovieStyleLevel::Full {
+        return Ok(mov.to_vec());
+    }
+    let Some(texture) = &styles.texture else {
+        return Ok(mov.to_vec());
+    };
+    if movie_has_texture_tracks(mov) {
+        return Ok(mov.to_vec());
+    }
+    if !movie_has_style_tracks(mov) {
+        return Err("movie has no style tracks; use attach_style_tracks".into());
+    }
+    let top = scan_boxes(mov, 0, mov.len())?;
+    let moov_boxes: Vec<&MovBox> = top.iter().filter(|b| &b.kind == b"moov").collect();
+    if moov_boxes.len() != 1 {
+        return Err("movie must contain exactly one moov".into());
+    }
+    let moov_box = *moov_boxes[0];
+    let moov = &mov[moov_box.offset..moov_box.end()];
+    let children = scan_boxes(
+        moov,
+        MovBox {
+            offset: 0,
+            size: moov.len(),
+            kind: *b"moov",
+            header_size: 8,
+        }
+        .payload_offset(),
+        moov.len(),
+    )?;
+    let first_id = children
+        .iter()
+        .filter(|b| &b.kind == b"trak")
+        .map(|t| track_id(moov, t))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        + QUICKTIME_EPOCH_OFFSET;
+    let video = video_track(moov)?;
+    let common = TrackCommon {
+        id: first_id,
+        timestamp,
+        video: &video,
+    };
+    let payload = texturestyle_info_payload(texture);
+    let companions = vec![mebx_track(
+        common,
+        &plain_key_body(TEXTURESTYLE_INFO_KEY),
+        TrackSamples::repeated(&mebx_sample(&payload), video.durations.len()),
+    )];
+    rebuild_movie(
+        mov,
+        &top,
+        &moov_box,
+        moov,
+        &children,
+        first_id,
+        companions,
+        &style_movie_items(styles, level),
+    )
+}
+
 struct StyleFrames {
     thumbnails: TrackSamples,
     hvcc: Vec<u8>,
@@ -1249,17 +1357,41 @@ fn attach_with(
             ));
         }
     }
+    rebuild_movie(
+        mov,
+        &top,
+        &moov_box,
+        moov,
+        &children,
+        first_id,
+        companions,
+        &style_movie_items(styles, level),
+    )
+}
+
+/// Output assembly shared by [`attach_with`] and the Styles 3 upgrade:
+/// source boxes (old moov dropped when last, else blanked), then the
+/// companion `mdat`, then the rebuilt `moov` with `extra_meta` merged in.
+#[allow(clippy::too_many_arguments)]
+fn rebuild_movie(
+    mov: &[u8],
+    top: &[MovBox],
+    moov_box: &MovBox,
+    moov: &[u8],
+    children: &[MovBox],
+    first_id: u32,
+    companions: Vec<Companion>,
+    extra_meta: &[MetaItem],
+) -> Result<Vec<u8>, String> {
     let next_id = first_id + companions.len() as u32;
 
-    // Output: source boxes (old moov dropped when last, else blanked), then
-    // the companion mdat, then the rebuilt moov.
     let mut out =
         Vec::with_capacity(mov.len() + companions.iter().map(|c| c.data.len()).sum::<usize>());
     let moov_is_last = top
         .last()
         .map(|b| b.offset == moov_box.offset)
         .unwrap_or(false);
-    for b in &top {
+    for b in top {
         if b.offset != moov_box.offset {
             out.extend_from_slice(&mov[b.offset..b.end()]);
         } else if !moov_is_last {
@@ -1284,7 +1416,7 @@ fn attach_with(
     out.extend_from_slice(&make_box(b"mdat", &mdat_payload));
 
     let mut rebuilt = Vec::new();
-    for child in &children {
+    for child in children {
         if &child.kind == b"meta" {
             continue;
         }
@@ -1303,7 +1435,7 @@ fn attach_with(
         rebuilt.extend_from_slice(&raw);
     }
     rebuilt.extend_from_slice(&traks);
-    rebuilt.extend_from_slice(&merge_movie_meta(moov, &style_movie_items(styles, level))?);
+    rebuilt.extend_from_slice(&merge_movie_meta(moov, extra_meta)?);
     out.extend_from_slice(&make_box(b"moov", &rebuilt));
     Ok(out)
 }
