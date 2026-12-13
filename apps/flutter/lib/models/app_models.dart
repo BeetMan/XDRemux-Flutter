@@ -124,11 +124,11 @@ enum OutputTarget {
   String get appTitle {
     switch (this) {
       case OutputTarget.oppoHeic:
-        return t('OPPO 兼容', 'OPPO HEIC');
+        return t('OPPO 兼容 HEIC', 'OPPO Compatible HEIC');
       case OutputTarget.appleHeic:
-        return t('Apple 标准', 'Apple HEIC');
+        return t('Apple 标准 HEIC', 'Apple Standard HEIC');
       case OutputTarget.hdrJpeg:
-        return t('通用 HDR JPEG', 'HDR JPEG');
+        return 'ISO HDR JPEG';
     }
   }
 
@@ -1073,8 +1073,11 @@ class QueueItem {
   String? captureModeFolderName;
   String? classificationStatus;
 
-  /// "lhdr" or "uhdr" (from the source container), null when not ProXDR.
+  /// Source gain-map format, independent of the conversion target.
   String? hdrKind;
+  final int sourceStyles;
+  final bool sourcePortrait;
+  OutputTarget? completedTarget;
 
   /// "x6" or "x7" family, null when unknown.
   String? family;
@@ -1167,6 +1170,9 @@ class QueueItem {
     this.captureModeFolderName,
     this.classificationStatus,
     this.hdrKind,
+    this.sourceStyles = 0,
+    this.sourcePortrait = false,
+    this.completedTarget,
     this.family,
     this.huaweiHdr = false,
     this.huaweiHasXtstyle = false,

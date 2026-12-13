@@ -14,6 +14,7 @@ import 'file_action_service.dart';
 bool hasLivePhotoOutput(QueueItem item) =>
     !item.actionUsesInput &&
     ((item.motionPhoto != null &&
+            !RegExp(r'\.jpe?g$', caseSensitive: false).hasMatch(item.outputPath) &&
             item.motionPhotoMode == MotionPhotoMode.livePhotoPair) ||
         item.preservesAppleLivePhoto);
 

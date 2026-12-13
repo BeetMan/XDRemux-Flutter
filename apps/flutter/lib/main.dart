@@ -48,6 +48,7 @@ import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
 import 'widgets/photo_details_section.dart';
+import 'widgets/queue_photo_labels.dart';
 import 'widgets/codec_diagnostics_tile.dart';
 import 'services/codec_diagnostics.dart';
 import 'services/license_notices.dart';
@@ -580,6 +581,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         captureModeFolderName: cpItem.captureModeFolderName,
         classificationStatus: cpItem.classificationStatus,
         hdrKind: cpItem.hdrKind,
+        sourceStyles: cpItem.sourceStyles,
+        sourcePortrait: cpItem.sourcePortrait,
         family: cpItem.family,
         huaweiHdr: cpItem.huaweiHdr,
         huaweiHasXtstyle: cpItem.huaweiHasXtstyle,
@@ -596,14 +599,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // when the sibling MOV still exists and its content identifier
       // matches the converted still. A missing/invalid MOV downgrades the
       // item to failed so the next batch run re-composes it.
-      if (restoredItem.status == QueueItemStatus.converted &&
-          ((restoredItem.motionPhoto != null &&
-                  mpMode == MotionPhotoMode.livePhotoPair) ||
-              restoredItem.preservesAppleLivePhoto)) {
-        // Checkpoints record the planned flat path; a .pvt item's pair
-        // lives in the sibling bundle instead.
+      if ((status == QueueItemStatus.converted ||
+              status == QueueItemStatus.skippedExisting) &&
+          hasLivePhotoOutput(restoredItem)) {
+        // Older checkpoints can contain the planned flat path for a bundle.
         final bundled = livePhotoBundledPath(cpItem.outputPath);
-        if (!File(cpItem.outputPath).existsSync() &&
+        if (livePhotoBundleDir(cpItem.outputPath) == null &&
+            !File(cpItem.outputPath).existsSync() &&
             File(bundled).existsSync()) {
           restoredItem.outputPath = bundled;
         }
@@ -618,6 +620,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     restoredItem.outputPath,
                     movPath,
                   );
+            if (pairOk && restoredItem.preservesAppleLivePhoto) {
+              pairOk = XdRemuxFFI.livePhotoPairValid(cpItem.inputPath, movPath);
+            }
           } catch (_) {
             pairOk = false;
           }
@@ -1331,12 +1336,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? Map<String, dynamic>.from(huaweiReport['huaweiPortrait'] as Map)
         : null;
     final huaweiHasXtstyle = huaweiReport['hasXtstyle'] == true;
-    final exportsGoogleMotion =
-        hasAppleLive &&
-        (appleLiveMode == AppleLivePhotoMode.googleHeic ||
-            appleLiveMode == AppleLivePhotoMode.googleJpeg);
     final admission = _config.outputContainer == OutputContainer.jpeg ||
-            exportsGoogleMotion
+            hasAppleLive
         ? (QueueItemStatus.pending, null)
         : _huaweiHdrAdmission(
             reportedHuaweiHdr: reportedHuaweiHdr,
@@ -1352,6 +1353,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       captureModeFolderName: folderName,
       classificationStatus: classification['status'] as String?,
       hdrKind: classification['hdrKind'] as String?,
+      sourceStyles: classification['sourceStyles'] as int? ?? 0,
+      sourcePortrait: classification['sourcePortrait'] == true,
       family: classification['family'] as String?,
       huaweiHdr: reportedHuaweiHdr,
       huaweiHasXtstyle: huaweiHasXtstyle,
@@ -1377,11 +1380,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.policyReason = null;
       }
     }
-    // The core's plan refuses exactly what a run would refuse for a
-    // standard HDR file or dual-layer HDR JPEG request, so the reason is known
-    // before conversion starts. Apple Live Photos exporting as Google Motion
-    // Photos take the dedicated Motion Photo exporter instead.
-    if (!item.exportsGoogleMotionPhoto) {
+    // A paired still can switch to Google export after import. Apply
+    // still-specific restrictions only when its actual target runs.
+    if (!item.hasAppleLivePair) {
       final refusal = planRefusal(probe.plan);
       if (refusal != null) {
         item.status = QueueItemStatus.failed;
@@ -1533,12 +1534,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       try {
         String effectivePath = path;
         var probe = await input.probeResult();
-        final defaultAppleMode = _config.effectiveAppleLivePhotoMode;
-        final wantsGoogleMotion =
-            probe.appleLiveDiscovery?['found'] == true &&
-            (defaultAppleMode == AppleLivePhotoMode.googleHeic ||
-                defaultAppleMode == AppleLivePhotoMode.googleJpeg);
-        if (probe.isIsoOutput && !wantsGoogleMotion) {
+        if (probe.isExistingStill) {
           final donor = _findOriginalDonorForConvertedFile(path);
           if (donor != null && !existing.contains(donor)) {
             debugPrint(
@@ -1622,8 +1618,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             appleLivePhotoMode: item.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
           );
-          if (item.exportsGoogleMotionPhoto &&
-              item.status == QueueItemStatus.failed) {
+          if (item.status == QueueItemStatus.failed) {
             item.status = QueueItemStatus.pending;
             item.errorMessage = null;
           }
@@ -1687,12 +1682,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final report = await XdRemuxService.diagnosePortrait(item.inputPath);
     return switch (report['portraitRejection']) {
       'oppo-edited-no-depth' => t(
-          '这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「Apple 人像」继续转换 HDR。',
-          'This OPPO Gallery edit has no original depth data. Use the camera original or turn off Apple Portrait to convert HDR.',
+          '这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「人像模式」继续转换 HDR。',
+          'This OPPO Gallery edit has no original depth data. Use the camera original or turn off Portrait Mode to convert HDR.',
         ),
       'oppo-no-depth' => t(
-          '这张照片缺少原始景深。请使用人像原图，或关闭「Apple 人像」继续转换 HDR。',
-          'This photo has no original depth data. Use the original portrait or turn off Apple Portrait to convert HDR.',
+          '这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。',
+          'This photo has no original depth data. Use the original portrait or turn off Portrait Mode to convert HDR.',
         ),
       _ => null,
     };
@@ -1738,7 +1733,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: Text(t('无法转换为 Apple 人像', 'Cannot convert to Apple Portrait')),
+        title: Text(t('无法启用人像模式', 'Cannot enable Portrait Mode')),
         content: Text([
           ...shown,
           if (more > 0) t('还有 $more 个文件', 'and $more more files'),
@@ -1812,6 +1807,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
     }
+  }
+
+  void _changeAppleLiveMode(QueueItem item, AppleLivePhotoMode? mode) {
+    if (mode == null || !_canEditQueue) return;
+    setState(() {
+      item.appleLivePhotoMode = mode;
+      item.status = QueueItemStatus.pending;
+      item.errorMessage = null;
+      item.outputPath = _config.outputPathFor(
+        item.inputPath,
+        fallbackDir: _androidOutputDir,
+        captureModeFolderName: item.captureModeFolderName,
+        appleLivePhotoMode: mode,
+        hasAppleLiveMovie: true,
+      );
+      item.outputPlanStatus = _computeOutputPlan(item.inputPath, item.outputPath);
+      _validateOutputPlans();
+    });
   }
 
   void _refreshOutputPaths({bool refreshAll = false}) {
@@ -2129,12 +2142,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     item.outputPath = outputPath;
     runConfig.backend = ConversionBackend.rust;
     item.backend = runConfig.backend;
-    // Styles (2 and 3) are kept on Live Photo pairs: when the paired still
-    // declares Photographic Styles, make_live_photo also writes the MOV style
-    // tracks Photos' Live Photo editor needs (live_photo_styles.rs, #46).
-    // PS3 injection is Rust-only.
-    if (runConfig.backend != ConversionBackend.rust) {
-      runConfig.applePhotographicStyles3 = false;
+    item.completedTarget = runConfig.outputTarget;
+    if (item.preservesAppleLivePhoto) {
+      runConfig.outputMode = OutputMode.apple;
+      runConfig.outputContainer = OutputContainer.heic;
+    }
+    final requested = RequestedLayers.of(runConfig);
+    if (item.hasAppleLivePair && !item.exportsGoogleMotionPhoto &&
+        item.hdrKind == 'iso' && runConfig.outputContainer == OutputContainer.heic) {
+      // Export the original layers unchanged unless the user asks for an
+      // upgrade. Verification still checks all requested layers.
+      if (item.sourceStyles >= (requested.styles3 ? 3 : 2)) {
+        runConfig.applePhotographicStyles = false;
+        runConfig.applePhotographicStyles3 = false;
+      }
+      if (item.sourcePortrait) runConfig.applePortrait = false;
     }
     final effectiveOppoCompatibility = runConfig.outputMode == OutputMode.apple
         ? OppoCompatMode.off
@@ -2237,25 +2259,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           outputWouldOverwriteInput(inputPath, outputPath)) {
         throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
       }
-      // Skip when the input (for HEIC) or existing output (for JPEG) already
-      // carries the result this run would produce.
-      final requested = RequestedLayers.of(runConfig);
+      if (item.hasAppleLivePair &&
+          (outputWouldOverwriteInput(inputPath, outputPath) ||
+              (item.preservesAppleLivePhoto && !runConfig.livePhotoBundle &&
+                  outputWouldOverwriteInput(item.appleLiveMoviePath!, livePhotoMoviePath(outputPath))))) {
+        throw StateError(t('输出不能覆盖原始照片或实况视频', 'Output must not overwrite the original photo or Live Photo video'));
+      }
+      final checkDestination = isJpegContainer || item.hasAppleLivePair;
+      final candidate = item.preservesAppleLivePhoto && runConfig.livePhotoBundle
+          ? livePhotoBundledPath(outputPath)
+          : (checkDestination ? outputPath : inputPath);
       if (runConfig.skipExisting &&
-          ((isJpegContainer &&
-                  File(outputPath).existsSync() &&
-                  await XdRemuxService.verifyOutputForBackend(
-                    runConfig.backend,
-                    outputPath,
-                    outputContainer: OutputContainer.jpeg,
-                  )) ||
-              (!isJpegContainer &&
-                  await XdRemuxService.verifyOutputForBackend(
-                    runConfig.backend,
-                    inputPath,
-                    applePhotographicStyles: requested.styles,
-                    applePhotographicStyles3: requested.styles3,
-                    applePortrait: requested.portrait,
-                  )))) {
+          (!checkDestination || File(candidate).existsSync()) &&
+          await XdRemuxService.verifyOutputForBackend(
+            runConfig.backend,
+            candidate,
+            outputContainer: runConfig.outputContainer,
+            applePhotographicStyles: requested.styles,
+            applePhotographicStyles3: requested.styles3,
+            applePortrait: requested.portrait,
+          ) &&
+          (!item.preservesAppleLivePhoto ||
+              await BackgroundFfi.run(
+                () => runConfig.livePhotoBundle
+                    ? XdRemuxFFI.livePhotoBundleValid(livePhotoBundleDir(candidate)!)
+                    : XdRemuxFFI.livePhotoPairValid(candidate, livePhotoMoviePath(candidate)),
+                label: 'verify-live-output',
+              ))) {
+        if (item.preservesAppleLivePhoto &&
+            !await BackgroundFfi.run(
+              () => XdRemuxFFI.livePhotoPairValid(
+                inputPath,
+                livePhotoMoviePath(candidate),
+              ),
+              label: 'verify-live-source',
+            )) {
+          throw StateError(t(
+            '已有实况照片与原片不匹配，请更换输出目录。',
+            'The existing Live Photo belongs to a different source. Choose another output folder.',
+          ));
+        }
+        if (checkDestination) item.outputPath = candidate;
         item.status = QueueItemStatus.skippedExisting;
         item.finishedAt = DateTime.now();
         item.progress = null;
@@ -2427,7 +2471,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.status = QueueItemStatus.cancelled;
         item.errorMessage = t('已取消', 'Cancelled');
       } else if (result['success'] == true) {
-        item.status = QueueItemStatus.converted;
         // Motion Photo policy 静帧+视频: after the still converts, export the
         // video stream(s) next to the output. Failures degrade to a note on
         // the card; the converted still is kept either way.
@@ -2509,6 +2552,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             );
             debugPrint('[XDRemux][motion] apple live pair failed: $e');
           }
+        }
+        if (item.status == QueueItemStatus.running) {
+          item.status = QueueItemStatus.converted;
         }
       } else {
         item.status = QueueItemStatus.failed;
@@ -2786,6 +2832,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _checkpoint!,
       item.inputPath,
       cpStatus,
+      outputPath: item.outputPath,
       error: item.errorMessage,
     );
     _saveCheckpoint();
@@ -3169,12 +3216,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       try {
         String effectivePath = path;
         var probe = await input.probeResult();
-        final defaultAppleMode = _config.effectiveAppleLivePhotoMode;
-        final wantsGoogleMotion =
-            probe.appleLiveDiscovery?['found'] == true &&
-            (defaultAppleMode == AppleLivePhotoMode.googleHeic ||
-                defaultAppleMode == AppleLivePhotoMode.googleJpeg);
-        if (probe.isIsoOutput && !wantsGoogleMotion) {
+        if (probe.isExistingStill) {
           final donor = transferInput == null
               ? _findOriginalDonorForConvertedFile(path)
               : null;
@@ -3246,8 +3288,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             appleLivePhotoMode: item.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
           );
-          if (item.exportsGoogleMotionPhoto &&
-              item.status == QueueItemStatus.failed) {
+          if (item.status == QueueItemStatus.failed) {
             item.status = QueueItemStatus.pending;
             item.errorMessage = null;
           }
@@ -4522,37 +4563,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final itemIndex = index - 1;
         final item = _queue[itemIndex];
         return MobileQueueCard(
+          outputTarget: _config.outputTarget,
           item: item,
           isSelected: itemIndex == _selectedIndex,
           onTap: () {
             setState(() => _selectedIndex = itemIndex);
             _handleItemTap(item);
           },
+          onDetails: PlatformX.isMobile ? null : () => _showPhotoDetails(item),
           onRetry: () => _retryItem(itemIndex),
           onRemove: () => _removeItem(itemIndex),
           onMotionModeChanged: (mode) {
             if (mode == null) return;
             setState(() => item.motionPhotoMode = mode);
           },
-          onAppleLiveModeChanged: (mode) {
-            if (mode == null) return;
-            setState(() {
-              item.appleLivePhotoMode = mode;
-              if (item.status != QueueItemStatus.converted &&
-                  item.status != QueueItemStatus.skippedExisting) {
-                item.outputPath = _config.outputPathFor(
-                  item.inputPath,
-                  fallbackDir: _androidOutputDir,
-                  captureModeFolderName: item.captureModeFolderName,
-                  appleLivePhotoMode: item.appleLivePhotoMode,
-                  hasAppleLiveMovie: item.hasAppleLivePair,
-                );
-                item.outputPlanStatus =
-                    _computeOutputPlan(item.inputPath, item.outputPath);
-              }
-            });
-            _validateOutputPlans();
-          },
+          onAppleLiveModeChanged: (mode) => _changeAppleLiveMode(item, mode),
         );
       },
     );
@@ -4590,6 +4615,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           itemCount: _queue.length,
           itemBuilder: (context, index) {
             return _PhotoCard(
+              outputTarget: _config.outputTarget,
               item: _queue[index],
               isSelected: index == _selectedIndex,
               onTap: () {
@@ -4613,26 +4639,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (mode == null) return;
                 setState(() => _queue[index].motionPhotoMode = mode);
               },
-              onAppleLiveModeChanged: (mode) {
-                if (mode == null) return;
-                setState(() {
-                  final item = _queue[index];
-                  item.appleLivePhotoMode = mode;
-                  if (item.status != QueueItemStatus.converted &&
-                      item.status != QueueItemStatus.skippedExisting) {
-                    item.outputPath = _config.outputPathFor(
-                      item.inputPath,
-                      fallbackDir: _androidOutputDir,
-                      captureModeFolderName: item.captureModeFolderName,
-                      appleLivePhotoMode: item.appleLivePhotoMode,
-                      hasAppleLiveMovie: item.hasAppleLivePair,
-                    );
-                    item.outputPlanStatus =
-                        _computeOutputPlan(item.inputPath, item.outputPath);
-                  }
-                });
-                _validateOutputPlans();
-              },
+              onAppleLiveModeChanged: (mode) => _changeAppleLiveMode(_queue[index], mode),
               onDetails: () => _showPhotoDetails(_queue[index]),
             );
           },
@@ -5058,6 +5065,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     setState(() {});
   }
 
+  void _updateAppleEditing(bool enabled) {
+    if (enabled && _gpuExcludesAppleEditing) _cfg.hardwareEncode = false;
+    _emit();
+  }
+
   void _setOutputTarget(OutputTarget target) {
     setState(() {
       switch (target) {
@@ -5251,6 +5263,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final appleEditing = _cfg.outputTarget == OutputTarget.appleHeic;
+
     final compact = MediaQuery.sizeOf(context).width < 600;
 
     return SizedBox(
@@ -5331,14 +5345,17 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       width: double.infinity,
                       child: SegmentedButton<OutputTarget>(
                         showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                          textStyle: compact ? theme.textTheme.labelMedium : theme.textTheme.labelLarge,
+                        ),
                         segments: OutputTarget.values
                             .map(
                               (target) => ButtonSegment<OutputTarget>(
                                 value: target,
                                 label: Text(
                                   target.appTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
                                 ),
                               ),
                             )
@@ -5417,118 +5434,78 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        _t(
-                          '这里写入的是可继续调节的数据，不会把风格直接烘焙进照片。',
-                          'These options write editable data; the look is not baked into the photo.',
-                        ),
+                        !appleEditing
+                            ? _t(
+                                '选择「Apple 标准 HEIC」后可启用以下功能。',
+                                'Select Apple Standard HEIC to enable these features.',
+                              )
+                            : _gpuExcludesAppleEditing
+                            ? _t(
+                                '开启任一功能后，可在 Apple“照片”中继续编辑，GPU 硬件编码将自动关闭。',
+                                'Enable any feature to edit in Apple Photos. GPU encoding will turn off.',
+                              )
+                            : _t(
+                                '转换后可在 Apple“照片”中继续调整以下效果。',
+                                'You can adjust these effects in Apple Photos after conversion.',
+                              ),
                       ),
                       const SizedBox(height: 4),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          _t(
-                            '摄影风格 2',
-                            'Photographic Styles 2',
-                          ),
-                        ),
+                        title: Text(_t('摄影风格 2', 'Photographic Styles 2')),
                         subtitle: Text(
                           _cfg.applePhotographicStyles3
                               ? _t(
-                                  '摄影风格 3 已包含摄影风格 2；如需单独调整，请先关闭摄影风格 3。',
-                                  'Photographic Styles 3 includes Photographic Styles 2; turn it off to change this.',
-                                )
-                              : _gpuExcludesAppleEditing
-                              ? _t(
-                                 '写入摄影风格数据，可在 Apple“照片”中调整色调、颜色和强度；自动使用 Apple 标准输出，并关闭 GPU 硬件编码。',
-                                 'Writes Photographic Styles data so tone, color and intensity can be adjusted in Apple Photos; selects Apple Standard output and disables GPU encoding.',
-                               )
-                              : _t(
-                                 '写入摄影风格数据，可在 Apple“照片”中调整色调、颜色和强度；自动使用 Apple 标准输出。',
-                                 'Writes Photographic Styles data so tone, color and intensity can be adjusted in Apple Photos; selects Apple Standard output.',
-                               ),
-                        ),
-                        value: _cfg.applePhotographicStyles,
-                        onChanged: _cfg.applePhotographicStyles3 ||
-                                _cfg.outputContainer == OutputContainer.jpeg
-                            ? null
-                            : (value) {
-                          setState(() {
-                            _cfg.applePhotographicStyles = value;
-                            if (value) {
-                              _cfg.outputMode = OutputMode.apple;
-                              _cfg.oppoCompatibility = OppoCompatMode.off;
-                              _cfg.oppoCameraTail = OppoCameraTailMode.off;
-                              if (_gpuExcludesAppleEditing) {
-                                _cfg.hardwareEncode = false;
-                              }
-                            }
-                          });
-                          _emit();
-                        },
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          _t(
-                            '摄影风格 3',
-                            'Photographic Styles 3',
-                          ),
-                        ),
-                        subtitle: Text(
-                          _gpuExcludesAppleEditing
-                              ? _t(
-                                  '在摄影风格 2 的基础上，还可在 Apple“照片”中调整质感（如柔肤、光晕、胶片）和颗粒，需要 iOS 27 或更高版本；自动使用 Apple 标准输出，并关闭 GPU 硬件编码。',
-                                  'Adds texture (such as Soft Skin, Glow or Film) and grain to Photographic Styles 2, adjustable in Apple Photos on iOS 27 or later; selects Apple Standard output and disables GPU encoding.',
+                                  '摄影风格 3 已包含摄影风格 2。如需单独调整，请先关闭摄影风格 3。',
+                                  'Photographic Styles 3 includes Styles 2. Turn off Styles 3 to change this setting.',
                                 )
                               : _t(
-                                  '在摄影风格 2 的基础上，还可在 Apple“照片”中调整质感（如柔肤、光晕、胶片）和颗粒，需要 iOS 27 或更高版本；自动使用 Apple 标准输出。',
-                                  'Adds texture (such as Soft Skin, Glow or Film) and grain to Photographic Styles 2, adjustable in Apple Photos on iOS 27 or later; selects Apple Standard output.',
+                                  '可在 Apple“照片”中调整色调、颜色和强度。',
+                                  'Adjust tone, color and intensity in Apple Photos.',
                                 ),
                         ),
-                        value: _cfg.applePhotographicStyles3,
-                        onChanged: _cfg.outputContainer == OutputContainer.jpeg
+                        value: _cfg.applePhotographicStyles,
+                        onChanged: !appleEditing || _cfg.applePhotographicStyles3
                             ? null
                             : (value) {
-                          setState(() {
-                            _cfg.applePhotographicStyles3 = value;
-                            if (value) {
-                              _cfg.outputMode = OutputMode.apple;
-                              _cfg.oppoCompatibility = OppoCompatMode.off;
-                              _cfg.oppoCameraTail = OppoCameraTailMode.off;
-                              if (_gpuExcludesAppleEditing) {
-                                _cfg.hardwareEncode = false;
-                              }
-                              // PS3 output carries the 2023 styles item too;
-                              // the plain-styles toggle becomes implied.
-                              _cfg.applePhotographicStyles = true;
-                              _cfg.backend = ConversionBackend.rust;
-                            }
-                          });
-                          _emit();
-                        },
+                                _cfg.applePhotographicStyles = value;
+                                _updateAppleEditing(value);
+                              },
                       ),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          _t('Apple 人像模式', 'Apple Portrait Mode'),
+                        title: Text(_t('摄影风格 3', 'Photographic Styles 3')),
+                        subtitle: Text(
+                          _t(
+                            '包含摄影风格 2，还可调整质感（如柔肤、光晕、胶片）和颗粒。需要 iOS 27 或更高版本。',
+                            'Includes Styles 2 and adds texture (Soft Skin, Glow or Film) and grain. Requires iOS 27 or later.',
+                          ),
                         ),
-                        value: _cfg.applePortrait,
-                        onChanged: _cfg.outputContainer == OutputContainer.jpeg
+                        value: _cfg.applePhotographicStyles3,
+                        onChanged: !appleEditing
                             ? null
                             : (value) {
-                          setState(() {
-                            _cfg.applePortrait = value;
-                            if (value) {
-                              _cfg.outputMode = OutputMode.apple;
-                              _cfg.oppoCompatibility = OppoCompatMode.off;
-                              _cfg.oppoCameraTail = OppoCameraTailMode.off;
-                              if (_gpuExcludesAppleEditing) {
-                                _cfg.hardwareEncode = false;
-                              }
-                            }
-                          });
-                          _emit();
-                        },
+                                _cfg.applePhotographicStyles3 = value;
+                                if (value) _cfg.applePhotographicStyles = true;
+                                _updateAppleEditing(value);
+                              },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(_t('人像模式', 'Portrait Mode')),
+                        subtitle: Text(
+                          _t(
+                            '保留原片的景深数据，可在 Apple“照片”中调整背景虚化强度。需要带景深数据的人像原图。',
+                            'Use the original depth data to adjust background blur in Apple Photos. Requires a portrait with depth data.',
+                          ),
+                        ),
+                        value: _cfg.applePortrait,
+                        onChanged: !appleEditing
+                            ? null
+                            : (value) {
+                                _cfg.applePortrait = value;
+                                _updateAppleEditing(value);
+                              },
                       ),
                     ],
                     const SizedBox(height: 8),
@@ -6155,6 +6132,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                 if (v) {
                                   _cfg.outputMode = OutputMode.oppo;
                                   _cfg.applePhotographicStyles = false;
+                                  _cfg.applePhotographicStyles3 = false;
                                   _cfg.applePortrait = false;
                                 }
                                 setState(() => _cfg.hardwareEncode = v);
@@ -6463,9 +6441,11 @@ class _FeatureChip extends StatelessWidget {
 /// Responsive queue item, public so layout regressions can be exercised with
 /// populated motion-photo data rather than only an empty home page.
 class MobileQueueCard extends StatelessWidget {
+  final OutputTarget outputTarget;
   final QueueItem item;
   final bool isSelected;
   final VoidCallback onTap;
+  final VoidCallback? onDetails;
   final VoidCallback onRetry;
   final VoidCallback onRemove;
   final ValueChanged<MotionPhotoMode?> onMotionModeChanged;
@@ -6473,9 +6453,11 @@ class MobileQueueCard extends StatelessWidget {
 
   const MobileQueueCard({
     super.key,
+    this.outputTarget = OutputTarget.oppoHeic,
     required this.item,
     required this.isSelected,
     required this.onTap,
+    this.onDetails,
     required this.onRetry,
     required this.onRemove,
     required this.onMotionModeChanged,
@@ -6501,18 +6483,13 @@ class MobileQueueCard extends StatelessWidget {
     if (item.status == QueueItemStatus.failed) {
       return item.errorMessage ?? t('转换未完成，轻触查看详情。', 'Conversion incomplete; tap for details.');
     }
-    if (item.status == QueueItemStatus.converted) {
-      return item.classificationLabel.isNotEmpty
-          ? item.classificationLabel
-          : t('转换完成', 'Converted');
-    }
     if (item.status == QueueItemStatus.skippedExisting ||
         item.status == QueueItemStatus.skippedPolicy) {
       return item.policyReason ?? item.outputPlanStatus.displayName;
     }
     return item.outputPlanStatus.blocksConversion
         ? item.outputPlanStatus.displayName
-        : item.classificationLabel;
+        : '';
   }
 
   @override
@@ -6580,87 +6557,14 @@ class MobileQueueCard extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 5),
-                      // Format chips: HDR kind (LHDR/UHDR) + capture mode.
-                      // The x6/x7 family is kept in the model for FFI/tests but
-                      // not shown — it duplicates the HDR kind for users.
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          if (item.hdrKind != null)
-                            _InfoChip(
-                              label: item.hdrKind!.toUpperCase(),
-                              color: item.hdrKind == 'uhdr'
-                                  ? theme.colorScheme.tertiary
-                                  : theme.colorScheme.primary,
-                            ),
-                          if (item.captureModeLabel != null &&
-                              item.captureModeLabel!.isNotEmpty)
-                            _InfoChip(
-                              label: item.captureModeLabel!,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          if (item.motionPhoto != null)
-                            _InfoChip(
-                              label: item.motionPhoto!.isDualStream
-                                  ? t('实况·双码流', 'Live · dual stream')
-                                  : (item.motionPhoto!.resolutionLabel.isNotEmpty
-                                      ? t('实况·${item.motionPhoto!.resolutionLabel}', 'Live · ${item.motionPhoto!.resolutionLabel}')
-                                      : t('实况', 'Live')),
-                              color: theme.colorScheme.tertiary,
-                            ),
-                        ],
+                      QueueSourceLabels(item: item),
+                      const SizedBox(height: 5),
+                      QueueOutputRow(
+                        item: item,
+                        target: outputTarget,
+                        onMotionModeChanged: onMotionModeChanged,
+                        onAppleLiveModeChanged: onAppleLiveModeChanged,
                       ),
-                      // Motion Photo per-card policy menu (pre-conversion).
-                      if (item.motionPhoto != null &&
-                          !item.status.isTerminal &&
-                          item.status != QueueItemStatus.running)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Wrap(
-                            spacing: 10,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                item.motionPhoto!.resolutionLabel.isNotEmpty
-                                    ? t('实况 ${item.motionPhoto!.resolutionLabel}', 'Live ${item.motionPhoto!.resolutionLabel}')
-                                    : t('实况 ${item.motionPhoto!.videoSizeLabel}', 'Live ${item.motionPhoto!.videoSizeLabel}'),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                              _MotionModeMenu(
-                                value: item.motionPhotoMode,
-                                onChanged: onMotionModeChanged,
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (item.hasAppleLivePair &&
-                          onAppleLiveModeChanged != null &&
-                          !item.status.isTerminal &&
-                          item.status != QueueItemStatus.running)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Wrap(
-                            spacing: 10,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                t('Apple 实况', 'Apple Live'),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                              _AppleLiveModeMenu(
-                                value: item.appleLivePhotoMode,
-                                onChanged: onAppleLiveModeChanged!,
-                              ),
-                            ],
-                          ),
-                        ),
                       if (item.appleLivePairError != null &&
                           !item.hasAppleLivePair)
                         Padding(
@@ -6677,17 +6581,19 @@ class MobileQueueCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                      const SizedBox(height: 5),
-                      Text(
-                        _supportingText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: item.status == QueueItemStatus.failed
-                              ? theme.colorScheme.error
-                              : theme.colorScheme.onSurfaceVariant,
+                      if (_supportingText.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          _supportingText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: item.status == QueueItemStatus.failed
+                                ? theme.colorScheme.error
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
+                      ],
                       // Per-file progress bar for the running item. Constrained to
                       // the column width so it never overflows the card.
                       if (item.status == QueueItemStatus.running) ...[
@@ -6716,42 +6622,53 @@ class MobileQueueCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (item.status != QueueItemStatus.running)
-                PopupMenuButton<_MobileQueueAction>(
-                  tooltip: t('项目操作', 'Item actions'),
-                  icon: const Icon(Icons.more_vert),
-                  onSelected: (action) {
-                    switch (action) {
-                      case _MobileQueueAction.retry:
-                        onRetry();
-                      case _MobileQueueAction.remove:
-                        onRemove();
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    if (canRetry || item.isSuccessful)
-                      PopupMenuItem(
-                        value: _MobileQueueAction.retry,
-                        child: ListTile(
-                          leading: const Icon(Icons.refresh),
-                          title: Text(
-                            item.isSuccessful
-                                ? t('重新转换', 'Re-convert')
-                                : t('重新尝试', 'Retry'),
-                          ),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                    PopupMenuItem(
-                      value: _MobileQueueAction.remove,
-                      child: ListTile(
-                        leading: const Icon(Icons.delete_outline),
-                        title: Text(t('移出队列', 'Remove from queue')),
-                        contentPadding: EdgeInsets.zero,
-                      ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (onDetails != null)
+                    IconButton(
+                      tooltip: t('照片详情', 'Photo details'),
+                      icon: const Icon(Icons.info_outline),
+                      onPressed: onDetails,
                     ),
-                  ],
-                ),
+                  if (item.status != QueueItemStatus.running)
+                    PopupMenuButton<_MobileQueueAction>(
+                      tooltip: t('项目操作', 'Item actions'),
+                      icon: const Icon(Icons.more_vert),
+                      onSelected: (action) {
+                        switch (action) {
+                          case _MobileQueueAction.retry:
+                            onRetry();
+                          case _MobileQueueAction.remove:
+                            onRemove();
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        if (canRetry || item.isSuccessful)
+                          PopupMenuItem(
+                            value: _MobileQueueAction.retry,
+                            child: ListTile(
+                              leading: const Icon(Icons.refresh),
+                              title: Text(
+                                item.isSuccessful
+                                    ? t('重新转换', 'Re-convert')
+                                    : t('重新尝试', 'Retry'),
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        PopupMenuItem(
+                          value: _MobileQueueAction.remove,
+                          child: ListTile(
+                            leading: const Icon(Icons.delete_outline),
+                            title: Text(t('移出队列', 'Remove from queue')),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
             ],
           ),
         ),
@@ -6802,194 +6719,10 @@ class _MobileStatusPill extends StatelessWidget {
   }
 }
 
-/// Small non-interactive chip for the queue card metadata row
-/// (LHDR/UHDR, X6/X7, capture mode).
-/// Compact per-card Motion Photo policy menu (Live Photo 合成 / 仅静帧 / 拆分静帧 + 视频).
-class _MotionModeMenu extends StatelessWidget {
-  final MotionPhotoMode value;
-  final ValueChanged<MotionPhotoMode?> onChanged;
-
-  const _MotionModeMenu({required this.value, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return PopupMenuButton<MotionPhotoMode>(
-      initialValue: value,
-      onSelected: onChanged,
-      padding: EdgeInsets.zero,
-      itemBuilder: (context) => MotionPhotoMode.values
-          .map(
-            (mode) => PopupMenuItem<MotionPhotoMode>(
-              value: mode,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(mode.displayName),
-                  if (mode == MotionPhotoMode.stillAndVideo)
-                    Text(t('仅提取视频，不生成 Apple 配对 ID', 'Extracts video only; no Apple pairing ID'),
-                        style: theme.textTheme.bodySmall),
-                ],
-              ),
-            ),
-          )
-          .toList(),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        constraints: const BoxConstraints(minHeight: 36),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.tertiary.withAlpha(24),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: theme.colorScheme.tertiary.withAlpha(90)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              // Size against every option, but paint/expose only the selected
-              // one. Otherwise short labels can move this control between Wrap
-              // runs or remove a text line, shifting the card and queue below.
-              child: IndexedStack(
-                index: MotionPhotoMode.values.indexOf(value),
-                alignment: AlignmentDirectional.centerStart,
-                children: [
-                  for (final mode in MotionPhotoMode.values)
-                    Text(
-                      mode.displayName,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.tertiary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.arrow_drop_down,
-              size: 16,
-              color: theme.colorScheme.tertiary,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _InfoChip extends StatelessWidget {
-  final String label;
-  final Color color;
-
-  const _InfoChip({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withAlpha(20),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-/// Small pill layered on top of the thumbnail image (dark backdrop for
-/// legibility over arbitrary photo content). Used by the desktop photo card.
-class _OverlayChip extends StatelessWidget {
-  final String label;
-  final Color color;
-
-  const _OverlayChip({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: Colors.black.withAlpha(160),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// Desktop photo card (grid cell)
-// ============================================================================
-
-class _AppleLiveModeMenu extends StatelessWidget {
-  final AppleLivePhotoMode value;
-  final ValueChanged<AppleLivePhotoMode?> onChanged;
-
-  const _AppleLiveModeMenu({required this.value, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return PopupMenuButton<AppleLivePhotoMode>(
-      initialValue: value,
-      onSelected: onChanged,
-      padding: EdgeInsets.zero,
-      itemBuilder: (context) => AppleLivePhotoMode.values
-          .map(
-            (mode) => PopupMenuItem<AppleLivePhotoMode>(
-              value: mode,
-              child: Text(mode.displayName),
-            ),
-          )
-          .toList(),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        constraints: const BoxConstraints(minHeight: 28),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.secondary.withAlpha(24),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: theme.colorScheme.secondary.withAlpha(90)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              value.displayName,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.secondary,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.arrow_drop_down,
-              size: 16,
-              color: theme.colorScheme.secondary,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _PhotoCard extends StatelessWidget {
   static final Map<String, Uint8List?> _thumbCache = {};
 
+  final OutputTarget outputTarget;
   final QueueItem item;
   final bool isSelected;
   final VoidCallback onTap;
@@ -7002,6 +6735,7 @@ class _PhotoCard extends StatelessWidget {
   final VoidCallback onDetails;
 
   const _PhotoCard({
+    required this.outputTarget,
     required this.item,
     required this.isSelected,
     required this.onTap,
@@ -7046,46 +6780,12 @@ class _PhotoCard extends StatelessWidget {
                     outputPath: item.outputPath,
                     isConverted: isDone,
                   ),
-                  // Format chips: HDR kind (LHDR/UHDR) + capture mode.
-                  // Same set as the mobile queue card (family intentionally
-                  // omitted — see the queue card comment).
-                  if (item.hdrKind != null ||
-                      (item.captureModeLabel != null &&
-                          item.captureModeLabel!.isNotEmpty) ||
-                      item.motionPhoto != null)
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        alignment: WrapAlignment.end,
-                        children: [
-                          if (item.hdrKind != null)
-                            _OverlayChip(
-                              label: item.hdrKind!.toUpperCase(),
-                              color: item.hdrKind == 'uhdr'
-                                  ? theme.colorScheme.tertiary
-                                  : theme.colorScheme.primary,
-                            ),
-                          if (item.captureModeLabel != null &&
-                              item.captureModeLabel!.isNotEmpty)
-                            _OverlayChip(
-                              label: item.captureModeLabel!,
-                              color: Colors.white,
-                            ),
-                          if (item.motionPhoto != null)
-                            _OverlayChip(
-                              label: item.motionPhoto!.isDualStream
-                                  ? t('实况·双码流', 'Live · dual stream')
-                                  : (item.motionPhoto!.resolutionLabel.isNotEmpty
-                                      ? t('实况·${item.motionPhoto!.resolutionLabel}', 'Live · ${item.motionPhoto!.resolutionLabel}')
-                                      : t('实况', 'Live')),
-                              color: theme.colorScheme.tertiary,
-                            ),
-                        ],
-                      ),
-                    ),
+                  Positioned(
+                    top: 6,
+                    left: 6,
+                    right: 6,
+                    child: QueueSourceLabels(item: item, overlay: true),
+                  ),
                   if (isRunning)
                     Positioned(
                       left: 0,
@@ -7179,21 +6879,6 @@ class _PhotoCard extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  if (item.motionPhoto != null &&
-                      !item.status.isTerminal &&
-                      item.status != QueueItemStatus.running)
-                    _MotionModeMenu(
-                      value: item.motionPhotoMode,
-                      onChanged: onMotionModeChanged,
-                    ),
-                  if (item.hasAppleLivePair &&
-                      onAppleLiveModeChanged != null &&
-                      !item.status.isTerminal &&
-                      item.status != QueueItemStatus.running)
-                    _AppleLiveModeMenu(
-                      value: item.appleLivePhotoMode,
-                      onChanged: onAppleLiveModeChanged!,
-                    ),
                   if (item.isSuccessful)
                     _cardAction(
                       theme,
@@ -7225,6 +6910,15 @@ class _PhotoCard extends StatelessWidget {
                     tooltip: t('移出队列', 'Remove from queue'),
                   ),
                 ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
+              child: QueueOutputRow(
+                item: item,
+                target: outputTarget,
+                onMotionModeChanged: onMotionModeChanged,
+                onAppleLiveModeChanged: onAppleLiveModeChanged,
               ),
             ),
           ],

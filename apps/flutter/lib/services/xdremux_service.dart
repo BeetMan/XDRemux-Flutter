@@ -576,6 +576,7 @@ class XdRemuxService {
   static const _keyOppoCompat = 'oppoCompatibility';
   static const _keyOppoCameraTail = 'oppoCameraTail';
   static const _keyApplePhotographicStyles = 'applePhotographicStyles';
+  static const _keyApplePhotographicStyles3 = 'applePhotographicStyles3';
   static const _keyApplePortrait = 'applePortrait';
   static const _keySkipExisting = 'skipExisting';
   static const _keyMaxConcurrentJobs = 'maxConcurrentJobs';
@@ -618,6 +619,8 @@ class XdRemuxService {
       ),
       applePhotographicStyles:
           prefs.getBool(_keyApplePhotographicStyles) ?? false,
+      applePhotographicStyles3:
+          prefs.getBool(_keyApplePhotographicStyles3) ?? false,
       applePortrait: prefs.getBool(_keyApplePortrait) ?? false,
       skipExisting: prefs.getBool(_keySkipExisting) ?? true,
       maxConcurrentJobs: prefs.getInt(_keyMaxConcurrentJobs) ?? 4,
@@ -655,6 +658,10 @@ class XdRemuxService {
     await prefs.setBool(
       _keyApplePhotographicStyles,
       config.applePhotographicStyles,
+    );
+    await prefs.setBool(
+      _keyApplePhotographicStyles3,
+      config.applePhotographicStyles3,
     );
     await prefs.setBool(_keyApplePortrait, config.applePortrait);
     await prefs.setBool(_keySkipExisting, config.skipExisting);

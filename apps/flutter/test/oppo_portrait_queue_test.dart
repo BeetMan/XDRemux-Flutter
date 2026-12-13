@@ -45,7 +45,7 @@ void main() {
         }
       });
       await tester.pump(const Duration(milliseconds: 350));
-      expect(find.text('无法转换为 Apple 人像'), findsOneWidget);
+      expect(find.text('无法启用人像模式'), findsOneWidget);
       final message = tester
           .widget<Text>(
             find.descendant(

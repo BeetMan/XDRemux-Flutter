@@ -372,6 +372,8 @@ class CheckpointService {
         captureModeFolderName: item.captureModeFolderName,
         classificationStatus: item.classificationStatus,
         hdrKind: item.hdrKind,
+        sourceStyles: item.sourceStyles,
+        sourcePortrait: item.sourcePortrait,
         family: item.family,
         huaweiHdr: item.huaweiHdr,
         huaweiHasXtstyle: item.huaweiHasXtstyle,
@@ -389,11 +391,13 @@ class CheckpointService {
     Checkpoint checkpoint,
     String inputPath,
     CheckpointItemStatus status, {
+    required String outputPath,
     String? error,
   }) {
     for (final item in checkpoint.items) {
       if (item.inputPath == inputPath) {
         item.status = status;
+        item.outputPath = outputPath;
         item.error = error;
         item.finishedAt = DateTime.now();
         break;

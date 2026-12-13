@@ -85,6 +85,8 @@ void main() {
         captureModeFolderName: '人像',
         classificationStatus: null,
         hdrKind: 'x7',
+        sourcePortrait: true,
+        sourceStyles: 2,
         family: 'x7',
         motionPhoto: const {
           'kind': 'oppoLivePhotoDualStream',
@@ -101,6 +103,8 @@ void main() {
       expect(restored.captureModeKey, 'portrait');
       expect(restored.captureModeFolderName, '人像');
       expect(restored.hdrKind, 'x7');
+      expect(restored.sourcePortrait, isTrue);
+      expect(restored.sourceStyles, 2);
       expect(restored.motionPhoto, isNotNull);
       expect(restored.motionPhoto!['kind'], 'oppoLivePhotoDualStream');
       expect(restored.motionPhoto!['streamCount'], 2);
@@ -155,6 +159,33 @@ void main() {
         restored.items.single.motionPhoto?['kind'],
         'androidMotionPhotoV1',
       );
+    });
+
+    test('skipped Live Photo retains its published bundle path', () {
+      final checkpoint = Checkpoint(
+        header: CheckpointHeader(
+          configHash: 'abc',
+          totalJobs: 1,
+          startedAt: DateTime.utc(2026),
+          appVersion: '0.5.0',
+        ),
+        items: [
+          CheckpointItem(
+            inputPath: '/in/a.heic',
+            outputPath: '/out/a.heic',
+            status: CheckpointItemStatus.pending,
+          ),
+        ],
+      );
+      CheckpointService.updateItemStatus(
+        checkpoint,
+        '/in/a.heic',
+        CheckpointItemStatus.skippedExisting,
+        outputPath: '/out/a.pvt/a.heic',
+      );
+      final restored = Checkpoint.fromJsonl(checkpoint.toJsonl())!.items.single;
+      expect(restored.status, CheckpointItemStatus.skippedExisting);
+      expect(restored.outputPath, '/out/a.pvt/a.heic');
     });
 
     test('old checkpoint JSONL without new fields still restores', () {
