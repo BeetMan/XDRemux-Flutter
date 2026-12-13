@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +54,8 @@ def main():
     parser.add_argument("--json", type=Path, help="raw JSON report path")
     parser.add_argument("--skip-install", action="store_true",
                         help="reuse the probe already installed on the device")
+    parser.add_argument("--force-install", action="store_true",
+                        help="rebuild and reinstall the probe even when it is already installed")
     parser.add_argument("--install-timeout", type=int, default=300)
     parser.add_argument("--push-timeout", type=int, default=300)
     parser.add_argument("--probe-timeout", type=int, default=180,
@@ -69,13 +72,50 @@ def main():
     except (AdbTimeout, RuntimeError) as error:
         print(f"[android-stage] wake-up failed: {error}", file=sys.stderr)
 
-    if not arguments.skip_install:
+    installed = False
+    if not arguments.force_install:
+        try:
+            listing = adb_run(adb, [*prefix, "shell", "pm", "list", "packages", hdr_probe.PACKAGE], 60)
+            installed = f"package:{hdr_probe.PACKAGE}" in listing
+        except (AdbTimeout, RuntimeError):
+            installed = False
+    if installed:
+        print(f"[android-stage] {hdr_probe.PACKAGE} already installed, reusing "
+              "(pass --force-install to rebuild)", flush=True)
+    elif not arguments.skip_install:
         work = Path(tempfile.mkdtemp(prefix="xdremux-hdr-stage-"))
         print("[android-stage] building the probe APK …", flush=True)
         apk = hdr_probe.build(sdk, work)
         started = time.time()
         adb_run(adb, [*prefix, "install", "-r", "-t", apk], arguments.install_timeout)
         print(f"[android-stage] installed in {time.time() - started:.0f}s", flush=True)
+
+    # 一次性把全部样本推进暂存目录，再逐文件 `mv` 到各自目录：无线 ADB 下每次 adb
+    # 往返都要 1 秒左右，逐文件 rm+mkdir+push+chmod 四次往返是整批耗时的大头。
+    # 同名文件（不同目录下的同名产物）不能走暂存目录——后推的会覆盖先推的，所以这类
+    # 样本仍然逐个直接推进自己的目录。
+    present = [sample for sample in arguments.samples if sample.is_file()]
+    name_counts = Counter(sample.name for sample in present)
+    batch = [sample for sample in present if name_counts[sample.name] == 1]
+    direct_names = {sample.name for sample in present if name_counts[sample.name] > 1}
+    if direct_names:
+        print(f"[android-stage] {len(direct_names)} duplicate file name(s) pushed individually: "
+              f"{', '.join(sorted(direct_names))}", flush=True)
+    stage_dir = f"{REMOTE_ROOT}/stage"
+    try:
+        adb_run(adb, [*prefix, "shell", f"rm -rf {REMOTE_ROOT} && mkdir -p {stage_dir}"], 120)
+        if batch:
+            try:
+                adb_run(adb, [*prefix, "push", *batch, f"{stage_dir}/"],
+                        max(arguments.push_timeout, 20 * len(batch)))
+            except (AdbTimeout, RuntimeError) as error:
+                print(f"[android-stage] batch push failed ({error}); falling back to per-file push",
+                      file=sys.stderr)
+                for sample in batch:
+                    adb_run(adb, [*prefix, "push", sample, f"{stage_dir}/"], arguments.push_timeout)
+        adb_run(adb, [*prefix, "shell", f"chmod -R 755 {REMOTE_ROOT}"], 120)
+    except (AdbTimeout, RuntimeError) as error:
+        print(f"[android-stage] staging failed: {error}", file=sys.stderr)
 
     files, device = [], {}
     for index, sample in enumerate(arguments.samples):
@@ -85,10 +125,14 @@ def main():
             continue
         remote_dir = f"{REMOTE_ROOT}/{index}"
         try:
-            adb_run(adb, [*prefix, "shell", "rm", "-rf", remote_dir], 60)
-            adb_run(adb, [*prefix, "shell", "mkdir", "-p", remote_dir], 60)
-            adb_run(adb, [*prefix, "push", sample, f"{remote_dir}/"], arguments.push_timeout)
-            adb_run(adb, [*prefix, "shell", "chmod", "-R", "755", REMOTE_ROOT], 60)
+            if name in direct_names:
+                adb_run(adb, [*prefix, "shell", f"rm -rf {remote_dir} && mkdir -p {remote_dir}"], 120)
+                adb_run(adb, [*prefix, "push", sample, f"{remote_dir}/"], arguments.push_timeout)
+                adb_run(adb, [*prefix, "shell", f"chmod -R 755 {remote_dir}"], 120)
+            else:
+                adb_run(adb, [*prefix, "shell",
+                              f"rm -rf {remote_dir} && mkdir -p {remote_dir} && "
+                              f"mv {stage_dir}/{name} {remote_dir}/ && chmod -R 755 {remote_dir}"], 120)
             started = time.time()
             output = adb_run(adb, [*prefix, "shell", "am", "instrument", "-w", "-r",
                                    "-e", "samplesDir", remote_dir,

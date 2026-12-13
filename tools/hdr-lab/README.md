@@ -8,10 +8,11 @@
 | 文件 | 作用 |
 | --- | --- |
 | `manifest.example.json` | 黄金样本清单模板（8 类输入、配方、实况对）。复制成 `manifest.json` 后按本机路径改。 |
-| `run_lab.py` | 编排器：生成任务、调用 Rust 驱动、跑两端的系统探针、合并报告并标红回归。 |
+| `run_lab.py` | 编排器：生成任务、调用 Rust 驱动、并行跑 macOS / Android / 像素三个探测阶段、合并报告并标红回归。 |
 | `macos_probe.swift` | macOS 系统层探针：ImageIO 类型/尺寸/方向、HDR 与 ISO 增益映射辅助数据、Core Image `expandToHDR` 余量与线性渲染峰值。 |
 | `xdremux/rust/src/bin/hdr_lab.rs` | Rust 批处理驱动：`convert` / `motion` / `pair` / `inspect` 四类任务，产物统一做结构回读。 |
-| `android_stage.py` | Android 阶段驱动：APK 只装一次，逐文件推送 + `am instrument`（带超时），复用 `tools/android/hdr_probe.py` 的构建、解析与渲染。 |
+| `android_stage.py` | Android 阶段驱动：探针已装则复用、批量推送后逐文件 `mv`、逐文件 `am instrument`（带超时），复用 `tools/android/hdr_probe.py` 的构建、解析与渲染。 |
+| `oppo_tail.py` | OPPO 兼容标记（`QTI ` 尾部）的 `list` / `extract` / `inject`：可中和清单条目、选择注入位置（`before-mpvd` / `eof`）。变体实验专用。 |
 
 `manifest.json` 与所有产物都不入 Git（`.gitignore` 已忽略 `manifest.json`；产物写在 `outputRoot`）。
 
@@ -31,14 +32,18 @@ cargo build -p xdremux-core --bin hdr_lab
 ## 运行
 
 ```sh
-python3 tools/hdr-lab/run_lab.py                       # 全量
+python3 tools/hdr-lab/run_lab.py                       # 常规回归：Android 只推产物，像素阶段默认开启
+python3 tools/hdr-lab/run_lab.py --mode full           # 连源样本一起推上设备（更慢）
 python3 tools/hdr-lab/run_lab.py --only oppo-uhdr      # 只跑某几个样本 / 实况对
 python3 tools/hdr-lab/run_lab.py --no-android          # 没有设备时
-python3 tools/hdr-lab/run_lab.py --pixels              # 追加 P0-1 FFmpeg 像素校验（慢）
+python3 tools/hdr-lab/run_lab.py --no-pixels           # 跳过 P0-1 像素阶段
+python3 tools/hdr-lab/run_lab.py --sequential          # 三个探测阶段串行（默认并行）
+python3 tools/hdr-lab/run_lab.py --reuse --no-macos --no-pixels   # 只重跑 Android 阶段
 ```
 
 报告默认写到 `<outputRoot>/<run-id>/report.md`，原始数据同目录：
-`jobs.json`、`rust-results.json`、`android-report.json`、`android-report.md`。
+`jobs.json`、`rust-results.json`、`android-report.json`、`android-report.md`、`hdr-pixels.md`。
+报告末尾的「耗时」小节给出各阶段与总墙钟（门槛 300 秒）。
 
 ## 判定口径
 
@@ -54,5 +59,6 @@ python3 tools/hdr-lab/run_lab.py --pixels              # 追加 P0-1 FFmpeg 像�
 
 - Google Motion Photo 的输出文件名必须在扩展名前以 `MP` 结尾（核心校验），编排器已按此命名。
 - 共享管线拒绝把 ISO 源导出为 OPPO 兼容 HEIC，因此「带 OPPO 兼容标记的 Motion Photo HEIC」
-  无法由本实验室产出，需要手工构造容器后再上机。
+  无法由本实验室产出，需要用 `oppo_tail.py` 手工构造容器后再上机。
 - 设备休眠时 `adb install` 会挂住，编排器在 Android 阶段前会先发 `KEYCODE_WAKEUP`。
+- 批量推送要求样本文件名唯一；不同目录下的同名产物会自动退回逐个直推。

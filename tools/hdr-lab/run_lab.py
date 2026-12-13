@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -208,6 +209,16 @@ def pixel_stage(samples, work_dir, exif_variants):
     return result.returncode == 0, report_path if report_path.exists() else None
 
 
+def timed(name, function, *arguments, **keywords):
+    """跑一个阶段并记录墙钟耗时，供报告的耗时小节使用。"""
+    started = time.time()
+    try:
+        return name, function(*arguments, **keywords), time.time() - started
+    except SystemExit as error:  # 阶段失败不该拖垮整轮
+        log(f"{name} stage aborted: {error}")
+        return name, None, time.time() - started
+
+
 def effective_transform(readback):
     """(imir 轴, irot 圈数)：容器变换优先，否则退回 Exif 方向。"""
     if not readback:
@@ -306,17 +317,26 @@ def main():
     parser.add_argument("--out", help="Markdown report path (default: <outputRoot>/<run>/report.md)")
     parser.add_argument("--run-id", default=time.strftime("%Y%m%d-%H%M%S"))
     parser.add_argument("--only", nargs="*", default=[], help="restrict to these sample / pair ids")
+    parser.add_argument("--mode", choices=("regression", "full"), default="regression",
+                        help="regression（默认）= Android 只推产物；full = 源样本也推，耗时更长")
+    parser.add_argument("--android-include-sources", action="store_true",
+                        help="回归模式下也把源样本推上设备")
     parser.add_argument("--no-macos", action="store_true")
     parser.add_argument("--no-android", action="store_true")
     parser.add_argument("--android-skip-install", action="store_true",
                         help="reuse the probe APK already installed on the device")
     parser.add_argument("--reuse-android", action="store_true",
                         help="reuse <outputRoot>/<run-id>/android-report.json")
-    parser.add_argument("--pixels", action="store_true", help="also run the P0-1 FFmpeg pixel stage")
+    parser.add_argument("--pixels", action="store_true",
+                        help="(已默认开启) also run the P0-1 FFmpeg pixel stage")
+    parser.add_argument("--no-pixels", action="store_true", help="skip the P0-1 pixel stage")
     parser.add_argument("--pixel-exif-variants", action="store_true")
+    parser.add_argument("--sequential", action="store_true",
+                        help="run the probe stages one after another (default: in parallel)")
     parser.add_argument("--reuse", action="store_true",
                         help="reuse <outputRoot>/<run-id>/rust-results.json and skip the Rust stage")
     arguments = parser.parse_args()
+    wall_started = time.time()
 
     manifest_path = Path(arguments.manifest)
     if not manifest_path.exists():
@@ -333,13 +353,16 @@ def main():
     if not jobs:
         raise SystemExit("manifest produced no jobs")
     results_path = out_dir / "rust-results.json"
+    timings = {}
     if arguments.reuse:
         if not results_path.exists():
             raise SystemExit(f"--reuse needs {results_path}")
         log(f"reusing {results_path}")
         results = {entry["id"]: entry for entry in json.loads(results_path.read_text())["results"]}
     else:
+        rust_started = time.time()
         results = run_rust(jobs, out_dir)
+        timings["Rust 批处理"] = time.time() - rust_started
 
     paths = []
     for record in records:
@@ -347,27 +370,56 @@ def main():
         if path.is_file() and str(path) not in paths:
             paths.append(str(path))
 
-    macos, macos_system = ({}, "?")
-    if not arguments.no_macos and paths:
-        log(f"macOS probe on {len(paths)} file(s)")
-        macos, macos_system = macos_probe(paths, out_dir)
+    # 常规回归只推产物：源样本的 Android 结论上一轮已经建立，重复推送只是白等设备。
+    output_paths = {record["path"] for record in records if record["role"] != "source"}
+    probe_sources = arguments.mode == "full" or arguments.android_include_sources
+    android_paths = paths if probe_sources else [p for p in paths if p in output_paths]
 
-    android, android_report = ({}, None)
+    pixel_samples = []
+    for record in records:
+        if record["role"] == "source" and not record.get("expectFailure") and record["path"] not in pixel_samples:
+            pixel_samples.append(record["path"])
+
     android_json = out_dir / "android-report.json"
+    android, android_report = ({}, None)
     if arguments.reuse_android and android_json.exists():
         log(f"reusing {android_json}")
         android_report = json.loads(android_json.read_text())
         android = {entry.get("file"): entry for entry in android_report.get("files", [])}
-    elif not arguments.no_android and paths:
-        log(f"Android probe on {len(paths)} file(s)")
-        outcome = android_probe(paths, out_dir, arguments.android_skip_install)
-        if outcome:
-            android, android_report = outcome
 
+    stages = []
+    if not arguments.no_macos and paths:
+        log(f"macOS probe on {len(paths)} file(s)")
+        stages.append(("macOS 探针", lambda: macos_probe(paths, out_dir)))
+    if not arguments.reuse_android and not arguments.no_android and android_paths:
+        log(f"Android probe on {len(android_paths)} file(s)"
+            + ("" if probe_sources else "（回归模式：只推产物）"))
+        stages.append(("Android 探针", lambda: android_probe(android_paths, out_dir,
+                                                           arguments.android_skip_install)))
+    if not arguments.no_pixels and pixel_samples:
+        stages.append(("P0-1 像素", lambda: pixel_stage(pixel_samples, out_dir,
+                                                       arguments.pixel_exif_variants)))
+
+    macos, macos_system = ({}, "?")
     pixel_ok, pixel_report = (None, None)
-    if arguments.pixels:
-        sources = [record["path"] for record in records if record["role"] == "source"]
-        pixel_ok, pixel_report = pixel_stage(sources, out_dir, arguments.pixel_exif_variants)
+    if stages:
+        if arguments.sequential or len(stages) == 1:
+            outcomes = [timed(name, function) for name, function in stages]
+        else:
+            log(f"running {len(stages)} probe stage(s) in parallel")
+            with ThreadPoolExecutor(max_workers=len(stages)) as pool:
+                futures = [pool.submit(timed, name, function) for name, function in stages]
+                outcomes = [future.result() for future in as_completed(futures)]
+        for name, value, seconds in outcomes:
+            timings[name] = seconds
+            log(f"{name} finished in {seconds:.1f}s")
+            if name == "macOS 探针" and value:
+                macos, macos_system = value
+            elif name == "Android 探针" and value:
+                android, android_report = value
+            elif name == "P0-1 像素" and value:
+                pixel_ok, pixel_report = value
+    wall_total = time.time() - wall_started
 
     by_id = {record["id"]: record for record in records}
     source_readback = {record["sample"]: results.get(record["id"], {}).get("readback")
@@ -457,13 +509,17 @@ def main():
         readback = results.get(record["id"], {}).get("readback") or {}
         size = display_size(readback)
         details = readback.get("details") or {}
+        android_entry = android.get(Path(record["path"]).name)
+        android_cell = android_text(android_entry)
+        if android_entry is None and not probe_sources and not arguments.reuse_android:
+            android_cell = "未探测（回归模式）"
         lines.append("| " + " | ".join([
             record["category"], Path(record["path"]).name,
             f"{size[0]}×{size[1]}" if size else "—",
             f"Exif {readback.get('exifOrientation', '—')} → {transform_text(effective_transform(readback))}",
             details.get("hdrKind", "—"), gain_text(readback),
             macos_text(macos.get(record["path"])),
-            android_text(android.get(Path(record["path"]).name)),
+            android_cell,
         ]) + " |")
 
     lines += ["", "## 回归标记", ""]
@@ -475,6 +531,15 @@ def main():
         lines += ["", "## P0-1 像素校验", "",
                   f"- 结果：{'通过' if pixel_ok else '失败'}",
                   f"- 报告：`{pixel_report}`" if pixel_report else "- 未生成报告文件"]
+        if not pixel_ok:
+            lines.append("- 说明：像素阶段按样本逐条判定，未通过项见像素报告；该阶段失败不影响上面的结构/系统层结论。")
+    lines += ["", "## 耗时", "",
+              f"- 模式：`{arguments.mode}`"
+              + ("" if probe_sources else f"（Android 只推产物 {len(android_paths)} 个文件）"),
+              f"- 并行：{'否' if arguments.sequential or len(stages) <= 1 else '是'}"]
+    for name, seconds in timings.items():
+        lines.append(f"- {name}：{seconds:.0f}s")
+    lines.append(f"- 总墙钟：{wall_total:.0f}s（门槛 300s）")
 
     report_path = Path(arguments.out) if arguments.out else out_dir / "report.md"
     report_path.write_text("\n".join(lines) + "\n")
