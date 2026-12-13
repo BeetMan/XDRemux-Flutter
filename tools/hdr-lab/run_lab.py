@@ -50,7 +50,24 @@ def load_manifest(path):
 
 def resolve(root, relative):
     path = Path(relative)
-    return path if path.is_absolute() else Path(root) / path
+    resolved = path if path.is_absolute() else Path(root) / path
+    return resolved.resolve()
+
+
+def index_android_entries(report):
+    """Index Android entries by normalized full path (falling back to basename for legacy reports)."""
+    indexed = {}
+    for entry in (report or {}).get("files", []):
+        if entry.get("path"):
+            indexed[str(Path(entry["path"]).resolve())] = entry
+        elif entry.get("file"):
+            indexed[entry["file"]] = entry
+    return indexed
+
+
+def lookup_android(android_map, file_path):
+    key = str(Path(file_path).resolve())
+    return android_map.get(key) or android_map.get(Path(file_path).name)
 
 
 def extension_for(recipe_name, config):
@@ -73,7 +90,8 @@ def build_jobs(manifest, out_dir, only):
         category = sample.get("category", sample["id"])
         jobs.append({"id": f"{sample['id']}::source", "kind": "inspect", "path": str(source)})
         records.append({"id": f"{sample['id']}::source", "role": "source", "sample": sample["id"],
-                        "category": category, "path": str(source)})
+                        "category": category, "path": str(source),
+                        "expectFailure": bool(sample.get("expectFailure"))})
         for recipe_name in sample.get("recipes", []):
             config = recipes[recipe_name]
             output = out_dir / sample["id"] / f"{source.stem}_{recipe_name}{extension_for(recipe_name, config)}"
@@ -141,12 +159,18 @@ def build_jobs(manifest, out_dir, only):
 
 
 def rust_binary():
-    binary = REPO / "target" / "debug" / "hdr_lab"
+    log("building the Rust batch driver (cargo build -p xdremux-core --bin hdr_lab)")
+    result = run(["cargo", "build", "-p", "xdremux-core", "--bin", "hdr_lab"], cwd=REPO)
+    if result.returncode != 0:
+        raise SystemExit("cargo build failed:\n" + result.stderr[-4000:])
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "") or (REPO / "target"))
+    if not target_dir.is_absolute():
+        target_dir = (REPO / target_dir).resolve()
+    binary = target_dir / "debug" / "hdr_lab"
     if not binary.exists():
-        log("building the Rust batch driver (cargo build -p xdremux-core --bin hdr_lab)")
-        result = run(["cargo", "build", "-p", "xdremux-core", "--bin", "hdr_lab"], cwd=REPO)
-        if result.returncode != 0:
-            raise SystemExit("cargo build failed:\n" + result.stderr[-4000:])
+        meta = run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=REPO)
+        if meta.returncode == 0:
+            binary = Path(json.loads(meta.stdout)["target_directory"]) / "debug" / "hdr_lab"
     return binary
 
 
@@ -173,7 +197,7 @@ def macos_probe(paths, work_dir):
     if result.returncode != 0:
         raise SystemExit("macos_probe failed:\n" + result.stderr[-4000:])
     payload = json.loads(result.stdout)
-    return {entry["path"]: entry for entry in payload["results"]}, payload.get("system", "?")
+    return {str(Path(entry["path"]).resolve()): entry for entry in payload["results"]}, payload.get("system", "?")
 
 
 def android_probe(paths, work_dir, skip_install=False):
@@ -190,7 +214,7 @@ def android_probe(paths, work_dir, skip_install=False):
         log("Android probe failed:\n" + (result.stderr or result.stdout)[-4000:])
         return None
     report = json.loads(json_path.read_text())
-    return {entry.get("file"): entry for entry in report.get("files", [])}, report
+    return index_android_entries(report), report
 
 
 def pixel_stage(samples, work_dir, exif_variants):
@@ -344,8 +368,8 @@ def main():
         log(f"manifest not found, falling back to {manifest_path.name}")
     manifest = load_manifest(manifest_path)
 
-    out_root = Path(manifest.get("outputRoot", REPO / "tmp" / "hdr-lab-out"))
-    out_dir = out_root / arguments.run_id
+    out_root = Path(manifest.get("outputRoot", REPO / "tmp" / "hdr-lab-out")).resolve()
+    out_dir = (out_root / arguments.run_id).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     log(f"outputs → {out_dir}")
 
@@ -385,7 +409,7 @@ def main():
     if arguments.reuse_android and android_json.exists():
         log(f"reusing {android_json}")
         android_report = json.loads(android_json.read_text())
-        android = {entry.get("file"): entry for entry in android_report.get("files", [])}
+        android = index_android_entries(android_report)
 
     stages = []
     if not arguments.no_macos and paths:
@@ -450,8 +474,11 @@ def main():
         source = source_readback.get(record["sample"]) or {}
         problems = []
 
+        source_missing = not Path(record["source"]).is_file()
         if record.get("expectFailure"):
-            if success:
+            if source_missing:
+                problems.append("负例样本缺失（未覆盖 fail-closed 检查）")
+            elif success:
                 problems.append("fail-closed 违例：损坏样本转换成功")
         elif not success:
             problems.append("转换失败：" + str(result.get("errorMessage")
@@ -473,18 +500,23 @@ def main():
         if readback.get("motionPhotoValid") is False:
             problems.append("Motion Photo 回读失败")
 
-        macos_entry = macos.get(record["path"])
+        macos_entry = macos.get(str(Path(record["path"]).resolve()))
         core = (macos_entry or {}).get("coreImage") or {}
         if macos_entry and not macos_entry.get("error") and core.get("contentHeadroom", 1) <= 1.0:
             problems.append("macOS 未识别为 HDR（余量 ≤ 1）")
 
-        android_entry = android.get(Path(record["path"]).name)
+        android_entry = lookup_android(android, record["path"])
         recipe = record.get("recipe", "")
-        if android_report and android_entry is not None and not android_entry.get("error"):
-            present = (android_entry.get("gainMap") or {}).get("present")
-            if present is False and any(recipe.startswith(name) or name in recipe
-                                        for name in ANDROID_GAINMAP_EXPECTED):
-                problems.append("Android 未识别增益映射")
+        if android_report and android_entry is not None:
+            if android_entry.get("error"):
+                problems.append("Android 探针失败：" + str(android_entry["error"])[:60])
+            elif android_entry.get("decodeError"):
+                problems.append("Android 解码失败：" + str(android_entry["decodeError"])[:60])
+            else:
+                present = (android_entry.get("gainMap") or {}).get("present")
+                if present is False and any(recipe.startswith(name) or name in recipe
+                                            for name in ANDROID_GAINMAP_EXPECTED):
+                    problems.append("Android 未识别增益映射")
 
         for problem in problems:
             flags.append((record["id"], problem))
@@ -494,7 +526,7 @@ def main():
         direction = f"Exif {orientation} → {transform_text(output_transform)}" if orientation else transform_text(output_transform)
         status = "通过" if success and not problems else ("失败" if not success else "需复核")
         if record.get("expectFailure"):
-            status = "按预期拒绝" if not success else "违例"
+            status = "样本缺失" if source_missing else ("按预期拒绝" if not success else "违例")
         lines.append("| " + " | ".join([
             record["category"], Path(record["path"]).name, recipe, status, size_text, direction,
             gain_text(readback), verify_text(readback), macos_text(macos_entry), android_text(android_entry),
@@ -509,7 +541,7 @@ def main():
         readback = results.get(record["id"], {}).get("readback") or {}
         size = display_size(readback)
         details = readback.get("details") or {}
-        android_entry = android.get(Path(record["path"]).name)
+        android_entry = lookup_android(android, record["path"])
         android_cell = android_text(android_entry)
         if android_entry is None and not probe_sources and not arguments.reuse_android:
             android_cell = "未探测（回归模式）"
@@ -518,7 +550,7 @@ def main():
             f"{size[0]}×{size[1]}" if size else "—",
             f"Exif {readback.get('exifOrientation', '—')} → {transform_text(effective_transform(readback))}",
             details.get("hdrKind", "—"), gain_text(readback),
-            macos_text(macos.get(record["path"])),
+            macos_text(macos.get(str(Path(record["path"]).resolve()))),
             android_cell,
         ]) + " |")
 

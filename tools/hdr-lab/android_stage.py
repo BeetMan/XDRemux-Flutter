@@ -14,6 +14,7 @@
 """
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -120,8 +121,9 @@ def main():
     files, device = [], {}
     for index, sample in enumerate(arguments.samples):
         name = sample.name
+        sample_key = str(sample.resolve())
         if not sample.is_file():
-            files.append({"file": name, "error": f"sample not found: {sample}"})
+            files.append({"file": name, "path": sample_key, "error": f"sample not found: {sample}"})
             continue
         remote_dir = f"{REMOTE_ROOT}/{index}"
         try:
@@ -130,9 +132,10 @@ def main():
                 adb_run(adb, [*prefix, "push", sample, f"{remote_dir}/"], arguments.push_timeout)
                 adb_run(adb, [*prefix, "shell", f"chmod -R 755 {remote_dir}"], 120)
             else:
+                src_remote = shlex.quote(f"{stage_dir}/{name}")
                 adb_run(adb, [*prefix, "shell",
                               f"rm -rf {remote_dir} && mkdir -p {remote_dir} && "
-                              f"mv {stage_dir}/{name} {remote_dir}/ && chmod -R 755 {remote_dir}"], 120)
+                              f"mv {src_remote} {remote_dir}/ && chmod -R 755 {remote_dir}"], 120)
             started = time.time()
             output = adb_run(adb, [*prefix, "shell", "am", "instrument", "-w", "-r",
                                    "-e", "samplesDir", remote_dir,
@@ -141,11 +144,12 @@ def main():
             report = hdr_probe.parse_report(output)
         except AdbTimeout as error:
             adb_run(adb, [*prefix, "shell", "am", "force-stop", hdr_probe.PACKAGE], 60)
-            files.append({"file": name, "error": f"探针超时（{arguments.probe_timeout}s）：{error}"})
+            files.append({"file": name, "path": sample_key,
+                          "error": f"探针超时（{arguments.probe_timeout}s）：{error}"})
             print(f"[android-stage] {name}: TIMEOUT", flush=True)
             continue
         except (RuntimeError, SystemExit) as error:
-            files.append({"file": name, "error": str(error)})
+            files.append({"file": name, "path": sample_key, "error": str(error)})
             print(f"[android-stage] {name}: FAILED {error}", flush=True)
             continue
 
@@ -155,12 +159,13 @@ def main():
         if entries:
             entry = entries[0]
             entry["file"] = name
+            entry["path"] = sample_key
             files.append(entry)
             gain = (entry.get("gainMap") or {}).get("present")
             print(f"[android-stage] {name}: {'gainmap' if gain else 'no gainmap'} "
                   f"({time.time() - started:.1f}s)", flush=True)
         else:
-            files.append({"file": name, "error": "探针未返回该文件的结果"})
+            files.append({"file": name, "path": sample_key, "error": "探针未返回该文件的结果"})
             print(f"[android-stage] {name}: no result", flush=True)
 
     merged = {**device, "files": files}
