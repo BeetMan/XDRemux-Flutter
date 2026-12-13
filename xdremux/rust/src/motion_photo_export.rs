@@ -2889,17 +2889,17 @@ fn same_stem_candidate_decision(
     if still_candidates.len() == 1 && video_candidates.len() == 1 {
         return Ok((still_candidates[0].clone(), video_candidates[0].clone()));
     }
+    if still_candidates.len() > 1 || video_candidates.len() > 1 {
+        return Err(format!(
+            "ambiguous same-stem candidates ({} stills, {} videos)",
+            still_candidates.len(),
+            video_candidates.len()
+        ));
+    }
     if still_candidates.is_empty() {
         return Err("video has no same-stem HEIC".to_string());
     }
-    if video_candidates.is_empty() {
-        return Err("still has no same-stem MOV".to_string());
-    }
-    Err(format!(
-        "ambiguous same-stem candidates ({} stills, {} videos)",
-        still_candidates.len(),
-        video_candidates.len()
-    ))
+    Err("still has no same-stem MOV".to_string())
 }
 
 /// Batch candidate discovery by same stem and case-insensitive extensions.
@@ -3098,5 +3098,36 @@ mod tests {
         assert_eq!(text.matches("Item:Padding=").count(), 1, "{text}");
         assert!(text.contains("Item:Padding=\"0\""), "{text}");
         assert!(merge_google_jpeg_motion_xmp(None, Some(0), "video/mp4", 1, None).is_err());
+    }
+
+    #[test]
+    fn same_stem_candidate_decision_reports_ambiguity_before_missing_half() {
+        let heic_a = PathBuf::from("IMG_AMB.heic");
+        let heic_b = PathBuf::from("IMG_AMB.HEIC");
+        let mov_a = PathBuf::from("IMG_AMB.mov");
+        let mov_b = PathBuf::from("IMG_AMB.MOV");
+
+        assert_eq!(
+            same_stem_candidate_decision(&[heic_a.clone()], &[mov_a.clone()]).unwrap(),
+            (heic_a.clone(), mov_a.clone())
+        );
+        let two_stills =
+            same_stem_candidate_decision(&[heic_a.clone(), heic_b.clone()], &[]).unwrap_err();
+        assert!(two_stills.contains("ambiguous"), "{two_stills}");
+        let two_videos =
+            same_stem_candidate_decision(&[], &[mov_a.clone(), mov_b.clone()]).unwrap_err();
+        assert!(two_videos.contains("ambiguous"), "{two_videos}");
+        let two_stills_one_mov =
+            same_stem_candidate_decision(&[heic_a.clone(), heic_b], &[mov_a.clone()]).unwrap_err();
+        assert!(
+            two_stills_one_mov.contains("ambiguous"),
+            "{two_stills_one_mov}"
+        );
+        assert!(same_stem_candidate_decision(&[heic_a], &[])
+            .unwrap_err()
+            .contains("no same-stem MOV"));
+        assert!(same_stem_candidate_decision(&[], &[mov_a])
+            .unwrap_err()
+            .contains("no same-stem HEIC"));
     }
 }
