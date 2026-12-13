@@ -24,7 +24,20 @@ export interface ApplePrivateInfo {
   contentIdentifier?: string;
 }
 
+export interface MovingPhotoVideoProbe {
+  durationMs: number;
+  width: number;
+  height: number;
+  hasAudio: boolean;
+  remuxed: boolean;
+  mime: string;
+  warning: string;
+}
+
+export const prepareMovingPhotoVideo: (inputPath: string, outputMp4Path: string) => Promise<MovingPhotoVideoProbe>;
+
 export interface PhotoDetails {
+  appleGainMap?: boolean;
   success: boolean;
   errorMessage?: string;
   make?: string;

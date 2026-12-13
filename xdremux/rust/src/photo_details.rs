@@ -37,6 +37,7 @@ pub struct PhotoDetails {
 
     // HDR GainMap Properties
     pub hdr_kind: Option<String>,
+    pub apple_gain_map: bool,
     pub hdr_parse_error: Option<String>,
     pub edr_scale: Option<f64>,
     pub gain_map_max: Option<f64>,
@@ -103,6 +104,9 @@ impl PhotoDetails {
         }
         if let Some(v) = self.height {
             map.insert("height".into(), serde_json::Value::Number(v.into()));
+        }
+        if self.apple_gain_map {
+            map.insert("appleGainMap".into(), serde_json::Value::Bool(true));
         }
         if let Some(v) = &self.hdr_kind {
             map.insert("hdrKind".into(), serde_json::Value::String(v.clone()));
@@ -511,6 +515,19 @@ fn find_tiff_slice(bytes: &[u8]) -> Option<&[u8]> {
     None
 }
 
+const APPLE_GAIN_MAP_URI: &[u8] = b"urn:com:apple:photo:2020:aux:hdrgainmap\0";
+
+// An iPhone still can carry both ISO tmap and an Apple auxiliary image.
+fn has_apple_gain_map(meta: &ParsedMeta) -> bool {
+    meta.refs.iter().any(|link| {
+        link.rtype == "auxl"
+            && link.to.contains(&meta.primary_id)
+            && isobmff::item_property(meta, link.from, "auxC")
+                .and_then(|aux| aux.raw.get(12..))
+                .is_some_and(|uri| uri.starts_with(APPLE_GAIN_MAP_URI))
+    })
+}
+
 fn inspect_heif_hdr(
     data: &[u8],
     meta: &ParsedMeta,
@@ -548,7 +565,7 @@ fn inspect_heif_hdr(
             details.hdr_kind = Some("iso".into());
             return;
         }
-        if !uri.starts_with(b"urn:com:apple:photo:2020:aux:hdrgainmap\0") {
+        if !uri.starts_with(APPLE_GAIN_MAP_URI) {
             continue;
         }
         details.hdr_kind = Some("apple".into());
@@ -666,6 +683,9 @@ pub fn inspect_photo_details_from_bytes(data: &[u8]) -> PhotoDetails {
             details.hdr_kind = Some(extracted.mode);
         }
         let meta = isobmff::parse_source_meta(data);
+        if let Ok(meta) = &meta {
+            details.apple_gain_map = has_apple_gain_map(meta);
+        }
         if details.hdr_kind.is_none() {
             match &meta {
                 Ok(meta) => inspect_heif_hdr(data, meta, tiff, &mut details),
@@ -796,6 +816,7 @@ mod tests {
             from: gain,
             to: vec![meta.primary_id],
         });
+        assert!(has_apple_gain_map(&meta));
         let mut d = PhotoDetails::default();
         inspect_heif_hdr(xmp, &meta, None, &mut d);
         assert_eq!(d.hdr_kind.as_deref(), Some("apple"));
@@ -821,6 +842,7 @@ mod tests {
         assert!((d.edr_scale.unwrap() - 3.765441).abs() < 1e-5);
         assert!((d.gain_map_max.unwrap() - 1.912819).abs() < 1e-5);
         meta.refs.retain(|r| r.from != gain);
+        assert!(!has_apple_gain_map(&meta));
         let mut d = PhotoDetails::default();
         inspect_heif_hdr(xmp, &meta, None, &mut d);
         assert!(d.hdr_kind.is_none());

@@ -15,6 +15,7 @@
 
 #include "ps3_pipeline.h"
 #include "transfer_bridge.h"
+#include "moving_photo_remux.h"
 
 // Keep this declaration byte-for-byte compatible with xdremux/rust/src/lib.rs.
 // The Rust result owns all six string pointers until the by-value free function
@@ -216,6 +217,7 @@ struct AsyncContext {
         LIVE_PHOTO_PAIR_VALID,
         LIVE_PHOTO_BUNDLE_MAKE,
         LIVE_PHOTO_BUNDLE_VALID,
+        MOVING_VIDEO,
         PLAN_OUTPUT,
         CONVERT_PIPELINE,
         VERIFY_OUTPUT,
@@ -247,6 +249,7 @@ struct AsyncContext {
     std::string motion_json;
     std::string motion_split_json;
     std::string live_photo_json;
+    MovingPhotoVideoProbe video;
     std::string json_result;
     ClassificationCopy classification;
     ConversionCopy conversion;
@@ -436,6 +439,9 @@ void execute_operation(napi_env, void *data)
             context->bool_result = xdremux_live_photo_bundle_valid(context->input_path.c_str()) == 1;
             return;
         }
+        case AsyncContext::Operation::MOVING_VIDEO:
+            context->video = prepare_moving_photo_video(context->input_path, context->output_path);
+            return;
         case AsyncContext::Operation::PLAN_OUTPUT: {
             std::unique_ptr<char, RustStringDeleter> value(
                 xdremux_plan_output(context->input_path.c_str(), context->config_json.c_str()));
@@ -739,6 +745,26 @@ void complete_operation(napi_env env, napi_status status, void *data)
 
     if (context->failed) {
         reject_with_message(env, context->deferred, context->error_message.data());
+    } else if (context->operation == AsyncContext::Operation::MOVING_VIDEO) {
+        const auto &probe = context->video;
+        napi_value value = nullptr;
+        if (napi_create_object(env, &value) != napi_ok ||
+            !set_uint32(env, value, "durationMs", probe.durationMs)) {
+            reject_with_message(env, context->deferred, "无法创建视频信息");
+        } else if (probe.durationMs > 10000) {
+            set_optional_string(env, value, "code", std::string("VIDEO_TOO_LONG"));
+            set_optional_string(env, value, "message", std::string("超过鸿蒙动态照片 10 秒上限，可改存为普通照片和视频"));
+            napi_reject_deferred(env, context->deferred, value);
+        } else if (set_uint32(env, value, "width", probe.width) &&
+                   set_uint32(env, value, "height", probe.height) &&
+                   set_bool(env, value, "hasAudio", probe.hasAudio) &&
+                   set_bool(env, value, "remuxed", probe.remuxed) &&
+                   set_optional_string(env, value, "mime", probe.mime) &&
+                   set_optional_string(env, value, "warning", probe.warning)) {
+            napi_resolve_deferred(env, context->deferred, value);
+        } else {
+            reject_with_message(env, context->deferred, "无法返回视频信息");
+        }
     } else if (context->operation == AsyncContext::Operation::VERSION) {
         napi_value value = nullptr;
         if (napi_create_string_utf8(env, context->version.c_str(), NAPI_AUTO_LENGTH, &value) == napi_ok) {
@@ -1691,6 +1717,22 @@ napi_value discover_apple_live_movie(napi_env env, napi_callback_info info)
         true);
 }
 
+napi_value prepare_video(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2]{};
+    auto ctx = std::make_unique<AsyncContext>();
+    ctx->operation = AsyncContext::Operation::MOVING_VIDEO;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+        !read_local_path(env, args[0], ctx->input_path) || !read_local_path(env, args[1], ctx->output_path) ||
+        ctx->input_path == ctx->output_path || ctx->output_path.size() < 5 ||
+        ctx->output_path.compare(ctx->output_path.size() - 4, 4, ".mp4") != 0) {
+        napi_throw_type_error(env, nullptr, "prepareMovingPhotoVideo requires distinct input and .mp4 paths");
+        return nullptr;
+    }
+    return queue_operation(env, ctx.release());
+}
+
 napi_value plan_output(napi_env env, napi_callback_info info)
 {
     size_t argc = 2;
@@ -1959,6 +2001,7 @@ napi_value initialize(napi_env env, napi_value exports)
         {"livePhotoPairValid", nullptr, live_photo_pair_valid, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"livePhotoBundleMake", nullptr, live_photo_bundle_make, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"livePhotoBundleValid", nullptr, live_photo_bundle_valid, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"prepareMovingPhotoVideo", nullptr, prepare_video, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"planOutput", nullptr, plan_output, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"convertPipeline", nullptr, convert_pipeline, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"verifyOutput", nullptr, verify_output, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -239,6 +239,9 @@ def verify_hap(
 
             entry_bytes = archive.read(ENTRY_LIB)
             _entry_defined, entry_undefined = parse_elf64_dynsym(entry_bytes, ENTRY_LIB)
+            # N-API registers JavaScript names in a descriptor table, not ELF dynsym.
+            if b"prepareMovingPhotoVideo\0" not in entry_bytes:
+                raise VerificationError("libentry.so is missing prepareMovingPhotoVideo")
             unresolved_xdremux = sorted(
                 sym for sym in entry_undefined if sym.startswith("xdremux_") and sym not in provided_xdremux
             )

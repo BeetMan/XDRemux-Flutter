@@ -73,6 +73,7 @@ def make_hap(
     version_code: int = 50500,
     signed: bool = False,
     core_symbols: tuple[str, ...] = REQUIRED_CORE_SYMBOLS,
+    moving_video: bool = True,
     entry_undefined: tuple[str, ...] = ("xdremux_plan_output", "xdremux_convert_pipeline", "xdremux_progress_cancel"),
 ) -> bytes:
     module = {
@@ -93,6 +94,8 @@ def make_hap(
     }
     core_bytes = make_elf64_so(defined_symbols=core_symbols)
     entry_bytes = make_elf64_so(undefined_symbols=entry_undefined)
+    if moving_video:
+        entry_bytes += b"prepareMovingPhotoVideo\0"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("module.json", json.dumps(module))
         archive.writestr("pack.info", json.dumps(package))
@@ -190,6 +193,20 @@ class HapVerifierTest(unittest.TestCase):
             partial = tuple(s for s in REQUIRED_CORE_SYMBOLS if s != "xdremux_plan_output")
             make_hap(hap, core_symbols=partial)
             with self.assertRaisesRegex(VerificationError, "xdremux_plan_output"):
+                verify_hap(
+                    hap,
+                    bundle_name="io.github.beetman.xdremux.arkui",
+                    flutter_bundle_name="io.github.beetman.xdremux",
+                    version_name="0.5.5",
+                    version_code=50500,
+                    compatible_api=26,
+                )
+
+    def test_rejects_missing_moving_video_method(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            hap = Path(temporary) / "test.hap"
+            make_hap(hap, moving_video=False)
+            with self.assertRaisesRegex(VerificationError, "prepareMovingPhotoVideo"):
                 verify_hap(
                     hap,
                     bundle_name="io.github.beetman.xdremux.arkui",
