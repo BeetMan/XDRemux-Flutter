@@ -167,6 +167,9 @@ class XdRemuxFFI {
       ('${Platform.resolvedExecutable}/../../Frameworks/$name', null),
       // 4. Also try ../../../Frameworks (if resolvedExecutable is inside App.framework)
       ('${Platform.resolvedExecutable}/../../../Frameworks/$name', null),
+      // 5. Cargo output relative to apps/flutter (used by flutter test / flutter run)
+      ('../../target/release/$name', null),
+      ('../../target/debug/$name', null),
     ];
     Object? lastError;
     for (final (path, _) in attempts) {
@@ -322,6 +325,10 @@ class XdRemuxFFI {
       ffi.Void Function(ffi.Uint32),
       void Function(int)>('xdremux_progress_end');
 
+  static final _progressCancel = _lib.lookupFunction<
+      ffi.Void Function(ffi.Uint32),
+      void Function(int)>('xdremux_progress_cancel');
+
   static final _readProgressFor = _lib.lookupFunction<
       ffi.Void Function(ffi.Uint32, ffi.Pointer<ffi.Uint32>),
       void Function(int, ffi.Pointer<ffi.Uint32>)>('xdremux_read_progress_for');
@@ -389,6 +396,37 @@ class XdRemuxFFI {
       int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
         'xdremux_inject_semantic_mattes',
       );
+
+  static final _convertPipeline = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Uint32,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        int,
+      )>('xdremux_convert_pipeline');
+
+  static final _planOutput = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
+          'xdremux_plan_output');
+
+  static final _applyStyles3 = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Uint64,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        int,
+      )>('xdremux_apply_styles3');
 
   static final _attachStyles = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Uint64),
@@ -638,6 +676,11 @@ class XdRemuxFFI {
 
   /// Release a progress handle allocated by [progressBegin].
   static void progressEnd(int handle) => _progressEnd(handle);
+
+  /// Signal cancellation to an in-flight conversion bound to [handle].
+  static void progressCancel(int handle) {
+    if (handle != 0) _progressCancel(handle);
+  }
 
   static bool verifyOutput(String path) {
     final ptr = path.toNativeUtf8();
@@ -986,6 +1029,146 @@ class XdRemuxFFI {
     } catch (_) {
       return false;
     } finally {
+      calloc.free(a);
+      calloc.free(b);
+    }
+  }
+
+  /// Run the unified Rust pipeline (`xdremux_convert_pipeline`): conversion /
+  /// Styles 2 upgrade, Styles 3 inference + assembly + NeutrinoCore readback
+  /// (native on macOS 27+ Apple Silicon, Standard elsewhere), verification, and
+  /// transactional output publication.
+  static Map<String, dynamic> convertPipeline(
+    String inputPath,
+    String outputPath, {
+    required String outputMode,
+    required String oppoCompatibility,
+    required String oppoCameraTail,
+    bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
+    bool applePortrait = false,
+    int progressHandle = 0,
+  }) {
+    final inPtr = inputPath.toNativeUtf8();
+    final outPtr = outputPath.toNativeUtf8();
+    final cfgJson = jsonEncode(<String, dynamic>{
+      'outputMode': outputMode,
+      'oppoCompatibility': oppoCompatibility,
+      'oppoCameraTail': oppoCameraTail,
+      'applePhotographicStyles': applePhotographicStyles,
+      'applePhotographicStyles3': applePhotographicStyles3,
+      'applePortrait': applePortrait,
+    }).toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _convertPipeline(inPtr, outPtr, cfgJson, progressHandle);
+      if (report == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'stage': 'convert',
+          'errorMessage': 'Rust pipeline returned null report',
+        };
+      }
+      final decoded = jsonDecode(report.toDartString());
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'convert',
+        'errorMessage': 'Rust pipeline returned malformed JSON report',
+      };
+    } catch (e) {
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'convert',
+        'errorMessage': '$e',
+      };
+    } finally {
+      if (report != ffi.nullptr) _freeString(report);
+      calloc.free(inPtr);
+      calloc.free(outPtr);
+      calloc.free(cfgJson);
+    }
+  }
+
+  /// Read-only plan of the unified Rust pipeline (`xdremux_plan_output`) for
+  /// one input under the given settings: whether a run would convert it and,
+  /// if not, why. Never writes anything.
+  static Map<String, dynamic> planOutput(
+    String inputPath, {
+    required String outputMode,
+    required String oppoCompatibility,
+    required String oppoCameraTail,
+    bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
+    bool applePortrait = false,
+  }) {
+    final inPtr = inputPath.toNativeUtf8();
+    final cfgJson = jsonEncode(<String, dynamic>{
+      'outputMode': outputMode,
+      'oppoCompatibility': oppoCompatibility,
+      'oppoCameraTail': oppoCameraTail,
+      'applePhotographicStyles': applePhotographicStyles,
+      'applePhotographicStyles3': applePhotographicStyles3,
+      'applePortrait': applePortrait,
+    }).toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _planOutput(inPtr, cfgJson);
+      if (report == ffi.nullptr) {
+        return <String, dynamic>{'success': false, 'errorMessage': 'Rust plan returned null report'};
+      }
+      final decoded = jsonDecode(report.toDartString());
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+      return <String, dynamic>{'success': false, 'errorMessage': 'Rust plan returned malformed JSON report'};
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'errorMessage': '$e'};
+    } finally {
+      if (report != ffi.nullptr) _freeString(report);
+      calloc.free(inPtr);
+      calloc.free(cfgJson);
+    }
+  }
+
+  /// Unified Photographic Styles 3 upgrade/application entry point
+  /// (`xdremux_apply_styles3`). Fails atomically without overwriting output.
+  static Map<String, dynamic> applyStyles3(
+    String inputPath,
+    String outputPath, {
+    int grainSeed = 0,
+  }) {
+    final a = inputPath.toNativeUtf8();
+    final b = outputPath.toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _applyStyles3(a, b, grainSeed);
+      if (report == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'stage': 'styles3',
+          'errorMessage': 'Rust apply_styles3 returned null report',
+        };
+      }
+      final decoded = jsonDecode(report.toDartString());
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'styles3',
+        'errorMessage': 'Rust apply_styles3 returned malformed JSON report',
+      };
+    } catch (e) {
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'styles3',
+        'errorMessage': '$e',
+      };
+    } finally {
+      if (report != ffi.nullptr) _freeString(report);
       calloc.free(a);
       calloc.free(b);
     }

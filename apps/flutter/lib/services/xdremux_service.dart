@@ -221,11 +221,13 @@ class XdRemuxService {
     ConversionBackend backend,
     String path, {
     bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
     bool applePortrait = false,
   }) {
     return _backends[backend]!.verifyOutput(
       path,
       applePhotographicStyles: applePhotographicStyles,
+      applePhotographicStyles3: applePhotographicStyles3,
       applePortrait: applePortrait,
     );
   }
@@ -243,6 +245,10 @@ class XdRemuxService {
 
   static bool takeCancellation(String requestId) {
     return _cancelledRequests.remove(requestId);
+  }
+
+  static bool isCancelled(String requestId) {
+    return _cancelledRequests.contains(requestId);
   }
 
   // -----------------------------------------------------------------------

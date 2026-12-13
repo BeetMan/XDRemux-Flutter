@@ -37,7 +37,9 @@ import 'services/output_overlap.dart';
 import 'services/hardware_encoder.dart';
 import 'services/motion_photo_service.dart';
 import 'services/huawei_photo_policy.dart';
+import 'services/huawei_staged_convert.dart';
 import 'services/import_probe.dart';
+import 'services/plan_admission.dart';
 import 'services/background_ffi.dart';
 import 'services/photo_details_service.dart';
 import 'services/conversion_backend.dart';
@@ -1323,7 +1325,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.policyReason = null;
       }
     }
-    if (portrait) {
+    // The core's plan refuses exactly what a run would refuse for a
+    // standard HDR file, so the reason is known before conversion starts.
+    final refusal = planRefusal(probe.plan);
+    if (refusal != null) {
+      item.status = QueueItemStatus.failed;
+      item.errorMessage = refusal.message;
+    } else if (portrait) {
       final reason = await _portraitRejection(item);
       if (reason != null) {
         item.status = QueueItemStatus.failed;
@@ -1396,6 +1404,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     int skipped = 0;
     int skippedExisting = 0;
     final unsupportedPortraitFiles = <QueueItem>[];
+    final planRefusedFiles = <(QueueItem, PlanRefusal)>[];
     String? firstError;
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
@@ -1437,7 +1446,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               '[XDRemux][reconvert] Auto-resolved converted file $path to donor $donor',
             );
             effectivePath = donor;
-            probe = await ImportProbe.run(donor, checkConverted: false);
+            probe = await ImportProbe.run(donor, checkConverted: false, layers: layers);
           } else if (_config.skipExisting && probe.isRequestedOutput) {
             // Already the result the current settings ask for. A file that
             // only lacks a requested layer is queued below, like any other.
@@ -1452,7 +1461,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fallbackDir: _androidOutputDir,
         );
         if (item.status == QueueItemStatus.failed) {
-          unsupportedPortraitFiles.add(item);
+          final refusal = planRefusal(probe.plan);
+          if (refusal != null) {
+            planRefusedFiles.add((item, refusal));
+          } else {
+            unsupportedPortraitFiles.add(item);
+          }
         }
         _queue.add(item);
         existing.add(effectivePath);
@@ -1492,6 +1506,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (added > 0) parts.add(t('已添加 $added 个文件', 'Added $added files'));
       if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
       if (skipped > 0) parts.add(t('$skipped 个无法读取', '$skipped unreadable'));
+      if (planRefusedFiles.isNotEmpty) {
+        parts.add(t('${planRefusedFiles.length} 个无法转换', '${planRefusedFiles.length} cannot be converted'));
+      }
       if (firstError != null) parts.add(firstError);
       _currentFileName = parts.isEmpty
           ? t('未添加新文件', 'No new files added')
@@ -1499,6 +1516,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
     if (unsupportedPortraitFiles.isNotEmpty && mounted) {
       await _showPortraitImportRejection(unsupportedPortraitFiles);
+    }
+    if (planRefusedFiles.isNotEmpty && mounted) {
+      await _showPlanRefusal(planRefusedFiles);
     }
     if (skippedExisting > 0 && mounted) {
       ScaffoldMessenger.of(context)
@@ -1530,6 +1550,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       _ => null,
     };
+  }
+
+  /// Names the photos the core will not convert and why. They stay in the
+  /// queue as failed, so a retry after changing the settings converts them.
+  Future<void> _showPlanRefusal(List<(QueueItem, PlanRefusal)> items) async {
+    if (!mounted) return;
+    final shown = items
+        .take(8)
+        .map((entry) => '${entry.$1.fileName}\n${entry.$2.message}');
+    final more = items.length - 8;
+    final settingsMayHelp = items.any(
+      (entry) => entry.$2.kind == PlanRefusalKind.request,
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(t('以下照片不会转换', 'These photos will not be converted')),
+        content: Text([
+          ...shown,
+          if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+          if (settingsMayHelp)
+            t('它们已保留在队列中，调整设置后可以重试。', 'They stay in the queue; retry after changing the settings.'),
+        ].join('\n\n')),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(t('知道了', 'Got it')),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showPortraitImportRejection(List<QueueItem> items) async {
@@ -1836,6 +1888,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     for (int i = 0; i < _queue.length; i++) {
       if (_queue[i].status == QueueItemStatus.failed ||
           _queue[i].status == QueueItemStatus.cancelled) {
+        XdRemuxService.takeCancellation(_queue[i].id);
         _queue[i].status = QueueItemStatus.pending;
         _queue[i].errorMessage = null;
         _queue[i].startedAt = null;
@@ -1966,16 +2019,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           outputWouldOverwriteInput(inputPath, outputPath)) {
         throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
       }
+      // Skip when the input already is the result this run would produce: a
+      // complete ISO HDR file that carries every layer the run asks for. A
+      // file that lacks one of them is converted and gets it added. Skipping
+      // a finished one keeps the user's "skip existing results" setting and
+      // avoids a nested gain map.
       final requested = RequestedLayers.of(runConfig);
       if (runConfig.skipExisting &&
-          await BackgroundFfi.run(
-            () => XdRemuxFFI.carriesRequestedOutput(
-              inputPath,
-              applePhotographicStyles: requested.styles,
-              applePhotographicStyles3: requested.styles3,
-              applePortrait: requested.portrait,
-            ),
-            label: 'verify-output',
+          await XdRemuxService.verifyOutputForBackend(
+            runConfig.backend,
+            inputPath,
+            applePhotographicStyles: requested.styles,
+            applePhotographicStyles3: requested.styles3,
+            applePortrait: requested.portrait,
           )) {
         item.status = QueueItemStatus.skippedExisting;
         item.finishedAt = DateTime.now();
@@ -2014,122 +2070,90 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       for (final c in inputPath.codeUnits) {
         grainSeed = (grainSeed * 31 + c) & 0x7fffffff;
       }
+      final stageMessages = HuaweiStageMessages(
+        portraitVerifyFailed: t(
+          '华为人像输出验证失败',
+          'Huawei portrait output verification failed',
+        ),
+        portraitAttachFailedPrefix: t(
+          '华为人像摄影风格写入失败',
+          'Huawei portrait styles attach failed',
+        ),
+        portraitLostAfterStyles: t(
+          '摄影风格写入后人像数据丢失',
+          'Portrait data was lost while attaching styles',
+        ),
+        portraitConvertFailed: t(
+          '华为人像转换失败',
+          'Huawei portrait conversion failed',
+        ),
+        hdrStylesFailedPrefix: t(
+          '华为 HDR 摄影风格写入失败',
+          'Huawei HDR styles attach failed',
+        ),
+        hdrExtractFailedPrefix: t(
+          '华为静帧提取失败',
+          'Huawei still extraction failed',
+        ),
+      );
+      Future<Map<String, dynamic>> runHuaweiStaged(
+        Future<Map<String, dynamic>> Function() worker,
+      ) async {
+        if (item.status == QueueItemStatus.cancelled ||
+            XdRemuxService.isCancelled(item.id)) {
+          return <String, dynamic>{
+            'success': false,
+            'outputValid': false,
+            'cancelled': true,
+            'errorMessage': t('已取消', 'Cancelled'),
+          };
+        }
+        final workerResult = await Isolate.run(worker);
+        final cancelled =
+            item.status == QueueItemStatus.cancelled ||
+            workerResult['cancelled'] == true ||
+            XdRemuxService.takeCancellation(item.id);
+        return finalizeHuaweiStagedResult(
+          workerResult: workerResult,
+          outputPath: outputPath,
+          cancelled: cancelled,
+          cancelledMessage: t('已取消', 'Cancelled'),
+        );
+      }
+
       Map<String, dynamic>? result;
       if (item.huaweiPortrait != null &&
           item.huaweiPortrait!['safeToTransform'] == true) {
-        result = await Isolate.run(() {
-          final report = XdRemuxFFI.remuxHuaweiPortrait(
-            inputPath,
-            outputPath,
-          );
-          if (report['success'] == true) {
-            final outputValid = XdRemuxFFI.verifyHuaweiPortraitOutput(outputPath);
-            if (!outputValid) {
-              return <String, dynamic>{
-                'success': false,
-                'outputValid': false,
-                'errorMessage': t(
-                  '华为人像输出验证失败',
-                  'Huawei portrait output verification failed',
-                ),
-              };
-            }
-            if (styleFlags != 0) {
-              final attached = XdRemuxFFI.attachStyleLayers(
-                outputPath,
-                outputPath,
-                grainSeed,
-                styleFlags,
-              );
-              if (attached['status'] == 'error') {
-                return <String, dynamic>{
-                  'success': false,
-                  'outputValid': false,
-                  'errorMessage': t(
-                    '华为人像摄影风格写入失败: ${attached['message'] ?? ''}',
-                    'Huawei portrait styles attach failed: ${attached['message'] ?? ''}',
-                  ),
-                };
-              }
-              if (!XdRemuxFFI.verifyHuaweiPortraitOutput(outputPath)) {
-                return <String, dynamic>{
-                  'success': false,
-                  'outputValid': false,
-                  'errorMessage': t(
-                    '摄影风格写入后人像数据丢失',
-                    'Portrait data was lost while attaching styles',
-                  ),
-                };
-              }
-            }
-            return <String, dynamic>{
-              'success': true,
-              'outputValid': true,
-            };
-          }
-          return <String, dynamic>{
-            'success': false,
-            'errorMessage': report['error'] ?? t('华为人像转换失败', 'Huawei portrait conversion failed'),
-          };
-        });
+        result = await runHuaweiStaged(() => convertHuaweiPortraitStaged(
+              inputPath: inputPath,
+              outputPath: outputPath,
+              grainSeed: grainSeed,
+              styleFlags: styleFlags,
+              remuxPortrait: XdRemuxFFI.remuxHuaweiPortrait,
+              verifyPortrait: XdRemuxFFI.verifyHuaweiPortraitOutput,
+              attachStyleLayers: XdRemuxFFI.attachStyleLayers,
+              messages: stageMessages,
+            ));
       } else if (item.huaweiHdr) {
         // Huawei HDR already displays in Apple Photos. Styles are grafted onto
-        // that container. A full decode-and-reencode is only the fallback when
-        // the graft cannot see a gain-map graph. A Motion Photo still is
-        // materialized here so Live Photo pairing or video export can run.
-        result = await Isolate.run(() async {
-          try {
-            final inFile = File(inputPath);
-            final outFile = File(outputPath);
-            final parent = outFile.parent;
-            if (!parent.existsSync()) {
-              parent.createSync(recursive: true);
-            }
-            final stillBytes = item.motionPhoto?.stillBytes ?? 0;
-            if (stillBytes > 0 && stillBytes < inFile.lengthSync()) {
-              final raf = await inFile.open(mode: FileMode.read);
-              try {
-                final bytes = await raf.read(stillBytes);
-                await outFile.writeAsBytes(bytes, flush: true);
-              } finally {
-                await raf.close();
-              }
-            } else if (inputPath != outputPath) {
-              await inFile.copy(outputPath);
-            }
-            if (styleFlags != 0) {
-              final attached = XdRemuxFFI.attachStyleLayers(
-                outputPath,
-                outputPath,
-                grainSeed,
-                styleFlags,
-              );
-              final added = attached['added'];
-              final grafted = attached['status'] != 'error' &&
-                  added is List &&
-                  (added.contains('styles-native') ||
-                      (!added.contains('styles') &&
-                          !added.contains('maker-note-skipped') &&
-                          (added.contains('texture') ||
-                              added.contains('mattes') ||
-                              added.contains('mattes-person'))));
-              if (!grafted) {
-                return <String, dynamic>{'fallback': true};
-              }
-            }
-            return <String, dynamic>{
-              'success': true,
-              'outputValid': true,
-            };
-          } catch (e) {
-            return <String, dynamic>{
-              'success': false,
-              'errorMessage': t('华为静帧提取失败: $e', 'Huawei still extraction failed: $e'),
-            };
-          }
-        });
-        if (result != null && result['fallback'] == true) {
+        // that container in a sibling staging file and only committed after
+        // validation passes. A full decode-and-reencode fallback runs only
+        // when Styles 2 layout grafting is inapplicable (stage == 'styles2');
+        // Styles 3 native inference/verification errors fail explicitly.
+        final stillBytes = item.motionPhoto?.stillBytes ?? 0;
+        final finalized = await runHuaweiStaged(() => convertHuaweiHdrStaged(
+              inputPath: inputPath,
+              outputPath: outputPath,
+              stillBytes: stillBytes,
+              grainSeed: grainSeed,
+              styleFlags: styleFlags,
+              attachStyleLayers: XdRemuxFFI.attachStyleLayers,
+              messages: stageMessages,
+            ));
+        if (finalized['cancelled'] != true && finalized['fallback'] == true) {
           result = null;
+        } else {
+          result = finalized;
         }
       }
 
@@ -2809,6 +2833,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     int added = 0;
     int skippedExisting = 0;
     final unsupportedPortraitFiles = <QueueItem>[];
+    final planRefusedFiles = <(QueueItem, PlanRefusal)>[];
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
 
@@ -2864,7 +2889,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               '[XDRemux][reconvert] Auto-resolved converted file $path to donor $donor',
             );
             effectivePath = donor;
-            probe = await ImportProbe.run(donor, checkConverted: false);
+            probe = await ImportProbe.run(donor, checkConverted: false, layers: layers);
           } else if (_config.skipExisting && probe.isRequestedOutput) {
             skippedExisting++;
             continue;
@@ -2877,7 +2902,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fallbackDir: transferInput?.outputDirectory ?? _androidOutputDir,
         );
         if (item.status == QueueItemStatus.failed) {
-          unsupportedPortraitFiles.add(item);
+          final refusal = planRefusal(probe.plan);
+          if (refusal != null) {
+            planRefusedFiles.add((item, refusal));
+          } else {
+            unsupportedPortraitFiles.add(item);
+          }
         }
         _queue.add(item);
         existing.add(effectivePath);
@@ -2911,12 +2941,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (added > 0) parts.add(t('已$verb $added 个文件', '$verb $added files'));
     if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
     if (ignored > 0) parts.add(t('忽略 $ignored 个非 HEIC', 'Ignored $ignored non-HEIC'));
+    if (planRefusedFiles.isNotEmpty) {
+      parts.add(t('${planRefusedFiles.length} 个无法转换', '${planRefusedFiles.length} cannot be converted'));
+    }
     final summary = parts.isEmpty
         ? t('未添加新文件', 'No new files added')
         : parts.join(t('，', ', '));
     setState(() => _currentFileName = summary);
     if (unsupportedPortraitFiles.isNotEmpty && mounted) {
       await _showPortraitImportRejection(unsupportedPortraitFiles);
+    }
+    if (planRefusedFiles.isNotEmpty && mounted) {
+      await _showPlanRefusal(planRefusedFiles);
     }
     if (ignored > 0 ||
         skippedExisting > 0 ||

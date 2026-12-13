@@ -423,21 +423,39 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
     }
 
     let mut styles3_applied = false;
+    let mut styles3_inference: Option<&'static str> = None;
+    let mut styles3_people_count: Option<usize> = None;
+    let mut styles3_instance_keys: Option<Vec<String>> = None;
     let final_bytes = if cfg.wants_styles3() {
         let seed = grain_seed(file_name(input));
-        let step = (|| -> Result<Vec<u8>, String> {
+        let contour = std::fs::read(input)
+            .ok()
+            .and_then(|raw| crate::portrait::huawei_person_contour(&raw));
+        let step = (|| -> Result<crate::texture_styles::NativeTextureApplyResult, String> {
             crate::progress::check_cancelled_for(handle)?;
             let ensured = crate::styles_scaffold::ensure_smart_style_flags(&data)
                 .map_err(|e| format!("PS3 SmartStyle completion failed: {e}"))?;
             crate::verify_photographic_styles_strict(&ensured, 2)
                 .map_err(|e| format!("PS3 base Styles 2 validation failed: {e}"))?;
-            let textured = crate::texture_styles::inject_texture_styles(&ensured, seed)?;
-            crate::semantic_mattes::inject_semantic_mattes(&textured)
+            crate::texture_styles::apply_styles3_texture_with_contour_and_cancel(
+                &ensured,
+                seed,
+                contour.as_ref(),
+                crate::apple_texture::TextureInferenceMode::Auto,
+                handle,
+            )
         })();
         match step {
             Ok(applied) => {
                 styles3_applied = true;
-                applied
+                styles3_inference = Some(if applied.used_native_inference {
+                    "native"
+                } else {
+                    "standard"
+                });
+                styles3_people_count = Some(applied.people_count);
+                styles3_instance_keys = Some(applied.instance_keys);
+                applied.bytes
             }
             Err(e) => {
                 let cancelled = e == crate::progress::CANCELLED_MESSAGE
@@ -497,6 +515,9 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
         "container": "heic", "lossy": false,
         "mode": mode, "family": family, "edrScale": edr_scale, "gainMapMax": gain_map_max,
         "outputValid": true, "verified": verified, "styles3Applied": styles3_applied,
+        "styles3Inference": styles3_inference,
+        "styles3PeopleCount": styles3_people_count,
+        "styles3InstanceKeys": styles3_instance_keys,
         "grainSeed": if styles3_applied { Some(grain_seed(file_name(input))) } else { None },
     })
 }

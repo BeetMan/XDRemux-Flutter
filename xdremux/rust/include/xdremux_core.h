@@ -261,6 +261,19 @@ char *xdremux_attach_style_layers(const char *input_path,
                                   uint32_t flags);
 
 /**
+ * Unified Photographic Styles 3 application / upgrade entry point returning a
+ * heap-allocated JSON report (`success`, `stage`, `inferenceMode`, `peopleCount`,
+ * `instanceKeys`, `errorMessage`). Free with [`xdremux_free_string`].
+ *
+ * On macOS 27+ Apple Silicon, executes full native inference + assembly +
+ * `NeutrinoCore` readback and fails cleanly without overwriting `output_path`
+ * on error. On non-supported hosts, writes Standard 12-matte placeholders.
+ */
+char *xdremux_apply_styles3(const char *input_path,
+                            const char *output_path,
+                            uint64_t grain_seed);
+
+/**
  * Frees a string previously returned by `xdremux_version`.
  */
 void xdremux_free_string(char *s);
@@ -453,6 +466,11 @@ void xdremux_progress_report(uint32_t handle,
 bool xdremux_verify_output(const char *path);
 
 /**
+ * Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
+ */
+bool xdremux_verify_hdr_jpeg_output(const char *path);
+
+/**
  * Verifies a Rust Photographic Styles output in addition to the ordinary
  * ISO gain-map structure. This remains a structural validator; Photos is the
  * final authority for edit behaviour.
@@ -508,11 +526,6 @@ void xdremux_free_thumbnail(struct ThumbnailResult result);
  * Frees a `ConversionResult` previously returned by this library.
  */
 void xdremux_free_result(struct ConversionResult result);
-
-/**
- * Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
- */
-bool xdremux_verify_hdr_jpeg_output(const char *path);
 
 extern int32_t xdremux_vt_decode_hevc_tile(const uint8_t *vps,
                                            size_t vps_len,
