@@ -2222,7 +2222,6 @@ fn partial_layer_completion_replaces_placeholders_reports_native_vision_and_refu
         "{r2_7}"
     );
     assert_eq!(r2_7["peopleCount"], json!(0), "{r2_7}");
-    let p2_7_bytes = std::fs::read(&p2_to_7).unwrap();
     assert!(xdremux_verify_styles3_output(
         CString::new(p2_to_7.to_string_lossy().as_ref())
             .unwrap()
@@ -2330,17 +2329,28 @@ fn partial_layer_completion_replaces_placeholders_reports_native_vision_and_refu
     altered_urn[urn_pos..urn_pos + to_urn.len()].copy_from_slice(to_urn);
     assert_refused_keeps_target("altered_semantic_urn", &altered_urn);
 
-    // 4d) Native semanticpersoninstances present alongside partial mattes/texture.
-    let mut with_inst_urn = p2_7_bytes;
-    // Strip texture_styles conceptually by corrupting its URI so only mattes + instances remain.
-    let tex_uri = b"tag:apple.com,2026:photo:metadata:texture_styles\0";
-    let fake_uri = b"tag:apple.com,2026:photo:metadata:other___styles\0";
-    if let Some(tp) = with_inst_urn
+    // 4d) Preserve instance masks even when their texture metadata is missing.
+    // Standard output only has replaceable placeholders, so build an explicit instance.
+    let parts: Vec<_> = NATIVE_PART_ROLES
+        .iter()
+        .map(|(_, uri)| make_synthetic_carrier_heic(64, 64, uri, None))
+        .collect();
+    let key = "DerivedVisionInstance1";
+    let instances = [make_synthetic_carrier_heic(
+        64,
+        64,
+        PERSON_INSTANCES_URI,
+        Some(key),
+    )];
+    let mut with_inst_urn =
+        assemble_texture_styles_heif(&s2_bytes, &make_valid_plist(&[key]), &parts, &instances)
+            .unwrap();
+    let tex_uri = TEXTURE_STYLES_URI.as_bytes();
+    let tp = with_inst_urn
         .windows(tex_uri.len())
         .position(|w| w == tex_uri)
-    {
-        with_inst_urn[tp..tp + fake_uri.len()].copy_from_slice(fake_uri);
-    }
+        .unwrap();
+    with_inst_urn[tp] = b'x';
     assert_refused_keeps_target("partial_without_texture", &with_inst_urn);
 
     // 4e) Partial 12 semantic mattes carrying a non-black semanticpersonmatte without Huawei contour.
