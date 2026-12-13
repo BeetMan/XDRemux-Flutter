@@ -504,6 +504,11 @@ void xdremux_free_thumbnail(struct ThumbnailResult result);
  */
 void xdremux_free_result(struct ConversionResult result);
 
+/**
+ * Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
+ */
+bool xdremux_verify_hdr_jpeg_output(const char *path);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

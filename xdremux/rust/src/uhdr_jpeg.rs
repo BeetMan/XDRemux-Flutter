@@ -986,9 +986,14 @@ mod tests {
     fn jpeg_iso_secondary_metadata_takes_precedence_over_xmp() {
         let mut gainmap = vec![0xff, 0xd8];
         let mut iso = crate::jpeg_gainmap_metadata::ISO_NAMESPACE.to_vec();
-        // packed ISO scalar, shared denominator=100, headroom 0->2 stops.
-        iso.extend([0, 0, 0, 0, 0x48]);
-        for n in [100u32, 0, 200, 0, 200, 100, 0, 0] {
+        // packed final-layout ISO scalar, denominator=100, headroom 0->2 stops.
+        iso.extend([0, 0, 0, 0, 0x40]);
+        for n in [
+            0u32, 100, 200, 100, // base/alternate headroom
+            0, 100, 200, 100, // gain min/max
+            100, 100, // gamma
+            0, 100, 0, 100, // base/alternate offsets
+        ] {
             iso.extend(n.to_be_bytes());
         }
         gainmap.extend(appseg(0xe2, &iso));
@@ -1047,8 +1052,8 @@ mod tests {
         for iso in [
             &b""[..],
             &[0, 2, 0, 0],
-            &[0, 0, 0, 0, 0x48],
-            &[0, 0, 0, 0, 0x48, 0, 0, 0, 0],
+            &[0, 0, 0, 0, 0x40],
+            &[0, 0, 0, 0, 0x40, 0, 0, 0, 0],
             &[0, 0, 0, 0, 4],
         ] {
             let jpeg = dual_metadata_jpeg(iso, Some(ADOBE_XMP));

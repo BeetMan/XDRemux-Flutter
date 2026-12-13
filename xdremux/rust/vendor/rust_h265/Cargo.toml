@@ -1,0 +1,39 @@
+# Vendored copy of rust_h265 0.1.0 (crates.io, MIT OR Apache-2.0) with local
+# still-image decode patches. Relative to the published 0.1.0 sources:
+#   - src/sps.rs parses monochrome and 4:4:4 SPS headers and exposes the
+#     optional VUI full-range flag, CICP colour description and 4:2:0 chroma
+#     sample location needed by container-level colour conversion;
+#   - src/slice.rs treats slice_sao_chroma_flag as absent in monochrome;
+#   - src/cu_tree.rs omits intra_chroma_pred_mode and chroma PCM payloads in
+#     monochrome, and backports the upstream signed 10-bit QP range/chroma-QP
+#     clipping fix (upstream commit dcd6fccc99bd8c038a05ab913a7767ddc41e9af1,
+#     excluding unrelated weighted-inter-prediction changes);
+#   - src/decoder.rs uses monochrome conformance-crop subsampling;
+#   - src/lib.rs re-exports SPS parsing for the HEIF container glue.
+# Upstream 0.1.0 is limited to Main/Main-10 4:2:0 and intentionally rejects monochrome;
+# newer upstream branches are much more complete but still do not provide the
+# monochrome still-image support needed here, so the local base remains 0.1.0.
+# Upstream: https://github.com/roticv/rust_h265 (see LICENSE-MIT/LICENSE-APACHE).
+[package]
+edition = "2024"
+name = "rust_h265"
+version = "0.1.0"
+description = "Pure Rust H.265/HEVC video decoder (Main and Main 10 profile, 8-bit and 10-bit 4:2:0); vendored with monochrome gain-map decode support"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/roticv/rust_h265"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+name = "rust_h265"
+path = "src/lib.rs"
+
+[lints.clippy]
+all = "allow"
+
+[dev-dependencies]
+sha2 = "0.10"

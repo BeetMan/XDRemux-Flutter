@@ -15,6 +15,7 @@ mod ffi_guard;
 pub mod gainmap;
 #[cfg(any(feature = "libheif-decoder", test))]
 mod heif_decode;
+mod heif_item_decode;
 pub mod hevc;
 pub mod huawei_heic;
 pub mod iso21496;
@@ -24,6 +25,8 @@ pub mod isobmff;
 pub mod isobmff_write;
 mod jpeg_color;
 pub mod jpeg_decode;
+pub mod jpeg_export;
+mod jpeg_export_heif;
 mod jpeg_gainmap_metadata;
 pub mod linear_thumbnail;
 pub mod live_photo;
@@ -4684,4 +4687,17 @@ mod tests {
     // Real-photo conversions live in `tests/local_samples.rs`. They are
     // opt-in, discover their input through XDREMUX_SAMPLE_DIR, and only write
     // under the operating system temporary directory.
+}
+
+/// Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
+#[no_mangle]
+pub extern "C" fn xdremux_verify_hdr_jpeg_output(path: *const c_char) -> bool {
+    if path.is_null() {
+        return false;
+    }
+    ffi_guard::catch_or(false, || {
+        ffi_guard::borrow_cstr(path)
+            .and_then(|path| std::fs::read(path).ok())
+            .is_some_and(|data| pipeline::verify_hdr_jpeg_bytes(&data))
+    })
 }

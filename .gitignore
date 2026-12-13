@@ -51,6 +51,7 @@ apps/flutter/libxdremux_core.dylib
 # Large binaries
 *.apk
 *.heic
+!xdremux/rust/tests/fixtures/apple_live_flat_red.heic
 *.tar.gz
 *.zip
 
@@ -59,7 +60,10 @@ apps/flutter/android/app/src/main/jniLibs/
 .android-tools/
 
 # x265 vendor source (re-clonable)
-xdremux/rust/vendor/
+xdremux/rust/vendor/*
+# rust_h265 is tracked: it carries the local monochrome gain-map decode patch.
+!xdremux/rust/vendor/rust_h265/
+!xdremux/rust/vendor/rust_h265/**
 
 # Local agent / project scaffolding (not for tracking)
 .codex/
@@ -121,6 +125,7 @@ tools/apple/dmg/*
 !tools/android/
 tools/android/*
 !tools/android/*.py
+!tools/android/hdr_probe/
 # Research corpus generator (Apple-features Rust port reference outputs).
 !tools/golden_corpus.sh
 # Codec integration sources (not downloaded dependencies or generated media).

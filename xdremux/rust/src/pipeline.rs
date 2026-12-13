@@ -23,10 +23,36 @@ use serde_json::{json, Value};
 
 use crate::ConvertConfig;
 
+/// Target container for the shared conversion pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputContainer {
+    #[default]
+    Heic,
+    Jpeg,
+}
+
+impl OutputContainer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Heic => "heic",
+            Self::Jpeg => "jpeg",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Heic => "heic",
+            Self::Jpeg => "jpg",
+        }
+    }
+}
+
 /// Parsed front-end config.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelineConfig {
     pub apple_output: bool,
+    pub output_container: OutputContainer,
+    pub jpeg_quality: u8,
     pub oppo_compat: u8,
     pub oppo_camera_tail: u8,
     pub styles: bool,
@@ -44,6 +70,8 @@ impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
             apple_output: false,
+            output_container: OutputContainer::Heic,
+            jpeg_quality: crate::jpeg_export::JPEG_QUALITY,
             oppo_compat: 2,        // "on"
             oppo_camera_tail: 255, // "automatic"
             styles: false,
@@ -104,6 +132,20 @@ pub fn parse_config(config_json: &str) -> Result<PipelineConfig, String> {
         Some("apple") => cfg.apple_output = true,
         Some(other) => return Err(format!("unknown outputMode: {other}")),
     }
+    match s("outputContainer") {
+        None | Some("heic") => cfg.output_container = OutputContainer::Heic,
+        Some("jpeg") | Some("jpg") => cfg.output_container = OutputContainer::Jpeg,
+        Some(other) => return Err(format!("unknown outputContainer: {other}")),
+    }
+    if let Some(q_val) = v.get("jpegQuality") {
+        let q = q_val
+            .as_u64()
+            .ok_or_else(|| format!("jpegQuality must be an integer 1..=100, got {q_val}"))?;
+        if !(1..=100).contains(&q) {
+            return Err(format!("jpegQuality must be in 1..=100, got {q}"));
+        }
+        cfg.jpeg_quality = q as u8;
+    }
     if let Some(name) = s("oppoCompatibility") {
         cfg.oppo_compat = oppo_compat_byte(name)?;
     }
@@ -160,6 +202,27 @@ impl PipelineConfig {
     pub fn wants_portrait(&self) -> bool {
         self.apple_output && self.portrait
     }
+
+    pub fn jpeg_conflict_reason(&self) -> Option<&'static str> {
+        if self.output_container != OutputContainer::Jpeg {
+            return None;
+        }
+        if self.styles || self.styles3 || self.portrait {
+            return Some(
+                "dual-layer HDR JPEG does not support Apple Photographic Styles or Portrait layers",
+            );
+        }
+        if !self.apple_output && self.oppo_camera_tail != 0 && self.oppo_camera_tail != 255 {
+            return Some("dual-layer HDR JPEG does not support OPPO private camera-tail retention");
+        }
+        None
+    }
+}
+
+/// Verify that `data` is a readable dual-layer ISO 21496-1 HDR JPEG.
+pub fn verify_hdr_jpeg_bytes(data: &[u8]) -> bool {
+    crate::jpeg_export::index_dual_layer_jpeg(data).is_ok()
+        && crate::uhdr_jpeg::parse(data).ok().flatten().is_some()
 }
 
 /// Grain seed for the Styles 3 texture item: Dart's `_grainSeedFor` (Java
@@ -205,7 +268,57 @@ pub fn run_pipeline(input: &str, output: &str, config_json: &str, handle: u32) -
     crate::hevc::HevcBackend::scoped(encoder, || run_with_config(input, output, &cfg, handle))
 }
 
+struct TempStageFile(std::path::PathBuf);
+
+impl TempStageFile {
+    fn for_output(output: &str) -> Result<Self, String> {
+        static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let out_path = std::path::Path::new(output);
+        let parent = out_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create output parent {}: {e}", parent.display()))?;
+        }
+        let seq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stage = parent.join(format!(
+            ".xdremux_stage_{}_{}.heic",
+            std::process::id(),
+            seq
+        ));
+        Ok(Self(stage))
+    }
+}
+
+impl Drop for TempStageFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+struct PipelineProgressGuard(u32);
+
+impl Drop for PipelineProgressGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            crate::progress::end_progress_with(self.0);
+        }
+    }
+}
+
 fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32) -> Value {
+    if cfg.output_container == OutputContainer::Jpeg {
+        let _progress_guard = PipelineProgressGuard(handle);
+        if let Err(e) = crate::progress::check_cancelled_for(handle) {
+            return json!({
+                "success": false, "stage": "convert", "cancelled": true,
+                "errorMessage": e,
+            });
+        }
+        return run_hdr_jpeg_pipeline(input, output, cfg, handle);
+    }
     let (c_in, c_out) = match (CString::new(input), CString::new(output)) {
         (Ok(a), Ok(b)) => (a, b),
         _ => {
@@ -312,6 +425,106 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
     })
 }
 
+fn run_hdr_jpeg_pipeline(input: &str, output: &str, cfg: &PipelineConfig, handle: u32) -> Value {
+    if let Some(reason) = cfg.jpeg_conflict_reason() {
+        return json!({
+            "success": false, "stage": "config", "cancelled": false,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": reason,
+        });
+    }
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e,
+        });
+    }
+    crate::progress::set_progress_for(handle, 1, 0, 1);
+    let data = match std::fs::read(input) {
+        Ok(d) => d,
+        Err(e) => {
+            return json!({
+                "success": false, "stage": "convert", "cancelled": false,
+                "container": "jpeg", "lossy": true,
+                "errorMessage": format!("cannot read input: {e}"),
+            })
+        }
+    };
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e,
+        });
+    }
+    crate::progress::set_progress_for(handle, 2, 0, 1);
+    let exported = match crate::jpeg_export::export_static_hdr_jpeg_from_heif_with_quality(
+        &data,
+        cfg.jpeg_quality,
+    ) {
+        Ok(e) => e,
+        Err(e) => {
+            return json!({
+                "success": false, "stage": "convert", "cancelled": false,
+                "container": "jpeg", "lossy": true,
+                "errorMessage": e,
+            })
+        }
+    };
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "verify", "cancelled": true,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e,
+        });
+    }
+    crate::progress::set_progress_for(handle, 4, 0, 1);
+    let out_path = std::path::Path::new(output);
+    let mut publication = crate::live_photo_publish::Publication::new(true);
+    if let Err(e) = publication.stage_file(out_path, &exported.bytes) {
+        return json!({
+            "success": false, "stage": "verify", "cancelled": false,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e.to_string(),
+        });
+    }
+    if let Err(e) = publication.finish("hdr-jpeg", || {
+        crate::progress::check_cancelled_for(handle)?;
+        crate::live_photo_publish::compare_file(out_path, &exported.bytes)?;
+        if !verify_hdr_jpeg_bytes(&exported.bytes) {
+            return Err("output failed dual-layer ISO HDR JPEG readback".into());
+        }
+        Ok(())
+    }) {
+        let msg = e.to_string();
+        let cancelled = msg.contains(crate::progress::CANCELLED_MESSAGE)
+            || crate::progress::is_cancelled_for(handle);
+        return json!({
+            "success": false, "stage": "verify", "cancelled": cancelled,
+            "container": "jpeg", "lossy": true,
+            "outputValid": false, "errorMessage": msg,
+        });
+    }
+    let gain_map_max = exported
+        .iso_metadata
+        .gain_map_max
+        .iter()
+        .copied()
+        .map(f64::from)
+        .fold(0.0_f64, f64::max);
+    let edr_scale = f64::from(exported.iso_metadata.hdr_capacity_max);
+    json!({
+        "success": true, "stage": "done", "cancelled": false,
+        "container": "jpeg", "lossy": true,
+        "jpegQuality": cfg.jpeg_quality,
+        "mode": "hdr-jpeg", "family": "iso",
+        "edrScale": edr_scale, "gainMapMax": gain_map_max,
+        "outputValid": true, "verified": ["iso-jpeg"],
+        "styles3Applied": false,
+    })
+}
+
 /// Pre-conversion plan for one input: classification, Huawei admission,
 /// Motion Photo flag, and the output file name. Read-only.
 pub fn plan_output(input: &str, config_json: &str) -> Value {
@@ -326,63 +539,111 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         }
     };
     let classification = crate::categorize::classify_bytes(&data);
-    let (hdr_kind, family, convertible, convert_error) = match crate::iso_source::classify(&data) {
-        // A standard ISO HDR HEIC goes by the same admission and the same
-        // request rules as the conversion entry, so what the plan accepts is
-        // exactly what a run does with it.
-        crate::iso_source::IsoSource::Hdr(ref meta) => {
-            let config = cfg.convert_config();
-            let styles = config.apple_photographic_styles;
-            let refused: Option<String> = crate::iso_source::action(
-                &data,
-                meta,
-                styles != 0,
-                styles >= 2,
-                config.apple_portrait != 0,
-                crate::exif::OppoCompat::from_u8(config.oppo_compat),
-            )
-            .err()
-            .map(str::to_string);
-            (
-                Some("iso".to_string()),
-                refused.is_none().then(|| "iso".to_string()),
-                refused.is_none(),
-                refused,
-            )
-        }
-        crate::iso_source::IsoSource::Unusable(reason) => {
-            (Some("iso".to_string()), None, false, Some(reason))
-        }
-        crate::iso_source::IsoSource::Other => {
-            match crate::extract_lhdr_or_uhdr_from_bytes(&data) {
-                Ok(extracted) => {
-                    let fam = if extracted.mode == "uhdr"
-                        || extracted
-                            .meta_floats
-                            .first()
-                            .map(|v| *v >= 3.0)
-                            .unwrap_or(false)
-                    {
-                        "x7"
-                    } else {
-                        "x6"
-                    };
-                    let refusal = if cfg.wants_portrait() {
-                        crate::portrait_depth::oppo_portrait_rejection(
-                            &data,
-                            &crate::container::tail_entry_names(&data),
-                        )
-                    } else {
-                        None
-                    };
+    // `refusal_kind` tells a front-end whether a refused plan is a damaged
+    // file ("unusable") or a request the file cannot serve ("request").
+    let (hdr_kind, family, convertible, convert_error, refusal_kind) = if let Some(conflict) =
+        cfg.jpeg_conflict_reason()
+    {
+        let kind = match crate::iso_source::classify(&data) {
+            crate::iso_source::IsoSource::Hdr(_) | crate::iso_source::IsoSource::Unusable(_) => {
+                Some("iso".to_string())
+            }
+            crate::iso_source::IsoSource::Other => crate::extract_lhdr_or_uhdr_from_bytes(&data)
+                .ok()
+                .map(|e| e.mode),
+        };
+        (
+            kind,
+            None,
+            false,
+            Some(conflict.to_string()),
+            Some("request"),
+        )
+    } else {
+        match crate::iso_source::classify(&data) {
+            // A standard ISO HDR HEIC goes by the same admission and the same
+            // request rules as the conversion entry, so what the plan accepts is
+            // exactly what a run does with it.
+            crate::iso_source::IsoSource::Hdr(ref meta) => {
+                if cfg.output_container == OutputContainer::Jpeg {
                     (
-                        Some(extracted.mode.clone()),
-                        Some(fam.to_string()),
-                        refusal.is_none(),
-                        refusal.map(|reason| reason.message.to_string()),
+                        Some("iso".to_string()),
+                        Some("iso".to_string()),
+                        true,
+                        None,
+                        Some("request"),
+                    )
+                } else {
+                    let config = cfg.convert_config();
+                    let styles = config.apple_photographic_styles;
+                    let refused: Option<String> = crate::iso_source::action(
+                        &data,
+                        meta,
+                        styles != 0,
+                        styles >= 2,
+                        config.apple_portrait != 0,
+                        crate::exif::OppoCompat::from_u8(config.oppo_compat),
+                    )
+                    .err()
+                    .map(str::to_string);
+                    (
+                        Some("iso".to_string()),
+                        refused.is_none().then(|| "iso".to_string()),
+                        refused.is_none(),
+                        refused,
+                        Some("request"),
                     )
                 }
-                Err(e) => (None, None, false, Some(e)),
+            }
+            crate::iso_source::IsoSource::Unusable(reason) => (
+                Some("iso".to_string()),
+                None,
+                false,
+                Some(reason),
+                Some("unusable"),
+            ),
+            crate::iso_source::IsoSource::Other => {
+                match crate::extract_lhdr_or_uhdr_from_bytes(&data) {
+                    Ok(extracted) => {
+                        let fam = if extracted.mode == "uhdr"
+                            || extracted
+                                .meta_floats
+                                .first()
+                                .map(|v| *v >= 3.0)
+                                .unwrap_or(false)
+                        {
+                            "x7"
+                        } else {
+                            "x6"
+                        };
+                        let refusal = if cfg.wants_portrait() {
+                            crate::portrait_depth::oppo_portrait_rejection(
+                                &data,
+                                &crate::container::tail_entry_names(&data),
+                            )
+                        } else {
+                            None
+                        };
+                        (
+                            Some(extracted.mode.clone()),
+                            Some(fam.to_string()),
+                            refusal.is_none(),
+                            refusal.map(|reason| reason.message.to_string()),
+                            None,
+                        )
+                    }
+                    Err(e) => (
+                        None,
+                        None,
+                        false,
+                        Some(e),
+                        if cfg.output_container == OutputContainer::Jpeg {
+                            Some("request")
+                        } else {
+                            None
+                        },
+                    ),
+                }
             }
         }
     };
@@ -419,7 +680,12 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         .flatten()
         .is_some();
     // Same rule as Dart `HuaweiPhotoPolicy.admission` / Swift `HuaweiPhotoPolicy`.
-    let admitted = !huawei_hdr || portrait_ready || cfg.styles || cfg.styles3 || motion;
+    let admitted = !huawei_hdr
+        || portrait_ready
+        || cfg.styles
+        || cfg.styles3
+        || motion
+        || cfg.output_container == OutputContainer::Jpeg;
     let policy_reason = if admitted {
         None
     } else {
@@ -427,7 +693,9 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
     };
 
     let capture_folder = classification.mode.map(|m| m.folder_name());
-    let output_mode_folder = if cfg.apple_output {
+    let output_mode_folder = if cfg.output_container == OutputContainer::Jpeg {
+        "HDR JPEG"
+    } else if cfg.apple_output {
         "Apple 标准"
     } else {
         "OPPO 兼容"
@@ -438,6 +706,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         "inputName": file_name(input),
         "convertible": convertible,
         "convertError": convert_error,
+        "refusalKind": if convertible { None } else { refusal_kind },
         "classification": {
             "modeKey": classification.mode.map(|m| m.key()),
             "folderName": capture_folder,
@@ -449,7 +718,9 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         "isMotionPhoto": motion,
         "policy": { "admitted": admitted, "reason": policy_reason },
         "output": {
-            "fileName": format!("{stem}{}.heic", cfg.file_name_suffix),
+            "fileName": format!("{stem}{}.{}", cfg.file_name_suffix, cfg.output_container.extension()),
+            "container": cfg.output_container.as_str(),
+            "lossy": cfg.output_container == OutputContainer::Jpeg,
             // Dart groups by capture mode, Swift by output mode; both folders
             // are offered so each front-end keeps its layout.
             "captureModeFolder": if cfg.categorize_output_by_mode { capture_folder } else { None },
@@ -504,8 +775,46 @@ mod tests {
         assert!(!o.wants_styles());
 
         assert!(parse_config(r#"{"outputMode":"both"}"#).is_err());
+        assert!(parse_config(r#"{"outputContainer":"png"}"#).is_err());
         assert!(parse_config(r#"{"oppoCompatibility":"maybe"}"#).is_err());
         assert!(parse_config("not json").is_err());
+
+        let jpg = parse_config(r#"{"outputContainer":"jpeg"}"#).unwrap();
+        assert_eq!(jpg.output_container, OutputContainer::Jpeg);
+        assert_eq!(jpg.jpeg_quality, 95);
+        assert!(jpg.jpeg_conflict_reason().is_none());
+
+        let jpg_q = parse_config(r#"{"outputContainer":"jpeg","jpegQuality":82}"#).unwrap();
+        assert_eq!(jpg_q.jpeg_quality, 82);
+        assert!(parse_config(r#"{"outputContainer":"jpeg","jpegQuality":0}"#).is_err());
+        assert!(parse_config(r#"{"outputContainer":"jpeg","jpegQuality":101}"#).is_err());
+
+        let jpg_styles =
+            parse_config(r#"{"outputContainer":"jpeg","applePhotographicStyles":true}"#).unwrap();
+        assert!(jpg_styles.jpeg_conflict_reason().is_some());
+
+        let jpg_tail =
+            parse_config(r#"{"outputContainer":"jpeg","oppoCameraTail":"preserve"}"#).unwrap();
+        assert!(jpg_tail.jpeg_conflict_reason().is_some());
+    }
+
+    #[test]
+    fn plan_jpeg_container_sets_jpg_extension_and_refuses_conflicts() {
+        let dir = std::env::temp_dir().join(format!("xdremux-plan-jpg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.heic");
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        let plan = plan_output(
+            path.to_str().unwrap(),
+            r#"{"outputContainer":"jpeg","applePhotographicStyles":true,"fileNameSuffix":"_hdr"}"#,
+        );
+        assert_eq!(plan["success"], true);
+        assert_eq!(plan["convertible"], false);
+        assert_eq!(plan["refusalKind"], "request");
+        assert_eq!(plan["output"]["fileName"], "sample_hdr.jpg");
+        assert_eq!(plan["output"]["container"], "jpeg");
+        assert_eq!(plan["output"]["lossy"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -541,6 +850,8 @@ mod tests {
         );
         assert_eq!(plan["success"], true);
         assert_eq!(plan["convertible"], false);
+        // Not a standard HDR file, so a front-end keeps its own admission.
+        assert!(plan["refusalKind"].is_null());
         assert_eq!(plan["policy"]["admitted"], true);
         assert_eq!(plan["output"]["fileName"], "garbage_hdr.heic");
         assert_eq!(plan["output"]["outputModeFolder"], "Apple 标准");
