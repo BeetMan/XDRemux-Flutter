@@ -119,11 +119,18 @@ fn oppo_camera_tail_byte(name: &str) -> Result<u8, String> {
 }
 
 pub fn parse_config(config_json: &str) -> Result<PipelineConfig, String> {
-    let v: Value = if config_json.trim().is_empty() {
-        json!({})
+    config_from_value(&config_value(config_json)?)
+}
+
+fn config_value(config_json: &str) -> Result<Value, String> {
+    if config_json.trim().is_empty() {
+        Ok(json!({}))
     } else {
-        serde_json::from_str(config_json).map_err(|e| format!("config is not JSON: {e}"))?
-    };
+        serde_json::from_str(config_json).map_err(|e| format!("config is not JSON: {e}"))
+    }
+}
+
+fn config_from_value(v: &Value) -> Result<PipelineConfig, String> {
     let mut cfg = PipelineConfig::default();
     let s = |key: &str| v.get(key).and_then(Value::as_str);
     let b = |key: &str, default: bool| v.get(key).and_then(Value::as_bool).unwrap_or(default);
@@ -970,7 +977,11 @@ pub fn pair_apple_live_movie(still_path: &str, source_movie_path: &str, bundle: 
 /// Pre-conversion plan for one input: classification, Huawei admission,
 /// Motion Photo flag, and the output file name. Read-only.
 pub fn plan_output(input: &str, config_json: &str) -> Value {
-    let cfg = match parse_config(config_json) {
+    let value = match config_value(config_json) {
+        Ok(value) => value,
+        Err(e) => return json!({ "success": false, "errorMessage": e }),
+    };
+    let cfg = match config_from_value(&value) {
         Ok(c) => c,
         Err(e) => return json!({ "success": false, "errorMessage": e }),
     };
@@ -981,105 +992,91 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         }
     };
     let classification = crate::categorize::classify_bytes(&data);
-    // `refusal_kind` tells a front-end whether a refused plan is a damaged
-    // file ("unusable") or a request the file cannot serve ("request").
-    let (hdr_kind, family, convertible, convert_error, refusal_kind) = if let Some(conflict) =
-        cfg.jpeg_conflict_reason()
-    {
-        let kind = match crate::iso_source::classify(&data) {
-            crate::iso_source::IsoSource::Hdr(_) | crate::iso_source::IsoSource::Unusable(_) => {
-                Some("iso".to_string())
-            }
-            crate::iso_source::IsoSource::Other => crate::extract_lhdr_or_uhdr_from_bytes(&data)
-                .ok()
-                .map(|e| e.mode),
-        };
-        (
-            kind,
-            None,
-            false,
-            Some(conflict.to_string()),
-            Some("request"),
-        )
-    } else {
-        match crate::iso_source::classify(&data) {
-            // A standard ISO HDR HEIC goes by the same admission and the same
-            // request rules as the conversion entry, so what the plan accepts is
-            // exactly what a run does with it.
-            crate::iso_source::IsoSource::Hdr(ref meta) => {
-                if cfg.output_container == OutputContainer::Jpeg {
-                    (
-                        Some("iso".to_string()),
-                        Some("iso".to_string()),
-                        true,
-                        None,
-                        Some("request"),
-                    )
-                } else {
-                    let config = cfg.convert_config();
-                    let styles = config.apple_photographic_styles;
-                    let mut refused: Option<String> = crate::iso_source::action(
-                        &data,
-                        meta,
-                        styles != 0,
-                        styles >= 2,
-                        config.apple_portrait != 0,
-                        crate::exif::OppoCompat::from_u8(config.oppo_compat),
-                    )
-                    .err()
-                    .map(str::to_string);
-                    // Plan 0.5.0联调： a Styles request the MakerNote merge cannot
-                    // serve (e.g. IMG_0015's unknown out-of-line UNDEFINED payload
-                    // with no room to grow the directory) must be refused at plan
-                    // time with the same reason execution would give — not planned
-                    // convertible and failed mid-conversion.
-                    if refused.is_none() && styles != 0 {
-                        // Shared "new thumbnail needed?" judgement (acceptance
-                        // 0.5.0-C/D返修）: a file that already carries Styles reuses
-                        // its existing linear thumbnail on upgrade, so no gain
-                        // decode is needed — skip the gain probe (a 4:4:4-coded
-                        // gain map must not block a Styles 2→3 upgrade) but keep
-                        // the linkage and MakerNote checks execution will run.
-                        // A fresh Styles request mirrors execution order
-                        // (preserved-HDR path decodes the gain map before
-                        // scaffolding): statically unsupported gain layouts refuse.
-                        let already_styled = crate::photographic_styles_item(meta).is_some();
-                        if already_styled {
-                            if let Err(e) = crate::verify_styles_linkage(&data, meta) {
-                                refused = Some(e);
-                            } else if let Err(e) =
-                                crate::styles_scaffold::maker_note_merge_probe(&data, true)
-                            {
-                                refused = Some(e);
-                            }
-                        } else if let Err(e) =
-                            crate::linear_thumbnail::iso_gain_map_probe(&data, meta)
-                        {
-                            refused = Some(e);
-                        } else if let Err(e) =
-                            crate::styles_scaffold::maker_note_merge_probe(&data, false)
-                        {
-                            refused = Some(e);
-                        }
-                    }
-                    (
-                        Some("iso".to_string()),
-                        refused.is_none().then(|| "iso".to_string()),
-                        refused.is_none(),
-                        refused,
-                        Some("request"),
-                    )
+    // Share source parsing and the thumbnail/MakerNote probe across output choices.
+    let iso = crate::iso_source::classify(&data);
+    let extracted = std::cell::OnceCell::new();
+    let extract = || extracted.get_or_init(|| crate::extract_lhdr_or_uhdr_from_bytes(&data));
+    let styles_error = std::cell::OnceCell::new();
+    let evaluate = |cfg: &PipelineConfig| {
+        if let Some(conflict) = cfg.jpeg_conflict_reason() {
+            let kind = match &iso {
+                crate::iso_source::IsoSource::Hdr(_)
+                | crate::iso_source::IsoSource::Unusable(_) => Some("iso".to_string()),
+                crate::iso_source::IsoSource::Other => {
+                    extract().as_ref().ok().map(|e| e.mode.clone())
                 }
-            }
-            crate::iso_source::IsoSource::Unusable(reason) => (
-                Some("iso".to_string()),
+            };
+            (
+                kind,
                 None,
                 false,
-                Some(reason),
-                Some("unusable"),
-            ),
-            crate::iso_source::IsoSource::Other => {
-                match crate::extract_lhdr_or_uhdr_from_bytes(&data) {
+                Some(conflict.to_string()),
+                Some("request"),
+            )
+        } else {
+            match &iso {
+                // A standard ISO HDR HEIC goes by the same admission and the same
+                // request rules as the conversion entry, so what the plan accepts is
+                // exactly what a run does with it.
+                crate::iso_source::IsoSource::Hdr(ref meta) => {
+                    if cfg.output_container == OutputContainer::Jpeg {
+                        (
+                            Some("iso".to_string()),
+                            Some("iso".to_string()),
+                            true,
+                            None,
+                            Some("request"),
+                        )
+                    } else {
+                        let config = cfg.convert_config();
+                        let styles = config.apple_photographic_styles;
+                        let mut refused: Option<String> = crate::iso_source::action(
+                            &data,
+                            meta,
+                            styles != 0,
+                            styles >= 2,
+                            config.apple_portrait != 0,
+                            crate::exif::OppoCompat::from_u8(config.oppo_compat),
+                        )
+                        .err()
+                        .map(str::to_string);
+                        if refused.is_none() && styles != 0 {
+                            refused = styles_error
+                                .get_or_init(|| {
+                                    let existing = crate::photographic_styles_item(meta).is_some();
+                                    // An upgrade reuses the existing linear thumbnail.
+                                    let probe = if existing {
+                                        crate::verify_styles_linkage(&data, meta)
+                                    } else {
+                                        crate::linear_thumbnail::iso_gain_map_probe(&data, meta)
+                                    };
+                                    probe
+                                        .and_then(|_| {
+                                            crate::styles_scaffold::maker_note_merge_probe(
+                                                &data, existing,
+                                            )
+                                        })
+                                        .err()
+                                })
+                                .clone();
+                        }
+                        (
+                            Some("iso".to_string()),
+                            refused.is_none().then(|| "iso".to_string()),
+                            refused.is_none(),
+                            refused,
+                            Some("request"),
+                        )
+                    }
+                }
+                crate::iso_source::IsoSource::Unusable(reason) => (
+                    Some("iso".to_string()),
+                    None,
+                    false,
+                    Some(reason.clone()),
+                    Some("unusable"),
+                ),
+                crate::iso_source::IsoSource::Other => match extract() {
                     Ok(extracted) => {
                         let fam = if extracted.mode == "uhdr"
                             || extracted
@@ -1112,17 +1109,18 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                         None,
                         None,
                         false,
-                        Some(e),
+                        Some(e.clone()),
                         if cfg.output_container == OutputContainer::Jpeg {
                             Some("request")
                         } else {
                             None
                         },
                     ),
-                }
+                },
             }
         }
     };
+    let (hdr_kind, family, convertible, convert_error, refusal_kind) = evaluate(&cfg);
     let is_heic = {
         let lower = input.to_ascii_lowercase();
         lower.ends_with(".heic") || lower.ends_with(".heif")
@@ -1156,17 +1154,17 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         .flatten()
         .is_some();
     // Same rule as Dart `HuaweiPhotoPolicy.admission` / Swift `HuaweiPhotoPolicy`.
-    let admitted = !huawei_hdr
-        || portrait_ready
-        || cfg.styles
-        || cfg.styles3
-        || motion
-        || cfg.output_container == OutputContainer::Jpeg;
-    let policy_reason = if admitted {
-        None
-    } else {
-        Some("华为 HDR 原生兼容 Apple 照片，无需转换")
+    let policy = |cfg: &PipelineConfig| {
+        let admitted = !huawei_hdr
+            || portrait_ready
+            || cfg.styles
+            || cfg.styles3
+            || motion
+            || cfg.output_container == OutputContainer::Jpeg;
+        (!admitted).then_some("华为 HDR 原生兼容 Apple 照片，无需转换")
     };
+    let policy_reason = policy(&cfg);
+    let admitted = policy_reason.is_none();
 
     let capture_folder = classification.mode.map(|m| m.folder_name());
     let output_mode_folder = if cfg.output_container == OutputContainer::Jpeg {
@@ -1177,7 +1175,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         "OPPO 兼容"
     };
     let stem = file_stem(input);
-    json!({
+    let mut plan = json!({
         "success": true,
         "inputName": file_name(input),
         "convertible": convertible,
@@ -1202,7 +1200,27 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
             "captureModeFolder": if cfg.categorize_output_by_mode { capture_folder } else { None },
             "outputModeFolder": if cfg.categorize_output_by_mode { Some(output_mode_folder) } else { None },
         },
-    })
+    });
+    if value["includeAdmissionOptions"] == true {
+        let reason = |request: PipelineConfig| {
+            policy(&request)
+                .map(str::to_owned)
+                .or_else(|| evaluate(&request).3)
+        };
+        let apple = PipelineConfig {
+            apple_output: true,
+            ..Default::default()
+        };
+        plan["admissionOptions"] = json!({
+            "oppo": reason(PipelineConfig::default()),
+            "apple": reason(apple.clone()),
+            "styles2": reason(PipelineConfig { styles: true, ..apple.clone() }),
+            "styles3": reason(PipelineConfig { styles3: true, ..apple.clone() }),
+            "portrait": reason(PipelineConfig { portrait: true, ..apple.clone() }),
+            "jpeg": reason(PipelineConfig { output_container: OutputContainer::Jpeg, ..apple }),
+        });
+    }
+    plan
 }
 
 #[cfg(test)]

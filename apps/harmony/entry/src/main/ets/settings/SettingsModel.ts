@@ -8,6 +8,14 @@
  */
 
 export type SettingsOutputMode = 'oppo' | 'apple';
+export type SettingsOutputContainer = 'heic' | 'jpeg';
+export type SettingsOutputTarget = 'oppoHeic' | 'appleHeic' | 'hdrJpeg';
+export type AppleLivePhotoMode = 'appleLivePhoto' | 'googleHeic' | 'googleJpeg' | 'stillOnly';
+export type AppleLivePhotoDefaultPolicy = 'auto' | AppleLivePhotoMode;
+
+export const MIN_JPEG_QUALITY: number = 50;
+export const MAX_JPEG_QUALITY: number = 100;
+export const DEFAULT_JPEG_QUALITY: number = 95;
 
 export interface NativeSettings {
   outputMode: SettingsOutputMode;
@@ -16,10 +24,19 @@ export interface NativeSettings {
   applePhotographicStyles: boolean;
   applePhotographicStyles3: boolean;
   applePortrait: boolean;
+  outputContainer: SettingsOutputContainer;
+  jpegQuality: number;
+  appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy;
 }
 
 export interface SettingsOption {
   value: number;
+  label: string;
+  help: string;
+}
+
+export interface SettingsStringOption {
+  value: string;
   label: string;
   help: string;
 }
@@ -40,6 +57,10 @@ export interface SettingsRecord {
   /** Added without changing schema 1; old Preferences may omit this field. */
   applePhotographicStyles3?: boolean;
   applePortrait: boolean;
+  /** Added without changing schema 1; old Preferences may omit these fields. */
+  outputContainer?: string;
+  jpegQuality?: number;
+  appleLivePhotoDefaultPolicy?: string;
 }
 
 export const SETTINGS_SCHEMA_VERSION: number = 1;
@@ -50,8 +71,26 @@ export const DEFAULT_SETTINGS: NativeSettings = {
   oppoCameraTail: 255,
   applePhotographicStyles: false,
   applePhotographicStyles3: false,
-  applePortrait: false
+  applePortrait: false,
+  outputContainer: 'heic',
+  jpegQuality: DEFAULT_JPEG_QUALITY,
+  appleLivePhotoDefaultPolicy: 'auto'
 };
+
+export const APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS: Array<SettingsStringOption> = [
+  { value: 'auto', label: '跟随输出目标', help: 'Apple HEIC 保留实况，OPPO HEIC 转 Google HEIC，HDR JPEG 转 Google JPEG。' },
+  { value: 'appleLivePhoto', label: 'Apple 实况（保留）', help: '保留 Apple Live Photo 静态图与伴随视频并导出 .pvt.zip 包。' },
+  { value: 'googleHeic', label: 'Google HEIC', help: '封装为兼容 Android / 小米相册的 Google Motion Photo HEIC。' },
+  { value: 'googleJpeg', label: 'Google JPEG', help: '封装为 ISO HDR Gain Map JPEG 动态照片。' },
+  { value: 'stillOnly', label: '仅静态 HDR', help: '仅导出静帧照片，不打包伴随实况视频。' }
+];
+
+export const APPLE_LIVE_PHOTO_MODE_OPTIONS: Array<SettingsStringOption> = [
+  { value: 'appleLivePhoto', label: 'Apple 实况（保留）', help: '打包为 Apple Live Photo (.pvt.zip) 保留原实况视频。' },
+  { value: 'googleHeic', label: 'Google HEIC', help: '生成 Google Motion Photo HEIC。' },
+  { value: 'googleJpeg', label: 'Google JPEG', help: '生成 Google Motion Photo JPEG。' },
+  { value: 'stillOnly', label: '仅静帧', help: '仅转换静帧，丢弃实况视频。' }
+];
 
 export const OPPO_COMPAT_OPTIONS: Array<SettingsOption> = [
   { value: 1, label: '自动', help: '根据原图标记自动选择；适合大多数照片。' },
@@ -84,7 +123,12 @@ export function cloneSettings(values: NativeSettings): NativeSettings {
     oppoCameraTail: values.oppoCameraTail,
     applePhotographicStyles: values.applePhotographicStyles,
     applePhotographicStyles3: values.applePhotographicStyles3,
-    applePortrait: values.applePortrait
+    applePortrait: values.applePortrait,
+    outputContainer: values.outputContainer === undefined ? 'heic' : values.outputContainer,
+    jpegQuality: values.jpegQuality === undefined ? DEFAULT_JPEG_QUALITY : values.jpegQuality,
+    appleLivePhotoDefaultPolicy: values.appleLivePhotoDefaultPolicy === undefined
+      ? 'auto'
+      : values.appleLivePhotoDefaultPolicy
   };
 }
 
@@ -100,12 +144,23 @@ export function isValidCameraTail(value: number): boolean {
   return value === 255 || (isInteger(value) && value >= 0 && value <= 9);
 }
 
-/**
- * Apply the same mode transitions as Flutter's SettingsSheet.  Apple feature
- * graphs require Apple output and no OPPO routing/tail values; selecting an
- * OPPO routing mode clears those Apple-only graphs.  An OPPO `off` value is
- * still a valid explicit choice when no Apple graph is enabled.
- */
+export function isValidOutputContainer(value: Object | undefined): boolean {
+  return value === 'heic' || value === 'jpeg';
+}
+
+export function isValidJpegQuality(value: number): boolean {
+  return isInteger(value) && value >= MIN_JPEG_QUALITY && value <= MAX_JPEG_QUALITY;
+}
+
+export function isValidAppleLivePhotoMode(value: Object | undefined): boolean {
+  return value === 'appleLivePhoto' || value === 'googleHeic' ||
+    value === 'googleJpeg' || value === 'stillOnly';
+}
+
+export function isValidAppleLivePhotoDefaultPolicy(value: Object | undefined): boolean {
+  return value === 'auto' || isValidAppleLivePhotoMode(value);
+}
+
 export function normalizeSettings(values: NativeSettings): NativeSettings {
   const normalized: NativeSettings = cloneSettings(values);
   if (normalized.outputMode !== 'oppo' && normalized.outputMode !== 'apple') {
@@ -122,8 +177,24 @@ export function normalizeSettings(values: NativeSettings): NativeSettings {
     typeof normalized.applePortrait !== 'boolean') {
     throw new Error('布尔设置无效');
   }
+  if (!isValidOutputContainer(normalized.outputContainer)) {
+    throw new Error('输出容器无效');
+  }
+  if (typeof normalized.jpegQuality !== 'number' || !isValidJpegQuality(normalized.jpegQuality)) {
+    throw new Error('JPEG 质量无效');
+  }
+  if (!isValidAppleLivePhotoDefaultPolicy(normalized.appleLivePhotoDefaultPolicy)) {
+    throw new Error('Apple 实况默认策略无效');
+  }
 
-  if (normalized.outputMode === 'apple' ||
+  if (normalized.outputContainer === 'jpeg') {
+    normalized.outputMode = 'oppo';
+    normalized.oppoCompat = 0;
+    normalized.oppoCameraTail = 0;
+    normalized.applePhotographicStyles = false;
+    normalized.applePhotographicStyles3 = false;
+    normalized.applePortrait = false;
+  } else if (normalized.outputMode === 'apple' ||
     normalized.applePhotographicStyles || normalized.applePhotographicStyles3 ||
     normalized.applePortrait) {
     normalized.outputMode = 'apple';
@@ -151,7 +222,10 @@ export function settingsToRecord(values: NativeSettings): SettingsRecord {
     oppoCameraTail: normalized.oppoCameraTail,
     applePhotographicStyles: normalized.applePhotographicStyles,
     applePhotographicStyles3: normalized.applePhotographicStyles3,
-    applePortrait: normalized.applePortrait
+    applePortrait: normalized.applePortrait,
+    outputContainer: normalized.outputContainer,
+    jpegQuality: normalized.jpegQuality,
+    appleLivePhotoDefaultPolicy: normalized.appleLivePhotoDefaultPolicy
   };
 }
 
@@ -204,6 +278,17 @@ export function decodeSettingsJson(raw: string): SettingsDecodeResult {
     typeof record.applePortrait !== 'boolean') {
     return invalidStoredSettings('布尔值错误');
   }
+  if (record.outputContainer !== undefined && !isValidOutputContainer(record.outputContainer)) {
+    return invalidStoredSettings('输出容器错误');
+  }
+  if (record.jpegQuality !== undefined &&
+    (typeof record.jpegQuality !== 'number' || !isValidJpegQuality(record.jpegQuality))) {
+    return invalidStoredSettings('JPEG 质量错误');
+  }
+  if (record.appleLivePhotoDefaultPolicy !== undefined &&
+    !isValidAppleLivePhotoDefaultPolicy(record.appleLivePhotoDefaultPolicy)) {
+    return invalidStoredSettings('Apple 实况默认策略错误');
+  }
   try {
     const values: NativeSettings = normalizeSettings({
       outputMode: record.outputMode as SettingsOutputMode,
@@ -213,7 +298,10 @@ export function decodeSettingsJson(raw: string): SettingsDecodeResult {
       // Schema 1 records written before PS3 did not have this key. Treating
       // the missing field as false is the only migration needed.
       applePhotographicStyles3: record.applePhotographicStyles3 ?? false,
-      applePortrait: record.applePortrait
+      applePortrait: record.applePortrait,
+      outputContainer: (record.outputContainer ?? 'heic') as SettingsOutputContainer,
+      jpegQuality: record.jpegQuality ?? DEFAULT_JPEG_QUALITY,
+      appleLivePhotoDefaultPolicy: (record.appleLivePhotoDefaultPolicy ?? 'auto') as AppleLivePhotoDefaultPolicy
     });
     return { values: values, warning: '' };
   } catch (error) {
@@ -227,7 +315,10 @@ export function settingsEqual(left: NativeSettings, right: NativeSettings): bool
     left.oppoCameraTail === right.oppoCameraTail &&
     left.applePhotographicStyles === right.applePhotographicStyles &&
     left.applePhotographicStyles3 === right.applePhotographicStyles3 &&
-    left.applePortrait === right.applePortrait;
+    left.applePortrait === right.applePortrait &&
+    (left.outputContainer ?? 'heic') === (right.outputContainer ?? 'heic') &&
+    (left.jpegQuality ?? DEFAULT_JPEG_QUALITY) === (right.jpegQuality ?? DEFAULT_JPEG_QUALITY) &&
+    (left.appleLivePhotoDefaultPolicy ?? 'auto') === (right.appleLivePhotoDefaultPolicy ?? 'auto');
 }
 
 export function compatLabel(value: number): string {
@@ -244,10 +335,149 @@ export function cameraTailLabel(value: number): string {
   return option === undefined ? '无效' : option.label;
 }
 
+export function outputTargetOf(values: NativeSettings): SettingsOutputTarget {
+  if (values.outputContainer === 'jpeg') {
+    return 'hdrJpeg';
+  }
+  return values.outputMode === 'apple' ? 'appleHeic' : 'oppoHeic';
+}
+
+export function applyOutputTarget(values: NativeSettings, target: SettingsOutputTarget): NativeSettings {
+  const previousTarget: SettingsOutputTarget = outputTargetOf(values);
+  const next: NativeSettings = cloneSettings(values);
+  if (target === 'hdrJpeg') {
+    next.outputContainer = 'jpeg';
+    return normalizeSettings(next);
+  }
+  if (target === 'appleHeic') {
+    next.outputContainer = 'heic';
+    next.outputMode = 'apple';
+    return normalizeSettings(next);
+  }
+  next.outputContainer = 'heic';
+  next.outputMode = 'oppo';
+  next.applePhotographicStyles = false;
+  next.applePhotographicStyles3 = false;
+  next.applePortrait = false;
+  if (previousTarget !== 'oppoHeic') {
+    if (next.oppoCompat === 0) {
+      next.oppoCompat = 2;
+    }
+    if (next.oppoCameraTail === 0) {
+      next.oppoCameraTail = 255;
+    }
+  }
+  return normalizeSettings(next);
+}
+
+export function effectiveAppleLivePhotoMode(
+  values: NativeSettings,
+  overrideMode?: AppleLivePhotoMode
+): AppleLivePhotoMode {
+  if (overrideMode !== undefined) {
+    return overrideMode;
+  }
+  const policy: AppleLivePhotoDefaultPolicy = values.appleLivePhotoDefaultPolicy ?? 'auto';
+  if (policy !== 'auto') {
+    return policy;
+  }
+  const target: SettingsOutputTarget = outputTargetOf(values);
+  if (target === 'appleHeic') {
+    return 'appleLivePhoto';
+  }
+  if (target === 'hdrJpeg') {
+    return 'googleJpeg';
+  }
+  return 'googleHeic';
+}
+
+export function usesJpegQuality(
+  values: NativeSettings,
+  overrideLivePhotoMode?: AppleLivePhotoMode
+): boolean {
+  return (values.outputContainer ?? 'heic') === 'jpeg' ||
+    effectiveAppleLivePhotoMode(values, overrideLivePhotoMode) === 'googleJpeg';
+}
+
+export function appleLivePhotoModeLabel(mode: AppleLivePhotoMode): string {
+  const option: SettingsStringOption | undefined = APPLE_LIVE_PHOTO_MODE_OPTIONS.find(
+    (candidate: SettingsStringOption): boolean => candidate.value === mode
+  );
+  return option === undefined ? mode : option.label;
+}
+
+export function appleLivePhotoDefaultPolicyLabel(policy: AppleLivePhotoDefaultPolicy): string {
+  const option: SettingsStringOption | undefined = APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS.find(
+    (candidate: SettingsStringOption): boolean => candidate.value === policy
+  );
+  return option === undefined ? policy : option.label;
+}
+
+export function oppoCompatPipelineName(value: number): string {
+  switch (value) {
+    case 0: return 'off';
+    case 1: return 'auto';
+    case 2: return 'on';
+    case 3: return 'tail';
+    case 4: return 'iso';
+    case 5: return 'isoNoLocal';
+    case 6: return 'isoGraph';
+    default: return 'on';
+  }
+}
+
+export function oppoCameraTailPipelineName(value: number): string {
+  switch (value) {
+    case 255: return 'automatic';
+    case 0: return 'off';
+    case 1: return 'watermark';
+    case 2: return 'compact';
+    case 3: return 'preserve';
+    case 4: return 'preserveWithoutPortrait';
+    case 5: return 'preserveWithoutPortraitOrPrivateHdr';
+    case 6: return 'preserveWithoutPrivateUhdr';
+    case 7: return 'preserveWithoutPrivateHdr';
+    case 8: return 'preserveNoUhdr';
+    case 9: return 'preserveNoHdr';
+    default: return 'automatic';
+  }
+}
+
+export function settingsToPipelineConfigJson(
+  values: NativeSettings,
+  categorizeOutputByMode: boolean = false,
+  fileNameSuffix: string = '_iso'
+): string {
+  const normalized: NativeSettings = normalizeSettings(values);
+  return JSON.stringify({
+    outputMode: normalized.outputMode,
+    outputContainer: normalized.outputContainer,
+    jpegQuality: normalized.jpegQuality,
+    oppoCompatibility: oppoCompatPipelineName(normalized.oppoCompat),
+    oppoCameraTail: oppoCameraTailPipelineName(normalized.oppoCameraTail),
+    applePhotographicStyles: normalized.applePhotographicStyles,
+    applePhotographicStyles3: normalized.applePhotographicStyles3,
+    applePortrait: normalized.applePortrait,
+    fileNameSuffix: fileNameSuffix,
+    categorizeOutputByMode: categorizeOutputByMode
+  });
+}
+
+export function modeKeyForSettings(values: NativeSettings): string {
+  const normalized: NativeSettings = normalizeSettings(values);
+  if (normalized.outputContainer === 'jpeg') {
+    return 'jpeg';
+  }
+  return normalized.outputMode;
+}
+
 export function modeLabel(values: NativeSettings): string {
   const normalized: NativeSettings = normalizeSettings(values);
   const labels: Array<string> = [];
-  if (normalized.outputMode === 'apple') {
+  if (normalized.outputContainer === 'jpeg') {
+    labels.push('ISO HDR JPEG');
+    labels.push('质量 ' + String(normalized.jpegQuality) + '%');
+  } else if (normalized.outputMode === 'apple') {
     labels.push('Apple 标准');
     if (normalized.applePhotographicStyles3) {
       labels.push('摄影风格 3');

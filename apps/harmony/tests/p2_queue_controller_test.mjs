@@ -356,5 +356,49 @@ await testSerialFailureContinuation();
 await testDoubleStartSameRunner();
 await testStopAfterCurrent();
 await testModeSnapshotAtEachStart();
+async function testCancelActiveAndAppleLiveMetadata() {
+  let cancelledId = '';
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const controller = new QueueController({
+    captureMode: () => mode('oppo'),
+    cancelActive: (id) => {
+      cancelledId = id;
+      release();
+    },
+    execute: async (job, snapshot) => {
+      if (job.displayName === 'cancel-me') {
+        await gate;
+        throw new Error('conversion cancelled');
+      }
+      return successfulResult(job, snapshot);
+    }
+  });
+  controller.attach();
+  const job = controller.add({
+    ...item('cancel-me'),
+    appleLiveMoviePath: '/sandbox/inputs/cancel-me.mov',
+    appleLivePhotoMode: 'googleJpeg',
+    extraOwnedPaths: ['/sandbox/inputs/cancel-me.mov']
+  });
+  controller.add(item('never-started'));
+  assert.ok(job.ownedPaths.includes('/sandbox/inputs/cancel-me.mov'));
+  controller.setAppleLivePhotoMode(job.id, 'appleLivePhoto');
+  controller.setAppleLivePair(job.id, {
+    moviePath: '/sandbox/inputs/updated.mov',
+    timestampUs: 1200000,
+    timestampSource: 'QuickTime still-image-time',
+    ownedMoviePath: '/sandbox/inputs/updated.mov'
+  });
+  const runner = controller.start();
+  await waitFor(() => controller.activeItemId === job.id, 'cancel active job');
+  controller.stop(true);
+  await runner;
+  assert.equal(cancelledId, job.id);
+  assert.equal(job.status, 'failed');
+  assert.equal(controller.get('job-2').status, 'pending');
+}
+
 await testRetryReconvertAndRemoveBoundaries();
-console.log('P2 queue controller tests passed: serial/single-item/overrides/failure/empty-start/double-start/stop/mode/copy/cleanup/detach/prepare/retry/reconvert/remove');
+await testCancelActiveAndAppleLiveMetadata();
+console.log('P2 queue controller tests passed: serial/single-item/overrides/failure/empty-start/double-start/stop/cancel/mode/copy/cleanup/detach/prepare/retry/reconvert/remove');

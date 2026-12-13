@@ -507,6 +507,54 @@ testIdentifierAndOwnershipInvariants();
 testResultSafety();
 testRestoreRecovery();
 await testStateStoreTransactions();
+const testV050JpegAndLivePhotoPersistenceRoundTrip = () => {
+  const jpegItem = queueItem({
+    id: 'job-1',
+    inputPath: '/sandbox/inputs/job-1.heic',
+    details: {
+      success: true,
+      hdrKind: 'iso',
+      apple: { version: '15', hdrHeadroom: 2.1, contentIdentifier: 'cid-1' }
+    },
+    sourceStyles: 3,
+    sourcePortrait: true,
+    appleLiveMoviePath: '/sandbox/inputs/job-1.mov',
+    appleLiveTimestampUs: 1500000,
+    appleLiveTimestampSource: 'QuickTime still-image-time',
+    appleLivePhotoMode: 'googleJpeg',
+    modeOverride: {
+      modeKey: 'jpeg',
+      modeLabel: 'ISO HDR JPEG · 质量 90%',
+      applePhotographicStyles3: false,
+      outputContainer: 'jpeg',
+      jpegQuality: 90,
+      config: { oppoCompat: 0, oppoCameraTail: 0, strictTmap: 0, applePhotographicStyles: 0, applePortrait: 0 }
+    },
+    result: {
+      outputPath: '/sandbox/outputs/job-1.jpg',
+      modeKey: 'jpeg',
+      modeLabel: 'ISO HDR JPEG · 质量 90%',
+      outputContainer: 'jpeg',
+      appleLivePhotoMode: 'googleJpeg',
+      conversion: { success: true, mode: 'iso', family: 'iso', edrScale: 2, gainMapMax: 1, errorMessage: null }
+    },
+    ownedPaths: ['/sandbox/inputs/job-1.heic', '/sandbox/inputs/job-1.mov', '/sandbox/outputs/job-1.jpg']
+  });
+  const encoded = serializeQueueSnapshot(snapshotWith([jpegItem], 2));
+  const decoded = decodeQueueSnapshot(encoded);
+  assert.equal(decoded.corrupt, false);
+  const restored = decoded.snapshot.items[0];
+  assert.equal(restored.sourceStyles, 3);
+  assert.equal(restored.sourcePortrait, true);
+  assert.equal(restored.appleLiveMoviePath, '/sandbox/inputs/job-1.mov');
+  assert.equal(restored.appleLivePhotoMode, 'googleJpeg');
+  assert.equal(restored.modeOverride.outputContainer, 'jpeg');
+  assert.equal(restored.modeOverride.jpegQuality, 90);
+  assert.equal(restored.result.outputContainer, 'jpeg');
+  assert.equal(restored.details.apple.contentIdentifier, 'cid-1');
+};
+
 await testQuarantineKeepsEvidenceOnPartialFailure();
+testV050JpegAndLivePhotoPersistenceRoundTrip();
 
 console.log('Harmony queue persistence tests passed: photo-mode-override/u64/empty-malformed/schema/identity/ownership/result-safety/restore/store/quarantine');

@@ -150,6 +150,17 @@ export function batchExportUriLeaf(uri: string): string {
  * may still expose its prior result, so status alone is deliberately not a
  * filter. The default action excludes already-exported results.
  */
+export function batchExportExtensionForPath(outputPath: string): string {
+  const lower: string = outputPath.toLowerCase();
+  if (lower.endsWith('.pvt.zip')) {
+    return '.pvt.zip';
+  }
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    return '.jpg';
+  }
+  return '.heic';
+}
+
 export function buildBatchExportPlan(items: Array<QueueItem>, batchToken: string): Array<BatchExportEntry> {
   const token: string = safeToken(batchToken, '1');
   const plan: Array<BatchExportEntry> = [];
@@ -162,13 +173,14 @@ export function buildBatchExportPlan(items: Array<QueueItem>, batchToken: string
     ordinal += 1;
     const modeKey: string = safeToken(item.result.modeKey, 'result');
     const id: string = safeToken(item.id, 'job');
+    const extension: string = batchExportExtensionForPath(item.result.outputPath);
     plan.push({
       id: item.id,
       displayName: item.displayName,
       sourceUri: item.sourceUri,
       outputPath: item.result.outputPath,
       ownedPaths: item.ownedPaths.slice(),
-      fileName: 'xdremux-batch-' + id + '-' + modeKey + '-' + token + '-' + String(ordinal) + '.heic',
+      fileName: 'xdremux-batch-' + id + '-' + modeKey + '-' + token + '-' + String(ordinal) + extension,
       targetUri: '',
       status: 'waiting',
       copySucceeded: false,
