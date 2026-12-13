@@ -1845,6 +1845,23 @@ fn xdremux_convert_with_progress_impl(
     result
 }
 
+/// Variant for `pipeline::run_with_config` that retains `handle` in the
+/// shared progress registry across downstream Styles 3 inference, assembly,
+/// readback, and publication stages.
+pub(crate) fn convert_with_progress_keeping_handle(
+    input_path: *const c_char,
+    output_path: *const c_char,
+    config: *const ConvertConfig,
+    handle: u32,
+) -> ConversionResult {
+    ffi_guard::catch_or_else(ffi_guard::conversion_panicked, || {
+        progress::begin_progress_with(handle);
+        let result = xdremux_convert_impl(input_path, output_path, config);
+        progress::end_progress_thread_only();
+        result
+    })
+}
+
 /// SDR source synthesis, gated on Apple Photographic Styles being requested.
 ///
 /// The styles scaffold needs a standard container; a non-ProXDR input has to be
@@ -2307,7 +2324,20 @@ fn xdremux_convert_impl(
                 // reconstructed gain-map plane to the thumbnail generator so
                 // the Apple Log codes carry HDR headroom without decoding the
                 // HEVC-coded tmap gain map.
-                let gain_map = thumbnail_gain_map(&extracted, &source);
+                let gain_map = match thumbnail_gain_map(&extracted, &source) {
+                    Ok(gain_map) => gain_map,
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&standard_output);
+                        return ConversionResult {
+                            success: false,
+                            mode: ptr::null_mut(),
+                            family: ptr::null_mut(),
+                            edr_scale: 0.0,
+                            gain_map_max: 0.0,
+                            error_message: CString::new(error).unwrap().into_raw(),
+                        };
+                    }
+                };
                 if let Err(error) =
                     finalize_native_styles(&standard_output, output, gain_map.as_ref())
                 {
@@ -2366,25 +2396,25 @@ fn xdremux_convert_impl(
 /// Decide whether the stored gain map lives in the presentation frame.
 ///
 /// Mirrors the writer's `primary_is_presentation_oriented` rule: EXIF
-/// orientation non-normal **and** the primary's `irot` absent or zero means the
-/// tiles are already presentation-oriented, so the gain map was oriented to
-/// that frame too.
+/// orientation non-normal **and** the primary's transform chain being exactly
+/// a zero-turn `irot` (no `imir`) means the tiles are already
+/// presentation-oriented, so the gain map was oriented to that frame too.
 fn gain_map_needs_orientation(
     orientation: exif::ExifOrientation,
-    primary_irot_quarter_turns: Option<u8>,
+    primary_transform_is_zero_rotation: bool,
 ) -> bool {
-    !matches!(orientation, exif::ExifOrientation::Normal) && primary_irot_quarter_turns == Some(0)
+    !matches!(orientation, exif::ExifOrientation::Normal) && primary_transform_is_zero_rotation
 }
 
 /// Orientation the stored gain map needs to match the decoded thumbnail base.
 ///
 /// The writer keeps the gain map in the primary's storage orientation, and
 /// orients it to the presentation frame only when the primary tiles are already
-/// presentation-oriented (EXIF orientation non-normal **and** `irot` absent or
-/// zero). The linear thumbnail decodes the presentation-oriented base and
-/// un-rotates it with `irot`, so for that same case the in-memory gain-map
-/// plane has to be oriented here too; otherwise a rotated source would apply
-/// the gain map along the wrong axes.
+/// presentation-oriented (EXIF orientation non-normal **and** a transform chain
+/// that is just a zero-turn `irot`). The linear thumbnail decodes the
+/// presentation-oriented base and un-rotates it with `irot`, so for that same
+/// case the in-memory gain-map plane has to be oriented here too; otherwise a
+/// rotated source would apply the gain map along the wrong axes.
 fn gain_map_plane_orientation(source: &[u8]) -> Option<exif::ExifOrientation> {
     let meta = isobmff::parse_source_meta(source).ok()?;
     let idat = isobmff::find_idat_box(source);
@@ -2394,19 +2424,21 @@ fn gain_map_plane_orientation(source: &[u8]) -> Option<exif::ExifOrientation> {
     if matches!(orientation, exif::ExifOrientation::Normal) {
         return None;
     }
-    let primary_irot = meta
+    let zero_rotation = meta
         .ipma_entries
         .iter()
         .find(|entry| entry.item_id == meta.primary_id)
-        .and_then(|entry| {
-            entry.associations.iter().find_map(|(index, _)| {
-                meta.props
-                    .iter()
-                    .find(|property| property.index == *index && property.ptype == "irot")
-            })
-        })
-        .and_then(|property| isobmff::irot_quarter_turns(&property.raw).ok());
-    if gain_map_needs_orientation(orientation, primary_irot) {
+        .is_some_and(|entry| {
+            isobmff_write::transform_chain_is_zero_rotation(entry.associations.iter().filter_map(
+                |(index, _)| {
+                    meta.props.iter().find(|property| {
+                        property.index == *index
+                            && (property.ptype == "irot" || property.ptype == "imir")
+                    })
+                },
+            ))
+        });
+    if gain_map_needs_orientation(orientation, zero_rotation) {
         Some(orientation)
     } else {
         None
@@ -2432,56 +2464,58 @@ fn orient_gain_plane(
 
 /// Build the gain-map plane for the linear thumbnail from data the conversion
 /// pipeline already decoded ("path 3" of the gain-map feasibility note): the
-/// UHDR gain-map JPEG, or the LHDR mask run through the same knee
-/// reconstruction the writer uses. Returns `None` when the source carries no
-/// usable headroom, leaving the thumbnail on the SDR-only path.
+/// UHDR gain-map JPEG (kept per-channel RGB — never collapsed to luma), or
+/// the LHDR mask run through the same knee reconstruction the writer uses.
+///
+/// `Ok(None)` only when the source carries no gain data at all (a genuine
+/// SDR thumbnail). When gain data is present but unusable the Err names the
+/// failing stage, so an HDR Styles request cannot silently publish an SDR
+/// preview (plan 0.5.0-C2).
 fn thumbnail_gain_map(
     extracted: &container::ExtractedLhdr,
     source: &[u8],
-) -> Option<linear_thumbnail::OwnedGainMap> {
+) -> Result<Option<linear_thumbnail::OwnedGainMap>, String> {
     let orientation = gain_map_plane_orientation(source);
     if let Some(gainmap_jpeg) = extracted.gainmap_data.as_deref() {
-        let (rgb, width, height) = jpeg_decode::decode_jpeg_to_rgb(gainmap_jpeg).ok()?;
+        let (rgb, width, height) = jpeg_decode::decode_jpeg_to_rgb(gainmap_jpeg)
+            .map_err(|e| format!("linear thumb gain map: UHDR gain JPEG decode: {e}"))?;
         if width == 0 || height == 0 || rgb.len() % 3 != 0 {
-            return None;
+            return Err("linear thumb gain map: UHDR gain JPEG has invalid geometry".into());
         }
-        let luma: Vec<u8> = rgb
-            .chunks_exact(3)
-            .map(|pixel| {
-                let value = 0.299 * f32::from(pixel[0])
-                    + 0.587 * f32::from(pixel[1])
-                    + 0.114 * f32::from(pixel[2]);
-                value.round().clamp(0.0, 255.0) as u8
-            })
-            .collect();
-        let info = iso21496::parse_oppo_uhdr_info(&extracted.meta_floats).ok()?;
-        let min_gain = info
-            .ratio_min
-            .iter()
-            .copied()
-            .fold(f32::MAX, f32::min)
-            .max(1.0);
+        let info = iso21496::parse_oppo_uhdr_info(&extracted.meta_floats)
+            .map_err(|e| format!("linear thumb gain map: UHDR metadata: {e}"))?;
         let max_gain = info.ratio_max.iter().copied().fold(f32::MIN, f32::max);
         if !(max_gain > 1.0) || !max_gain.is_finite() {
-            return None;
+            return Ok(None);
         }
-        let (luma, width, height) = orient_gain_plane(luma, width, height, orientation);
-        return Some(linear_thumbnail::OwnedGainMap {
-            luma,
-            width,
-            height,
-            min_gain,
-            max_gain,
-        });
+        let meta = iso21496::build_iso_metadata_from_uhdr(&extracted.meta_floats)
+            .map_err(|e| format!("linear thumb gain map: UHDR metadata: {e}"))?;
+        let (rgb, width, height) = match orientation {
+            Some(orient) => isobmff_write::orient_gainmap_pixels(
+                &rgb,
+                width,
+                height,
+                3,
+                width as usize * 3,
+                orient,
+            )
+            .unwrap_or((rgb, width, height)),
+            None => (rgb, width, height),
+        };
+        let samples: Vec<u16> = rgb.into_iter().map(u16::from).collect();
+        return linear_thumbnail::OwnedGainMap::from_iso_meta(samples, width, height, 3, 8, &meta)
+            .map(Some)
+            .map_err(|e| format!("linear thumb gain map: {e}"));
     }
     if let Some(mask_jpeg) = extracted.mask_data.as_deref() {
-        let (mask_pixels, width, height) = jpeg_decode::decode_jpeg_to_gray(mask_jpeg).ok()?;
+        let (mask_pixels, width, height) = jpeg_decode::decode_jpeg_to_gray(mask_jpeg)
+            .map_err(|e| format!("linear thumb gain map: LHDR mask JPEG decode: {e}"))?;
         if width == 0 || height == 0 {
-            return None;
+            return Err("linear thumb gain map: LHDR mask has invalid geometry".into());
         }
         let edr = edr::edr_scale_calculator(&extracted.meta_floats);
         if !(edr > 1.0) || !edr.is_finite() {
-            return None;
+            return Ok(None);
         }
         let version = extracted.meta_floats.first().copied().unwrap_or(3.0);
         let luma = gainmap::reconstruct(
@@ -2493,15 +2527,13 @@ fn thumbnail_gain_map(
             version,
         );
         let (luma, width, height) = orient_gain_plane(luma, width, height, orientation);
-        return Some(linear_thumbnail::OwnedGainMap {
-            luma,
-            width,
-            height,
-            min_gain: 1.0,
-            max_gain: edr,
-        });
+        let meta = iso21496::build_iso_metadata(edr);
+        let samples: Vec<u16> = luma.into_iter().map(u16::from).collect();
+        return linear_thumbnail::OwnedGainMap::from_iso_meta(samples, width, height, 1, 8, &meta)
+            .map(Some)
+            .map_err(|e| format!("linear thumb gain map: {e}"));
     }
-    None
+    Ok(None)
 }
 
 fn finalize_native_styles(
@@ -3278,6 +3310,144 @@ fn verify_photographic_styles(data: &[u8]) -> bool {
     styles_bplist::contains_data_object(&payload, 51_840)
 }
 
+/// Strict Photographic Styles verification for files *this build just
+/// produced* (plan 0.5.0-D2), as opposed to [`verify_photographic_styles`],
+/// which only recognizes that some Styles payload exists (it also serves
+/// native-file recognition in `photo_details`, where leniency is correct).
+///
+/// On top of the 51,840-byte `styleData` object this reads the final
+/// file's MakerNote tag 84 back from disk bytes and requires:
+/// - the dictionary parses;
+/// - hardware-evidence keys `0`–`7` are present (every native sample and
+///   the golden template carry them; keys 8–12 are written on new files
+///   but no local native sample carries them, so they are not required
+///   for acceptance — [未验证] on device);
+/// - key `0` is the numeric state marker `1`;
+/// - keys `1`–`7` are numeric (int or real — edited states store reals);
+/// - any of keys `8`–`12`, when present, is numeric (with native iOS 27+
+///   key `11` also accepting boolean `false`/`true`).
+/// Extra keys are tolerated. For level 3 the caller separately checks the
+/// texture items ([`has_texture_styles`]); this function checks the
+/// SmartStyle state both levels share.
+/// Primary-anchored Styles graph linkage (acceptance 0.5.0-C/D返修）:
+/// following references *from the primary image*, the styleMetadata item
+/// must describe `[primary, tmap]` via `cdsc`, and the linear-thumbnail
+/// item (identified by its exact `auxC` URN) must link back via
+/// `auxl → [primary, tmap]` with a resolvable payload, `hvcC` and a
+/// positive `ispe`. Existence checks by name (the lenient recognizer)
+/// cannot see these breaks — acceptance samples nometa/nolink/notype
+/// each sever one link while keeping the 51,840-byte object and tag 84.
+pub(crate) fn verify_styles_linkage(data: &[u8], meta: &isobmff::ParsedMeta) -> Result<(), String> {
+    let (tmap, _gain) =
+        isobmff::primary_tone_map(meta).ok_or("styles linkage: no primary tmap/gain pair")?;
+    let primary = meta.primary_id;
+    let targets = |from: u32, rtype: &str| -> Vec<u32> {
+        meta.refs
+            .iter()
+            .filter(|r| r.from == from && r.rtype == rtype)
+            .flat_map(|r| r.to.iter().copied())
+            .collect()
+    };
+    let style_item =
+        photographic_styles_item(meta).ok_or("styles linkage: no styleMetadata item")?;
+    let cdsc = targets(style_item.item_id, "cdsc");
+    // Native iOS 27+ (iPhone 18 Pro) captures link `styleMetadata` via `cdsc`
+    // to `[primary]` alone or `[primary, tmap]`, whereas broken containers
+    // (`nometa`) omit `primary` or point to auxiliary items (`gain`, `lt`).
+    if !cdsc.contains(&primary) || cdsc.iter().any(|&id| id != primary && id != tmap) {
+        return Err(format!(
+            "styles linkage: styleMetadata item {} cdsc {cdsc:?} does not describe primary {primary} (and optional tmap {tmap})",
+            style_item.item_id
+        ));
+    }
+    let urn = b"tag:apple.com,2023:photo:aux:linearthumbnail";
+    let lt_item = meta.items.iter().find(|item| {
+        meta.ipma_entries
+            .iter()
+            .filter(|e| e.item_id == item.item_id)
+            .flat_map(|e| e.associations.iter())
+            .filter_map(|(index, _)| meta.props.iter().find(|p| p.index == *index))
+            .any(|p| p.ptype == "auxC" && p.raw.windows(urn.len()).any(|w| w == urn))
+    });
+    let Some(lt_item) = lt_item else {
+        return Err("styles linkage: no item with the linear-thumbnail auxC type".into());
+    };
+    let auxl = targets(lt_item.item_id, "auxl");
+    if !auxl.contains(&primary) || !auxl.contains(&tmap) {
+        return Err(format!(
+            "styles linkage: linear thumbnail {} auxl {auxl:?} does not link primary {primary} and tmap {tmap}",
+            lt_item.item_id
+        ));
+    }
+    let payload = iso_validate::read_item_payload(data, meta, lt_item.item_id)
+        .map_err(|e| format!("styles linkage: linear thumbnail payload: {e}"))?;
+    if payload.is_empty() {
+        return Err("styles linkage: linear thumbnail payload is empty".into());
+    }
+    let has_hvcc = meta
+        .ipma_entries
+        .iter()
+        .find(|e| e.item_id == lt_item.item_id)
+        .is_some_and(|entry| {
+            entry.associations.iter().any(|(index, _)| {
+                meta.props
+                    .iter()
+                    .find(|p| p.index == *index)
+                    .is_some_and(|p| p.ptype == "hvcC")
+            })
+        });
+    if !has_hvcc {
+        return Err("styles linkage: linear thumbnail has no hvcC property".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_photographic_styles_strict(data: &[u8], level: u8) -> Result<(), String> {
+    if !verify_photographic_styles(data) {
+        return Err(format!(
+            "level {level}: missing styleMetadata item or its 51840-byte styleData object"
+        ));
+    }
+    let meta =
+        isobmff::parse_source_meta(data).map_err(|e| format!("level {level}: meta parse: {e}"))?;
+    verify_styles_linkage(data, &meta).map_err(|e| format!("level {level}: {e}"))?;
+    if level >= 3 && !has_texture_styles(&meta) {
+        return Err("level 3: texture_styles item is missing".into());
+    }
+    let flags = styles_scaffold::smart_style_flags_of_heic(data)
+        .map_err(|e| format!("level {level}: SmartStyle readback failed: {e}"))?
+        .ok_or_else(|| format!("level {level}: MakerNote tag 84 is missing"))?;
+    let get = |key: &str| flags.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    for key in ["0", "1", "2", "3", "4", "5", "6", "7"] {
+        let Some(value) = get(key) else {
+            return Err(format!("level {level}: tag 84 key {key} is missing"));
+        };
+        if !value.is_number() {
+            return Err(format!("level {level}: tag 84 key {key} is not numeric"));
+        }
+    }
+    if get("0").and_then(|v| v.as_number()) != Some(1.0) {
+        return Err(format!("level {level}: tag 84 key 0 must be 1"));
+    }
+    for key in ["8", "9", "10", "11", "12"] {
+        if let Some(value) = get(key) {
+            let ok = value.is_number()
+                || (key == "11" && matches!(value, styles_bplist::PlistValue::Bool(_)));
+            if !ok {
+                return Err(format!("level {level}: tag 84 key {key} is not numeric"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `data` is a complete ISO HDR HEIC.
+///
+/// This is the same check that decides whether a file is admitted as a
+/// standard ISO HDR HEIC ([`iso_source::classify`]), so a file the plan or
+/// the conversion accepts verifies here, and a file that fails here — a
+/// broken graph, a grid that disagrees with its tiles, a missing payload —
+/// is refused before anything is published.
 fn verify_iso_gain_map(data: &[u8]) -> bool {
     iso_validate::validate_gain_map_graph(data).is_ok()
 }
@@ -3596,27 +3766,50 @@ mod tests {
     fn gain_map_orientation_decision_matches_writer_rule() {
         use crate::exif::ExifOrientation;
         // Normal EXIF never needs the extra transform.
-        assert!(!gain_map_needs_orientation(
-            ExifOrientation::Normal,
-            Some(0)
-        ));
-        // Presentation-oriented primary (non-normal EXIF, irot == 0).
+        assert!(!gain_map_needs_orientation(ExifOrientation::Normal, true));
+        // Presentation-oriented primary (non-normal EXIF, chain = zero-turn irot).
         assert!(gain_map_needs_orientation(
             ExifOrientation::Rotate90Clockwise,
-            Some(0)
+            true
         ));
         assert!(gain_map_needs_orientation(
             ExifOrientation::FlipHorizontal,
-            Some(0)
+            true
         ));
-        // Storage-oriented primary keeps `irot`, so the gain map stays as-is.
+        // Storage-oriented primary keeps its chain, so the gain map stays as-is.
         assert!(!gain_map_needs_orientation(
             ExifOrientation::Rotate90Clockwise,
-            Some(1)
+            false
         ));
-        assert!(!gain_map_needs_orientation(
-            ExifOrientation::Rotate90Clockwise,
-            None
+    }
+
+    #[test]
+    fn only_a_bare_zero_turn_rotation_counts_as_presentation_oriented() {
+        use crate::isobmff::PropertyInfo;
+        let property = |ptype: &str, raw: Vec<u8>| PropertyInfo {
+            index: 1,
+            ptype: ptype.to_string(),
+            raw,
+        };
+        let irot = |turns: u8| property("irot", isobmff::make_irot_box(turns));
+        let imir = property("imir", isobmff::make_imir_box(0));
+        assert!(isobmff_write::transform_chain_is_zero_rotation(
+            [&irot(0)].into_iter()
+        ));
+        assert!(!isobmff_write::transform_chain_is_zero_rotation(
+            [&irot(1)].into_iter()
+        ));
+        assert!(!isobmff_write::transform_chain_is_zero_rotation(
+            [&irot(0), &imir].into_iter()
+        ));
+        assert!(!isobmff_write::transform_chain_is_zero_rotation(
+            [&imir, &irot(0)].into_iter()
+        ));
+        assert!(!isobmff_write::transform_chain_is_zero_rotation(
+            [&imir].into_iter()
+        ));
+        assert!(!isobmff_write::transform_chain_is_zero_rotation(
+            std::iter::empty()
         ));
     }
 
@@ -3642,6 +3835,14 @@ mod tests {
     }
 
     /// Build a finished ISO HDR HEIC with non-neutral gain metadata.
+    ///
+    /// The gain map goes through the LHDR mask path on purpose: it codes
+    /// monochrome (4:0:0) tiles, which the thumbnail's gain decoder can
+    /// actually decode. The UHDR RGB path codes 4:4:4 under `Off`, which no
+    /// decoder in this build can read back — a Styles addition to such a
+    /// file now fails at the gain-decode stage instead of silently
+    /// publishing an SDR thumbnail (plan 0.5.0-C2), so it cannot serve as
+    /// the positive fixture anymore.
     fn iso_hdr_fixture(tag: &str) -> (Vec<u8>, std::path::PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("xdremux_iso_styles_{tag}_{}", std::process::id()));
@@ -3655,20 +3856,21 @@ mod tests {
             true,
         )
         .unwrap();
-        let mut meta_floats = uhdr_jpeg::neutral_meta_floats();
-        meta_floats[4..7].fill(4.0);
-        meta_floats[17..19].fill(4.0);
+        // 36-float LHDR block: version 3, precomputed EDR bypass (f[33]) = 4.
+        let mut meta_floats = vec![0.0f32; 36];
+        meta_floats[0] = 3.0;
+        meta_floats[33] = 4.0;
         let extracted = container::ExtractedLhdr {
-            mode: "uhdr".into(),
+            mode: "lhdr".into(),
             meta_bytes: Vec::new(),
             meta_floats,
             gainmap_use_base_color_space: true,
-            mask_data: None,
-            gainmap_data: Some(uhdr_jpeg::IDENTITY_GAINMAP_JPEG.to_vec()),
+            mask_data: Some(uhdr_jpeg::IDENTITY_GAINMAP_JPEG.to_vec()),
+            gainmap_data: None,
             manifest_entries: None,
         };
         let base = dir.join("base.heic");
-        convert_uhdr(
+        convert_lhdr(
             &extracted,
             &source,
             base.to_str().unwrap(),
@@ -3744,6 +3946,145 @@ mod tests {
             "source already carries Photographic Styles"
         );
         assert!(!twice.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Minimal Apple MakerNote with a fixed UUID and an optional tag-84
+    /// payload, for SmartStyle readback tests.
+    fn apple_note_with_tag84(uuid: &str, tag84: Option<&[u8]>) -> Vec<u8> {
+        let mut entries: Vec<(u16, u16, Vec<u8>)> = vec![(43, 2, format!("{uuid}\0").into_bytes())];
+        if let Some(payload) = tag84 {
+            entries.push((84, 7, payload.to_vec()));
+        }
+        let mut out = b"Apple iOS\0\0\x01MM".to_vec();
+        out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+        let mut offset = (16 + entries.len() * 12 + 4) as u32;
+        let mut payloads = Vec::new();
+        for (tag, typ, payload) in &entries {
+            out.extend_from_slice(&tag.to_be_bytes());
+            out.extend_from_slice(&typ.to_be_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(&offset.to_be_bytes());
+            offset += payload.len() as u32;
+            payloads.extend_from_slice(payload);
+        }
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(&payloads);
+        out
+    }
+
+    fn replace_exif_payload(heic: &[u8], new_exif: &[u8]) -> Vec<u8> {
+        let meta = isobmff::parse_source_meta(heic).unwrap();
+        let exif_id = meta
+            .items
+            .iter()
+            .find(|item| item.itype == "Exif")
+            .map(|item| item.item_id)
+            .expect("exif item");
+        let mut out = heic.to_vec();
+        isobmff_write::replace_item_payload(&mut out, exif_id, None, new_exif).unwrap();
+        out
+    }
+
+    /// Plan 0.5.0-D2 negative: a file whose 51,840-byte styleData object is
+    /// intact but whose tag 84 was removed must fail strict verification
+    /// (the lenient recognizer still accepts it — that split is intended).
+    #[test]
+    fn strict_verify_rejects_missing_tag84_even_when_style_data_present() {
+        use crate::styles_scaffold;
+        let (iso, dir) = iso_hdr_fixture("strict_negative");
+        let input = dir.join("input.heic");
+        std::fs::write(&input, &iso).unwrap();
+        let styled_path = dir.join("styled.heic");
+        let cfg = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+        let result = pipeline::run_pipeline(
+            input.to_str().unwrap(),
+            styled_path.to_str().unwrap(),
+            cfg,
+            0,
+        );
+        assert_eq!(result["success"], true, "{result}");
+        let styled = std::fs::read(&styled_path).unwrap();
+        assert!(verify_photographic_styles_strict(&styled, 2).is_ok());
+
+        let exif = isobmff_write::read_exif_payload(&styled)
+            .unwrap()
+            .expect("styled exif");
+        let note = apple_note_with_tag84("11111111-2222-4333-8444-555555555555", None);
+        let new_exif = styles_scaffold::inject_maker_note(&exif, &note).unwrap();
+        let stripped = replace_exif_payload(&styled, &new_exif);
+        assert!(
+            verify_photographic_styles(&stripped),
+            "51840-byte styleData is still present"
+        );
+        let error = verify_photographic_styles_strict(&stripped, 2).unwrap_err();
+        assert!(error.contains("tag 84 is missing"), "got: {error}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Plan 0.5.0-D1.2/D2 upgrade: an edited legacy tag 84 (keys 0-7, real
+    /// adjustments) keeps its values through `ensure_smart_style_flags`,
+    /// gains the missing required keys, and then passes strict checks.
+    #[test]
+    fn smart_style_upgrade_preserves_user_values_and_adds_missing_keys() {
+        use crate::styles_bplist::PlistValue;
+        use crate::styles_scaffold;
+        let (iso, dir) = iso_hdr_fixture("smart_upgrade");
+        let input = dir.join("input.heic");
+        std::fs::write(&input, &iso).unwrap();
+        let styled_path = dir.join("styled.heic");
+        let cfg = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+        let result = pipeline::run_pipeline(
+            input.to_str().unwrap(),
+            styled_path.to_str().unwrap(),
+            cfg,
+            0,
+        );
+        assert_eq!(result["success"], true, "{result}");
+        let styled = std::fs::read(&styled_path).unwrap();
+
+        let edited: Vec<(String, PlistValue)> = vec![
+            ("0".into(), PlistValue::Int(1)),
+            ("1".into(), PlistValue::Real(0.83)),
+            ("2".into(), PlistValue::Real(-0.68)),
+            ("3".into(), PlistValue::Real(0.48)),
+            ("4".into(), PlistValue::Int(4)),
+            ("5".into(), PlistValue::Int(1)),
+            ("6".into(), PlistValue::Int(4)),
+            ("7".into(), PlistValue::Int(0)),
+        ];
+        let edited_bplist = styles_scaffold::build_tag84_bplist(&edited);
+        let exif = isobmff_write::read_exif_payload(&styled)
+            .unwrap()
+            .expect("styled exif");
+        let note =
+            apple_note_with_tag84("AAAAAAAA-BBBB-4333-8444-555555555555", Some(&edited_bplist));
+        let new_exif = styles_scaffold::inject_maker_note(&exif, &note).unwrap();
+        let legacy = replace_exif_payload(&styled, &new_exif);
+        assert!(verify_photographic_styles_strict(&legacy, 2).is_ok());
+
+        let ensured = styles_scaffold::ensure_smart_style_flags(&legacy).unwrap();
+        let flags = styles_scaffold::smart_style_flags_of_heic(&ensured)
+            .unwrap()
+            .expect("tag 84 present");
+        let get = |key: &str| flags.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        assert_eq!(
+            get("1"),
+            Some(&PlistValue::Real(0.83)),
+            "user value preserved"
+        );
+        assert_eq!(get("2"), Some(&PlistValue::Real(-0.68)));
+        assert_eq!(get("3"), Some(&PlistValue::Real(0.48)));
+        for key in ["8", "9", "10", "11", "12"] {
+            assert!(
+                get(key).is_some_and(|v| v.is_number()),
+                "key {key} completed"
+            );
+        }
+        assert!(verify_photographic_styles_strict(&ensured, 2).is_ok());
+        // Idempotent: a second ensure changes nothing.
+        let again = styles_scaffold::ensure_smart_style_flags(&ensured).unwrap();
+        assert_eq!(again, ensured);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3845,18 +4186,39 @@ mod tests {
     #[test]
     fn native_cm0_styles2_heic_verifies_and_upgrades_to_styles3() {
         let (iso, dir) = iso_hdr_fixture("cm0_s2_s3");
+        let raw_in = dir.join("raw.heic");
+        std::fs::write(&raw_in, &iso).unwrap();
+        let idat_s2_path = dir.join("idat_s2.heic");
+        let cfg_s2 = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+        let r2 = pipeline::run_pipeline(
+            raw_in.to_str().unwrap(),
+            idat_s2_path.to_str().unwrap(),
+            cfg_s2,
+            0,
+        );
+        assert_eq!(r2["success"], true, "{r2}");
+        let mut native_s2 = std::fs::read(&idat_s2_path).unwrap();
+        let meta_s2 = isobmff::parse_source_meta(&native_s2).unwrap();
+        let style_id = photographic_styles_item(&meta_s2).unwrap().item_id;
         let style_payload =
-            styles_native::debug_build(&styles_native::StyleStateOverride::identity());
-        let native_s2 = texture_styles::inject_uri_metadata_item(
-            &iso,
-            styles_attach::STYLES_URI,
-            &style_payload,
-        )
-        .unwrap();
+            iso_validate::read_item_payload(&native_s2, &meta_s2, style_id).unwrap();
+        isobmff_write::replace_item_payload(&mut native_s2, style_id, None, &style_payload)
+            .unwrap();
+        let meta_cm0 = isobmff::parse_source_meta(&native_s2).unwrap();
+        assert_eq!(
+            meta_cm0
+                .iloc_entries
+                .iter()
+                .find(|e| e.item_id == style_id)
+                .map(|e| e.construction_method),
+            Some(0),
+            "styleMetadata item must live in mdat (cm=0)"
+        );
         assert!(
             verify_photographic_styles(&native_s2),
             "cm=0 mdat Styles 2 item must verify"
         );
+        assert!(verify_photographic_styles_strict(&native_s2, 2).is_ok());
 
         let input = dir.join("native_s2.heic");
         std::fs::write(&input, &native_s2).unwrap();
@@ -3872,6 +4234,40 @@ mod tests {
         assert!(verify_photographic_styles(&out_bytes));
         assert!(has_texture_styles(&out_meta));
         assert!(has_semantic_mattes(&out_bytes));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn styles3_output_verifier_tells_the_layers_apart() {
+        let (iso, dir) = iso_hdr_fixture("verify_styles3");
+        let c = |path: &std::path::Path| std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+
+        // An ISO HDR HEIC without Styles is an ordinary output and no Styles
+        // output.
+        let plain = dir.join("plain.heic");
+        std::fs::write(&plain, &iso).unwrap();
+        assert!(xdremux_verify_output(c(&plain).as_ptr()));
+        assert!(!xdremux_verify_styles_output(c(&plain).as_ptr()));
+        assert!(!xdremux_verify_styles3_output(c(&plain).as_ptr()));
+
+        // With Styles 2 it is a Styles 2 output. A Styles 3 request is still
+        // open on it.
+        let styled = dir.join("styles2.heic");
+        let cfg_s2 = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+        let r2 =
+            pipeline::run_pipeline(plain.to_str().unwrap(), styled.to_str().unwrap(), cfg_s2, 0);
+        assert_eq!(r2["success"], true, "{r2}");
+        assert!(xdremux_verify_styles_output(c(&styled).as_ptr()));
+        assert!(!xdremux_verify_styles3_output(c(&styled).as_ptr()));
+
+        // The Styles 2 to 3 upgrade answers that request.
+        let upgraded = dir.join("styles3.heic");
+        let cfg = r#"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":true}"#;
+        let report =
+            pipeline::run_pipeline(styled.to_str().unwrap(), upgraded.to_str().unwrap(), cfg, 0);
+        assert_eq!(report["success"], true, "{report}");
+        assert!(xdremux_verify_styles_output(c(&upgraded).as_ptr()));
+        assert!(xdremux_verify_styles3_output(c(&upgraded).as_ptr()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

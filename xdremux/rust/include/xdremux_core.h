@@ -16,6 +16,11 @@
 #include <stddef.h>
 
 /**
+ * Per-channel ISO 21496-1 gain parameters (`tmap` metadata), log2 domain.
+ */
+typedef struct GainChannelParams GainChannelParams;
+
+/**
  * Capture-mode result returned to Dart by `xdremux_classify`.
  * All string pointers are owned by Rust and must be released with
  * `xdremux_free_classification_result`.
@@ -508,6 +513,25 @@ void xdremux_free_result(struct ConversionResult result);
  * Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
  */
 bool xdremux_verify_hdr_jpeg_output(const char *path);
+
+extern int32_t xdremux_vt_decode_hevc_tile(const uint8_t *vps,
+                                           size_t vps_len,
+                                           const uint8_t *sps,
+                                           size_t sps_len,
+                                           const uint8_t *pps,
+                                           size_t pps_len,
+                                           const uint8_t *frame,
+                                           size_t frame_len,
+                                           uint8_t *out_y,
+                                           size_t y_cap,
+                                           uint8_t *out_u,
+                                           size_t u_cap,
+                                           uint8_t *out_v,
+                                           size_t v_cap,
+                                           int32_t *out_w,
+                                           int32_t *out_h,
+                                           int32_t *out_format,
+                                           int32_t *status);
 
 #ifdef __cplusplus
 }  // extern "C"

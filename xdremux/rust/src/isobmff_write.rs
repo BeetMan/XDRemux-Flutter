@@ -3508,6 +3508,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn styles_reject_fake_compressed_payloads_at_the_thumbnail_stage() {
+        // An Exif with the fields the Styles scaffold rewrites, describing
+        // both the primary and an auxiliary image kept from the source.
+        let mut payload = 6u32.to_be_bytes().to_vec();
+        payload.extend_from_slice(b"Exif\0\0");
+        payload.extend_from_slice(&crate::sdr_source::minimal_exif_tiff("2020:01:01 00:00:00"));
+        let base = graph_fixture::write_graph_output(
+            &[
+                image("hvc1", 64, false, vec![]),
+                image("grid", 8, true, vec![("auxl", vec![1, 5])]),
+                GraphItem {
+                    itype: "Exif",
+                    name: "",
+                    payload,
+                    assocs: Vec::new(),
+                    refs: vec![("cdsc", vec![1, 2])],
+                },
+                image("tmap", 8, false, vec![("dimg", vec![1, 5])]),
+                image("grid", 8, false, vec![("dimg", vec![6])]),
+                image("hvc1", 32, false, vec![]),
+                xmp("xmp", vec![1, 4, 2]),
+            ],
+            OppoCompat::Off,
+        );
+        let before = isobmff::parse_source_meta(&base).expect("parse base");
+        // The graph fixture's image payloads are synthetic byte patterns, not
+        // decodable HEVC. Since plan 0.5.0-C2 removed the black-placeholder
+        // thumbnail fallback, adding Styles to such a file must fail at the
+        // thumbnail stage (naming it) rather than publish a structurally
+        // valid file with a fake preview. Shared-reference preservation
+        // through a *real* Styles addition is covered by the lib.rs ISO
+        // gain-map tests, which build decodable primaries and gain tiles.
+        let error = crate::styles_native::styles_native_preserving_hdr(&base)
+            .expect_err("fake compressed payloads cannot produce a real thumbnail");
+        assert!(
+            error.contains("linear thumb") || error.contains("gain decode"),
+            "failure must name its stage, got: {error}"
+        );
+        let _ = before;
+    }
+
     // ---- Orientation (v0.4.9) ----------------------------------------------
 
     /// One transform property: `irot` with `value` counter-clockwise quarter
