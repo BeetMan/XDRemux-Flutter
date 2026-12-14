@@ -39,6 +39,11 @@ struct OutputConfig {
     /// (`false`). Decides the transform chain of the new gain grid and tmap;
     /// see `assemble_and_write`.
     gain_pixels_oriented: bool,
+    /// When `true` (used by ISO→OPPO remux), declare the `tmap` item in the
+    /// primary's presentation dimensions with a zero-turn `irot`, matching
+    /// ISO/IEC 23008-12 and Apple ImageIO's own `tmap` convention so rotated
+    /// iPhone photos keep full macOS/iOS HDR recognition after remux.
+    tmap_presentation_oriented: bool,
 }
 
 /// Locate the source Exif item and apply the OPPO UserComment patch to the
@@ -186,6 +191,7 @@ pub fn write_lhdr_iso_output(
         base_clli: crate::iso21496::make_iso_clli_box(&iso_meta, false),
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
         gain_pixels_oriented,
+        tmap_presentation_oriented: false,
     };
 
     // OPPO UserComment patch
@@ -214,7 +220,6 @@ pub fn write_lhdr_iso_output(
         output_path,
     )
 }
-
 // ---------------------------------------------------------------------------
 // UHDR output
 // ---------------------------------------------------------------------------
@@ -336,6 +341,7 @@ pub fn write_uhdr_iso_output_with_color_space(
         base_clli: crate::iso21496::make_iso_clli_box(&iso_meta, false),
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
         gain_pixels_oriented,
+        tmap_presentation_oriented: false,
     };
 
     // OPPO UserComment patch
@@ -363,6 +369,296 @@ pub fn write_uhdr_iso_output_with_color_space(
         &cfg,
         output_path,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Standard ISO 21496-1 HDR HEIC → OPPO-compatible HEIC (lossless primary)
+// ---------------------------------------------------------------------------
+
+fn inverse_orientation(orientation: ExifOrientation) -> ExifOrientation {
+    match orientation {
+        ExifOrientation::Rotate90Clockwise => ExifOrientation::Rotate90CounterClockwise,
+        ExifOrientation::Rotate90CounterClockwise => ExifOrientation::Rotate90Clockwise,
+        other => other,
+    }
+}
+
+fn read_item_payload_from_iloc(
+    data: &[u8],
+    entry: &IlocEntry,
+    idat: Option<&BoxHeader>,
+) -> Result<Vec<u8>, String> {
+    if entry.extents.is_empty() {
+        return Err(format!("item {} has no iloc extents", entry.item_id));
+    }
+    let mut out = Vec::new();
+    for &(offset, length) in &entry.extents {
+        let base = match entry.construction_method {
+            0 => 0usize,
+            1 => {
+                idat.ok_or_else(|| format!("item {} references missing idat", entry.item_id))?
+                    .data_start
+            }
+            other => {
+                return Err(format!(
+                    "item {} uses unsupported construction method {other}",
+                    entry.item_id
+                ))
+            }
+        };
+        let start = base
+            .checked_add(usize::try_from(offset).map_err(|_| "item offset overflow")?)
+            .ok_or("item offset overflow")?;
+        let end = start
+            .checked_add(usize::try_from(length).map_err(|_| "item length overflow")?)
+            .ok_or("item extent overflow")?;
+        let slice = data
+            .get(start..end)
+            .ok_or_else(|| format!("item {} extent is outside the file", entry.item_id))?;
+        out.extend_from_slice(slice);
+    }
+    Ok(out)
+}
+
+/// True when `source_data` already satisfies OPPO/ColorOS ProXDR recognition:
+/// a 4:2:0 3-channel HEVC gain map (`chroma_format_idc == 1`), a 3-channel
+/// `tmap` payload, and an Exif `UserComment` carrying `OPPO_ULTRA_HDR_FLAG`.
+pub fn iso_heic_is_oppo_ready(source_data: &[u8]) -> bool {
+    let Ok(structure) = crate::iso_validate::validate_gain_map_graph(source_data) else {
+        return false;
+    };
+    if structure.chroma_format_idc != 1 {
+        return false;
+    }
+    let Ok(parsed_meta) = isobmff::parse_source_meta(source_data) else {
+        return false;
+    };
+    let idat = isobmff::find_idat_box(source_data);
+    let Some(tmap_entry) = parsed_meta
+        .iloc_entries
+        .iter()
+        .find(|e| e.item_id == structure.tmap_item_id)
+    else {
+        return false;
+    };
+    let Ok(tmap_payload) = read_item_payload_from_iloc(source_data, tmap_entry, idat.as_ref())
+    else {
+        return false;
+    };
+    let Ok(iso_meta) = crate::iso21496::parse_heif_tmap_payload(&tmap_payload) else {
+        return false;
+    };
+    if iso_meta.channel_count != 3 {
+        return false;
+    }
+    let Some(exif_entry) =
+        exif::find_exif_iloc_entry(&parsed_meta.items, &parsed_meta.iloc_entries)
+    else {
+        return false;
+    };
+    let Ok(exif_payload) = read_item_payload_from_iloc(source_data, exif_entry, idat.as_ref())
+    else {
+        return false;
+    };
+    exif::exif_payload_has_oppo_uhdr_flag(&exif_payload)
+}
+
+/// Convert a standard ISO 21496-1 HDR HEIC (such as an iPhone photo) into an
+/// OPPO/ColorOS ProXDR-compatible HEIC in memory without touching the primary
+/// image's HEVC tiles or Apple MakerNote / `ContentIdentifier`.
+///
+/// Re-encodes only the gain map as 3-channel 4:2:0 BT.601 full-range HEVC
+/// tiles, emits a 142-byte 3-channel `tmap`, and patches or inserts the Exif
+/// `UserComment` OPPO routing flag (`oplus_536870912`). No synthetic `QTI `
+/// camera tail is appended.
+pub fn write_iso_oppo_compat_bytes(
+    source_data: &[u8],
+    oppo_compat: OppoCompat,
+) -> Result<(Vec<u8>, crate::iso21496::IsoMeta), String> {
+    let top = isobmff::parse_boxes(source_data, 0, source_data.len());
+    let ftyp = find(&top, b"ftyp")?;
+    let meta = find(&top, b"meta")?;
+    let mdat = find(&top, b"mdat")?;
+
+    let (parsed, mut source_mdat, idat_opt) = parse_source_structure(source_data, &top, meta)?;
+    let parsed_meta = isobmff::parse_source_meta(source_data)?;
+    let exif_orientation = exif::read_heif_exif_orientation(
+        source_data,
+        &parsed.items,
+        &parsed.iloc_entries,
+        idat_opt.as_ref(),
+    )?;
+
+    let (old_tmap_id, old_gain_id) =
+        isobmff::primary_tone_map_parts(&parsed.items, &parsed.refs, parsed.primary_id)
+            .ok_or("source HEIC has no primary tone-map graph")?;
+    let tmap_entry = parsed
+        .iloc_entries
+        .iter()
+        .find(|e| e.item_id == old_tmap_id)
+        .ok_or("source tmap item has no iloc entry")?;
+    let old_tmap_payload = read_item_payload_from_iloc(source_data, tmap_entry, idat_opt.as_ref())?;
+    let iso_meta = crate::iso21496::parse_heif_tmap_payload(&old_tmap_payload)?;
+    crate::iso21496::validate_iso_meta(&iso_meta)?;
+
+    // Decode only the gain map in its coded (storage) orientation; primary
+    // tiles stay untouched in `source_mdat`.
+    let decoded = crate::heif_item_decode::decode_gain_components8(
+        source_data,
+        &parsed_meta,
+        old_gain_id,
+        iso_meta.channel_count,
+    )?;
+
+    // Ensure the re-encoded gain map sits in the primary's storage frame so
+    // inheriting the primary's transform chain in `assemble_bytes` preserves
+    // exact display alignment.
+    let primary_chain =
+        crate::heif_item_decode::item_transform_chain(&parsed_meta, parsed.primary_id)?;
+    let gain_chain = crate::heif_item_decode::item_transform_chain(&parsed_meta, old_gain_id)?;
+    let effective_primary_orient = if primary_chain.is_empty() {
+        exif_orientation
+    } else {
+        crate::heif_item_decode::transform_chain_orientation(&primary_chain)?
+    };
+    let source_gain_orient = if gain_chain.is_empty() && primary_chain.is_empty() {
+        exif_orientation
+    } else {
+        crate::heif_item_decode::transform_chain_orientation(&gain_chain)?
+    };
+    let channels = usize::from(decoded.channels);
+    let (aligned_pixels, gain_width, gain_height) =
+        if source_gain_orient == effective_primary_orient {
+            (decoded.pixels, decoded.width, decoded.height)
+        } else {
+            let (pres, pw, ph) = orient_gainmap_pixels(
+                &decoded.pixels,
+                decoded.width,
+                decoded.height,
+                channels,
+                decoded.width as usize * channels,
+                source_gain_orient,
+            )?;
+            orient_gainmap_pixels(
+                &pres,
+                pw,
+                ph,
+                channels,
+                pw as usize * channels,
+                inverse_orientation(effective_primary_orient),
+            )?
+        };
+
+    // Expand monochrome gain map to true 3-channel RGB so ColorOS decodes a
+    // 3-channel 4:2:0 stream.
+    let rgb_pixels = if channels == 1 {
+        let n_pixels = (gain_width * gain_height) as usize;
+        let mut rgb = Vec::with_capacity(n_pixels * 3);
+        for &v in &aligned_pixels[..n_pixels] {
+            rgb.push(v);
+            rgb.push(v);
+            rgb.push(v);
+        }
+        rgb
+    } else {
+        aligned_pixels
+    };
+
+    let (tile_payloads, tile_ids, cols, rows, gain_hvcc) = tile_and_encode(
+        &rgb_pixels,
+        gain_width,
+        gain_height,
+        3,
+        gain_width as usize * 3,
+        &parsed,
+        oppo_compat,
+    )?;
+
+    let (gain_grid_id, tmap_id, xmp_id, group_id) =
+        assign_new_ids(&parsed, tile_payloads.len() as u32);
+
+    // Avoid emitting a second primary-associated XMP item when the source
+    // already carries a surviving primary XMP packet (e.g. Apple Photos /
+    // iPhone 18 Pro `application/rdf+xml` metadata).
+    let replaced = isobmff::ReplacedGainMap::resolve(
+        &parsed.items,
+        &parsed.refs,
+        parsed.primary_id,
+        tmap_id,
+        gain_grid_id,
+    )
+    .unwrap_or_default();
+    let has_surviving_primary_xmp = parsed.items.iter().any(|item| {
+        item.itype == "mime"
+            && !replaced.is_removed(item.item_id)
+            && parsed.refs.iter().any(|r| {
+                r.rtype == "cdsc" && r.from == item.item_id && r.to.contains(&parsed.primary_id)
+            })
+    });
+    let xmp_bytes = if has_surviving_primary_xmp {
+        Vec::new()
+    } else {
+        crate::iso21496::format_minimal_xmp().into_bytes()
+    };
+
+    let tmap_payload = crate::iso21496::make_imageio_native_tmap_payload(&iso_meta);
+    let cfg = OutputConfig {
+        _oppo_compat: oppo_compat,
+        oppo_rgb: true,
+        tail_policy: OppoCameraTail::Off,
+        tile_payloads,
+        tile_ids,
+        gain_grid_id,
+        tmap_id,
+        xmp_id,
+        group_id,
+        tmap_payload,
+        xmp_bytes,
+        gain_hvcc,
+        base_clli: crate::iso21496::make_iso_clli_box(&iso_meta, false),
+        tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
+        gain_pixels_oriented: false,
+        tmap_presentation_oriented: true,
+    };
+
+    let patch = exif::find_exif_iloc_entry(&parsed.items, &parsed.iloc_entries).and_then(|entry| {
+        exif::apply_or_insert_oppo_usercomment_patch(
+            &mut source_mdat,
+            mdat.data_start as usize,
+            entry,
+            oppo_compat,
+        )
+    });
+
+    let bytes = assemble_bytes(
+        source_data,
+        ftyp,
+        meta,
+        mdat,
+        &parsed,
+        idat_opt,
+        &source_mdat,
+        patch,
+        gain_width,
+        gain_height,
+        cols,
+        rows,
+        exif_orientation,
+        &cfg,
+    )?;
+    Ok((bytes, iso_meta))
+}
+
+/// Write an OPPO/ColorOS-compatible HEIC from a standard ISO 21496-1 HDR HEIC
+/// source, replacing `output_path` atomically.
+pub fn write_iso_oppo_compat_output(
+    source_data: &[u8],
+    oppo_compat: OppoCompat,
+    output_path: &str,
+) -> Result<crate::iso21496::IsoMeta, String> {
+    let (bytes, iso_meta) = write_iso_oppo_compat_bytes(source_data, oppo_compat)?;
+    crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), &bytes)?;
+    Ok(iso_meta)
 }
 
 // ---------------------------------------------------------------------------
@@ -703,6 +999,7 @@ pub fn assemble_prepared_tiles(
         base_clli: crate::iso21496::make_iso_clli_box(&iso_meta, false),
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
         gain_pixels_oriented: prepared.gain_pixels_oriented,
+        tmap_presentation_oriented: false,
     };
 
     let patch = patch_oppo_usercomment(
@@ -1151,7 +1448,7 @@ fn assign_new_ids(parsed: &ParsedSource, num_tiles: u32) -> (u32, u32, u32, u32)
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-fn assemble_and_write(
+fn assemble_bytes(
     source_data: &[u8],
     ftyp: &BoxHeader,
     meta: &BoxHeader,
@@ -1171,8 +1468,7 @@ fn assemble_and_write(
     rows: u32,
     orientation: ExifOrientation,
     cfg: &OutputConfig,
-    output_path: &str,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let tile_size = GAIN_TILE_SIZE;
 
     // A gain-map graph already in the source is replaced by the one written
@@ -1230,8 +1526,30 @@ fn assemble_and_write(
         .and_then(|index| parsed.props.get(index as usize - 1))
         .map(|property| property.raw.as_slice())
         .unwrap_or(generated_irot.as_slice());
-    let tmap_ispe_box =
-        isobmff::make_imageio_canonical_tmap_ispe_box(&primary_ispe.raw, selected_irot)?;
+    let tmap_ispe_box = if cfg.tmap_presentation_oriented {
+        let (pw, ph) = isobmff::ispe_dimensions(&primary_ispe.raw)?;
+        let (tw, th) = if primary_states_no_transform(parsed) {
+            orientation.output_dimensions(pw, ph)
+        } else {
+            let chain = item_transform_chain(parsed, parsed.primary_id).unwrap_or_default();
+            let mut swaps = false;
+            for prop in chain {
+                if prop.ptype == "irot"
+                    && isobmff::irot_quarter_turns(&prop.raw).is_ok_and(|t| t % 2 == 1)
+                {
+                    swaps = !swaps;
+                }
+            }
+            if swaps {
+                (ph, pw)
+            } else {
+                (pw, ph)
+            }
+        };
+        isobmff::make_ispe_box(tw, th)
+    } else {
+        isobmff::make_imageio_canonical_tmap_ispe_box(&primary_ispe.raw, selected_irot)?
+    };
 
     // Build ipco (source + new properties, matching Python reference order)
     let (ipco_start, ipco_end) = parsed
@@ -1349,7 +1667,7 @@ fn assemble_and_write(
     //   for the gain map, whose pixels then stay as they are stored.
     // Properties appended above are not part of `parsed.props`; the two
     // transforms that can be appended are known by index.
-    let zero_irot = cfg.gain_pixels_oriented.then(|| {
+    let zero_irot = (cfg.gain_pixels_oriented || cfg.tmap_presentation_oriented).then(|| {
         primary_assocs
             .iter()
             .filter(|(index, _)| *index <= parsed.props.len() as u32)
@@ -1377,8 +1695,10 @@ fn assemble_and_write(
                 .is_some_and(|property| is_transform_type(&property.ptype))
     };
     let mut gain_transform: Vec<(u32, bool)> = Vec::new();
-    if let Some(zero_irot) = zero_irot {
-        gain_transform.push((zero_irot, true));
+    if cfg.gain_pixels_oriented {
+        if let Some(zero_irot) = zero_irot {
+            gain_transform.push((zero_irot, true));
+        }
     } else {
         gain_transform.extend(
             primary_assocs
@@ -1417,14 +1737,20 @@ fn assemble_and_write(
         parsed.ipma_flags,
     ));
     // tmap: PQ colr(e) + pixi10(e) + ispe(e) + tmap clli + the transform
-    // chain, matching Python/Swift.
+    // chain (or zero-turn `irot` when `tmap` already uses presentation dims).
     let mut tmap_assocs = vec![
         (pq_colr_i, true),
         (pixi10_i, true),
         (tmap_ispe_i, true),
         (tmap_clli_i, false),
     ];
-    tmap_assocs.extend_from_slice(&gain_transform);
+    if cfg.tmap_presentation_oriented {
+        if let Some(zero_irot) = zero_irot {
+            tmap_assocs.push((zero_irot, true));
+        }
+    } else {
+        tmap_assocs.extend_from_slice(&gain_transform);
+    }
     ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
         cfg.tmap_id,
         &tmap_assocs,
@@ -1448,7 +1774,9 @@ fn assemble_and_write(
     }
     infes.push(isobmff::make_infe_box(cfg.gain_grid_id, "grid", 1));
     infes.push(isobmff::make_infe_box(cfg.tmap_id, "tmap", 0));
-    infes.push(isobmff::make_mime_infe_box(cfg.xmp_id, 1));
+    if !cfg.xmp_bytes.is_empty() {
+        infes.push(isobmff::make_mime_infe_box(cfg.xmp_id, 1));
+    }
     let iinf_box = isobmff::make_iinf_box(parsed.iinf_version, &infes);
 
     // Build iref. Source records keep their boundaries; a replaced gain-map
@@ -1515,11 +1843,13 @@ fn assemble_and_write(
     // NOTE: the Python/Swift reference does not emit an `auxl` reference. It
     // relies on the tmap/auxC items + grpl/altr grouping alone for ISO 21496-1
     // signaling; adding auxl was a Rust-only deviation.
-    output_refs.push(IrefEntry {
-        rtype: "cdsc".into(),
-        from: cfg.xmp_id,
-        to: vec![parsed.primary_id, cfg.tmap_id],
-    });
+    if !cfg.xmp_bytes.is_empty() {
+        output_refs.push(IrefEntry {
+            rtype: "cdsc".into(),
+            from: cfg.xmp_id,
+            to: vec![parsed.primary_id, cfg.tmap_id],
+        });
+    }
     let use_ver1 = output_refs
         .iter()
         .any(|r| r.from > 0xffff || r.to.iter().any(|&id| id > 0xffff));
@@ -1542,6 +1872,50 @@ fn assemble_and_write(
     // immediately after the retained source idat, then tmap, then XMP. Android's
     // MediaExtractor resolves the gain-map item before the metadata items.
     let mut idat = old_idat.to_vec();
+    // Wipe unreferenced `cm=1` extents belonging to items dropped by
+    // `ReplacedGainMap` (e.g. a replaced `hdrgm-xmp` packet in `idat`),
+    // keeping `idat` length unchanged so surviving `cm=1` offsets stay valid.
+    // Leaving a stale `<x:xmpmeta>` in `meta/idat` causes prefix-scanning
+    // Motion Photo readers to see the orphaned packet before the real XMP in
+    // `mdat`.
+    if !idat.is_empty() {
+        let surviving_cm1: Vec<(usize, usize)> = parsed
+            .iloc_entries
+            .iter()
+            .filter(|e| !replaced.is_removed(e.item_id) && e.construction_method == 1)
+            .flat_map(|e| {
+                e.extents
+                    .iter()
+                    .filter(|(_, len)| *len > 0)
+                    .filter_map(|&(off, len)| {
+                        let s = usize::try_from(off).ok()?;
+                        let end = s.checked_add(usize::try_from(len).ok()?)?;
+                        Some((s, end))
+                    })
+            })
+            .collect();
+        for entry in parsed
+            .iloc_entries
+            .iter()
+            .filter(|e| replaced.is_removed(e.item_id) && e.construction_method == 1)
+        {
+            for &(off, len) in &entry.extents {
+                let (Ok(s), Ok(l)) = (usize::try_from(off), usize::try_from(len)) else {
+                    continue;
+                };
+                let Some(e) = s.checked_add(l) else {
+                    continue;
+                };
+                if l == 0 || e > idat.len() {
+                    continue;
+                }
+                let overlaps = surviving_cm1.iter().any(|&(ks, ke)| s < ke && e > ks);
+                if !overlaps {
+                    idat[s..e].fill(0);
+                }
+            }
+        }
+    }
     let grid_box =
         isobmff::make_grid_box(tile_size, tile_size, rows, cols, mask_width, mask_height);
     let grid_off = idat.len();
@@ -1549,7 +1923,9 @@ fn assemble_and_write(
     let tmap_off = idat.len();
     idat.extend_from_slice(&cfg.tmap_payload);
     let xmp_off = idat.len();
-    idat.extend_from_slice(&cfg.xmp_bytes);
+    if !cfg.xmp_bytes.is_empty() {
+        idat.extend_from_slice(&cfg.xmp_bytes);
+    }
 
     // iloc
     let mut all_iloc: Vec<IlocEntry> = parsed
@@ -1579,12 +1955,14 @@ fn assemble_and_write(
         data_reference_index: 0,
         extents: vec![(tmap_off as u64, cfg.tmap_payload.len() as u64)],
     });
-    all_iloc.push(IlocEntry {
-        item_id: cfg.xmp_id,
-        construction_method: 1,
-        data_reference_index: 0,
-        extents: vec![(xmp_off as u64, cfg.xmp_bytes.len() as u64)],
-    });
+    if !cfg.xmp_bytes.is_empty() {
+        all_iloc.push(IlocEntry {
+            item_id: cfg.xmp_id,
+            construction_method: 1,
+            data_reference_index: 0,
+            extents: vec![(xmp_off as u64, cfg.xmp_bytes.len() as u64)],
+        });
+    }
 
     // --- PASS 1: placeholder iloc ---
     let pass1_iloc = isobmff::make_iloc_box(&all_iloc);
@@ -1609,6 +1987,9 @@ fn assemble_and_write(
     );
 
     let ftyp_box = isobmff::make_ftyp_box(&source_data[ftyp.data_start..ftyp.data_end]);
+    if meta.box_start + meta.size > mdat.box_start {
+        return Err("source HEIC meta box must precede mdat".into());
+    }
     let between = &source_data[meta.box_start + meta.size..mdat.box_start];
     let new_mdat_data_start = ftyp_box.len() + meta_part1.len() + between.len() + 8; // +8 for mdat box header
 
@@ -1710,6 +2091,43 @@ fn assemble_and_write(
         out.extend_from_slice(&tail);
     }
 
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_and_write(
+    source_data: &[u8],
+    ftyp: &BoxHeader,
+    meta: &BoxHeader,
+    mdat: &BoxHeader,
+    parsed: &ParsedSource,
+    idat_opt: Option<BoxHeader>,
+    source_mdat: &[u8],
+    patch: Option<exif::OppoUserCommentPatch>,
+    mask_width: u32,
+    mask_height: u32,
+    cols: u32,
+    rows: u32,
+    orientation: ExifOrientation,
+    cfg: &OutputConfig,
+    output_path: &str,
+) -> Result<(), String> {
+    let out = assemble_bytes(
+        source_data,
+        ftyp,
+        meta,
+        mdat,
+        parsed,
+        idat_opt,
+        source_mdat,
+        patch,
+        mask_width,
+        mask_height,
+        cols,
+        rows,
+        orientation,
+        cfg,
+    )?;
     crate::live_photo_publish::publish_replacing_file(std::path::Path::new(output_path), &out)?;
     Ok(())
 }
