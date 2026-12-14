@@ -817,15 +817,43 @@ pub fn export_google_motion_photo_with_quality(
     let out = std::path::Path::new(output_path);
 
     let result = match parsed_target {
-        crate::motion_photo_export::GoogleMotionPhotoTarget::Heic => {
-            crate::motion_photo_export::export_apple_pair_files_to(
+        crate::motion_photo_export::GoogleMotionPhotoTarget::Heic => (|| {
+            let still_bytes = std::fs::read(still)
+                .map_err(|e| format!("failed to read {}: {e}", still.display()))?;
+            let video_bytes = std::fs::read(movie)
+                .map_err(|e| format!("failed to read {}: {e}", movie.display()))?;
+            let _pair = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes)?;
+            // Standard ISO 21496-1 HDR HEICs (such as iPhone Live Photos)
+            // carry monochrome gain maps and lack OPPO's Exif routing flag, so
+            // ColorOS ignores their gain map when packaged as `google-heic`.
+            // Upgrade only the gain map + tmap + Exif UserComment in memory
+            // (primary tiles and Apple ContentIdentifier stay lossless) so the
+            // resulting Motion Photo lights up ProXDR on OPPO/OnePlus while
+            // staying valid ISO 21496-1 HDR on Apple/Google platforms.
+            let prepared_still = if matches!(
+                crate::iso_source::classify(&still_bytes),
+                crate::iso_source::IsoSource::Hdr(_)
+            ) && !crate::isobmff_write::iso_heic_is_oppo_ready(&still_bytes)
+            {
+                crate::isobmff_write::write_iso_oppo_compat_bytes(
+                    &still_bytes,
+                    crate::exif::OppoCompat::On,
+                )
+                .map_err(|e| format!("ISO HDR Motion Photo OPPO upgrade: {e}"))?
+                .0
+            } else {
+                still_bytes
+            };
+            crate::motion_photo_export::export_apple_pair_bytes_to(
                 still,
                 movie,
                 out,
+                &prepared_still,
+                &video_bytes,
                 parsed_target,
                 None,
             )
-        }
+        })(),
         crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg => (|| {
             let still_bytes = std::fs::read(still)
                 .map_err(|e| format!("failed to read {}: {e}", still.display()))?;
@@ -1030,16 +1058,18 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                     } else {
                         let config = cfg.convert_config();
                         let styles = config.apple_photographic_styles;
-                        let mut refused: Option<String> = crate::iso_source::action(
+                        let action = crate::iso_source::action(
                             &data,
                             meta,
                             styles != 0,
                             styles >= 2,
                             config.apple_portrait != 0,
                             crate::exif::OppoCompat::from_u8(config.oppo_compat),
-                        )
-                        .err()
-                        .map(str::to_string);
+                        );
+                        let mut refused: Option<String> = action.err().map(str::to_string);
+                        if matches!(action, Ok(crate::iso_source::IsoAction::OppoCompat)) {
+                            refused = crate::iso_source::oppo_compat_probe(&data, meta).err();
+                        }
                         if refused.is_none() && styles != 0 {
                             refused = styles_error
                                 .get_or_init(|| {

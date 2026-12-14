@@ -1134,7 +1134,9 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     let scratch = Scratch::new("requests");
     let (source, bytes, target) = staged(&scratch, Spec::default(), "source.heic");
 
-    // OPPO-compatible output needs an OPPO photo to start from.
+    // Synthetic Spec::default() carries a fake 12-byte tmap payload that cannot
+    // be decoded for OPPO-compatible remux, so both the plan and the run refuse
+    // it cleanly without touching the target.
     let plan = plan_for(&source, r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#);
     assert_eq!(plan["convertible"], false, "{plan}");
     assert_eq!(plan["refusalKind"], "request", "{plan}");
@@ -1409,6 +1411,74 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     let report = convert(&upgraded, &copied, config(0, 0, 0));
     assert!(report.success, "{report:?}");
     assert_eq!(std::fs::read(&copied).unwrap(), upgraded_bytes);
+}
+
+#[test]
+fn iso_hdr_converts_to_oppo_compat_with_lossless_primary_and_markers() {
+    const OPPO: &str = r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#;
+    let scratch = Scratch::new("iso-to-oppo");
+    let (source, source_bytes, target) = real_staged(&scratch, "source.heic");
+
+    assert!(
+        !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&source_bytes),
+        "Apple-mode ISO HDR source starts monochrome and without OPPO Exif flag"
+    );
+
+    let plan = plan_for(&source, OPPO);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    assert!(plan["refusalKind"].is_null(), "{plan}");
+    assert_eq!(plan["classification"]["hdrKind"], "iso");
+    assert_eq!(plan["classification"]["family"], "iso");
+
+    let report = run_pipeline(&source, &target, OPPO);
+    assert_eq!(report["success"], true, "{report}");
+    assert_eq!(report["mode"], "iso", "{report}");
+    assert_eq!(report["family"], "iso", "{report}");
+    assert!(verify(&target), "output passes xdremux_verify_output");
+
+    let out_bytes = std::fs::read(&target).expect("read OPPO output");
+    assert!(
+        xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&out_bytes),
+        "output carries 4:2:0 3ch gain map + 142B 3ch tmap + Exif oplus_536870912"
+    );
+    let structure =
+        xdremux_core::iso_validate::validate_gain_map_structure(&out_bytes).expect("valid graph");
+    assert_eq!(structure.chroma_format_idc, 1);
+    assert!(
+        !out_bytes.windows(4).any(|w| w == b"QTI "),
+        "ISO->OPPO remux must not fabricate an OPPO private QTI camera tail"
+    );
+
+    // Primary image HEVC tile payloads must remain byte-for-byte lossless.
+    let primary_tile_payloads = |data: &[u8]| -> Vec<Vec<u8>> {
+        let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+        let mut tiles = targets(&meta, meta.primary_id, "dimg");
+        if tiles.is_empty() {
+            tiles.push(meta.primary_id);
+        }
+        tiles
+            .into_iter()
+            .map(|id| {
+                let entry = meta
+                    .iloc_entries
+                    .iter()
+                    .find(|e| e.item_id == id)
+                    .expect("primary tile iloc");
+                assert_eq!(entry.construction_method, 0);
+                let mut payload = Vec::new();
+                for &(off, len) in &entry.extents {
+                    let s = off as usize;
+                    payload.extend_from_slice(&data[s..s + len as usize]);
+                }
+                payload
+            })
+            .collect()
+    };
+    assert_eq!(
+        primary_tile_payloads(&out_bytes),
+        primary_tile_payloads(&source_bytes),
+        "primary HEVC tiles must be passed through losslessly"
+    );
 }
 
 // ---------------------------------------------------------------------------

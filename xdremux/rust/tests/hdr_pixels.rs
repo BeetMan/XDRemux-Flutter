@@ -2185,11 +2185,7 @@ fn converted_files_reconstruct_the_same_hdr() {
                 }
             }
         }
-        let configs: &[(&str, &str)] = if vendor {
-            &[("Apple", APPLE), ("OPPO", OPPO)]
-        } else {
-            &[("Apple", APPLE)]
-        };
+        let configs: &[(&str, &str)] = &[("Apple", APPLE), ("OPPO", OPPO)];
         for (input_name, input) in &inputs {
             for (mode, config) in configs {
                 total += 1;
