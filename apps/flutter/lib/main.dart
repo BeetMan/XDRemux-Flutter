@@ -5046,6 +5046,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.backend = _cfg.backend;
     widget.config.outputMode = _cfg.outputMode;
     widget.config.outputContainer = _cfg.outputContainer;
+    widget.config.jpegQuality = _cfg.jpegQuality;
     widget.config.outputDirectory = _cfg.outputDirectory;
     widget.config.oppoCompatibility = _cfg.oppoCompatibility;
     widget.config.oppoCameraTail = _cfg.oppoCameraTail;

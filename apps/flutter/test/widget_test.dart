@@ -135,6 +135,14 @@ void main() {
     await tester.tap(quality);
     await tester.pumpAndSettle();
     expect(tester.widget<Slider>(quality).value, 75);
+    await tester.tap(find.byIcon(Icons.close).hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(quality, findsNothing);
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+    expect(quality, findsOneWidget);
+    expect(tester.widget<Slider>(quality).value, 75);
+    await tester.pump(const Duration(milliseconds: 500));
   });
 
   testWidgets('Add files button is visible and enabled', (
