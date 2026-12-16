@@ -74,7 +74,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
           flutter-version: 3.50.3
@@ -220,7 +220,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
           flutter-version: 3.50.3
@@ -447,7 +447,7 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
           flutter-version: 3.50.3
@@ -592,7 +592,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
           flutter-version: 3.50.3
@@ -777,7 +777,7 @@ jobs:
           bash tools/native/build-transfer.sh ios
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
           flutter-version: 3.50.3

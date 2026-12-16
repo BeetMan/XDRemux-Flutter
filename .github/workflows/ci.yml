@@ -115,7 +115,7 @@ jobs:
         run: python3 -m unittest discover -s tools/android -p 'test_*.py' -v
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
           flutter-version: 3.50.3
