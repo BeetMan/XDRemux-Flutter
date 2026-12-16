@@ -45,13 +45,7 @@ jobs:
         with:
           toolchain: 1.97.1
           components: rustfmt, clippy
-      - name: Install unzip for Flutter SDK extraction on Windows
-        shell: pwsh
-        run: |
-          if (-not (Get-Command unzip.exe -ErrorAction SilentlyContinue)) {
-            choco install unzip --yes --no-progress
-          }
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: 3.50.3
           channel: stable
@@ -108,7 +102,7 @@ jobs:
           toolchain: 1.97.1
           components: rustfmt, clippy
           targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-ios,aarch64-apple-ios-sim' || '' }}
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: 3.50.3
           channel: stable
