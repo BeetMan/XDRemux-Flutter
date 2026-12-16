@@ -91,7 +91,7 @@ Job 结构与缓存策略：
 | macos-latest | release.yml macOS DMG、apple-ci.yml、apple-vt-core.yml、transfer-ci.yml `unix` 的 macOS 项 | arm64；x265 NASM 汇编仅 x86，arm64 上关闭 |
 | xcode-27 | release.yml iOS | 显式选 Xcode 27.2 |
 
-iOS 使用 `xcode-27` + 显式 Xcode 27.2；Linux 使用 `ubuntu-22.04`。Xcode 预览 runner 的容量/排队问题需要单独记录，不用旧 SDK 构建替代 Duo 版本。macOS runner 紧张是 PR #101 收紧 `apple-ci.yml` / `apple-vt-core.yml` 触发路径的原因；再加需要 macOS 的 job 前先确认是否真能省掉。
+iOS 使用 `xcode-27` + 显式 Xcode 27.2；Linux 使用 `ubuntu-22.04`。Xcode runner 的容量/排队问题需要单独记录，不用旧 SDK 构建替代 Duo 版本。macOS runner 紧张是 PR #101 收紧 `apple-ci.yml` / `apple-vt-core.yml` 触发路径的原因；再加需要 macOS 的 job 前先确认是否真能省掉。
 
 ## 5. 修改 workflow 的纪律
 

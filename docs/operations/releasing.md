@@ -56,7 +56,7 @@ macOS / iOS 已纳入 CI；Windows ARM64 为实验性且非发布阻塞，x265 �
 
 Android 仅交付 ARM64。`defaultConfig.ndk` 先清空 Flutter 自动填充的 ABI，再设置 arm64-v8a，CI 显式 `--target-platform android-arm64`。`tools/android/verify_apk.py` 在上传前检查 APK CRC、实际 ABI、必需的 Flutter/AOT/Rust/C++ 库以及每份库的 ELF 架构，不能只看 Gradle 配置或构建成功。
 
-iOS 使用 `xcode-27` 预览 runner，并显式设置 `DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer`；镜像清单里有该 Xcode，但默认选择不保证为 27.2，不能只换 runner 名字。`tools/apple/check_ios_sdk.sh` 校验 iPhoneOS SDK >= 27.1，并实际 typecheck `verticalBarEdge` / leading / trailing。应用最低部署目标仍为 iOS 15.0。若 runner 排队或缺少该 Xcode，停止该平台预检，使用装有新 SDK 的 Mac 完成归档，不删除 Duo 代码、不用旧 SDK 伪造成功。
+iOS 使用 `xcode-27` runner，并显式设置 `DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer`；镜像清单里有该 Xcode，但默认选择不保证为 27.2，不能只换 runner 名字。`tools/apple/check_ios_sdk.sh` 校验 iPhoneOS SDK >= 27.1，并实际 typecheck `verticalBarEdge` / leading / trailing。应用最低部署目标仍为 iOS 15.0。若 runner 排队或缺少该 Xcode，停止该平台预检，使用装有新 SDK 的 Mac 完成归档，不删除 Duo 代码、不用旧 SDK 伪造成功。
 
 Linux 使用 `workflow_call` 复用构建；tag 后缀用于资产命名，并核对源码版本。独立 Linux 手动上传 job 不会在 Release 调用时执行；统一附件由 `publish` 汇总上传。Flutter OHOS 仍需 §3.5 的本地出包，CI 的 OHOS Rust smoke 不等于 HAP 验收。
 
