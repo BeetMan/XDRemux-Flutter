@@ -24,36 +24,56 @@ export XDREMUX_HEVC_BACKEND="${XDREMUX_HEVC_BACKEND:-videotoolbox+x265}"
 DEST="../../apps/flutter/ios/Runner/Frameworks"
 mkdir -p "$DEST"
 
+X265_SDK="${IPHONEOS_SDK:-$(xcrun --sdk iphoneos --show-sdk-path)}"
+X265_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+
+# build_x265_dir <dir> <extra cmake args...>
+# (Re)configures $dir unless libx265.a exists AND the cached CMakeCache.txt
+# matches this run's SDK (CMAKE_OSX_SYSROOT) and deployment target
+# (CMAKE_OSX_DEPLOYMENT_TARGET). Cache values are read regardless of the
+# cache-entry type CMake recorded them with (PATH, STRING, UNINITIALIZED).
+# A stale directory is removed first so objects built against the old SDK
+# cannot leak into the new archive; sibling dirs (other archs/bit depths,
+# backups, the sources and Cargo caches) are left untouched.
+build_x265_dir() {
+  local dir="$1"; shift
+  local cache="$dir/CMakeCache.txt" cached_sysroot="" cached_target=""
+  if [ -f "$cache" ]; then
+    cached_sysroot="$(sed -n 's/^CMAKE_OSX_SYSROOT:[^=]*=//p' "$cache" | head -n 1)"
+    cached_target="$(sed -n 's/^CMAKE_OSX_DEPLOYMENT_TARGET:[^=]*=//p' "$cache" | head -n 1)"
+  fi
+  if [ ! -f "$dir/libx265.a" ] || [ "$cached_sysroot" != "$X265_SDK" ] \
+    || [ "$cached_target" != "$X265_DEPLOYMENT_TARGET" ]; then
+    echo "==> x265: (re)configuring $dir (cached sysroot='$cached_sysroot' target='$cached_target'; expected sysroot='$X265_SDK' target='$X265_DEPLOYMENT_TARGET')"
+    rm -rf "$dir"
+    cmake -S vendor/x265/source -B "$dir" \
+      -DCMAKE_SYSTEM_NAME=iOS \
+      -DCMAKE_OSX_SYSROOT="$X265_SDK" \
+      -DCMAKE_OSX_ARCHITECTURES=arm64 \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$X265_DEPLOYMENT_TARGET" \
+      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
+      "$@" -DCMAKE_BUILD_TYPE=Release
+  fi
+  cmake --build "$dir" --target x265-static -j8
+}
+
 echo "==> x265 (iOS arm64, no assembly)"
-X265_SDK="${IPHONEOS_SDK:-/Applications/Xcode-beta.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.0.sdk}"
-if [ ! -f vendor/x265/build_ios/libx265.a ]; then
-  cmake -S vendor/x265/source -B vendor/x265/build_ios \
-    -DCMAKE_SYSTEM_NAME=iOS \
-    -DCMAKE_OSX_SYSROOT="$X265_SDK" \
-    -DCMAKE_OSX_ARCHITECTURES=arm64 \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-    -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
-    -DCMAKE_BUILD_TYPE=Release
-fi
-cmake --build vendor/x265/build_ios --target x265-static -j8
+build_x265_dir vendor/x265/build_ios
 
 # Optional Main10 encoder for the Styles linear thumbnail (set XDREMUX_MAIN10=0
 # to skip). EXPORT_C_API=OFF puts the objects in namespace x265_10bit; build.rs
 # bundles this archive into libxdremux_core.a, so nothing extra is staged.
 if [ "${XDREMUX_MAIN10:-1}" != "0" ]; then
   echo "==> x265 10-bit (iOS arm64, no assembly)"
-  if [ ! -f vendor/x265/build_ios_10bit/libx265.a ]; then
-    cmake -S vendor/x265/source -B vendor/x265/build_ios_10bit \
-      -DCMAKE_SYSTEM_NAME=iOS \
-      -DCMAKE_OSX_SYSROOT="$X265_SDK" \
-      -DCMAKE_OSX_ARCHITECTURES=arm64 \
-      -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
-      -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF \
-      -DCMAKE_BUILD_TYPE=Release
-  fi
-  cmake --build vendor/x265/build_ios_10bit --target x265-static -j8
+  build_x265_dir vendor/x265/build_ios_10bit -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF
 fi
+
+# build.rs compiles the x265 helper against vendor/x265/include/x265_config.h.
+# Sync it from this run's 8-bit configure so a cold checkout (or a CI cache
+# hit, where no configure-only pass runs separately) always has the header
+# before Cargo starts.
+mkdir -p vendor/x265/include
+cp vendor/x265/build_ios/x265_config.h vendor/x265/include/x265_config.h
 
 # Workspace root may redirect the target dir (repo root Cargo.toml workspace),
 # so resolve it via cargo metadata instead of assuming ./target.
