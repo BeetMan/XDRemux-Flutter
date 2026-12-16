@@ -28,7 +28,7 @@ DEST="../../apps/flutter/ios/Runner/Frameworks"
 mkdir -p "$DEST"
 
 X265_SDK="${IPHONEOS_SDK:-$(xcrun --sdk iphoneos --show-sdk-path)}"
-X265_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+X265_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET"
 
 # build_x265_dir <dir> <extra cmake args...>
 # (Re)configures $dir unless libx265.a exists AND the cached CMakeCache.txt

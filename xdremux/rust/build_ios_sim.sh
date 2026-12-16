@@ -23,12 +23,17 @@ export XDREMUX_HEVC_BACKEND="${XDREMUX_HEVC_BACKEND:-videotoolbox+x265}"
 # Exported so build.rs applies the same switch (0 skips the Main10 link
 # instead of picking up a stale archive from the platform directory).
 export XDREMUX_MAIN10="${XDREMUX_MAIN10:-1}"
+# Exported before it is read below: both the x265 configure and the Cargo
+# build script (x265_helper, VT HEVC, Live Style Video objects) must build
+# for the same minimum OS. Without the export Cargo fell back to the SDK's
+# default (27.3) while x265 used 15.0.
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
 
 DEST="../../apps/flutter/ios/Runner/Frameworks"
 mkdir -p "$DEST"
 
 X265_SDK="${IPHONESIMULATOR_SDK:-$(xcrun --sdk iphonesimulator --show-sdk-path)}"
-X265_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+X265_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET"
 
 # build_x265_dir <dir> <extra cmake args...>
 # (Re)configures $dir unless libx265.a exists AND the cached CMakeCache.txt

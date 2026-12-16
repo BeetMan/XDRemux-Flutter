@@ -46,8 +46,7 @@ fn main() {
     // the same switch here so a stale archive left in the default platform
     // directory is not picked up and linked anyway.
     println!("cargo:rerun-if-env-changed=XDREMUX_MAIN10");
-    let main10_disabled =
-        std::env::var("XDREMUX_MAIN10").ok().as_deref() == Some("0");
+    let main10_disabled = std::env::var("XDREMUX_MAIN10").ok().as_deref() == Some("0");
     let legacy_ffmpeg = std::env::var_os("XDREMUX_USE_FFMPEG").is_some();
     let backend = std::env::var("XDREMUX_HEVC_BACKEND")
         .ok()
