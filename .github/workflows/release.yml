@@ -710,10 +710,11 @@ jobs:
   ios:
     if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'android'
     name: iOS unsigned IPA
-    # macos-latest still selects Xcode 26.x. Duo uses typed iOS 27.1 APIs.
+    # Duo uses typed iOS 27.1 APIs; pin Xcode 27.2 explicitly (the image
+    # default selection is not guaranteed to be 27.2).
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -728,7 +729,7 @@ jobs:
           path: xdremux/rust/vendor/x265
           # SDK-specific cache: do not reuse Xcode 26 object files.
           # -main10: the cached tree now also holds build_ios_10bit.
-          key: x265-ios-sdk27.1-main10-${{ env.X265_TAG }}
+          key: x265-ios-sdk27.2-main10-${{ env.X265_TAG }}
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -739,7 +740,6 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          export IPHONEOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           if [ ! -f xdremux/rust/vendor/x265/source/CMakeLists.txt ]; then
             git clone --depth 1 --branch "$X265_TAG" \
               https://bitbucket.org/multicoreware/x265_git.git \
@@ -748,19 +748,12 @@ jobs:
             cp xdremux/rust/vendor/x265/source/x265.h \
               xdremux/rust/vendor/x265/include/x265.h
           fi
-          # build.rs needs include/x265_config.h before compiling the helper;
-          # a configure-only pass generates it without building the library.
-          cmake -S xdremux/rust/vendor/x265/source -B xdremux/rust/vendor/x265/build_ios \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_SYSROOT="$IPHONEOS_SDK" \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
-            -DCMAKE_BUILD_TYPE=Release
-          cp xdremux/rust/vendor/x265/build_ios/x265_config.h \
-            xdremux/rust/vendor/x265/include/x265_config.h
-          # build_ios.sh hardcodes an Xcode-beta SDK path; IPHONEOS_SDK points
-          # it at the runner's current iPhoneOS SDK.
+          # build_ios.sh configures build_ios{,_10bit} itself — first
+          # comparing the cached CMakeCache.txt sysroot/deployment target
+          # against this run's, so no configure pass may run here ahead of
+          # that check and rewrite the cache. It also syncs
+          # include/x265_config.h for build.rs before invoking Cargo, and
+          # resolves the SDK via xcrun under the pinned DEVELOPER_DIR.
           bash xdremux/rust/build_ios.sh
           # Both HEVC encoders in the staticlib: the VideoToolbox backend
           # (references VTCompressionSessionCreate) and x265.

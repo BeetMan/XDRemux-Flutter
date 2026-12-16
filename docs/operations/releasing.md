@@ -40,7 +40,7 @@ XDRemux-HarmonyOS-<tag>-unsigned.hap     （本地构建，见 §3.5）
 | Windows ARM64 | windows-11-arm | arm64 Setup.exe（x265 无汇编） |
 | Android | ubuntu-latest | APK（SDK 36 / build-tools 36.0.0） |
 | macOS | macos-latest | DMG（`v0.4.7` 之后产物包内应用改为 `XDRemux Flutter.app`，附「隐私与安全性」`.inetloc` 快捷入口，资产文件名仍为 `XDRemux-macOS-*.dmg`） |
-| iOS | xcode-27，显式选 Xcode 27.1 | unsigned IPA（自 `v0.4.8` 起桌面显示名为 `XDRemux Flutter`，保留包名 `io.github.beetman.xdremux`；编译前验证 Duo API，打包前校验所有 Dart FFI 符号） |
+| iOS | xcode-27，显式选 Xcode 27.2 | unsigned IPA（自 `v0.4.8` 起桌面显示名为 `XDRemux Flutter`，保留包名 `io.github.beetman.xdremux`；编译前验证 Duo API，打包前校验所有 Dart FFI 符号） |
 | Linux | ubuntu-22.04（复用 linux.yml） | x64 AppImage / tar.gz / sha256（预览） |
 | publish | ubuntu-latest | 汇总挂载到草稿 Release（`draft: true`，`needs` 含全部构建 job） |
 
@@ -56,7 +56,7 @@ macOS / iOS 已纳入 CI；Windows ARM64 为实验性且非发布阻塞，x265 �
 
 Android 仅交付 ARM64。`defaultConfig.ndk` 先清空 Flutter 自动填充的 ABI，再设置 arm64-v8a，CI 显式 `--target-platform android-arm64`。`tools/android/verify_apk.py` 在上传前检查 APK CRC、实际 ABI、必需的 Flutter/AOT/Rust/C++ 库以及每份库的 ELF 架构，不能只看 Gradle 配置或构建成功。
 
-iOS 使用 `xcode-27` 预览 runner，并显式设置 `DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer`；该镜像默认仍可能是 27.0，不能只换 runner 名字。`tools/apple/check_ios_sdk.sh` 校验 iPhoneOS SDK >= 27.1，并实际 typecheck `verticalBarEdge` / leading / trailing。应用最低部署目标仍为 iOS 15.0。若 runner 排队或缺少该 Xcode，停止该平台预检，使用装有新 SDK 的 Mac 完成归档，不删除 Duo 代码、不用旧 SDK 伪造成功。
+iOS 使用 `xcode-27` runner，并显式设置 `DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer`；镜像清单里有该 Xcode，但默认选择不保证为 27.2，不能只换 runner 名字。`tools/apple/check_ios_sdk.sh` 校验 iPhoneOS SDK >= 27.1，并实际 typecheck `verticalBarEdge` / leading / trailing。应用最低部署目标仍为 iOS 15.0。若 runner 排队或缺少该 Xcode，停止该平台预检，使用装有新 SDK 的 Mac 完成归档，不删除 Duo 代码、不用旧 SDK 伪造成功。
 
 Linux 使用 `workflow_call` 复用构建；tag 后缀用于资产命名，并核对源码版本。独立 Linux 手动上传 job 不会在 Release 调用时执行；统一附件由 `publish` 汇总上传。Flutter OHOS 仍需 §3.5 的本地出包，CI 的 OHOS Rust smoke 不等于 HAP 验收。
 
