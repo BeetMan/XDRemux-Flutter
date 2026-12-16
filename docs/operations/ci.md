@@ -75,7 +75,7 @@ Job 结构与缓存策略：
 - **publish job**：汇集 dist/ 下各产物挂到 Release 草稿（`draft: true`，供维护者补传本地鸿蒙 HAP 并验包后再公开）；不生成/覆盖 Release 文案；`needs` 必须包含全部构建 job（`[windows, windows-arm64, android, macos, ios, linux]`；曾因漏 needs 导致 pre.2 缺 ARM64 包，`0eb097b` 修）
 - **windows-arm64**：`continue-on-error: true`，只做实验性构建、不出安装包，失败不阻断 publish（与 README「不提供 Windows ARM64 安装包」一致）
 - 鸿蒙 hap 不进 release.yml：本地构建（Windows `tools/ohos/build_hap.ps1`，macOS `tools/ohos/build_hap.sh`，见 `operations/building.md`）后手动挂资产；两个脚本会先核对 `libxdremux_core.so` 导出了 Dart 绑定查到的每个 FFI 符号，核心比绑定旧就直接失败（PR #123）
-- iOS 使用 `xcode-27`，显式选择 Xcode 27.1，先检查 SDK/API，再构建归档和校验 FFI；不降级 Duo 功能来适配旧 SDK。
+- iOS 使用 `xcode-27`，显式选择 Xcode 27.2，先检查 SDK/API，再构建归档和校验 FFI；不降级 Duo 功能来适配旧 SDK。
 - Linux 通过 `linux.yml` 的 `workflow_call` 构建，与四个既有平台一起参与 publish 成功和附件存在性门禁；保持预览平台标记。独立 Linux 上传 job 不在被 Release 调用时运行。
 - `workflow_dispatch` 只构建候选产物（`platforms`：`all` / `ios` / `android`）；无 tag ref 不执行 publish，也不创建 Release。Flutter 发版前的全平台预检就是 `platforms=all` 的 dispatch。
 
@@ -89,9 +89,9 @@ Job 结构与缓存策略：
 | ubuntu-latest | release.yml Android + publish、ci.yml、conformance.yml、ohos-ci.yml、harmony-native-ci.yml、transfer-ci.yml `ohos`、linux.yml 上传 job | - |
 | ubuntu-22.04 | linux.yml 构建、transfer-ci.yml `unix` 的 Linux 项 | README 的 Linux 预览包要求 glibc ≥ 2.35（Ubuntu 22.04+） |
 | macos-latest | release.yml macOS DMG、apple-ci.yml、apple-vt-core.yml、transfer-ci.yml `unix` 的 macOS 项 | arm64；x265 NASM 汇编仅 x86，arm64 上关闭 |
-| xcode-27 | release.yml iOS | 显式选 Xcode 27.1 |
+| xcode-27 | release.yml iOS | 显式选 Xcode 27.2 |
 
-iOS 使用 `xcode-27` + 显式 Xcode 27.1；Linux 使用 `ubuntu-22.04`。Xcode 预览 runner 的容量/排队问题需要单独记录，不用旧 SDK 构建替代 Duo 版本。macOS runner 紧张是 PR #101 收紧 `apple-ci.yml` / `apple-vt-core.yml` 触发路径的原因；再加需要 macOS 的 job 前先确认是否真能省掉。
+iOS 使用 `xcode-27` + 显式 Xcode 27.2；Linux 使用 `ubuntu-22.04`。Xcode 预览 runner 的容量/排队问题需要单独记录，不用旧 SDK 构建替代 Duo 版本。macOS runner 紧张是 PR #101 收紧 `apple-ci.yml` / `apple-vt-core.yml` 触发路径的原因；再加需要 macOS 的 job 前先确认是否真能省掉。
 
 ## 5. 修改 workflow 的纪律
 
