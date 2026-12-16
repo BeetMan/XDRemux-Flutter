@@ -63,6 +63,9 @@ case "$HEVC" in
 esac
 # build.rs reads this; every cargo build below inherits it.
 export XDREMUX_HEVC_BACKEND="$HEVC_BACKEND"
+# Exported so build.rs applies the same switch (0 skips the Main10 link
+# instead of picking up a stale archive from the platform directory).
+export XDREMUX_MAIN10="${XDREMUX_MAIN10:-1}"
 
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"

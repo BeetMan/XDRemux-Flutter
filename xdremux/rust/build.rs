@@ -42,6 +42,12 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=XDREMUX_HEVC_BACKEND");
     println!("cargo:rerun-if-env-changed=XDREMUX_USE_FFMPEG");
+    // The build scripts skip *building* Main10 when XDREMUX_MAIN10=0; honor
+    // the same switch here so a stale archive left in the default platform
+    // directory is not picked up and linked anyway.
+    println!("cargo:rerun-if-env-changed=XDREMUX_MAIN10");
+    let main10_disabled =
+        std::env::var("XDREMUX_MAIN10").ok().as_deref() == Some("0");
     let legacy_ffmpeg = std::env::var_os("XDREMUX_USE_FFMPEG").is_some();
     let backend = std::env::var("XDREMUX_HEVC_BACKEND")
         .ok()
@@ -162,7 +168,9 @@ fn main() {
     // docs/research/x265-main10-feasibility-20261025.md. When the archive is
     // absent the bridge is not compiled and the 8-bit Apple Log path stays in
     // use, so each platform can adopt 10-bit independently.
-    let main10_file_and_dir: Option<(String, String)> = {
+    let main10_file_and_dir: Option<(String, String)> = if main10_disabled {
+        None
+    } else {
         let main10_override = std::env::var("XDREMUX_X265_MAIN10_DIR")
             .ok()
             .filter(|s| !s.is_empty());
@@ -226,13 +234,12 @@ fn main() {
             "libx265-main10.a"
         };
         let staged = std::path::Path::new(&out_dir).join(unique_name);
-        let needs_copy = match (std::fs::metadata(main10_file), std::fs::metadata(&staged)) {
-            (Ok(source), Ok(staged_meta)) => source.len() != staged_meta.len(),
-            _ => true,
-        };
-        if needs_copy {
-            std::fs::copy(main10_file, &staged).expect("stage the 10-bit x265 archive");
-        }
+        // Always overwrite the staged copy. A rebuilt archive can have the
+        // same length with different contents (e.g. only the SDK or the
+        // deployment target changed), so length is not a valid freshness
+        // check; this script runs only when Cargo detected an input change,
+        // and the copy is cheap next to the link it feeds.
+        std::fs::copy(main10_file, &staged).expect("stage the 10-bit x265 archive");
         println!("cargo:rustc-link-search=native={out_dir}");
         // On iOS too: link args never reach the staticlib that Xcode links,
         // while a static -l is bundled into libxdremux_core.a next to the

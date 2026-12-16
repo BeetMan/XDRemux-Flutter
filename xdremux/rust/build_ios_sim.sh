@@ -20,6 +20,9 @@ cd "$(dirname "$0")"   # -> xdremux/rust
 # Both HEVC encoders: VideoToolbox (the GPU hardware encoding switch) and x265
 # (the default). The app picks one at run time through xdremux_set_hevc_encoder.
 export XDREMUX_HEVC_BACKEND="${XDREMUX_HEVC_BACKEND:-videotoolbox+x265}"
+# Exported so build.rs applies the same switch (0 skips the Main10 link
+# instead of picking up a stale archive from the platform directory).
+export XDREMUX_MAIN10="${XDREMUX_MAIN10:-1}"
 
 DEST="../../apps/flutter/ios/Runner/Frameworks"
 mkdir -p "$DEST"
