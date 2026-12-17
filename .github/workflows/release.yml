@@ -109,7 +109,7 @@ jobs:
           cache: true
 
       - name: Build Rust core
-        run: cargo build -p xdremux-core --release
+        run: cargo build --locked -p xdremux-core --release
 
       - name: Build local transfer library
         shell: pwsh
@@ -132,6 +132,10 @@ jobs:
       - name: Build Windows app
         working-directory: apps/flutter
         run: flutter build windows --release --no-pub --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        shell: bash
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Build Inno Setup installer
         shell: pwsh
@@ -285,7 +289,7 @@ jobs:
 
       - name: Build Rust Android library
         working-directory: xdremux/rust
-        run: cargo ndk -t arm64-v8a -o ../../apps/flutter/android/app/src/main/jniLibs build --release
+        run: cargo ndk -t arm64-v8a -o ../../apps/flutter/android/app/src/main/jniLibs build --locked --release
 
       - name: Build local transfer library
         run: |
@@ -328,7 +332,10 @@ jobs:
 
       - name: Build Android APK
         working-directory: apps/flutter
-        run: flutter build apk --release --target-platform android-arm64 --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
+        run: flutter build apk --release --no-pub --target-platform android-arm64 --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Verify Android ABI and native payload
         run: python3 tools/android/verify_apk.py apps/flutter/build/app/outputs/flutter-apk/app-release.apk
@@ -400,7 +407,7 @@ jobs:
         # time (GPU hardware encoding switch, xdremux_set_hevc_encoder).
         env:
           XDREMUX_HEVC_BACKEND: videotoolbox+x265
-        run: cargo build -p xdremux-core --release
+        run: cargo build --locked -p xdremux-core --release
 
       - name: Build local transfer library
         run: |
@@ -417,6 +424,9 @@ jobs:
       - name: Build macOS app
         working-directory: apps/flutter
         run: flutter build macos --release --no-pub --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Verify Rust dylib is bundled and the app is sealed
         shell: bash
@@ -571,6 +581,9 @@ jobs:
       - name: Build unsigned archive
         working-directory: apps/flutter
         run: flutter build ipa --release --no-codesign --no-pub --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Package unsigned IPA
         shell: bash

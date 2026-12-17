@@ -83,7 +83,7 @@ cp vendor/x265/build_ios/x265_config.h vendor/x265/include/x265_config.h
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
 
 echo "==> Rust staticlib (aarch64-apple-ios)"
-cargo build --target aarch64-apple-ios --release --lib
+cargo build --locked --target aarch64-apple-ios --release --lib
 
 HELPER="$(find "$TARGET_DIR/aarch64-apple-ios/release/build" -name libx265_helper.a | head -1)"
 cp "$TARGET_DIR/aarch64-apple-ios/release/libxdremux_core.a" "$DEST/"

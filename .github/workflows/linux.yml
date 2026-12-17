@@ -148,6 +148,9 @@ jobs:
           --build-name="${{ steps.version.outputs.package_version }}"
           --build-number="${{ steps.version.outputs.build_number }}"
 
+      - name: Verify Dart lockfile was not modified by the build
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
+
       - name: Verify Linux portability and dependency baseline
         shell: bash
         run: |

@@ -6,6 +6,10 @@ ROOT = Path(__file__).resolve().parents[2]
 RELEASE = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 LINUX = (ROOT / ".github/workflows/linux.yml").read_text(encoding="utf-8")
 ARM64 = (ROOT / ".github/workflows/windows-arm64.yml").read_text(encoding="utf-8")
+CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+APPLE_CI = (ROOT / ".github/workflows/apple-ci.yml").read_text(encoding="utf-8")
+BUILD_IOS = (ROOT / "xdremux/rust/build_ios.sh").read_text(encoding="utf-8")
+BUILD_IOS_SIM = (ROOT / "xdremux/rust/build_ios_sim.sh").read_text(encoding="utf-8")
 
 
 def job_block(text, job):
@@ -21,6 +25,46 @@ def job_block(text, job):
 
 
 class ReleaseWorkflowStaticTest(unittest.TestCase):
+    def test_every_release_core_build_and_test_uses_the_lockfile(self):
+        self.assertIn("cargo test --workspace --locked", CI)
+        self.assertIn("cargo build --locked -p xdremux-core --release", CI)
+        self.assertEqual(RELEASE.count("cargo build --locked -p xdremux-core --release"), 2)
+        self.assertIn("build --locked --release", RELEASE)
+        self.assertIn("cargo ndk -t arm64-v8a", RELEASE)
+        self.assertIn("cargo build --locked --target aarch64-apple-ios --release --lib", BUILD_IOS)
+        self.assertIn("cargo build --locked --target aarch64-apple-ios-sim --release --lib", BUILD_IOS_SIM)
+        self.assertNotIn("cargo build -p", RELEASE)
+
+    def test_flutter_builds_never_resolve_dependencies_and_lockfiles_stay_unchanged(self):
+        self.assertIn(
+            "flutter build apk --release --no-pub --target-platform android-arm64",
+            RELEASE,
+        )
+        for command in (
+            "flutter build windows --release --no-pub",
+            "flutter build macos --release --no-pub",
+            "flutter build ipa --release --no-codesign --no-pub",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, RELEASE)
+        self.assertIn("flutter build linux --release --no-pub", LINUX)
+        self.assertEqual(RELEASE.count("git diff --exit-code -- apps/flutter/pubspec.lock"), 4)
+        self.assertEqual(LINUX.count("git diff --exit-code -- apps/flutter/pubspec.lock"), 1)
+        self.assertEqual(RELEASE.count("flutter pub get --enforce-lockfile"), 4)
+        self.assertIn("flutter pub get --enforce-lockfile", LINUX)
+
+    def test_cbindgen_cache_and_install_are_version_pinned(self):
+        self.assertIn("CBINDGEN_VERSION: 0.29.4", CI)
+        self.assertIn("key: cbindgen-${{ runner.os }}-${{ env.CBINDGEN_VERSION }}", CI)
+        self.assertNotIn("key: cbindgen-${{ runner.os }}-v1", CI)
+        self.assertIn("CBINDGEN_VERSION: 0.29.4", APPLE_CI)
+        self.assertIn("cbindgen-${{ env.CBINDGEN_VERSION }}", APPLE_CI)
+        for workflow in (CI, APPLE_CI):
+            with self.subTest(workflow=workflow.splitlines()[0]):
+                self.assertIn('cargo install cbindgen --version "$CBINDGEN_VERSION" --locked', workflow)
+                self.assertIn('test "$(cbindgen --version)" = "cbindgen $CBINDGEN_VERSION"', workflow)
+                self.assertNotIn("cargo install cbindgen --locked", workflow)
+
     def test_all_release_platforms_consume_the_central_version_job(self):
         expected = {
             "windows": "windows_asset_version",

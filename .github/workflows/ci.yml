@@ -10,6 +10,9 @@ permissions:
 
 env:
   X265_TAG: 4.2
+  # The committed C header is generated and checked with this exact cbindgen.
+  # Bump the version in the cache key together with the tool when regenerating.
+  CBINDGEN_VERSION: 0.29.4
   # Match the committed lockfile's hosted source; do not re-resolve plugins.
   PUB_HOSTED_URL: https://pub.flutter-io.cn
 
@@ -80,7 +83,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       # The committed C header is what the Swift app compiles against. It is
       # checked here, on Linux, so a Rust PR that changes the FFI surface
@@ -89,11 +92,17 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cbindgen
-          key: cbindgen-${{ runner.os }}-v1
+          key: cbindgen-${{ runner.os }}-${{ env.CBINDGEN_VERSION }}
 
-      - name: Check the committed C header is current
+      - name: Verify cbindgen version and the committed C header
         run: |
-          command -v cbindgen >/dev/null || cargo install cbindgen --locked
+          # A cache hit must still be the pinned tool, not an older binary from
+          # a previous key or a toolchain selection that silently moved.
+          if ! command -v cbindgen >/dev/null 2>&1 \
+              || [ "$(cbindgen --version)" != "cbindgen $CBINDGEN_VERSION" ]; then
+            cargo install cbindgen --version "$CBINDGEN_VERSION" --locked --force
+          fi
+          test "$(cbindgen --version)" = "cbindgen $CBINDGEN_VERSION"
           tools/apple/check_header.sh
 
   flutter:
@@ -138,7 +147,7 @@ jobs:
           # fallback here and keep the x265 build in the Rust job/release job.
           XDREMUX_USE_FFMPEG: '1'
         run: |
-          cargo build -p xdremux-core --release
+          cargo build --locked -p xdremux-core --release
           cp target/release/libxdremux_core.so apps/flutter/libxdremux_core.so
 
       - name: Run Flutter tests
