@@ -59,8 +59,8 @@
 
 ## 2.9 linux.yml（Linux 桌面）
 
-- 两种身份：`workflow_call` 供 `release.yml` 复用（输入 `version`）；PR 到 `main` 时按路径（`apps/flutter/**`、`xdremux/rust/**`、`Cargo.*`、`tools/linux/**`、本 workflow）独立构建；也可手动 dispatch（输入 `version`、`attach_release_tag`）。
-- 构建在 `ubuntu-22.04`（AppImage / tar.gz，见 `operations/building.md` 的 Linux 小节）；独立上传 job 只在带 `attach_release_tag` 的 dispatch 下运行，被 Release 调用时不跑。
+- 两种身份：`workflow_call` 供 `release.yml` 复用（输入 `version`、`package_version`、`build_number`）；PR 到 `main` 时按路径（`apps/flutter/**`、`xdremux/rust/**`、`Cargo.*`、`tools/linux/**`、`tools/release/**`、本 workflow）独立构建；也可手动 dispatch（输入 `version`、`attach_release_tag`）。
+- 构建在 `ubuntu-22.04`（AppImage / tar.gz，见 `operations/building.md` 的 Linux 小节）；版本解析共用 `tools/release/resolve_version.py --mode linux`，不从当前 ref 推断 tag，避免手动选择 tag 的预检误用发布命名。独立上传 job 只在带 `attach_release_tag` 的 dispatch 下运行，被 Release 调用时不跑。
 - Linux 仍是预览平台：通过构建不等于桌面功能完整验收。
 
 ## 3. release.yml（tag 触发）
@@ -68,16 +68,16 @@
 Job 结构与缓存策略：
 
 - **x265 缓存**：`x265-windows-<tag>-asm` 按 ref 作用域缓存；ref 缓存 miss 时回退 main 分支缓存（避免每次 release 重编 x265）
-- **版本解析**：pubspec `^version:` 正则 -> TAG_VERSION -> 资产命名
+- **版本解析**：前置 `version` job 调用 `tools/release/resolve_version.py`，统一读取 pubspec 的三段包内版本与正整数构建号，并按事件/full ref 输出各平台资产版本；tag 基础版本不匹配或格式畸形时，在任何平台编译前失败
 - **Windows**：NASM 安装 -> x265 -> Rust -> Flutter -> Inno Setup（`BuildArch` 参数）
 - **Android**：SDK 36 约束（runner 无 API 37）+ JVM target 分插件对齐已固化在构建脚本；JDK 用 Temurin 21（PR #124：AGP 9.3.1 自带的 lint 32.3.1 调用 JDK 21 才有的 `List.removeLast()`，JDK 17 下 `lintVitalAnalyzeRelease` 崩溃；退回 17 需 AGP ≥ 9.3.2，见 `operations/releasing.md` §4）
 - **macOS / iOS**：内核以 `XDREMUX_HEVC_BACKEND=videotoolbox+x265` 编入两个 HEVC 后端（PR #116）；构建后分别用 `otool -L` / `strings` 与 `nm` 核对产物同时含 VideoToolbox 与 x265，再用 `grep` 扫 Dart 绑定里的每个 `xdremux_*` 符号（PR #123 把正则放宽到含数字的名字）
-- **publish job**：汇集 dist/ 下各产物挂到 Release 草稿（`draft: true`，供维护者补传本地鸿蒙 HAP 并验包后再公开）；不生成/覆盖 Release 文案；`needs` 必须包含全部构建 job（`[windows, windows-arm64, android, macos, ios, linux]`；曾因漏 needs 导致 pre.2 缺 ARM64 包，`0eb097b` 修）
+- **publish job**：汇集 dist/ 下各产物挂到 Release 草稿（`draft: true`，供维护者补传本地鸿蒙 HAP 并验包后再公开）；不生成/覆盖 Release 文案；只有 `push` 事件且 full ref 以 `refs/tags/v` 开头才可能运行。`needs` 包含全部构建 job（`[windows, windows-arm64, android, macos, ios, linux]`，曾因漏 needs 导致 pre.2 缺 ARM64 包，`0eb097b` 修），但逐项 success 检查只要求五个正式平台，排除失败、跳过和取消
 - **windows-arm64**：`continue-on-error: true`，只做实验性构建、不出安装包，失败不阻断 publish（与 README「不提供 Windows ARM64 安装包」一致）
 - 鸿蒙 hap 不进 release.yml：本地构建（Windows `tools/ohos/build_hap.ps1`，macOS `tools/ohos/build_hap.sh`，见 `operations/building.md`）后手动挂资产；两个脚本会先核对 `libxdremux_core.so` 导出了 Dart 绑定查到的每个 FFI 符号，核心比绑定旧就直接失败（PR #123）
 - iOS 使用 `xcode-27`，显式选择 Xcode 27.2，先检查 SDK/API，再构建归档和校验 FFI；不降级 Duo 功能来适配旧 SDK。
-- Linux 通过 `linux.yml` 的 `workflow_call` 构建，与四个既有平台一起参与 publish 成功和附件存在性门禁；保持预览平台标记。独立 Linux 上传 job 不在被 Release 调用时运行。
-- `workflow_dispatch` 只构建候选产物（`platforms`：`all` / `ios` / `android`）；无 tag ref 不执行 publish，也不创建 Release。Flutter 发版前的全平台预检就是 `platforms=all` 的 dispatch。
+- Linux 通过 `linux.yml` 的 `workflow_call` 构建，Release 显式传入统一解析的包内版本、构建号和资产版本，与四个既有平台一起参与 publish 成功和附件存在性门禁；保持预览平台标记。独立 Linux 上传 job 不在被 Release 调用时运行。
+- `workflow_dispatch` 只构建候选产物（`platforms`：`all` / `ios` / `android`）；即使手动选择 tag 也不执行 publish、不创建 Release，并保留 CI 资产命名。Flutter 发版前的全平台预检就是 `platforms=all` 的 dispatch。
 
 ## 4. runner 说明
 

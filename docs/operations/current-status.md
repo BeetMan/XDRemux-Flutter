@@ -116,7 +116,7 @@ tools/apple/check_header.sh
 python3 -m unittest tools.apple.test_package_release
 # 对拍
 cargo run -p xdremux-conformance -- --help
-# 发版预检：只构建，publish 任务受 tag 保护（见 docs/operations/releasing.md）
+# 发版预检：只构建；publish 仅限 push 事件的匹配版本 tag（见 docs/operations/releasing.md）
 gh workflow run release.yml -R BeetMan/XDRemux-Flutter --ref main -f platforms=all
 ```
 
