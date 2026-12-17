@@ -42,6 +42,7 @@ import 'services/import_probe.dart';
 import 'services/plan_admission.dart';
 import 'services/background_ffi.dart';
 import 'services/photo_details_service.dart';
+import 'services/photo_execution.dart';
 import 'services/conversion_backend.dart';
 import 'platform_x.dart';
 import 'services/drop_file_service.dart';
@@ -245,6 +246,100 @@ class PlatformLayoutTraits {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Background FFI helpers
+//
+// A closure handed to Isolate.run/BackgroundFfi.run must be created in a
+// scope that cannot capture HomePageState. Dart closures capture their whole
+// lexical context chain, so one instance-member reference inside any
+// enclosing closure makes every nested isolate closure unsendable — and the
+// first failure pins BackgroundFfi to the UI isolate for the rest of the
+// session. These top-level wrappers receive only sendable arguments, which
+// keeps the closures inside them sendable no matter where they are awaited.
+// ---------------------------------------------------------------------------
+
+Future<Map<String, dynamic>> _planOutputOnBackground(
+  String inputPath,
+  RequestedLayers layers,
+) => BackgroundFfi.run(
+  () => XdRemuxFFI.planOutput(
+    inputPath,
+    outputMode: layers.outputMode,
+    outputContainer: layers.outputContainer.wire,
+    oppoCompatibility: RustConversionBackend.oppoCompatName(
+      layers.outputMode != 'apple' ? layers.oppoCompat : 0,
+    ),
+    oppoCameraTail: RustConversionBackend.oppoCameraTailName(
+      layers.outputContainer == OutputContainer.jpeg
+          ? 255
+          : (layers.outputMode != 'apple' ? layers.oppoCameraTail : 0),
+    ),
+    applePhotographicStyles: layers.styles,
+    applePhotographicStyles3: layers.styles3,
+    applePortrait: layers.portrait,
+  ),
+  label: 'photo-admission-plan',
+);
+
+Future<Map<String, dynamic>> _verifyAppleLivePairOnBackground(
+  String still,
+  String movie,
+) => BackgroundFfi.run(
+  () => XdRemuxFFI.verifyAppleLivePair(still, movie),
+  label: 'verify-apple-live',
+);
+
+Future<bool> _verifyGoogleMotionOutputOnBackground(
+  String outputPath,
+  String target,
+) => BackgroundFfi.run(
+  () => XdRemuxFFI.verifyGoogleMotionPhotoOutput(outputPath, target),
+  label: 'verify-google-motion-output',
+);
+
+Future<Map<String, dynamic>> _exportGoogleMotionPhotoOnBackground(
+  String inputPath,
+  String moviePath,
+  String outputPath,
+  String target,
+  int jpegQuality,
+) => BackgroundFfi.run(
+  () => XdRemuxFFI.exportGoogleMotionPhoto(
+    inputPath,
+    moviePath,
+    outputPath,
+    target,
+    jpegQuality: jpegQuality,
+  ),
+  label: 'export-google-motion',
+);
+
+Future<bool> _livePhotoOutputValidOnBackground(String candidate, bool bundle) =>
+    BackgroundFfi.run(
+      () => bundle
+          ? XdRemuxFFI.livePhotoBundleValid(livePhotoBundleDir(candidate)!)
+          : XdRemuxFFI.livePhotoPairValid(
+              candidate,
+              livePhotoMoviePath(candidate),
+            ),
+      label: 'verify-live-output',
+    );
+
+Future<bool> _livePhotoPairValidOnBackground(String still, String movie) =>
+    BackgroundFfi.run(
+      () => XdRemuxFFI.livePhotoPairValid(still, movie),
+      label: 'verify-live-source',
+    );
+
+Future<Map<String, dynamic>> _pairAppleLiveMovieOnBackground(
+  String outputPath,
+  String moviePath, {
+  required bool bundle,
+}) => BackgroundFfi.run(
+  () => XdRemuxFFI.pairAppleLiveMovie(outputPath, moviePath, bundle: bundle),
+  label: 'pair-apple-live',
+);
+
 void main() {
   registerAppLicenses();
   runApp(const XdRemuxApp());
@@ -368,10 +463,10 @@ class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
   @override
-  State<HomePage> createState() => _HomePageState();
+  State<HomePage> createState() => HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   TransferDesktopLifecycle? _transferLifecycle;
   TransferController? _transfer;
 
@@ -426,12 +521,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     NotificationService.init();
     ForegroundService.init();
     if (Platform.isWindows) {
-      _transferLifecycle = TransferDesktopLifecycle(stop: () async {
-        await _transfer?.stop();
-      });
-      unawaited(
-        _transferLifecycle!.register().catchError((_) {}),
+      _transferLifecycle = TransferDesktopLifecycle(
+        stop: () async {
+          await _transfer?.stop();
+        },
       );
+      unawaited(_transferLifecycle!.register().catchError((_) {}));
       TrayService.init(
         onShowWindow: TrayService.showWindow,
         onExit: () => unawaited(_transferLifecycle!.exitApplication()),
@@ -872,11 +967,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       .where((item) => item.status == QueueItemStatus.skippedExisting)
       .length;
 
-  int get _skippedPolicyCount =>
-      _queue.where((item) => item.status == QueueItemStatus.skippedPolicy).length;
-
-  bool get _stylesRequested =>
-      _config.applePhotographicStyles || _config.applePhotographicStyles3;
+  int get _skippedPolicyCount => _queue
+      .where((item) => item.status == QueueItemStatus.skippedPolicy)
+      .length;
 
   /// Ordinary Huawei HDR already displays in Photos, so it is skipped only
   /// when Photographic Styles is off. Styles uses the generic HEIC encode,
@@ -884,14 +977,184 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   (QueueItemStatus, String?) _huaweiHdrAdmission({
     required bool reportedHuaweiHdr,
     required bool portraitReady,
+    required bool stylesRequested,
     bool motionPhoto = false,
   }) {
     return HuaweiPhotoPolicy.admission(
       huaweiHdr: reportedHuaweiHdr,
       portraitReady: portraitReady,
-      stylesRequested: _stylesRequested,
+      stylesRequested: stylesRequested,
       motionPhoto: motionPhoto,
     );
+  }
+
+  String _admissionFingerprintFor(PhotoSettingsResolution resolution) => [
+    requestedLayersFingerprintOf(resolution.effectiveConfig),
+    'apple-pair:${resolution.hasAppleLivePair}',
+    'motion:${resolution.effectiveMotionPhotoMode.name}',
+  ].join('|');
+
+  PhotoAdmissionIssue? _admissionIssueFromPlan(Map<String, dynamic>? plan) {
+    final refusal = planRefusal(plan);
+    if (refusal == null) return null;
+    return PhotoAdmissionIssue(
+      refusal.kind == PlanRefusalKind.unusable
+          ? PhotoAdmissionIssueKind.unusableSource
+          : PhotoAdmissionIssueKind.requestUnsupported,
+      refusal.message,
+    );
+  }
+
+  void _applyAdmissionAssessment(
+    QueueItem item,
+    PhotoSettingsResolution resolution,
+    Map<String, dynamic>? plan, {
+    String? portraitReason,
+  }) {
+    final hadAdmissionIssue = item.admissionIssue != null;
+    var issue = _admissionIssueFromPlan(plan);
+    if (issue == null && portraitReason != null) {
+      issue = PhotoAdmissionIssue(
+        PhotoAdmissionIssueKind.sourceCapability,
+        portraitReason,
+      );
+    }
+    item.admissionIssue = issue;
+
+    if (issue != null) {
+      if (item.status == QueueItemStatus.pending ||
+          item.status == QueueItemStatus.failed ||
+          item.status == QueueItemStatus.cancelled) {
+        item.status = QueueItemStatus.failed;
+        item.errorMessage = issue.message;
+      }
+      item.policyReason = null;
+      return;
+    }
+
+    // Only a refusal created by admission planning may be cleared by a newer
+    // assessment. An execution failure keeps its original error for retry.
+    if (hadAdmissionIssue && item.status == QueueItemStatus.failed) {
+      item.status = QueueItemStatus.pending;
+      item.errorMessage = null;
+      item.startedAt = null;
+      item.finishedAt = null;
+    }
+
+    if (item.status != QueueItemStatus.pending &&
+        item.status != QueueItemStatus.skippedPolicy) {
+      return;
+    }
+    final portraitReady =
+        item.huaweiPortrait != null &&
+        item.huaweiPortrait!['safeToTransform'] == true;
+    final stylesRequested =
+        resolution.effectiveConfig.applePhotographicStyles ||
+        resolution.effectiveConfig.applePhotographicStyles3;
+    final admission =
+        resolution.effectiveConfig.outputContainer == OutputContainer.jpeg ||
+            item.hasAppleLivePair
+        ? (QueueItemStatus.pending, null)
+        : _huaweiHdrAdmission(
+            reportedHuaweiHdr: item.huaweiHdr,
+            portraitReady: portraitReady,
+            stylesRequested: stylesRequested,
+            motionPhoto: item.motionPhoto != null,
+          );
+    if (item.status == QueueItemStatus.pending ||
+        item.status == QueueItemStatus.skippedPolicy) {
+      item.status = admission.$1;
+      item.policyReason = admission.$2;
+      if (admission.$1 == QueueItemStatus.pending) {
+        item.policyReason = null;
+      }
+    }
+  }
+
+  /// Re-run the core admission plan for the exact resolved per-photo request.
+  /// The revision guard makes rapid successive edits commutative: only the
+  /// newest probe may mutate the item, and preflight can wait for that probe.
+  Future<void> _assessItemAdmission(
+    QueueItem item, {
+    Map<String, dynamic>? knownPlan,
+    bool force = false,
+  }) async {
+    final resolution = resolveAndApplyPhotoSettings(_config, item);
+    final layers = RequestedLayers.of(resolution.effectiveConfig);
+    final fingerprint = _admissionFingerprintFor(resolution);
+    if (!force &&
+        item.admissionProbeFingerprint == fingerprint &&
+        !item.admissionCheckInProgress) {
+      return;
+    }
+    final revision = ++item.admissionCheckRevision;
+    item.admissionCheckInProgress = true;
+    if (mounted) setState(() {});
+
+    Future<void> work() async {
+      Map<String, dynamic>? plan = knownPlan;
+      if (plan == null) {
+        try {
+          final inputPath = item.inputPath;
+          final planLayers = degradeRequestedLayersForSource(
+            layers,
+            hasAppleLivePair: item.hasAppleLivePair,
+            hdrKind: item.hdrKind,
+            sourceStyles: item.sourceStyles,
+            sourcePortrait: item.sourcePortrait,
+          );
+          plan = await _planOutputOnBackground(inputPath, planLayers);
+        } catch (_) {
+          plan = const <String, dynamic>{};
+        }
+      }
+      if (revision != item.admissionCheckRevision) return;
+
+      String? portraitReason;
+      final wantsPortrait =
+          resolution.effectiveConfig.applePortrait &&
+          resolution.effectiveConfig.outputContainer == OutputContainer.heic &&
+          !resolution.exportsGoogleMotionPhoto;
+      if (wantsPortrait) {
+        try {
+          portraitReason = await _portraitRejection(item);
+        } catch (_) {
+          portraitReason = null;
+        }
+        if (revision != item.admissionCheckRevision) return;
+      }
+      _applyAdmissionAssessment(
+        item,
+        resolution,
+        plan,
+        portraitReason: portraitReason,
+      );
+      item.admissionProbeFingerprint = fingerprint;
+    }
+
+    final future = work();
+    _admissionChecks[item.id] = future;
+    try {
+      await future;
+    } finally {
+      if (revision == item.admissionCheckRevision) {
+        item.admissionCheckInProgress = false;
+      }
+      if (identical(_admissionChecks[item.id], future)) {
+        _admissionChecks.remove(item.id);
+      }
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _waitForAdmissionChecks({String? itemId}) async {
+    if (itemId != null) {
+      final check = _admissionChecks[itemId];
+      if (check != null) await check;
+      return;
+    }
+    final checks = _admissionChecks.values.toList();
+    if (checks.isNotEmpty) await Future.wait(checks);
   }
 
   void _syncHuaweiHdrPolicy() {
@@ -906,9 +1169,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           item.status != QueueItemStatus.skippedPolicy) {
         continue;
       }
+      final resolution = PhotoSettingsResolver.resolveForItem(_config, item);
       final (status, reason) = _huaweiHdrAdmission(
         reportedHuaweiHdr: true,
         portraitReady: false,
+        stylesRequested:
+            resolution.effectiveConfig.applePhotographicStyles ||
+            resolution.effectiveConfig.applePhotographicStyles3,
         motionPhoto: item.motionPhoto != null,
       );
       if (item.status == status && item.policyReason == reason) continue;
@@ -1273,7 +1540,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String effectivePath,
     ImportProbeResult probe, {
     required String? fallbackDir,
-    required bool portrait,
     String? queueId,
   }) async {
     final classification = probe.classification;
@@ -1302,28 +1568,43 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       appleLivePhotoMode: appleLiveMode,
       hasAppleLiveMovie: hasAppleLive,
       managedTransferLivePhoto: isTransferLivePhotoInput(
-        effectivePath, appleLiveMoviePath,
+        effectivePath,
+        appleLiveMoviePath,
       ),
     );
+
+    // The intake probe starts before pairing is known and therefore may have
+    // planned the still with the global request. Re-plan only when this
+    // photo's resolved request differs; a quality-only difference is not part
+    // of the fingerprint and deliberately reuses the probe.
+    final layers = RequestedLayers.of(photoResolution.effectiveConfig);
+    var plan = probe.plan;
+    if (probe.requestFingerprint != requestedLayersFingerprint(layers)) {
+      try {
+        final planLayers = degradeRequestedLayersForSource(
+          layers,
+          hasAppleLivePair: probe.hasAppleLivePair,
+          hdrKind: classification['hdrKind'] as String?,
+          sourceStyles: classification['sourceStyles'] as int? ?? 0,
+          sourcePortrait: classification['sourcePortrait'] == true,
+        );
+        plan = await _planOutputOnBackground(effectivePath, planLayers);
+      } catch (_) {
+        plan = const <String, dynamic>{};
+      }
+    }
+
     final huaweiReport = probe.huaweiReport;
     final reportedHuaweiHdr = huaweiReport['isHuaweiHdr'] == true;
     final huaweiPortrait = huaweiReport['huaweiPortrait'] is Map
         ? Map<String, dynamic>.from(huaweiReport['huaweiPortrait'] as Map)
         : null;
     final huaweiHasXtstyle = huaweiReport['hasXtstyle'] == true;
-    final admission = _config.outputContainer == OutputContainer.jpeg ||
-            hasAppleLive
-        ? (QueueItemStatus.pending, null)
-        : _huaweiHdrAdmission(
-            reportedHuaweiHdr: reportedHuaweiHdr,
-            portraitReady:
-                huaweiPortrait != null && huaweiPortrait['safeToTransform'] == true,
-          );
     final item = QueueItem(
       id: queueId ?? _makeId(),
       inputPath: effectivePath,
       outputPath: outputPath,
-      outputPlanStatus: _computeOutputPlan(effectivePath, outputPath),
+      outputPlanStatus: OutputPlanStatus.ready,
       captureModeKey: classification['modeKey'] as String?,
       captureModeFolderName: folderName,
       classificationStatus: classification['status'] as String?,
@@ -1336,39 +1617,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       huaweiPortrait: huaweiPortrait,
       appleLiveMoviePath: appleLiveMoviePath,
       appleLivePairError: appleLivePairError,
-      appleLiveTimestampUs:
-          (appleLive?['presentationTimestampUs'] as num?)?.toInt(),
+      appleLiveTimestampUs: (appleLive?['presentationTimestampUs'] as num?)
+          ?.toInt(),
       appleLiveTimestampSource:
           appleLive?['presentationTimestampSource'] as String?,
       appleLivePhotoMode: appleLiveMode,
       motionPhotoMode: photoResolution.motionPhotoMode,
-      status: admission.$1,
-      policyReason: admission.$2,
     );
     // Motion Photo detection is best-effort: a failed inspection leaves the
     // item a static photo.
-    if (motion != null) {
-      item.motionPhoto = motion;
-      if (item.huaweiHdr) {
-        item.status = QueueItemStatus.pending;
-        item.policyReason = null;
-      }
-    }
-    // A paired still can switch to Google export after import. Apply
-    // still-specific restrictions only when its actual target runs.
-    if (!item.hasAppleLivePair) {
-      final refusal = planRefusal(probe.plan);
-      if (refusal != null) {
-        item.status = QueueItemStatus.failed;
-        item.errorMessage = refusal.message;
-      } else if (portrait) {
-        final reason = await _portraitRejection(item);
-        if (reason != null) {
-          item.status = QueueItemStatus.failed;
-          item.errorMessage = reason;
-        }
-      }
-    }
+    if (motion != null) item.motionPhoto = motion;
+    await _assessItemAdmission(item, knownPlan: plan, force: true);
+    _applyPhotoItemPlan(item, _buildCurrentPhotoPlan(item));
     return item;
   }
 
@@ -1526,11 +1786,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final item = await _queueItemFromProbe(
           effectivePath,
           probe,
-          portrait: layers.portrait,
           fallbackDir: _androidOutputDir,
         );
         if (item.status == QueueItemStatus.failed) {
-          final refusal = planRefusal(probe.plan);
+          final refusal = _planRefusalForItem(item);
           if (refusal != null) {
             planRefusedFiles.add((item, refusal));
           } else {
@@ -1576,9 +1835,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
           continue;
         }
-        final verified = await BackgroundFfi.run(
-          () => XdRemuxFFI.verifyAppleLivePair(item.inputPath, moviePath),
-          label: 'verify-apple-live',
+        final verified = await _verifyAppleLivePairOnBackground(
+          item.inputPath,
+          moviePath,
         );
         if (verified['paired'] == true) {
           item.appleLiveMoviePath = moviePath;
@@ -1587,23 +1846,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               (verified['presentationTimestampUs'] as num?)?.toInt();
           item.appleLiveTimestampSource =
               verified['presentationTimestampSource'] as String?;
-          final photoResolution = resolveAndApplyPhotoSettings(_config, item);
-          item.outputPath = photoResolution.effectiveConfig.outputPathFor(
-            item.inputPath,
-            fallbackDir: _androidOutputDir,
-            captureModeFolderName: item.captureModeFolderName,
-            appleLivePhotoMode: photoResolution.appleLivePhotoMode,
-            hasAppleLiveMovie: item.hasAppleLivePair,
-            managedTransferLivePhoto: isTransferLivePhotoInput(
-              item.inputPath, item.appleLiveMoviePath,
-            ),
-          );
-          if (item.status == QueueItemStatus.failed) {
-            item.status = QueueItemStatus.pending;
-            item.errorMessage = null;
-          }
-          item.outputPlanStatus =
-              _computeOutputPlan(item.inputPath, item.outputPath);
+          await _replanItemAfterCapabilityChange(item);
           pairedExisting++;
           break;
         } else {
@@ -1657,18 +1900,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  PlanRefusal? _planRefusalForItem(QueueItem item) {
+    final issue = item.admissionIssue;
+    if (issue == null ||
+        issue.kind == PhotoAdmissionIssueKind.sourceCapability) {
+      return null;
+    }
+    return PlanRefusal(
+      issue.kind == PhotoAdmissionIssueKind.unusableSource
+          ? PlanRefusalKind.unusable
+          : PlanRefusalKind.request,
+      item.errorMessage ?? issue.message,
+    );
+  }
+
   Future<String?> _portraitRejection(QueueItem item) async {
     if (item.huaweiHdr || item.huaweiPortrait != null) return null;
     final report = await XdRemuxService.diagnosePortrait(item.inputPath);
     return switch (report['portraitRejection']) {
       'oppo-edited-no-depth' => t(
-          '这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「人像模式」继续转换 HDR。',
-          'This OPPO Gallery edit has no original depth data. Use the camera original or turn off Portrait Mode to convert HDR.',
-        ),
+        '这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「人像模式」继续转换 HDR。',
+        'This OPPO Gallery edit has no original depth data. Use the camera original or turn off Portrait Mode to convert HDR.',
+      ),
       'oppo-no-depth' => t(
-          '这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。',
-          'This photo has no original depth data. Use the original portrait or turn off Portrait Mode to convert HDR.',
-        ),
+        '这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。',
+        'This photo has no original depth data. Use the original portrait or turn off Portrait Mode to convert HDR.',
+      ),
       _ => null,
     };
   }
@@ -3301,11 +3558,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final item = await _queueItemFromProbe(
           effectivePath,
           probe,
-          portrait: layers.portrait,
           fallbackDir: _androidOutputDir,
         );
         if (item.status == QueueItemStatus.failed) {
-          final refusal = planRefusal(probe.plan);
+          final refusal = _planRefusalForItem(item);
           if (refusal != null) {
             planRefusedFiles.add((item, refusal));
           } else {
@@ -3339,9 +3595,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
           continue;
         }
-        final verified = await BackgroundFfi.run(
-          () => XdRemuxFFI.verifyAppleLivePair(item.inputPath, moviePath),
-          label: 'verify-apple-live',
+        final verified = await _verifyAppleLivePairOnBackground(
+          item.inputPath,
+          moviePath,
         );
         if (verified['paired'] == true) {
           item.appleLiveMoviePath = moviePath;
@@ -3350,23 +3606,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               (verified['presentationTimestampUs'] as num?)?.toInt();
           item.appleLiveTimestampSource =
               verified['presentationTimestampSource'] as String?;
-          final photoResolution = resolveAndApplyPhotoSettings(_config, item);
-          item.outputPath = photoResolution.effectiveConfig.outputPathFor(
-            item.inputPath,
-            fallbackDir: _androidOutputDir,
-            captureModeFolderName: item.captureModeFolderName,
-            appleLivePhotoMode: photoResolution.appleLivePhotoMode,
-            hasAppleLiveMovie: item.hasAppleLivePair,
-            managedTransferLivePhoto: isTransferLivePhotoInput(
-              item.inputPath, item.appleLiveMoviePath,
-            ),
-          );
-          if (item.status == QueueItemStatus.failed) {
-            item.status = QueueItemStatus.pending;
-            item.errorMessage = null;
-          }
-          item.outputPlanStatus =
-              _computeOutputPlan(item.inputPath, item.outputPath);
+          await _replanItemAfterCapabilityChange(item);
           added++;
           break;
         } else {
@@ -3472,7 +3712,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final item = await _queueItemFromProbe(
       input.path,
       prepared.probe!,
-      portrait: layers.portrait,
       fallbackDir: _androidOutputDir,
       queueId: 'transfer-${input.receiptId}',
     );
@@ -4686,10 +4925,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _handleItemTap(item);
           },
           onDetails: PlatformX.isMobile ? null : () => _showPhotoDetails(item),
-          onRetry: () => _retryItem(itemIndex),
-          onRemove: () => _removeItem(itemIndex),
-          onMotionModeChanged: (mode) => _changeMotionMode(item, mode),
-          onAppleLiveModeChanged: (mode) => _changeAppleLiveMode(item, mode),
+          onRetry: () => unawaited(reconvertQueueItem(item.id)),
+          onRemove: () => _removeItemById(item.id),
+          onMotionModeChanged: (mode) {
+            if (mode != null) setMotionPhotoModeForItem(item.id, mode);
+          },
+          onAppleLiveModeChanged: (mode) {
+            if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
+          },
         );
       },
     );
@@ -4726,31 +4969,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           itemCount: _queue.length,
           itemBuilder: (context, index) {
+            final item = _queue[index];
             return _PhotoCard(
               outputTarget: _config.outputTarget,
-              item: _queue[index],
+              item: item,
               isSelected: index == _selectedIndex,
               onTap: () {
                 setState(() => _selectedIndex = index);
-                _handleItemTap(_queue[index]);
+                _handleItemTap(item);
               },
-              onRevealInput: () => _revealInExplorer(_queue[index].inputPath),
+              onRevealInput: () => _revealInExplorer(item.inputPath),
               onRevealOutput: () {
                 if (Platform.isAndroid ||
                     Platform.isIOS ||
                     Platform.isMacOS ||
                     PlatformX.isOhos) {
-                  _showOutputActions(_queue[index]);
+                  _showOutputActions(item);
                 } else {
-                  _revealInExplorer(_queue[index].outputPath);
+                  _revealInExplorer(item.outputPath);
                 }
               },
-              onRetry: () => _retryItem(index),
-              onRemove: () => _removeItem(index),
-              onMotionModeChanged: (mode) =>
-                  _changeMotionMode(_queue[index], mode),
-              onAppleLiveModeChanged: (mode) => _changeAppleLiveMode(_queue[index], mode),
-              onDetails: () => _showPhotoDetails(_queue[index]),
+              onRetry: () => unawaited(reconvertQueueItem(item.id)),
+              onRemove: () => _removeItemById(item.id),
+              onMotionModeChanged: (mode) {
+                if (mode != null) setMotionPhotoModeForItem(item.id, mode);
+              },
+              onAppleLiveModeChanged: (mode) {
+                if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
+              },
+              onDetails: () => _showPhotoDetails(item),
             );
           },
         );
@@ -5953,9 +6200,15 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(t('动态照片默认策略', 'Default Motion Photo policy'), style: theme.textTheme.bodyLarge),
                               Text(
-                                t('新加入的动态照片按此策略处理，可在卡片上逐张修改。', 'Newly added motion photos use this policy; you can change it per card.'),
+                                t('动态照片默认策略', 'Default Motion Photo policy'),
+                                style: theme.textTheme.bodyLarge,
+                              ),
+                              Text(
+                                t(
+                                  '新加入的动态照片按此策略处理，可在卡片上逐张修改。',
+                                  'Newly added motion photos use this policy; you can change it per card.',
+                                ),
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: theme.colorScheme.onSurfaceVariant,
                                 ),

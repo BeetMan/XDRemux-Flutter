@@ -661,6 +661,36 @@ enum QueueItemStatus {
   }
 }
 
+/// Why admission/planning currently refuses a photo before execution.
+///
+/// This is intentionally separate from a previous execution failure: a
+/// request-specific issue can disappear after the photo settings change,
+/// while source damage and missing source data describe the input itself.
+enum PhotoAdmissionIssueKind {
+  unusableSource,
+  sourceCapability,
+  requestUnsupported,
+}
+
+class PhotoAdmissionIssue {
+  final PhotoAdmissionIssueKind kind;
+  final String message;
+
+  const PhotoAdmissionIssue(this.kind, this.message);
+
+  Map<String, dynamic> toJson() => {'kind': kind.name, 'message': message};
+
+  factory PhotoAdmissionIssue.fromJson(Map<String, dynamic> json) {
+    return PhotoAdmissionIssue(
+      PhotoAdmissionIssueKind.values.firstWhere(
+        (kind) => kind.name == json['kind'],
+        orElse: () => PhotoAdmissionIssueKind.requestUnsupported,
+      ),
+      json['message'] as String? ?? '',
+    );
+  }
+}
+
 enum OutputPlanStatus {
   ready,
   willOverwriteExisting,
@@ -1275,6 +1305,35 @@ class QueueItem {
   OutputPlanStatus outputPlanStatus;
   String? errorMessage;
   String? policyReason;
+
+  /// Current admission/planning refusal, when the input or the selected
+  /// request cannot run. Null means the last completed assessment admitted
+  /// the item; execution failures are represented only by status/error.
+  PhotoAdmissionIssue? admissionIssue;
+
+  /// Runtime guards against stale asynchronous admission probes. They are
+  /// deliberately not persisted: a restart plans afresh.
+  bool admissionCheckInProgress;
+  int admissionCheckRevision;
+  String? admissionProbeFingerprint;
+
+  /// An explicit re-conversion intent bypasses skip-existing until the item
+  /// completes successfully. Keeping it after a failed/cancelled redo prevents
+  /// an old JPEG from being reused merely because it still exists.
+  bool redoPending;
+
+  /// Concrete modes used by the last completed execution. The nullable
+  /// override fields remain the source of truth for future planning; these
+  /// values describe what produced the published artifact.
+  AppleLivePhotoMode? completedAppleLivePhotoMode;
+  MotionPhotoMode? completedMotionPhotoMode;
+
+  /// Every path published by the last successful execution. Atomic pairs use
+  /// their member files (and bundle directory where applicable); split Motion
+  /// Photos include the exported videos. The list survives restarts so other
+  /// queue entries never overwrite a published result.
+  final List<String> publishedOutputPaths;
+
   String? captureModeKey;
   String? captureModeFolderName;
   String? classificationStatus;
@@ -1388,6 +1447,14 @@ class QueueItem {
     this.outputPlanStatus = OutputPlanStatus.ready,
     this.errorMessage,
     this.policyReason,
+    this.admissionIssue,
+    this.admissionCheckInProgress = false,
+    this.admissionCheckRevision = 0,
+    this.admissionProbeFingerprint,
+    this.redoPending = false,
+    this.completedAppleLivePhotoMode,
+    this.completedMotionPhotoMode,
+    List<String>? publishedOutputPaths,
     this.captureModeKey,
     this.captureModeFolderName,
     this.classificationStatus,
@@ -1413,7 +1480,7 @@ class QueueItem {
     this.startedAt,
     this.finishedAt,
     this.progress,
-  });
+  }) : publishedOutputPaths = publishedOutputPaths ?? <String>[];
 
   /// Whether any of the three independent per-photo override slots is set:
   /// the conversion-options snapshot, the Apple Live Photo selection, or the

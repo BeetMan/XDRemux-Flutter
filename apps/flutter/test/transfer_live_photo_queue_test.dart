@@ -66,7 +66,23 @@ void main() {
             .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
             .singleWhere((b) => b.heroTag == 'duo-primary-action')
             .onPressed!();
-        await until(() => queueItem().status.isTerminal);
+        for (var i = 0; i < 400 && !queueItem().status.isTerminal; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await tester.pump();
+          // A redo over existing output is an overwrite request that the
+          // preflight dialog must confirm before the round starts.
+          final dialog = find.byType(AlertDialog);
+          if (tester.any(dialog)) {
+            final confirm = find.descendant(
+              of: dialog,
+              matching: find.byType(FilledButton),
+            );
+            if (tester.any(confirm)) {
+              await tester.tap(confirm);
+              await tester.pump();
+            }
+          }
+        }
         expect(
           queueItem().status,
           QueueItemStatus.converted,
@@ -75,15 +91,23 @@ void main() {
       }
 
       Future<void> choose(AppleLivePhotoMode mode) async {
-        await tester.tap(find.byType(PopupMenuButton<AppleLivePhotoMode>));
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byWidgetPredicate(
-            (widget) =>
-                widget is PopupMenuItem<AppleLivePhotoMode> &&
-                widget.value == mode,
-          ),
+        // B2 contract: drive the same production mode-change entry the
+        // popup's onSelected calls; the stable item ID survives receipt
+        // re-imports and queue reordering.
+        final state = tester.state<HomePageState>(find.byType(HomePage));
+        for (var i = 0; i < 100 && !state.canEditQueue; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await tester.pump();
+        }
+        expect(
+          state.setAppleLivePhotoModeForItem(queueItem().id, mode),
+          isTrue,
+          reason: 'mode $mode must apply to the transferred item',
         );
+        for (var i = 0; i < 100 && queueItem().admissionCheckInProgress; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await tester.pump();
+        }
         await tester.pumpAndSettle();
       }
 
@@ -188,12 +212,9 @@ void main() {
           XdRemuxFFI.livePhotoBundleValid(livePhotoBundleDir(apple)!),
           isTrue,
         );
-        final reconvert = find.text('重新转换全部');
-        await until(() => tester.any(reconvert));
-        await tester.tap(reconvert);
-        await tester.pumpAndSettle();
-        expect(queueItem().status, QueueItemStatus.pending);
         await choose(AppleLivePhotoMode.googleJpeg);
+        expect(queueItem().status, QueueItemStatus.pending);
+        expect(queueItem().redoPending, isTrue);
         await export();
         expect(
           XdRemuxFFI.verifyGoogleMotionPhotoOutput(

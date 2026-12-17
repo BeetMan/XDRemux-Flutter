@@ -5,6 +5,52 @@ import 'conversion_backend.dart';
 import 'motion_photo_service.dart';
 import 'xdremux_service.dart';
 
+/// Stable fingerprint of the core-affecting request. JPEG quality is
+/// deliberately absent: changing only quality reuses the same probe/plan.
+String requestedLayersFingerprint(RequestedLayers layers) => [
+  layers.styles,
+  layers.styles3,
+  layers.portrait,
+  layers.outputMode,
+  layers.outputContainer.name,
+  layers.oppoCompat,
+  layers.oppoCameraTail,
+].join('|');
+
+/// Mirror of the execution-time layer degradation: when an Apple Live
+/// source already carries the requested editing layers, the run exports
+/// them unchanged instead of asking the core to stack a second graph (which
+/// it refuses outright). Admission must therefore plan the same effective
+/// request. Google Motion exports never carry editing requests — their
+/// resolution strips them before probing — so the execution guard on the
+/// motion mode is implied by [layers] itself.
+RequestedLayers degradeRequestedLayersForSource(
+  RequestedLayers layers, {
+  required bool hasAppleLivePair,
+  required String? hdrKind,
+  required int sourceStyles,
+  required bool sourcePortrait,
+}) {
+  if (!hasAppleLivePair ||
+      layers.outputContainer != OutputContainer.heic ||
+      hdrKind != 'iso') {
+    return layers;
+  }
+  final stylesCovered = sourceStyles >= (layers.styles3 ? 3 : 2);
+  final stylesRedundant = layers.styles && stylesCovered;
+  final portraitRedundant = layers.portrait && sourcePortrait;
+  if (!stylesRedundant && !portraitRedundant) return layers;
+  return RequestedLayers(
+    styles: layers.styles && !stylesCovered,
+    styles3: layers.styles3 && !stylesCovered,
+    portrait: layers.portrait && !sourcePortrait,
+    outputMode: layers.outputMode,
+    outputContainer: layers.outputContainer,
+    oppoCompat: layers.oppoCompat,
+    oppoCameraTail: layers.oppoCameraTail,
+  );
+}
+
 /// The layers the current settings add to a photo.
 class RequestedLayers {
   const RequestedLayers({
@@ -87,6 +133,7 @@ class ImportProbeResult {
     this.motionReport,
     this.appleLiveDiscovery,
     this.plan,
+    this.requestFingerprint = '',
   });
 
   bool get hasAppleLivePair =>
@@ -120,6 +167,9 @@ class ImportProbeResult {
 
   /// The core's plan under the probed settings (see [RequestedLayers.planOf]).
   final Map<String, dynamic>? plan;
+
+  /// Fingerprint of the layer request that produced [plan].
+  final String requestFingerprint;
 
   /// Motion Photo summary, or null for a still photo or a failed inspection.
   MotionPhotoSummary? get motionPhoto {
@@ -176,33 +226,14 @@ class ImportProbe {
     // When exporting dual-layer HDR JPEG, a HEIC input is never already the
     // requested JPEG result.
     final isJpegTarget = layers.outputContainer == OutputContainer.jpeg;
-    final isoOutput = checkConverted &&
+    final isoOutput =
+        checkConverted &&
         (isJpegTarget
             ? XdRemuxFFI.verifyHdrJpegOutput(path)
             : XdRemuxFFI.verifyOutput(path));
-    final plan = layers.planOf(path);
-    final classification = plan['classification'] is Map
-        ? Map<String, dynamic>.from(plan['classification'] as Map)
-        : XdRemuxService.classifySync(path);
     // Conversion may synthesize an identity gain map for SDR JPEG. Only
     // report layers present in the source on the queue card.
     final details = XdRemuxFFI.inspectPhotoDetails(path);
-    classification['hdrKind'] = switch (details['hdrKind']) {
-      final String kind => kind,
-      _ when details['hdrParseError'] != null => 'unknown',
-      _ when classification['hdrKind'] == 'iso' => 'iso',
-      _ when details['width'] != null && details['height'] != null => 'sdr',
-      _ => null,
-    };
-    classification['sourcePortrait'] = details['applePortrait'] == true;
-    if (details['applePhotographicStyles'] == true) {
-      classification['sourceStyles'] = XdRemuxFFI.verifyStyles3Output(path) ? 3 : 2;
-    }
-    final requestedOutput = isoOutput &&
-        (isJpegTarget ||
-            ((!layers.styles || details['applePhotographicStyles'] == true) &&
-                (!layers.styles3 || classification['sourceStyles'] == 3) &&
-                (!layers.portrait || XdRemuxFFI.verifyPortraitOutput(path))));
     final lower = path.toLowerCase();
     final isHeic = lower.endsWith('.heic') || lower.endsWith('.heif');
     final huaweiReport = isHeic
@@ -248,6 +279,45 @@ class ImportProbe {
         // Best-effort companion discovery; never blocks still import.
       }
     }
+    // Execution exports the editing layers a source already carries
+    // unchanged instead of stacking a second graph (the core refuses that
+    // outright), so admission must plan the same effective request. Google
+    // Motion exports never arrive here with editing layers requested: their
+    // resolution strips them before probing.
+    final discoveredApplePair =
+        appleLiveDiscovery?['found'] == true &&
+        (appleLiveDiscovery?['moviePath'] as String?)?.isNotEmpty == true;
+    final sourceStyles = details['applePhotographicStyles'] == true
+        ? (XdRemuxFFI.verifyStyles3Output(path) ? 3 : 2)
+        : 0;
+    final planLayers = degradeRequestedLayersForSource(
+      layers,
+      hasAppleLivePair: discoveredApplePair,
+      hdrKind: details['hdrKind'] as String?,
+      sourceStyles: sourceStyles,
+      sourcePortrait: details['applePortrait'] == true,
+    );
+    final plan = planLayers.planOf(path);
+    final classification = plan['classification'] is Map
+        ? Map<String, dynamic>.from(plan['classification'] as Map)
+        : XdRemuxService.classifySync(path);
+    classification['hdrKind'] = switch (details['hdrKind']) {
+      final String kind => kind,
+      _ when details['hdrParseError'] != null => 'unknown',
+      _ when classification['hdrKind'] == 'iso' => 'iso',
+      _ when details['width'] != null && details['height'] != null => 'sdr',
+      _ => null,
+    };
+    classification['sourcePortrait'] = details['applePortrait'] == true;
+    if (sourceStyles != 0) {
+      classification['sourceStyles'] = sourceStyles;
+    }
+    final requestedOutput =
+        isoOutput &&
+        (isJpegTarget ||
+            ((!layers.styles || details['applePhotographicStyles'] == true) &&
+                (!layers.styles3 || classification['sourceStyles'] == 3) &&
+                (!layers.portrait || XdRemuxFFI.verifyPortraitOutput(path))));
     return ImportProbeResult(
       isIsoOutput: isoOutput,
       isRequestedOutput: requestedOutput,
@@ -256,6 +326,7 @@ class ImportProbe {
       motionReport: motionReport,
       appleLiveDiscovery: appleLiveDiscovery,
       plan: plan,
+      requestFingerprint: requestedLayersFingerprint(layers),
     );
   }
 }
