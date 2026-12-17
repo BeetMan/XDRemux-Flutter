@@ -14,6 +14,7 @@ BUILD_IOS_SIM = (ROOT / "xdremux/rust/build_ios_sim.sh").read_text(encoding="utf
 IOS_PROJECT = (ROOT / "apps/flutter/ios/Runner.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
 IOS_SHARE_PLIST = (ROOT / "apps/flutter/ios/Share Extension/Info.plist").read_text(encoding="utf-8")
 WINDOWS_RC = (ROOT / "apps/flutter/windows/runner/Runner.rc").read_text(encoding="utf-8")
+ANDROID_GRADLE = (ROOT / "apps/flutter/android/app/build.gradle.kts").read_text(encoding="utf-8")
 
 
 def job_block(text, job):
@@ -106,6 +107,18 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
         )
         self.assertNotIn("CURRENT_PROJECT_VERSION = 1;", extension)
         self.assertNotIn("MARKETING_VERSION = 1.0;", extension)
+
+    def test_android_no_pub_release_filters_the_unlinked_dev_plugin_registrant(self):
+        self.assertIn('val transferTestApp = System.getenv("XDREMUX_TRANSFER_TEST_APP") == "true"', ANDROID_GRADLE)
+        self.assertIn("fun removeIntegrationTestRegistrations(source: String): String", ANDROID_GRADLE)
+        self.assertIn('lines[index].trim() == "try {"', ANDROID_GRADLE)
+        self.assertIn('it.contains("dev.flutter.plugins.integration_test.")', ANDROID_GRADLE)
+        self.assertIn('tasks.register("filterGeneratedPluginRegistrant")', ANDROID_GRADLE)
+        self.assertIn("if (!transferTestApp) {", ANDROID_GRADLE)
+        self.assertIn('tasks.named("preBuild").configure { dependsOn(filterGeneratedPluginRegistrant) }', ANDROID_GRADLE)
+        # The isolated integration target still links the plugin and keeps its block.
+        self.assertIn("if (transferTestApp) {", ANDROID_GRADLE)
+        self.assertIn('implementation(project(":integration_test"))', ANDROID_GRADLE)
 
     def test_every_release_core_build_and_test_uses_the_lockfile(self):
         self.assertIn("cargo test --workspace --locked", CI)
