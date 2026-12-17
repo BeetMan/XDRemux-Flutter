@@ -880,9 +880,15 @@ mod tests {
         v
     }
 
-    #[test]
-    fn parses_mpf_and_hdrgm() {
-        let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:GainMapMin="0" hdrgm:GainMapMax="3.5" hdrgm:Gamma="1" hdrgm:OffsetSDR="0.015625" hdrgm:OffsetHDR="0.015625" hdrgm:HDRCapacityMin="0" hdrgm:HDRCapacityMax="3.5" hdrgm:BaseRenditionIsHDR="False"/></rdf:RDF></x:xmpmeta>"#;
+    fn hdrgm_xmp(base_is_hdr: &str) -> String {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:GainMapMin="0" hdrgm:GainMapMax="3.5" hdrgm:Gamma="1" hdrgm:OffsetSDR="0.015625" hdrgm:OffsetHDR="0.015625" hdrgm:HDRCapacityMin="0" hdrgm:HDRCapacityMax="3.5" hdrgm:BaseRenditionIsHDR="{base_is_hdr}"/></rdf:RDF></x:xmpmeta>"#
+        )
+    }
+
+    /// A minimal MPF Ultra HDR JPEG whose metadata is only the gain map's
+    /// hdrgm XMP (no ISO 21496-1). Returns the file and the gain map bytes.
+    fn hdrgm_only_jpeg(xmp: &[u8]) -> (Vec<u8>, Vec<u8>) {
         // hdrgm metadata lives in the gain map JPEG's own XMP (spec layout).
         let mut gainmap = vec![0xFF, 0xD8];
         let mut xmp_payload = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
@@ -906,7 +912,12 @@ mod tests {
         file.extend_from_slice(&appseg(0xE2, &mpf));
         file.extend_from_slice(&primary[2..]); // SOS + scan + EOI
         file.extend_from_slice(&gainmap);
+        (file, gainmap)
+    }
 
+    #[test]
+    fn parses_mpf_and_hdrgm() {
+        let (file, gainmap) = hdrgm_only_jpeg(hdrgm_xmp("False").as_bytes());
         let parsed = parse(&file).expect("parse ok").expect("is uhdr jpeg");
         assert_eq!(parsed.gainmap_jpeg, gainmap);
         assert_eq!(parsed.meta_floats.len(), 20);
@@ -916,6 +927,35 @@ mod tests {
         assert!((parsed.meta_floats[17] - 2f32.powf(3.5)).abs() < 1e-4);
         assert_eq!(parsed.meta_floats[19], 0.0);
         assert!(parsed.exif_tiff.is_some());
+    }
+
+    #[test]
+    fn hdr_base_hdrgm_jpeg_is_refused_for_jpeg_output_by_the_plan_too() {
+        // The XMP route parses cleanly, so before the shared check the plan
+        // called this convertible and only the run refused it.
+        let (file, _) = hdrgm_only_jpeg(hdrgm_xmp("True").as_bytes());
+        let error = crate::jpeg_export_heif::gain_map_jpeg_source(&file)
+            .err()
+            .expect("an HDR-base gain map is refused before decoding");
+        assert!(
+            error.contains(crate::jpeg_export_heif::HDR_BASE_JPEG),
+            "{error}"
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "xdremux-hdrgm-hdr-base-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("hdr-base.jpg");
+        std::fs::write(&input, &file).unwrap();
+        let plan = crate::pipeline::plan_output(
+            input.to_str().unwrap(),
+            r#"{"outputMode":"apple","outputContainer":"jpeg"}"#,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(plan["convertible"], false, "{plan}");
+        assert_eq!(plan["convertError"], error.as_str(), "{plan}");
     }
 
     #[test]

@@ -1076,26 +1076,20 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                     Some(reason.clone()),
                     Some("unusable"),
                 ),
-                // A plain SDR JPEG converts to HEIC with an identity gain map,
-                // but has no HDR layer for a dual-layer JPEG; the JPEG export
-                // refuses it with this same reason.
+                // A JPEG source goes to a JPEG output only through the
+                // gain-map JPEG export, which refuses a plain SDR JPEG (it
+                // converts to HEIC with an identity gain map, but has no HDR
+                // layer) and an HDR-base gain map before decoding anything.
+                // Ask it the same question, so the plan refuses what a run does.
                 crate::iso_source::IsoSource::Other
                     if cfg.output_container == OutputContainer::Jpeg
-                        && matches!(
-                            crate::uhdr_jpeg::parse_with_kind(&data),
-                            Ok(Some((_, crate::uhdr_jpeg::GainMapKind::Identity)))
-                        ) =>
+                        && data.starts_with(&[0xFF, 0xD8])
+                        && crate::jpeg_export_heif::gain_map_jpeg_source(&data).is_err() =>
                 {
-                    (
-                        None,
-                        None,
-                        false,
-                        Some(format!(
-                            "static HDR JPEG export locate: {}",
-                            crate::jpeg_export_heif::NO_JPEG_GAIN_MAP
-                        )),
-                        Some("request"),
-                    )
+                    let reason = crate::jpeg_export_heif::gain_map_jpeg_source(&data)
+                        .err()
+                        .unwrap_or_default();
+                    (None, None, false, Some(reason), Some("request"))
                 }
                 crate::iso_source::IsoSource::Other => match extract() {
                     Ok(extracted) => {

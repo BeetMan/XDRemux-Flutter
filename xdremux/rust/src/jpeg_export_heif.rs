@@ -507,23 +507,7 @@ fn export_from_gain_map_jpeg<F>(
 where
     F: FnOnce(usize) -> Result<Option<Vec<u8>>, String>,
 {
-    let (info, kind) = crate::uhdr_jpeg::parse_with_kind(data)
-        .map_err(|error| invalid("gain-map JPEG parse", error))?
-        .ok_or_else(|| invalid("gain-map JPEG parse", "input is not a JPEG"))?;
-    if matches!(kind, crate::uhdr_jpeg::GainMapKind::Identity) {
-        return Err(invalid("locate", NO_JPEG_GAIN_MAP));
-    }
-    let mut metadata = crate::iso21496::build_iso_metadata_from_uhdr(&info.meta_floats)
-        .map_err(|error| invalid("gain metadata", error))?;
-    metadata.use_base_color_space = info.use_base_color_space;
-    crate::iso21496::validate_iso_meta(&metadata)
-        .map_err(|error| invalid("gain metadata", error))?;
-    if metadata.base_rendition_is_hdr {
-        return Err(invalid(
-            "gain metadata",
-            "an HDR base rendition cannot be exported as this SDR-base JPEG",
-        ));
-    }
+    let (info, mut metadata) = gain_map_jpeg_source(data)?;
 
     let icc_profile =
         crate::jpeg_color::read_rgb_icc(data).map_err(|error| invalid("ICC profile", error))?;
@@ -574,6 +558,34 @@ where
         build_xmp,
     )
 }
+
+/// Parse a gain-map JPEG source and check everything a JPEG export needs from
+/// its metadata before any pixel work. `pipeline::plan_output` calls this too,
+/// so the plan refuses exactly the JPEG sources a run refuses.
+pub(crate) fn gain_map_jpeg_source(
+    data: &[u8],
+) -> Result<(crate::uhdr_jpeg::UhdrJpeg, IsoMeta), String> {
+    let (info, kind) = crate::uhdr_jpeg::parse_with_kind(data)
+        .map_err(|error| invalid("gain-map JPEG parse", error))?
+        .ok_or_else(|| invalid("gain-map JPEG parse", "input is not a JPEG"))?;
+    if matches!(kind, crate::uhdr_jpeg::GainMapKind::Identity) {
+        return Err(invalid("locate", NO_JPEG_GAIN_MAP));
+    }
+    let mut metadata = crate::iso21496::build_iso_metadata_from_uhdr(&info.meta_floats)
+        .map_err(|error| invalid("gain metadata", error))?;
+    metadata.use_base_color_space = info.use_base_color_space;
+    crate::iso21496::validate_iso_meta(&metadata)
+        .map_err(|error| invalid("gain metadata", error))?;
+    if metadata.base_rendition_is_hdr {
+        return Err(invalid("gain metadata", HDR_BASE_JPEG));
+    }
+    Ok((info, metadata))
+}
+
+/// Why a JPEG whose gain map maps HDR down to SDR cannot become the
+/// SDR-base dual-layer JPEG this export writes.
+pub(crate) const HDR_BASE_JPEG: &str =
+    "an HDR base rendition cannot be exported as this SDR-base JPEG";
 
 /// Why a plain SDR JPEG cannot become a dual-layer HDR JPEG. Shared with
 /// `pipeline::plan_output` so the plan refuses exactly what a run refuses.

@@ -1489,3 +1489,55 @@ fn plain_sdr_jpeg_to_jpeg_is_refused_alike_by_plan_and_run() {
     assert!(!output.exists());
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn hdr_base_gain_map_jpeg_to_jpeg_is_refused_alike_by_plan_and_run() {
+    // ISO 21496-1 with the base headroom above the alternate one: the base
+    // rendition is HDR, which this SDR-base export cannot write. Plan and
+    // run must refuse it with the same reason.
+    // The assembler only writes SDR-base files, so write one and swap the
+    // two headroom rationals (bytes 5..13 and 13..21 of the ISO payload).
+    let metadata = rgb_metadata();
+    let primary = encode_jpeg(32, 24, 3, &rgb_pixels(32, 24)).unwrap();
+    let gain = encode_jpeg(16, 12, 3, &rgb_pixels(16, 12)).unwrap();
+    let mut source = assemble_hdr_jpeg(
+        &primary,
+        &gain,
+        &metadata,
+        StaticJpegMetadata {
+            exif_tiff: None,
+            icc_profile: None,
+            xmp_packet: None,
+        },
+    )
+    .unwrap()
+    .bytes;
+    let gain_range = index_dual_layer_jpeg(&source).unwrap().gain_map.range;
+    let payload = iso_parameter_payload(&source, gain_range);
+    let start = payload.as_ptr() as usize - source.as_ptr() as usize;
+    let base: Vec<u8> = source[start + 5..start + 13].to_vec();
+    let alternate: Vec<u8> = source[start + 13..start + 21].to_vec();
+    source[start + 5..start + 13].copy_from_slice(&alternate);
+    source[start + 13..start + 21].copy_from_slice(&base);
+    let directory = jpeg_pipeline_dir("hdr-base");
+    let input = directory.join("hdr-base.jpg");
+    std::fs::write(&input, &source).unwrap();
+    let input = input.to_str().unwrap();
+    let config = r#"{"outputMode":"apple","outputContainer":"jpeg"}"#;
+
+    let plan = xdremux_core::pipeline::plan_output(input, config);
+    assert_eq!(plan["convertible"], false, "{plan}");
+    let output = directory.join("out.jpg");
+    let report = xdremux_core::pipeline::run_pipeline(input, output.to_str().unwrap(), config, 0);
+    assert_eq!(report["success"], false, "{report}");
+    assert_eq!(plan["convertError"], report["errorMessage"]);
+    assert!(
+        report["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("HDR-base"),
+        "{report}"
+    );
+    assert!(!output.exists());
+    let _ = std::fs::remove_dir_all(&directory);
+}
