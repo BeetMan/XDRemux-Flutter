@@ -1,16 +1,21 @@
 # PKJ110 ColorOS 17.0.2.300 调色盘研究计划
 
-> 状态：草案（2026-12-17），待按真机样本与产品优先级调整。
+> 状态：执行中（2026-12-17 起草，2026-12-18 按执行结果改写开头与 §5、§9、§10、§12）。
 > 范围：`com.oplus.camera` 7.006.430 + `OppoGallery2` 17.31.12 的调色盘（Palette）功能；覆盖格式、XDRemux 兼容、产品研究和可选的算法复现。
-> 性质：研究与分阶段交付计划，不是已排期的发版承诺。本文不含新增技术结论；技术依据见文末材料。
->
-> **执行更新（2026-12-17 晚）：P0 第一轮真机采样完成。** 11 张最终成片（9 张 Palette 生效、2 张普通基线）+ 3 份快速中间态证据已归档；结论见 `docs/research/oppo-color-palette-p0-findings-20261217.md`。G0 已满足：取得正常室内光下真实 Palette 生效与普通基线；5.2/加密人像遮罩、柔光非零等仍缺，列为后续补样。当前可先做 P1 的元数据结构整理，再决定是否继续补拍。
->
-> **执行更新（2026-12-17 晚·续）：P1 元数据结构与对照第一轮完成。** 9 张 Palette 正样本的 228 B `filter.info` 字段布局、HEIC/JPEG 两种尾结构、base/repeat 与 B2/B3/B4 等对照已整理，见 `docs/research/oppo-color-palette-p1-structure-20261217.md`；机读字段表与对照表在 `palette-p0-20261217/`。该轮整理开始时未做 Gallery 重存实验和像素级算法；Gallery再编辑随后见下一更新，像素预分析仅冒烟；下一步优先真人 Portrait 验证5.2/crypt，其余按 G2 产品决策投入。
->
-> **执行更新（2026-12-17 晚·再续）：图库再编辑第一次真机实验完成（重开待解锁）。** 经用户授权用 ADB 在 B4 研究副本上操作 Gallery 17.31.12：识别清透并恢复100/100/52/无柔光，强度拖到97后“存为新图”，输出标准 Ultra HDR **JPEG + `wtmk` 私有尾**；`filter.info` 逐字节保留拍摄基线（强度仍52），新编辑值在 `edit.project.config.arguments["qing_tou.bin"]=0.97`。工具已支持 wtmk/gallery_edit（22 tests），产品 Rust 解析尚未扩展。解锁后已完成重开验证：UI按 edit.project.config 恢复强度97；二次改55另存后 filter.info 仍保留基线52、新 config=0.55，重开显示55，像素预分析方向一致。详见 `docs/validation/oppo-gallery-palette-reedit-20261217.md`；后续mask/柔光等未测。
->
-> **执行更新（2026-12-17 晚·T1 首项落地）：Gallery `wtmk` 只读兼容完成。** Rust core实现校验解析/保留、`oppo_details.galleryEdit.current`；Flutter/Apple/Harmony详情把当前滤镜(97/55)与拍摄基线(52)分行，畸形工程不猜值。Rust lib 479 passed、Flutter10、Swift7、Harmony通过，真实两份Gallery输出已核对；仍只读不写回。见 `docs/validation/oppo-gallery-palette-reedit-20261217.md` §7。下一步 T2 真人Portrait或产品写回策略。
+> 性质：研究与分阶段交付计划，不是已排期的发版承诺。技术结论写在研究/验证报告里，本文只汇总状态并链接；依据见 §11。
+> 代码分支：`feat/oppo-gallery-wtmk`（基于 `dev/0.5.0`，已推送，未开 PR）。
+
+## 当前状态（2026-12-18）
+
+| 阶段 / 门 | 状态 | 结论与证据 |
+|---|---|---|
+| P0 真机样本库 · G0 | **完成，G0 通过** | 11 张最终成片（9 张 Palette 生效、2 张普通基线）+ 3 份快速中间态证据；只覆盖同一场景、后摄、清透/标准两种风格。`docs/research/oppo-color-palette-p0-findings-20261217.md` |
+| P1 格式与再编辑 · G1 | **大部分完成，G1 部分通过** | `filter.info` 228 B 布局、HEIC/JPEG 两种 `jxrs` 尾、单变量对照已整理（`…-p1-structure-20261217.md`）；Gallery 再编辑输出为 Ultra HDR JPEG + `wtmk` 尾，`filter.info` 保留拍摄基线、当前值在 `edit.project.config`，重开与二次编辑已闭环（`docs/validation/oppo-gallery-palette-reedit-20261217.md`）。**缺**：5.2 / 人像遮罩（明文或加密）无真机样本，G1 的 mask 条件未满足 |
+| P2 基础兼容 | **进行中** | 已完成：`wtmk` 只读识别与三端详情（当前滤镜与拍摄基线分行，缺字段不回落到基线）；JPEG 来源私有尾一律不移植进 HEIC 输出（显式规则 + 测试）；Ultra HDR JPEG 输入可导出 JPEG。未完成：OPPO 输出回图库再编辑的真机验证、人像遮罩策略的真机依据 |
+| P3 产品研究 · G2 | **待定** | 建议选 B（识别、说明 + 保留），见 §9 |
+| P4 / P5 算法与高级能力 | **暂停** | 等 G2；像素证据仅有方向一致的预对比，不足以立项 |
+
+下一步队列见 §12。
 
 ## 0. 一页路线
 
@@ -102,11 +107,11 @@ P5（4B）高级能力：配方解释、预览或近似风格生成
 
 **你要做的**
 
-- [ ] 在真机确认系统版本确为 `PKJ110_17.0.2.300`、相机 `7.006.430`，记下拍摄日期、模式、风格中文名或界面名、调色盘开关。
-- [ ] 拍一组**单变量最小样本**（见 §6），每组拍完立刻在相册确认成片已生成、不是 quick JPEG 中间态。
-- [ ] 把**原始成片**无损复制到研究目录（数据线/文件传输均可）；不要用聊天软件、压缩图或相册导出的已二次转码图代替。
-- [ ] 在清单中记录每个样本的操作：哪个风格、tone/saturation 数值、风格强度、柔光、人像开关、前置/后置、横竖、是否能看出 HDR；截图可作为操作证据另存。
-- [ ] 重要：先保留一份只读原片副本，任何在 OPPO 图库里的重编辑另存实验只对副本做。
+- [x] 在真机确认系统版本确为 `PKJ110_17.0.2.300`、相机 `7.006.430`，记下拍摄日期、模式、风格中文名或界面名、调色盘开关。
+- [x] 拍一组**单变量最小样本**（见 §6），每组拍完立刻在相册确认成片已生成、不是 quick JPEG 中间态。
+- [x] 把**原始成片**无损复制到研究目录（数据线/文件传输均可）；不要用聊天软件、压缩图或相册导出的已二次转码图代替。
+- [x] 在清单中记录每个样本的操作：哪个风格、tone/saturation 数值、风格强度、柔光、人像开关、前置/后置、横竖、是否能看出 HDR；截图可作为操作证据另存。
+- [x] 重要：先保留一份只读原片副本，任何在 OPPO 图库里的重编辑另存实验只对副本做。
 
 **研究/开发侧可代办**
 
@@ -125,18 +130,18 @@ P5（4B）高级能力：配方解释、预览或近似风格生成
 **要回答的问题与任务**
 
 1. **`filter.info` 字段测绘**
-   - [ ] 对 P0 各变量样本提取 version、intensity、srcOrientation、srcMirror、filterEnable、filterType、filterSaturation、isPalette、paletteAlgoUsed、portraitMaskUsed、filterTone、captureMode、亮度值等。
-   - [ ] 比较开/关调色盘、改 style、改 tone/saturation、不同风格强度下的字段变化；确认原生换算后 `filterSaturation` 与 UI 值的映射。
-   - [ ] 记录 `isPalette=1 && paletteAlgoUsed=0` 是否出现在降级/中间态，不把它当已应用调色。
+   - [x] 对 P0 各变量样本提取 version、intensity、srcOrientation、srcMirror、filterEnable、filterType、filterSaturation、isPalette、paletteAlgoUsed、portraitMaskUsed、filterTone、captureMode、亮度值等。
+   - [x] 比较开/关调色盘、改 style、改 tone/saturation、不同风格强度下的字段变化；确认原生换算后 `filterSaturation` 与 UI 值的映射。（部分：饱和度只有 3 个点，`1+UI/100` 仍是工作假设；只测了清透与标准两种风格）
+   - [ ] 记录 `isPalette=1 && paletteAlgoUsed=0` 是否出现在降级/中间态，不把它当已应用调色。（未取得该样本；快速中间态是 4 B 占位、无 `filter.info`）
 2. **新加密人像 mask**
    - [ ] 确认 `portrait_mask_jpeg_crypt` 是否真出现、条目长度、所在 footer 组、是否与 `filter.info=5.2` 同时出现。
    - [ ] 用受控方式取得或读取该设备的密钥（不将密钥写入公开仓库），实现只读解密实验；核对 JPEG SOI/EOI 与截断长度。
    - [ ] 将 mask 可视化为灰度图，与成片/原图对齐比较人像区域、边缘、极性；记录实际权重或至少描述效果，不凭一个样本外推所有模式。
 3. **再编辑环**
-   - [ ] 在 OPPO 图库对副本改变一个 Palette 参数并保存为新文件，比较保存前后全部尾部条目、`filter.info`、主图/增益映射分布。
-   - [ ] 确认图库重存是保留原 crypt 条目还是重新生成；换参数后 mask 是否照样复用。
+   - [x] 在 OPPO 图库对副本改变一个 Palette 参数并保存为新文件，比较保存前后全部尾部条目、`filter.info`、主图/增益映射分布。
+   - [ ] 确认图库重存是保留原 crypt 条目还是重新生成；换参数后 mask 是否照样复用。（无人像样本，等 §12 第 4 项）
 4. **容器边界**
-   - [ ] 检查主图是否新增标准 `tmap`/HEIF gain map 结构，或者仍是旧私有 UHDR/LHDR + 私有尾部；分 HEIC 与 JPEG 分别记录，不能互推。
+   - [x] 检查主图是否新增标准 `tmap`/HEIF gain map 结构，或者仍是旧私有 UHDR/LHDR + 私有尾部；分 HEIC 与 JPEG 分别记录，不能互推。
 
 **研究/开发侧可代办**：解析脚本、mask 解密原型（只读副本）、差异报告、整理测试向量。
 
@@ -154,11 +159,11 @@ P5（4B）高级能力：配方解释、预览或近似风格生成
 
 **任务**
 
-- [ ] **识别**：Palette 成片详情输出/日志至少可判断是否 Palette、算法是否生效（`isPalette`、`paletteAlgoUsed`、`portraitMaskUsed`、tone、filterIntensity 等）。界面是否展示以产品决定为准，先保证内部可检查。
-- [ ] **OPPO 保留**：确认 OPPO 兼容输出的尾条目逐字节保留策略覆盖 `filter.info`、`src.image`、`hdr.transform.data`、`src.local.hdr.linear.mask` 等；用真样张转一次，再回 OPPO 图库打开并编辑验证。
-- [ ] **Apple/干净输出**：保持既有剥离/中和私有显示配方的规则；核对不会把原图有效、新栅格无效的 `filter.info` 配方留给其他端重复应用。人像策略需清掉明文和 XOR 混淆两者。
+- [x] **识别**：Palette 成片详情输出/日志至少可判断是否 Palette、算法是否生效（`isPalette`、`paletteAlgoUsed`、`portraitMaskUsed`、tone、filterIntensity 等）。界面是否展示以产品决定为准，先保证内部可检查。（已完成：Rust `oppo_details` + Flutter/Apple/Harmony 详情；`wtmk` 显示当前滤镜与拍摄基线两行）
+- [ ] **OPPO 保留**：确认 OPPO 兼容输出的尾条目逐字节保留策略覆盖 `filter.info`、`src.image`、`hdr.transform.data`、`src.local.hdr.linear.mask` 等；用真样张转一次，再回 OPPO 图库打开并编辑验证。（转换侧已核：B4 相机 HEIC 的 OPPO 输出保留 6 条 `jxrs`；回图库再编辑未做，见 §12 第 3 项）
+- [x] **Apple/干净输出**：保持既有剥离/中和私有显示配方的规则；核对不会把原图有效、新栅格无效的 `filter.info` 配方留给其他端重复应用。人像策略需清掉明文和 XOR 混淆两者。（已完成：两种遮罩条目已进人像清理名单；Apple 输出不带私有尾；JPEG 来源——含 Gallery `wtmk`——的私有尾一律不移植进 HEIC。人像部分仅有静态依据）
 - [ ] **降级样本**：`paletteAlgoUsed=0`/无人像/无 mask 的不同形态不能误报为有效调色或要求不存在条目。
-- [ ] **回归**：为真实/合成样例补单元与集成测试；不把含真实人脸的样张提交仓库。
+- [x] **回归**：为真实/合成样例补单元与集成测试；不把含真实人脸的样张提交仓库。（合成 `wtmk` / 杂散 `QTI ` / UHDR JPEG 测试已入库；真实样张只做本地验收）
 
 **产物**：代码与测试、真机验收记录、已知限制说明。
 
@@ -287,16 +292,15 @@ palette-samples/
 | 决策 | 当前选择 | 依据/下一步 |
 |---|---|---|
 | 研究顺序 | P0 → P1 → P2 → P3（决策）→ P4（可选）→ P5 | 本计划；避免先陷入算法 |
-| 产品方向（G2） | **待定** | P0 观察 + P1 后做产品判断；在明确前不承诺 P4 全量交付 |
+| JPEG 来源私有尾进 HEIC 输出 | 一律不移植 | `wtmk` 的 `filter.info` 是基线、像素已烘焙，`edit.project.*` 依赖图库缓存；见再编辑报告 §8 |
+| 产品方向（G2） | **待定**，建议 B | 证据：像素只有方向一致的预对比，复刻成本高；识别与保留已有直接用户价值。选 B 则 P4/P5 正式搁置 |
 | 算法可接受误差（G3/G4） | **待定** | 若选 C，在 P4 动手前由你确认用途与阈值 |
-| 样本保存/公开范围 | **待定** | P0 前确定哪些原片只留本机；默认不入库 |
-| 是否需要 app UI 展示 Palette 字段 | **待定** | P1 字段验证与 P3 需求后决定；先保证内部识别与策略 |
+| 样本保存/公开范围 | 原片只留本机 | 存于 `research-artifacts/palette-p0-20261217/`，仓库只放合成测试与结构摘要 |
+| 是否需要 app UI 展示 Palette 字段 | 展示 | 三端详情已展示；`wtmk` 来源分「滤镜（当前）」与「拍摄基线」两行，工程不可读时显示当前未知 |
 
-## 10. 建议的最近三个动作
+## 10. 建议的最近动作
 
-1. **今天/下一次摸真机**：按 §6 A、B 两组拍最小对照（即使先不拍人像），从每组拿 1 张原片即可开始 P1 字段解析，不必等全部样本齐。
-2. **研究侧同时准备**：样本清单模板、只读提取工具、按现有固件结论自动输出尾部名单与 `filter.info` 摘要；不改行为，只出证据。
-3. **你确认两件事**：① 调色盘对你/目标用户最重要的是什么（帮助判断 G2）；② 原片可否仅本机分析、哪些可脱敏后共享给开发流程。之后拆出 P1/P2 的具体实现任务。
+已并入 §12 执行队列（原三项均已完成：A/B 组样本、只读工具、原片仅本机）。
 
 ## 11. 依据材料
 
@@ -304,45 +308,39 @@ palette-samples/
 - `docs/research/oppo-camera-pipeline-17.0.2.300-20261217.md`：17.0.2.300 相对 17.0.1.201 的全固件差分与格式总览。
 - `docs/research/oppo-camera-pipeline-20261130.md`、`docs/research/oppo-gallery-17.24.12-20261114.md` 及对应证据文档：相机、图库基线逆向。
 - `docs/formats/oppo-proxdr.md`、`docs/formats/iso-21496-1-gainmap.md`：XDRemux 现有格式与策略背景。
+- `docs/research/oppo-color-palette-p0-findings-20261217.md`、`docs/research/oppo-color-palette-p1-structure-20261217.md`：P0 真机样本与 P1 字段/尾结构、单变量对照。
+- `docs/validation/oppo-gallery-palette-reedit-20261217.md`：图库再编辑真机验证、`wtmk` 只读兼容（§7）、转换路径规则（§8）。
+- `tools/research/oppo_palette.py`：只读检查/校验/差分/像素预对比工具。
+- `research-artifacts/palette-p0-20261217/`：本机原片、解析报告与对照表（不入库）。
 - `research-artifacts/oppo-firmware-17.0.2.300-20261217/`：本次固件差分、符号、字符串、Palette 资源和配方净变化。
 
-## 12. 下一步执行队列（2026-12-17 22:50 修订）
+## 12. 下一步执行队列（2026-12-18 修订）
 
-真机Gallery再编辑实验改变了优先级：P1/2的核心兼容目标已从“仅猜测的mask”变为**已实测出现的 `wtmk` Gallery输出 + 双层调色参数**。随机补普通拍摄暂停，先保证能读对这种真实来源。
+原 T1（`wtmk` 只读兼容）已完成并扩展到转换路径；原 T3 像素预对比已做冒烟，不再单列。
 
-### T1（立即可做，不需手机）——XDRemux `wtmk`只读兼容与测试
+| # | 事项 | 需要 | 状态 | 完成标准 |
+|---|---|---|---|---|
+| 1 | Gallery `wtmk` JPEG 走转换流程：定输出规则并固定成测试 | 无需手机 | **完成** | 再编辑报告 §8；JPEG 来源私有尾不进 HEIC；UHDR JPEG → JPEG 输出已修 |
+| 2 | 整理本计划文档 | 无需手机 | **完成** | 本次改写 |
+| 3 | 一次性手机实验 | 手机 | 待做 | 见下 |
+| 4 | 真人人像（T2） | 手机 + 自愿真人主体 | 待做 | 见下 |
+| 5 | 产品决策 G2 | 你 | 待定 | §9 记录选择与理由 |
 
-**输入事实**（`docs/validation/oppo-gallery-palette-reedit-20261217.md`）：OPPO Gallery 对B4源片再编辑另存得到标准 UltraHDR JPEG，新尾 `NUL+wtmk+u32(555)`、8条；`filter.info`与源B4逐字节相同（intensity基线52）；当前强度97→二次编辑55存在 `edit.project.config.arguments["qing_tou.bin"]`；重开UI取后者；像素响应随强度变化。产品Rust当前仅识别`jxrs/jxrsq`，研究工具已支持`wtmk`。
+### 第 3 项：一次性手机实验（低成本，可一次做完）
 
-工作包：
+1. **再编辑能否跟着文件走**：把 Gallery 输出复制到别的目录、或清图库缓存、或换另一台 OPPO 设备，看能否继续编辑、显示的是什么值。结果决定"保留 `wtmk`"是否有价值；若不能，§9 的保留规则不变但不再追求跨设备再编辑。
+2. **XDRemux 输出回图库**：B4 相机 HEIC 的 OPPO 输出能否被图库识别为调色盘照片并再编辑；Gallery JPEG 转出的 HEIC 应显示为普通照片、不可调色盘再编辑（预期，未确认）。
+3. **图库里换风格**：清透 → 标准 / 琥珀，记录 `edit.project.config` 实际写法，验证 `galleryEdit.current` 在无风格命令时不回落基线的处理。
+4. **补覆盖**：柔光非零、饱和度负向、强度 0。
 
-1. **只读识别/解析**：在Rust core增加Gallery `wtmk` footer识别（JPEG载体），不可把它当相机HEIC `jxrs`；稳健解析manifest、未知entry保留；读`filter.info`为capture baseline，读`edit.project.config`为当前Gallery编辑层（至少tone/saturation/softlight/风格键如`qing_tou.bin`值；缺失/畸形应报错不猜）。
-2. **优先级/展示语义**：当前编辑值 = 有效`edit.project.config`覆盖层 > `filter.info`基线。B4输出应展示当前强度97/55，不显示基线52为当前；同时可标明“拍摄基线52”。普通JPEG仅filter.info无wtmk仍按原规则。
-3. **不破坏写回**：XDRemux不要误删/改写未知`wtmk`工程尾，不把Gallery标准UltraHDR JPEG再当HEIC私有gainmap重写；默认不能伪造`wtmk`或声称生成原厂Gallery可编辑工程。具体“保留/转换/丢弃”输出策略按产品需求定，先只读后写。
-4. **测试**：合成wtmk fixtures（单测不依赖私照）；hash仅引用真实两份Gallery输出作本地验收；历史快速JPEG无wtmk/wtmk file info长度/两条基线冲突/未知entry等回归。不要求把私人测试图提交仓库。
-5. **退出**：CLI/详情解析B4源HEIC/Gallery输出1/输出2分别给出正确当前与基线；转换工具访问Gallery输出时不再按普通JPEG误处理或剥坏wtmk；Rust核心单测全绿。
+### 第 4 项：真人人像（原 T2）
 
-### T2（需要真人、自愿且有合适光线）——验证mask路径
+- 后置人像模式、识别到人脸、调色盘风格非中性（如 tone100）、强度 100；拍 2–3 张确认稳定。原片只留本机。
+- 检查 `filter.info` 是否 5.2、`portraitMaskUsed=1`、尾里是否有 `portrait_mask_jpeg_crypt` 及其长度。
+- 对带遮罩的源片做一次图库再编辑另存，看 `wtmk` 输出是否保留、改写或丢弃遮罩。
+- 完成标准：确认触发条件与格式（或记录未触发的具体模式），定下遮罩的保留/清除规则；之后 G1 才算完整通过。
 
-- 停止无目的普通场景补拍。下一组真机只需**真人Portrait**：后置人像模式、识别到人脸/主体、清透等当前可用的调色盘风格、影调或饱和非中性（如tone100）、强度100、无柔光；拍2–3张确认稳定。原片默认只留本机，用户同意后再决定是否脱敏保存。
-- 检查预期：是否 `filter.info version=5.2`、`portraitMaskUsed=1`，私尾是否多`portrait_mask_jpeg_crypt`，长度/媒体类型；若未出现尝试人像保护开关、不同风格/模式；记失败条件也算结论。
-- 关键后续：对带mask的Palette源片做一次Gallery再编辑另存，检查输出是否仍有crypt/明文mask、是否在wtmk可继续编辑。**T1先不要把mask写回逻辑做死，等这条真机证据。**
-- 退出：确认该机型触发条件与格式，或记录未触发/不可用的具体模式证据；明确XDRemux对mask的保留/清除优先级。
+### 第 5 项：G2
 
-### T3（可选小实验，不阻塞T1/T2）——仅作P1像素量化收尾
-
-- 已有Gallery强度对照：原B4基线(52) meanY132.124；Gallery0.55版132.303；Gallery0.97版135.810；B3(100)137.057；0.97→0.55差mean|ΔY|3.508、mean|ΔRGB|3.900。仅用于检查/调试图库输出的感知方向，不当作原生调色曲线。
-- 可补“Gallery不改参数另存”作为纯转码对照，再评价控制效果；不优先于wtmk与Portrait。
-- 不再为凑数值精拍普通场景；已有显存/磁盘资料够做软件回归。
-
-### T4——产品决策G2再决定是否算法攻坚
-
-- 向用户/产品确认：XDRemux仅要**正确显示/保留/转换Gallery可再编辑输出**，还是也要在自家pipeline生成类似调色？后者才进P4。
-- 若选算法，先以已有SDR强度对照做预研，不先承诺HDR/人像/mask。T1输出字段为未来算法输入；T2决定mask是否值得投入。
-- 发布分层：T1读对不丢/不误报可独立交付；P4复刻另立开关与证据门。
-
-### 推荐顺序（不并行也照此）
-
-1. **我现在开始T1**：先补wtmk Rust只读解析/测试与语义（不需要动手机）。
-2. 你有自愿真人主体时拍**T2 Portrait**，我远程拉取验证；不要虚构/泄露人脸。
-3. T1+T2后用T3结果校准产品预期，做G2决策；只有需要合成效果才投P4。
+- 选 B：P4/P5 搁置，`feat/oppo-gallery-wtmk` 合入 `dev/0.5.0` 后维护 P1/P2。
+- 选 C：先在 §9 写明用途与可接受误差（G3），再以 B3/B4 强度对照、A2/B2 影调对照做 SDR 预研，不先承诺 HDR、人像。
