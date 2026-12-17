@@ -109,6 +109,10 @@ tools/ohos/*
 !tools/installer/
 # Linux desktop packaging (AppImage/tar.gz) is source, not downloaded artifacts.
 !tools/linux/
+# Release version resolution sources and tests.
+!tools/release/
+tools/release/*
+!tools/release/*.py
 # Apple SDK preflight sources (not generated probes or bytecode).
 !tools/apple/
 tools/apple/*

@@ -9,7 +9,17 @@ on:
   workflow_call:
     inputs:
       version:
-        description: 'Asset version (defaults to tag or pubspec)'
+        description: 'Asset version (plain x.y.z or x.y.z-pre/rc.N; defaults to pubspec)'
+        type: string
+        required: false
+        default: ''
+      package_version:
+        description: 'Package version supplied by the release resolver (validated against pubspec)'
+        type: string
+        required: false
+        default: ''
+      build_number:
+        description: 'Build number supplied by the release resolver (validated against pubspec)'
         type: string
         required: false
         default: ''
@@ -21,10 +31,11 @@ on:
       - 'xdremux/rust/**'
       - 'Cargo.*'
       - 'tools/linux/**'
+      - 'tools/release/**'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Asset version (defaults to apps/flutter/pubspec.yaml version)'
+        description: 'Asset version (defaults to pubspec; use x.y.z-pre/rc.N for a prerelease)'
         required: false
         default: ''
       attach_release_tag:
@@ -50,7 +61,7 @@ jobs:
     # glibc 2.35).
     runs-on: ubuntu-22.04
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.version.outputs.asset_version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -117,32 +128,14 @@ jobs:
           flutter-version: 3.50.3
           cache: true
 
-      - name: Resolve release version
+      - name: Resolve package and asset versions
         id: version
         shell: bash
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          version="$REQUESTED_VERSION"
-          source_version="$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/p' \
-            apps/flutter/pubspec.yaml | head -n 1)"
-          if [[ -z "$version" && "$GITHUB_REF" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          fi
-          if [ -z "$version" ]; then
-            version="$source_version"
-          fi
-          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
-            echo "::error::invalid version '$version'"
-            exit 1
-          fi
-          if [[ "${version%%-*}" != "$source_version" ]]; then
-            echo "::error::asset version $version does not match source version $source_version"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Resolved version: $version"
+          REQUESTED_PACKAGE_VERSION: ${{ inputs.package_version }}
+          REQUESTED_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: python3 tools/release/resolve_version.py --mode linux --pubspec apps/flutter/pubspec.yaml
 
       - name: Install Dart dependencies
         working-directory: apps/flutter
@@ -152,7 +145,8 @@ jobs:
         working-directory: apps/flutter
         run: >
           flutter build linux --release --no-pub
-          --build-name="${{ steps.version.outputs.version }}"
+          --build-name="${{ steps.version.outputs.package_version }}"
+          --build-number="${{ steps.version.outputs.build_number }}"
 
       - name: Verify Linux portability and dependency baseline
         shell: bash
@@ -180,7 +174,7 @@ jobs:
       - name: Package AppImage and tar.gz
         run: |
           bash tools/linux/package_linux.sh \
-            "${{ steps.version.outputs.version }}" \
+            "${{ steps.version.outputs.asset_version }}" \
             --output dist
 
       - name: Show artifacts
