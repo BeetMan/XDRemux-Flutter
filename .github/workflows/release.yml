@@ -156,6 +156,16 @@ jobs:
           $dst = "apps/flutter/build/installer/XDRemux-Windows-$env:TAG_VERSION-Setup.exe"
           Copy-Item $src $dst
 
+      - name: Verify Runner PE architecture/version and installer product version
+        shell: pwsh
+        run: |
+          ./tools/release/verify_windows.ps1 `
+            -RunnerExe 'apps/flutter/build/windows/x64/runner/Release/xdremux.exe' `
+            -SetupExe "apps/flutter/build/installer/XDRemux-Windows-$($env:TAG_VERSION)-Setup.exe" `
+            -ExpectedVersion "$env:APP_VERSION" `
+            -ExpectedBuildNumber "$env:APP_BUILD_NUMBER" `
+            -ExpectedInstallerName "XDRemux-Windows-$($env:TAG_VERSION)-Setup.exe"
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v7
         with:
@@ -337,14 +347,19 @@ jobs:
       - name: Verify Dart lockfile was not modified by the build
         run: git diff --exit-code -- apps/flutter/pubspec.lock
 
-      - name: Verify Android ABI and native payload
-        run: python3 tools/android/verify_apk.py apps/flutter/build/app/outputs/flutter-apk/app-release.apk
-
       - name: Rename APK for release
         shell: bash
         run: |
           cp apps/flutter/build/app/outputs/flutter-apk/app-release.apk \
             "apps/flutter/build/app/outputs/flutter-apk/XDRemux-Android-$TAG_VERSION.apk"
+
+      - name: Verify final APK ABI, native payload and version
+        run: >
+          python3 tools/android/verify_apk.py
+          "apps/flutter/build/app/outputs/flutter-apk/XDRemux-Android-$TAG_VERSION.apk"
+          --expected-version "$APP_VERSION"
+          --expected-build-number "$APP_BUILD_NUMBER"
+          --expected-name "XDRemux-Android-$TAG_VERSION.apk"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v7
@@ -495,6 +510,13 @@ jobs:
             "apps/flutter/build/dmg/XDRemux-macOS-$TAG_VERSION.dmg" "$STAGE" \
             "$APP/Contents/Resources/AppIcon.icns"
 
+      - name: Verify packaged DMG version and build number
+        run: >
+          bash tools/release/verify_macos_dmg.sh
+          "apps/flutter/build/dmg/XDRemux-macOS-$TAG_VERSION.dmg"
+          "$APP_VERSION" "$APP_BUILD_NUMBER"
+          "XDRemux-macOS-$TAG_VERSION.dmg"
+
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v7
         with:
@@ -612,6 +634,15 @@ jobs:
           cp -R "$APP" apps/flutter/build/ios/ipa/Payload/
           cd apps/flutter/build/ios/ipa
           zip -qry "XDRemux-iOS-$TAG_VERSION-unsigned.ipa" Payload
+
+      - name: Verify final unsigned IPA versions and bundled frameworks
+        run: >
+          python3 tools/release/verify_ios_ipa.py
+          "apps/flutter/build/ios/ipa/XDRemux-iOS-$TAG_VERSION-unsigned.ipa"
+          --expected-version "$APP_VERSION"
+          --expected-build-number "$APP_BUILD_NUMBER"
+          --expected-deployment-target 15.0
+          --expected-name "XDRemux-iOS-$TAG_VERSION-unsigned.ipa"
 
       - name: Upload iOS IPA
         uses: actions/upload-artifact@v7

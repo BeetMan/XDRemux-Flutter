@@ -10,6 +10,9 @@ CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 APPLE_CI = (ROOT / ".github/workflows/apple-ci.yml").read_text(encoding="utf-8")
 BUILD_IOS = (ROOT / "xdremux/rust/build_ios.sh").read_text(encoding="utf-8")
 BUILD_IOS_SIM = (ROOT / "xdremux/rust/build_ios_sim.sh").read_text(encoding="utf-8")
+IOS_PROJECT = (ROOT / "apps/flutter/ios/Runner.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+IOS_SHARE_PLIST = (ROOT / "apps/flutter/ios/Share Extension/Info.plist").read_text(encoding="utf-8")
+WINDOWS_RC = (ROOT / "apps/flutter/windows/runner/Runner.rc").read_text(encoding="utf-8")
 
 
 def job_block(text, job):
@@ -25,6 +28,84 @@ def job_block(text, job):
 
 
 class ReleaseWorkflowStaticTest(unittest.TestCase):
+    def assert_checked_before_upload(self, job, check_step, upload_step, workflow=None):
+        block = job_block(workflow or RELEASE, job)
+        self.assertIn(check_step, block)
+        self.assertIn(upload_step, block)
+        self.assertLess(block.index(check_step), block.index(upload_step))
+
+    def test_each_shipping_platform_verifies_the_final_package_before_upload(self):
+        self.assert_checked_before_upload(
+            "windows",
+            "Verify Runner PE architecture/version and installer product version",
+            "Upload Windows installer",
+        )
+        windows = job_block(RELEASE, "windows")
+        self.assertIn("./tools/release/verify_windows.ps1", windows)
+        self.assertIn("-ExpectedVersion \"$env:APP_VERSION\"", windows)
+        self.assertIn("-ExpectedBuildNumber \"$env:APP_BUILD_NUMBER\"", windows)
+        self.assertIn("VS_VERSION_INFO VERSIONINFO", WINDOWS_RC)
+
+        self.assert_checked_before_upload(
+            "android",
+            "Verify final APK ABI, native payload and version",
+            "Upload Android APK",
+        )
+        android = job_block(RELEASE, "android")
+        self.assertIn("tools/android/verify_apk.py", android)
+        self.assertIn('--expected-version "$APP_VERSION"', android)
+        self.assertIn('--expected-build-number "$APP_BUILD_NUMBER"', android)
+        self.assertIn('XDRemux-Android-$TAG_VERSION.apk', android)
+        self.assertIn("XDREMUX_REQUIRE_RELEASE_SIGNING=true", android)
+
+        self.assert_checked_before_upload(
+            "macos",
+            "Verify packaged DMG version and build number",
+            "Upload macOS DMG",
+        )
+        macos = job_block(RELEASE, "macos")
+        self.assertIn("verify_macos_dmg.sh", macos)
+        self.assertIn('"$APP_VERSION" "$APP_BUILD_NUMBER"', macos)
+
+        self.assert_checked_before_upload(
+            "ios",
+            "Verify final unsigned IPA versions and bundled frameworks",
+            "Upload iOS IPA",
+        )
+        ios = job_block(RELEASE, "ios")
+        self.assertIn("verify_ios_ipa.py", ios)
+        self.assertIn('--expected-version "$APP_VERSION"', ios)
+        self.assertIn('--expected-build-number "$APP_BUILD_NUMBER"', ios)
+        self.assertIn("--expected-deployment-target 15.0", ios)
+        self.assertIn("Validated all Dart runtime FFI exports in the iOS archive.", ios)
+        self.assertIn("xdremux_transfer.framework/xdremux_transfer", ios)
+
+        self.assert_checked_before_upload(
+            "linux-x64",
+            "Verify Linux asset names, checksums and bundled version data",
+            "Upload Linux artifacts",
+            workflow=LINUX,
+        )
+        linux = job_block(LINUX, "linux-x64")
+        self.assertIn("verify_linux_release.py", linux)
+        self.assertIn("--asset-version \"${{ steps.version.outputs.asset_version }}\"", linux)
+        self.assertIn("--package-version \"${{ steps.version.outputs.package_version }}\"", linux)
+        self.assertIn("--build-number \"${{ steps.version.outputs.build_number }}\"", linux)
+
+    def test_ios_share_extension_takes_both_values_from_flutter_build_settings(self):
+        extension = IOS_PROJECT[IOS_PROJECT.index("D5EA00000000000000000013 /* Debug */"):]
+        self.assertIn("<string>$(FLUTTER_BUILD_NAME)</string>", IOS_SHARE_PLIST)
+        self.assertIn("<string>$(FLUTTER_BUILD_NUMBER)</string>", IOS_SHARE_PLIST)
+        self.assertIn("<key>CFBundleShortVersionString</key>", IOS_SHARE_PLIST)
+        self.assertEqual(extension.count('CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";'), 3)
+        self.assertEqual(extension.count('MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";'), 3)
+        self.assertEqual(
+            extension.count("baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;"),
+            3,
+        )
+        self.assertNotIn("CURRENT_PROJECT_VERSION = 1;", extension)
+        self.assertNotIn("MARKETING_VERSION = 1.0;", extension)
+
     def test_every_release_core_build_and_test_uses_the_lockfile(self):
         self.assertIn("cargo test --workspace --locked", CI)
         self.assertIn("cargo build --locked -p xdremux-core --release", CI)

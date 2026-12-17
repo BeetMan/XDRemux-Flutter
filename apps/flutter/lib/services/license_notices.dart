@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 /// Source of the GPL-3.0-only distribution (see LICENSING.md).
 const String sourceCodeUrl = 'https://github.com/BeetMan/XDRemux-Flutter';
@@ -46,13 +47,41 @@ String appLegalese({required bool english}) => english
     : 'XDRemux 是自由软件，按 GPL-3.0-only 授权。源代码、历史版本说明，'
         '以及移植自上游的代码与第三方组件的许可：$sourceCodeUrl';
 
-/// Opens Flutter's license page with the app's legalese.
-void showAppLicenses(BuildContext context, {required bool english, String? version}) {
+/// Package version and build number shown on the About page, for example
+/// `1.5.0+43`. Both values come from the installed package metadata.
+@visibleForTesting
+String formatAppVersion(PackageInfo info) {
+  final version = info.version.trim();
+  final build = info.buildNumber.trim();
+  if (build.isEmpty) return version;
+  return '$version+$build';
+}
+
+Future<String?> _installedVersion() async {
+  try {
+    final info = await PackageInfo.fromPlatform();
+    final label = formatAppVersion(info);
+    return label.isEmpty ? null : label;
+  } catch (_) {
+    // The licenses remain usable even if platform metadata is unavailable.
+    return null;
+  }
+}
+
+/// Opens Flutter's license/About page with the app's legalese and the version
+/// read from the installed package unless a caller supplies one.
+Future<void> showAppLicenses(
+  BuildContext context, {
+  required bool english,
+  String? version,
+}) async {
   registerAppLicenses();
+  final resolvedVersion = version ?? await _installedVersion();
+  if (!context.mounted) return;
   showLicensePage(
     context: context,
     applicationName: 'XDRemux',
-    applicationVersion: version,
+    applicationVersion: resolvedVersion,
     applicationLegalese: appLegalese(english: english),
   );
 }

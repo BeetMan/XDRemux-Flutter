@@ -180,6 +180,14 @@ jobs:
             "${{ steps.version.outputs.asset_version }}" \
             --output dist
 
+      - name: Verify Linux asset names, checksums and bundled version data
+        run: >
+          python3 tools/release/verify_linux_release.py
+          --dist dist
+          --asset-version "${{ steps.version.outputs.asset_version }}"
+          --package-version "${{ steps.version.outputs.package_version }}"
+          --build-number "${{ steps.version.outputs.build_number }}"
+
       - name: Show artifacts
         run: |
           ls -lh dist
