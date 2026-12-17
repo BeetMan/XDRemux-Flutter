@@ -547,66 +547,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         continue;
       }
 
-      final QueueItemStatus status;
-      switch (cpItem.status) {
-        case CheckpointItemStatus.converted:
-          status = QueueItemStatus.converted;
-        case CheckpointItemStatus.skippedExisting:
-          status = QueueItemStatus.skippedExisting;
-        case CheckpointItemStatus.skippedPolicy:
-          status = QueueItemStatus.skippedPolicy;
-        case CheckpointItemStatus.failed:
-          status = QueueItemStatus.failed;
-        case CheckpointItemStatus.pending:
-          status = QueueItemStatus.pending;
-      }
-
-      final mpJson = cpItem.motionPhoto;
-      final mpMode = MotionPhotoMode.values.firstWhere(
-        (e) => e.name == cpItem.motionPhotoMode,
-        orElse: () => MotionPhotoMode.livePhotoPair,
+      final restoredItem = CheckpointService.queueItemFromCheckpoint(
+        cpItem,
+        _config,
+        fallbackId: _makeId(),
+        fallbackDir: _androidOutputDir,
       );
-      final appleLiveMode = AppleLivePhotoMode.values.firstWhere(
-        (e) => e.name == cpItem.appleLivePhotoMode,
-        orElse: () => _config.effectiveAppleLivePhotoMode,
-      );
-
-      final restoredItem = QueueItem(
-        id: cpItem.queueId ?? _makeId(),
-        inputPath: cpItem.inputPath,
-        outputPath: cpItem.outputPath,
-        status: status,
-        errorMessage: cpItem.error,
-        policyReason: cpItem.policyReason,
-        outputPlanStatus: _computeOutputPlan(
-          cpItem.inputPath,
-          cpItem.outputPath,
-        ),
-        finishedAt: cpItem.finishedAt,
-        captureModeKey: cpItem.captureModeKey,
-        captureModeFolderName: cpItem.captureModeFolderName,
-        classificationStatus: cpItem.classificationStatus,
-        hdrKind: cpItem.hdrKind,
-        sourceStyles: cpItem.sourceStyles,
-        sourcePortrait: cpItem.sourcePortrait,
-        family: cpItem.family,
-        huaweiHdr: cpItem.huaweiHdr,
-        huaweiHasXtstyle: cpItem.huaweiHasXtstyle,
-        huaweiPortrait: cpItem.huaweiPortrait,
-        motionPhoto:
-            mpJson == null
-                ? null
-                : MotionPhotoSummary.fromJson(mpJson),
-        motionPhotoMode: mpMode,
-        appleLiveMoviePath: cpItem.appleLiveMoviePath,
-        appleLivePhotoMode: appleLiveMode,
+      restoredItem.outputPlanStatus = _computeOutputPlan(
+        restoredItem.inputPath,
+        restoredItem.outputPath,
       );
       // Live Photo pairing provenance: a converted pair is only complete
       // when the sibling MOV still exists and its content identifier
       // matches the converted still. A missing/invalid MOV downgrades the
       // item to failed so the next batch run re-composes it.
-      if ((status == QueueItemStatus.converted ||
-              status == QueueItemStatus.skippedExisting) &&
+      if ((restoredItem.status == QueueItemStatus.converted ||
+              restoredItem.status == QueueItemStatus.skippedExisting) &&
           hasLivePhotoOutput(restoredItem)) {
         // Older checkpoints can contain the planned flat path for a bundle.
         final bundled = livePhotoBundledPath(cpItem.outputPath);
@@ -1330,10 +1286,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             (appleLive?['mismatch'] == true || appleLive?['conflict'] == true)
         ? appleLive!['errorMessage'] as String?
         : null;
-    final appleLiveMode = _config.effectiveAppleLivePhotoMode;
     final hasAppleLive =
         appleLiveMoviePath != null && appleLiveMoviePath.isNotEmpty;
-    final outputPath = _config.outputPathFor(
+    final motion = probe.motionPhoto;
+    final photoResolution = PhotoSettingsResolver.resolve(
+      _config,
+      hasAppleLivePair: hasAppleLive,
+      hasMotionPhoto: motion != null,
+    );
+    final appleLiveMode = photoResolution.appleLivePhotoMode;
+    final outputPath = photoResolution.effectiveConfig.outputPathFor(
       effectivePath,
       fallbackDir: fallbackDir,
       captureModeFolderName: folderName,
@@ -1379,15 +1341,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       appleLiveTimestampSource:
           appleLive?['presentationTimestampSource'] as String?,
       appleLivePhotoMode: appleLiveMode,
+      motionPhotoMode: photoResolution.motionPhotoMode,
       status: admission.$1,
       policyReason: admission.$2,
     );
     // Motion Photo detection is best-effort: a failed inspection leaves the
     // item a static photo.
-    final motion = probe.motionPhoto;
     if (motion != null) {
       item.motionPhoto = motion;
-      item.motionPhotoMode = _config.motionPhotoDefaultMode;
       if (item.huaweiHdr) {
         item.status = QueueItemStatus.pending;
         item.policyReason = null;
@@ -1626,12 +1587,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               (verified['presentationTimestampUs'] as num?)?.toInt();
           item.appleLiveTimestampSource =
               verified['presentationTimestampSource'] as String?;
-          item.appleLivePhotoMode = _config.effectiveAppleLivePhotoMode;
-          item.outputPath = _config.outputPathFor(
+          final photoResolution = resolveAndApplyPhotoSettings(_config, item);
+          item.outputPath = photoResolution.effectiveConfig.outputPathFor(
             item.inputPath,
             fallbackDir: _androidOutputDir,
             captureModeFolderName: item.captureModeFolderName,
-            appleLivePhotoMode: item.appleLivePhotoMode,
+            appleLivePhotoMode: photoResolution.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
             managedTransferLivePhoto: isTransferLivePhotoInput(
               item.inputPath, item.appleLiveMoviePath,
@@ -1828,18 +1789,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  void _changeMotionMode(QueueItem item, MotionPhotoMode? mode) {
+    if (mode == null || !_canEditQueue) return;
+    setState(() => item.overrideMotionPhotoMode(mode));
+  }
+
   void _changeAppleLiveMode(QueueItem item, AppleLivePhotoMode? mode) {
     if (mode == null || !_canEditQueue) return;
     setState(() {
-      item.appleLivePhotoMode = mode;
+      item.overrideAppleLivePhotoMode(mode);
       item.status = QueueItemStatus.pending;
       item.errorMessage = null;
-      item.outputPath = _config.outputPathFor(
+      final photoResolution = resolveAndApplyPhotoSettings(_config, item);
+      item.outputPath = photoResolution.effectiveConfig.outputPathFor(
         item.inputPath,
         fallbackDir: _androidOutputDir,
         captureModeFolderName: item.captureModeFolderName,
-        appleLivePhotoMode: mode,
-        hasAppleLiveMovie: true,
+        appleLivePhotoMode: photoResolution.appleLivePhotoMode,
+        hasAppleLiveMovie: item.hasAppleLivePair,
         managedTransferLivePhoto: isTransferLivePhotoInput(
           item.inputPath, item.appleLiveMoviePath,
         ),
@@ -1867,11 +1834,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           item.status == QueueItemStatus.pending ||
           item.status == QueueItemStatus.failed ||
           item.status == QueueItemStatus.cancelled) {
-        item.outputPath = _config.outputPathFor(
+        final photoResolution = resolveAndApplyPhotoSettings(_config, item);
+        item.outputPath = photoResolution.effectiveConfig.outputPathFor(
           item.inputPath,
           fallbackDir: _androidOutputDir,
           captureModeFolderName: item.captureModeFolderName,
-          appleLivePhotoMode: item.appleLivePhotoMode,
+          appleLivePhotoMode: photoResolution.appleLivePhotoMode,
           hasAppleLiveMovie: item.hasAppleLivePair,
           managedTransferLivePhoto: isTransferLivePhotoInput(
             item.inputPath, item.appleLiveMoviePath,
@@ -2195,6 +2163,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     runConfig.backend = ConversionBackend.rust;
     item.backend = runConfig.backend;
     item.completedTarget = runConfig.outputTarget;
+    if (item.preservesAppleLivePhoto) {
+      item.completedTarget = OutputTarget.appleHeic;
+    } else if (item.exportsGoogleMotionPhoto) {
+      item.completedTarget =
+          item.appleLivePhotoMode == AppleLivePhotoMode.googleJpeg
+          ? OutputTarget.hdrJpeg
+          : OutputTarget.oppoHeic;
+    }
     if (item.preservesAppleLivePhoto) {
       runConfig.outputMode = OutputMode.apple;
       runConfig.outputContainer = OutputContainer.heic;
@@ -2921,6 +2897,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       cpStatus,
       outputPath: item.outputPath,
       error: item.errorMessage,
+      completedTarget: item.completedTarget?.name,
     );
     _saveCheckpoint();
   }
@@ -4717,10 +4694,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           onDetails: PlatformX.isMobile ? null : () => _showPhotoDetails(item),
           onRetry: () => _retryItem(itemIndex),
           onRemove: () => _removeItem(itemIndex),
-          onMotionModeChanged: (mode) {
-            if (mode == null) return;
-            setState(() => item.motionPhotoMode = mode);
-          },
+          onMotionModeChanged: (mode) => _changeMotionMode(item, mode),
           onAppleLiveModeChanged: (mode) => _changeAppleLiveMode(item, mode),
         );
       },
@@ -4779,10 +4753,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               },
               onRetry: () => _retryItem(index),
               onRemove: () => _removeItem(index),
-              onMotionModeChanged: (mode) {
-                if (mode == null) return;
-                setState(() => _queue[index].motionPhotoMode = mode);
-              },
+              onMotionModeChanged: (mode) =>
+                  _changeMotionMode(_queue[index], mode),
               onAppleLiveModeChanged: (mode) => _changeAppleLiveMode(_queue[index], mode),
               onDetails: () => _showPhotoDetails(_queue[index]),
             );
@@ -4990,11 +4962,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       item.startedAt = null;
       item.finishedAt = null;
       item.progress = null;
-      item.outputPath = _config.outputPathFor(
+      final photoResolution = resolveAndApplyPhotoSettings(_config, item);
+      item.outputPath = photoResolution.effectiveConfig.outputPathFor(
         item.inputPath,
         fallbackDir: _androidOutputDir,
         captureModeFolderName: item.captureModeFolderName,
-        appleLivePhotoMode: item.appleLivePhotoMode,
+        appleLivePhotoMode: photoResolution.appleLivePhotoMode,
         hasAppleLiveMovie: item.hasAppleLivePair,
         managedTransferLivePhoto: isTransferLivePhotoInput(
           item.inputPath, item.appleLiveMoviePath,

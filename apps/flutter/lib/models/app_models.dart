@@ -227,6 +227,97 @@ enum AppleLivePhotoDefaultPolicy {
   }
 }
 
+/// Per-photo Apple Live Photo handling choice.
+///
+/// A null override on a queue item means "inherit the global default policy".
+/// This enum is intentionally tri-state at the selection level: unlike a null
+/// override, [followOutputTarget] is an explicit per-photo choice and keeps
+/// following this photo's output target even when the global policy is pinned
+/// to one concrete mode.
+enum AppleLivePhotoModeSelection {
+  followOutputTarget,
+  appleLivePhoto,
+  googleHeic,
+  googleJpeg,
+  stillOnly;
+
+  /// Resolve this selection against the photo's edited output target.
+  AppleLivePhotoMode resolve(OutputTarget target) {
+    switch (this) {
+      case AppleLivePhotoModeSelection.followOutputTarget:
+        return switch (target) {
+          OutputTarget.appleHeic => AppleLivePhotoMode.appleLivePhoto,
+          OutputTarget.oppoHeic => AppleLivePhotoMode.googleHeic,
+          OutputTarget.hdrJpeg => AppleLivePhotoMode.googleJpeg,
+        };
+      case AppleLivePhotoModeSelection.appleLivePhoto:
+        return AppleLivePhotoMode.appleLivePhoto;
+      case AppleLivePhotoModeSelection.googleHeic:
+        return AppleLivePhotoMode.googleHeic;
+      case AppleLivePhotoModeSelection.googleJpeg:
+        return AppleLivePhotoMode.googleJpeg;
+      case AppleLivePhotoModeSelection.stillOnly:
+        return AppleLivePhotoMode.stillOnly;
+    }
+  }
+
+  /// The equivalent selection for a global default policy.
+  static AppleLivePhotoModeSelection fromDefaultPolicy(
+    AppleLivePhotoDefaultPolicy policy,
+  ) {
+    switch (policy) {
+      case AppleLivePhotoDefaultPolicy.auto:
+        return AppleLivePhotoModeSelection.followOutputTarget;
+      case AppleLivePhotoDefaultPolicy.appleLivePhoto:
+        return AppleLivePhotoModeSelection.appleLivePhoto;
+      case AppleLivePhotoDefaultPolicy.googleHeic:
+        return AppleLivePhotoModeSelection.googleHeic;
+      case AppleLivePhotoDefaultPolicy.googleJpeg:
+        return AppleLivePhotoModeSelection.googleJpeg;
+      case AppleLivePhotoDefaultPolicy.stillOnly:
+        return AppleLivePhotoModeSelection.stillOnly;
+    }
+  }
+
+  /// The equivalent fixed-mode selection, or null when [mode] is null.
+  static AppleLivePhotoModeSelection? fromMode(AppleLivePhotoMode? mode) {
+    if (mode == null) return null;
+    return switch (mode) {
+      AppleLivePhotoMode.appleLivePhoto =>
+        AppleLivePhotoModeSelection.appleLivePhoto,
+      AppleLivePhotoMode.googleHeic => AppleLivePhotoModeSelection.googleHeic,
+      AppleLivePhotoMode.googleJpeg => AppleLivePhotoModeSelection.googleJpeg,
+      AppleLivePhotoMode.stillOnly => AppleLivePhotoModeSelection.stillOnly,
+    };
+  }
+
+  /// Parse a checkpoint wire value. `auto` is accepted as the legacy synonym
+  /// for an explicit follow-target choice.
+  static AppleLivePhotoModeSelection? tryParse(String? value) {
+    if (value == null || value.isEmpty) return null;
+    if (value == 'auto') return AppleLivePhotoModeSelection.followOutputTarget;
+    for (final selection in values) {
+      if (selection.name == value) return selection;
+    }
+    return null;
+  }
+
+  String get displayName {
+    switch (this) {
+      case AppleLivePhotoModeSelection.followOutputTarget:
+        return t('跟随输出目标', 'Follow output target');
+      case AppleLivePhotoModeSelection.appleLivePhoto:
+        return AppleLivePhotoMode.appleLivePhoto.displayName;
+      case AppleLivePhotoModeSelection.googleHeic:
+        return AppleLivePhotoMode.googleHeic.displayName;
+      case AppleLivePhotoModeSelection.googleJpeg:
+        return AppleLivePhotoMode.googleJpeg.displayName;
+      case AppleLivePhotoModeSelection.stillOnly:
+        return AppleLivePhotoMode.stillOnly.displayName;
+    }
+  }
+}
+
 /// Watermark handling for the Apple/OPPO round-trip workflow.
 ///
 /// `isolate` currently keeps the visible raster watermark but prevents the
@@ -653,6 +744,23 @@ class ConversionConfig {
         : OutputTarget.oppoHeic;
   }
 
+  /// Set only the target pair. Unlike the settings UI, this low-level setter
+  /// deliberately does not clear Apple editing preferences: per-photo editing
+  /// keeps hidden preferences as edit state while the resolver removes them
+  /// from the effective conversion config.
+  set outputTarget(OutputTarget target) {
+    switch (target) {
+      case OutputTarget.oppoHeic:
+        outputMode = OutputMode.oppo;
+        outputContainer = OutputContainer.heic;
+      case OutputTarget.appleHeic:
+        outputMode = OutputMode.apple;
+        outputContainer = OutputContainer.heic;
+      case OutputTarget.hdrJpeg:
+        outputContainer = OutputContainer.jpeg;
+    }
+  }
+
   /// Effective default per-card mode for newly imported Apple Live Photos.
   AppleLivePhotoMode get effectiveAppleLivePhotoMode {
     switch (appleLivePhotoDefaultPolicy) {
@@ -859,6 +967,94 @@ class ConversionConfig {
     }
     final effectiveContainer = container ?? outputContainer;
     return '$dir${Platform.pathSeparator}$stem$fileNameSuffix.${effectiveContainer.extension}';
+  }
+}
+
+/// Per-photo override of the conversion options that form one editing group.
+///
+/// A null [QueueItem.photoOptions] means the photo follows the global values.
+/// The first edit to target, JPEG quality, Photographic Styles or Portrait
+/// copies the whole group from the then-current defaults; later global changes
+/// no longer mutate that snapshot. Editing values are preserved even when the
+/// selected target temporarily hides Apple-specific controls; the resolver
+/// decides which values participate in one conversion.
+class PhotoOptions {
+  final OutputTarget outputTarget;
+  final int jpegQuality;
+  final bool applePhotographicStyles;
+  final bool applePhotographicStyles3;
+  final bool applePortrait;
+
+  const PhotoOptions({
+    this.outputTarget = OutputTarget.oppoHeic,
+    this.jpegQuality = 95,
+    this.applePhotographicStyles = false,
+    this.applePhotographicStyles3 = false,
+    this.applePortrait = false,
+  });
+
+  factory PhotoOptions.fromConfig(ConversionConfig config) => PhotoOptions(
+    outputTarget: config.outputTarget,
+    jpegQuality: config.jpegQuality.clamp(50, 100).toInt(),
+    applePhotographicStyles: config.applePhotographicStyles,
+    applePhotographicStyles3: config.applePhotographicStyles3,
+    applePortrait: config.applePortrait,
+  );
+
+  PhotoOptions copyWith({
+    OutputTarget? outputTarget,
+    int? jpegQuality,
+    bool? applePhotographicStyles,
+    bool? applePhotographicStyles3,
+    bool? applePortrait,
+  }) => PhotoOptions(
+    outputTarget: outputTarget ?? this.outputTarget,
+    jpegQuality: (jpegQuality ?? this.jpegQuality).clamp(50, 100).toInt(),
+    applePhotographicStyles:
+        applePhotographicStyles ?? this.applePhotographicStyles,
+    applePhotographicStyles3:
+        applePhotographicStyles3 ?? this.applePhotographicStyles3,
+    applePortrait: applePortrait ?? this.applePortrait,
+  );
+
+  /// Apply this snapshot to [config] without touching global-only policy such
+  /// as output directory, naming, skip-existing, concurrency or Live Photo
+  /// packaging.
+  void applyTo(ConversionConfig config) {
+    config.outputTarget = outputTarget;
+    config.jpegQuality = jpegQuality.clamp(50, 100).toInt();
+    config.applePhotographicStyles = applePhotographicStyles;
+    config.applePhotographicStyles3 = applePhotographicStyles3;
+    config.applePortrait = applePortrait;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'outputTarget': outputTarget.name,
+    'jpegQuality': jpegQuality,
+    'applePhotographicStyles': applePhotographicStyles,
+    'applePhotographicStyles3': applePhotographicStyles3,
+    'applePortrait': applePortrait,
+  };
+
+  factory PhotoOptions.fromJson(Map<String, dynamic> json) {
+    final targetWire = json['outputTarget'] as String?;
+    final target = OutputTarget.values.firstWhere(
+      (target) => target.name == targetWire,
+      orElse: () {
+        if (json['outputContainer'] == 'jpeg') return OutputTarget.hdrJpeg;
+        return json['outputMode'] == 'apple'
+            ? OutputTarget.appleHeic
+            : OutputTarget.oppoHeic;
+      },
+    );
+    return PhotoOptions(
+      outputTarget: target,
+      jpegQuality:
+          ((json['jpegQuality'] as num?)?.toInt() ?? 95).clamp(50, 100).toInt(),
+      applePhotographicStyles: json['applePhotographicStyles'] == true,
+      applePhotographicStyles3: json['applePhotographicStyles3'] == true,
+      applePortrait: json['applePortrait'] == true,
+    );
   }
 }
 
@@ -1105,9 +1301,14 @@ class QueueItem {
   /// HEIF mpvd / OPPO Live Photo / Huawei OpenHarmony). Filled asynchronously after ingest.
   MotionPhotoSummary? motionPhoto;
 
-  /// Per-card handling for Motion Photos. Defaults from the configured
-  /// default policy (skip) at ingest time.
+  /// Per-card handling for Motion Photos. This is the cached edit-mode value
+  /// resolved from [motionPhotoModeOverride] or the global default; the
+  /// nullable override is the inheritance source of truth.
   MotionPhotoMode motionPhotoMode;
+
+  /// Explicit per-photo Motion Photo mode override. Null means the item
+  /// inherits [ConversionConfig.motionPhotoDefaultMode].
+  MotionPhotoMode? motionPhotoModeOverride;
 
   /// Verified Apple Live Photo companion video (`.mov`/`.mp4`) discovered next
   /// to or picked alongside [inputPath], matched by ContentIdentifier.
@@ -1122,8 +1323,19 @@ class QueueItem {
   String? appleLiveTimestampSource;
 
   /// Per-card handling for Apple Live Photo pairs (`Google HEIC`, `Google JPEG`
-  /// or `stillOnly`).
+  /// or `stillOnly`). This is the cached concrete edit-mode value resolved
+  /// from [appleLivePhotoModeOverride] or the global default.
   AppleLivePhotoMode appleLivePhotoMode;
+
+  /// Explicit per-photo Apple Live Photo selection. Null means the item
+  /// inherits [ConversionConfig.appleLivePhotoDefaultPolicy]; the non-null
+  /// [AppleLivePhotoModeSelection.followOutputTarget] value is itself an
+  /// explicit choice and is not the same as inheritance.
+  AppleLivePhotoModeSelection? appleLivePhotoModeOverride;
+
+  /// Independent snapshot of target/quality/Apple editing options. Null means
+  /// this whole group follows the current global defaults.
+  PhotoOptions? photoOptions;
 
   bool get hasAppleLivePair =>
       appleLiveMoviePath != null && appleLiveMoviePath!.isNotEmpty;
@@ -1187,17 +1399,70 @@ class QueueItem {
     this.huaweiPortrait,
     this.motionPhoto,
     this.motionPhotoMode = MotionPhotoMode.livePhotoPair,
+    this.motionPhotoModeOverride,
     this.appleLiveMoviePath,
     this.appleLivePairError,
     this.appleLiveTimestampUs,
     this.appleLiveTimestampSource,
     this.appleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto,
+    this.appleLivePhotoModeOverride,
+    this.photoOptions,
     this.backend = ConversionBackend.rust,
     this.startedAt,
     this.finishedAt,
     this.progress,
   });
 
+  /// Whether any of the three independent per-photo override slots is set:
+  /// the conversion-options snapshot, the Apple Live Photo selection, or the
+  /// embedded Motion Photo mode.
+  bool get hasCustomPhotoSettings =>
+      photoOptions != null ||
+      appleLivePhotoModeOverride != null ||
+      motionPhotoModeOverride != null;
+
+  /// Edit the conversion-options group, creating a snapshot of [defaults] the
+  /// first time one of its values is changed.
+  PhotoOptions updatePhotoOptions(
+    ConversionConfig defaults,
+    PhotoOptions Function(PhotoOptions options) update,
+  ) {
+    final current = photoOptions ?? PhotoOptions.fromConfig(defaults);
+    return photoOptions = update(current);
+  }
+
+  /// Pin Apple Live Photo handling to one concrete mode.
+  void overrideAppleLivePhotoMode(AppleLivePhotoMode mode) {
+    appleLivePhotoModeOverride = AppleLivePhotoModeSelection.fromMode(mode);
+    appleLivePhotoMode = mode;
+  }
+
+  /// Explicitly make this photo's Apple Live Photo handling follow its own
+  /// output target, independent of the global default policy.
+  void followOutputTargetForAppleLivePhoto() {
+    appleLivePhotoModeOverride =
+        AppleLivePhotoModeSelection.followOutputTarget;
+  }
+
+  /// Pin embedded Motion Photo handling to one concrete mode.
+  void overrideMotionPhotoMode(MotionPhotoMode mode) {
+    motionPhotoModeOverride = mode;
+    motionPhotoMode = mode;
+  }
+
+  /// Restore inheritance for all three per-photo override slots in one step.
+  void resetPhotoSettings() {
+    photoOptions = null;
+    appleLivePhotoModeOverride = null;
+    motionPhotoModeOverride = null;
+  }
+
+  /// Mirror the resolved edit-mode values into the legacy cache fields used
+  /// by the current queue UI and conversion path.
+  void applyPhotoSettingsResolution(PhotoSettingsResolution resolution) {
+    appleLivePhotoMode = resolution.appleLivePhotoMode;
+    motionPhotoMode = resolution.motionPhotoMode;
+  }
 
   String get fileName {
     final uri = Uri.parse(inputPath);
@@ -1240,6 +1505,162 @@ class QueueItem {
     if (startedAt == null || finishedAt == null) return null;
     return finishedAt!.difference(startedAt!);
   }
+}
+
+/// The result of resolving global defaults, per-photo overrides and the
+/// capabilities already recognized for one source photo.
+///
+/// [editConfig] preserves the values the user edited (or inherited) before
+/// source-capability constraints are applied. [effectiveConfig] is the copy
+/// that planning, execution and verification may use for this conversion.
+/// The two intentionally differ when, for example, Apple-specific requests are
+/// hidden by an OPPO/JPEG/Google output or when an embedded Motion Photo's
+/// preferred Live Photo composition degrades to still-only for JPEG.
+class PhotoSettingsResolution {
+  final ConversionConfig editConfig;
+  final ConversionConfig effectiveConfig;
+  final AppleLivePhotoModeSelection appleLivePhotoModeSelection;
+  final AppleLivePhotoMode appleLivePhotoMode;
+  final MotionPhotoMode motionPhotoMode;
+  final MotionPhotoMode effectiveMotionPhotoMode;
+  final bool hasAppleLivePair;
+  final bool hasMotionPhoto;
+
+  const PhotoSettingsResolution({
+    required this.editConfig,
+    required this.effectiveConfig,
+    required this.appleLivePhotoModeSelection,
+    required this.appleLivePhotoMode,
+    required this.motionPhotoMode,
+    required this.effectiveMotionPhotoMode,
+    required this.hasAppleLivePair,
+    required this.hasMotionPhoto,
+  });
+
+  OutputTarget get outputTarget => editConfig.outputTarget;
+
+  bool get exportsGoogleMotionPhoto =>
+      hasAppleLivePair &&
+      (appleLivePhotoMode == AppleLivePhotoMode.googleHeic ||
+          appleLivePhotoMode == AppleLivePhotoMode.googleJpeg);
+
+  bool get preservesAppleLivePhoto =>
+      hasAppleLivePair &&
+      appleLivePhotoMode == AppleLivePhotoMode.appleLivePhoto;
+
+  bool get allowsAppleEditing =>
+      effectiveConfig.outputMode == OutputMode.apple &&
+      effectiveConfig.outputContainer == OutputContainer.heic &&
+      !exportsGoogleMotionPhoto;
+}
+
+/// Pure per-photo settings resolver shared by import, pairing, details,
+/// checkpoint restore and (in later task-B steps) planning/execution.
+class PhotoSettingsResolver {
+  PhotoSettingsResolver._();
+
+  static PhotoSettingsResolution resolve(
+    ConversionConfig globalConfig, {
+    PhotoOptions? photoOptions,
+    AppleLivePhotoModeSelection? appleLivePhotoModeOverride,
+    MotionPhotoMode? motionPhotoModeOverride,
+    bool hasAppleLivePair = false,
+    bool hasMotionPhoto = false,
+  }) {
+    final editConfig = globalConfig.copy();
+    photoOptions?.applyTo(editConfig);
+
+    final appleSelection = appleLivePhotoModeOverride ??
+        AppleLivePhotoModeSelection.fromDefaultPolicy(
+          globalConfig.appleLivePhotoDefaultPolicy,
+        );
+    final appleLiveMode = appleSelection.resolve(editConfig.outputTarget);
+    final motionMode =
+        motionPhotoModeOverride ?? globalConfig.motionPhotoDefaultMode;
+
+    var effectiveOutputMode = editConfig.outputMode;
+    var effectiveOutputContainer = editConfig.outputContainer;
+    if (hasAppleLivePair) {
+      switch (appleLiveMode) {
+        case AppleLivePhotoMode.appleLivePhoto:
+          effectiveOutputMode = OutputMode.apple;
+          effectiveOutputContainer = OutputContainer.heic;
+        case AppleLivePhotoMode.googleHeic:
+          // Google Motion Photo export is a dedicated non-Apple HEIC pipeline;
+          // the coarse output mode only participates in feature gating here.
+          effectiveOutputMode = OutputMode.oppo;
+          effectiveOutputContainer = OutputContainer.heic;
+        case AppleLivePhotoMode.googleJpeg:
+          effectiveOutputMode = OutputMode.oppo;
+          effectiveOutputContainer = OutputContainer.jpeg;
+        case AppleLivePhotoMode.stillOnly:
+          break;
+      }
+    }
+
+    final effectiveConfig = editConfig.copy()
+      ..outputMode = effectiveOutputMode
+      ..outputContainer = effectiveOutputContainer;
+    final googleMotion = hasAppleLivePair &&
+        (appleLiveMode == AppleLivePhotoMode.googleHeic ||
+            appleLiveMode == AppleLivePhotoMode.googleJpeg);
+    final allowsAppleEditing = effectiveOutputMode == OutputMode.apple &&
+        effectiveOutputContainer == OutputContainer.heic &&
+        !googleMotion;
+    if (!allowsAppleEditing) {
+      effectiveConfig.applePhotographicStyles = false;
+      effectiveConfig.applePhotographicStyles3 = false;
+      effectiveConfig.applePortrait = false;
+    } else {
+      // Styles 3 includes the Styles 2 editing layer for planning and
+      // verification. The user's earlier Styles 2 edit remains untouched in
+      // editConfig, so turning Styles 3 off restores that previous choice.
+      effectiveConfig.applePhotographicStyles =
+          effectiveConfig.applePhotographicStyles ||
+          effectiveConfig.applePhotographicStyles3;
+    }
+
+    var effectiveMotionMode = motionMode;
+    if (hasMotionPhoto &&
+        motionMode == MotionPhotoMode.livePhotoPair &&
+        effectiveOutputContainer == OutputContainer.jpeg) {
+      effectiveMotionMode = MotionPhotoMode.still;
+    }
+
+    return PhotoSettingsResolution(
+      editConfig: editConfig,
+      effectiveConfig: effectiveConfig,
+      appleLivePhotoModeSelection: appleSelection,
+      appleLivePhotoMode: appleLiveMode,
+      motionPhotoMode: motionMode,
+      effectiveMotionPhotoMode: effectiveMotionMode,
+      hasAppleLivePair: hasAppleLivePair,
+      hasMotionPhoto: hasMotionPhoto,
+    );
+  }
+
+  static PhotoSettingsResolution resolveForItem(
+    ConversionConfig globalConfig,
+    QueueItem item,
+  ) => resolve(
+    globalConfig,
+    photoOptions: item.photoOptions,
+    appleLivePhotoModeOverride: item.appleLivePhotoModeOverride,
+    motionPhotoModeOverride: item.motionPhotoModeOverride,
+    hasAppleLivePair: item.hasAppleLivePair,
+    hasMotionPhoto: item.motionPhoto != null,
+  );
+}
+
+/// Resolve [item] against [globalConfig] and update its legacy concrete mode
+/// caches. The nullable override fields remain the source of truth.
+PhotoSettingsResolution resolveAndApplyPhotoSettings(
+  ConversionConfig globalConfig,
+  QueueItem item,
+) {
+  final resolution = PhotoSettingsResolver.resolveForItem(globalConfig, item);
+  item.applyPhotoSettingsResolution(resolution);
+  return resolution;
 }
 
 /// Parsed photo shooting parameters (EXIF) and HDR GainMap properties.

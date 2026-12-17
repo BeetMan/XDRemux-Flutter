@@ -153,6 +153,7 @@ void main() {
             expect(find.byTooltip('照片详情'), findsOneWidget);
           }
           expect(item.appleLivePhotoMode, AppleLivePhotoMode.appleLivePhoto);
+          expect(item.appleLivePhotoModeOverride, isNull);
           for (final mode in [
             AppleLivePhotoMode.googleHeic,
             AppleLivePhotoMode.stillOnly,
@@ -171,6 +172,10 @@ void main() {
             );
             await tester.pumpAndSettle();
             expect(item.appleLivePhotoMode, mode);
+            expect(
+              item.appleLivePhotoModeOverride,
+              AppleLivePhotoModeSelection.fromMode(mode),
+            );
             expect(
               item.outputPath,
               endsWith(switch (mode) {
@@ -200,6 +205,10 @@ void main() {
               item.status,
               QueueItemStatus.converted,
               reason: item.errorMessage,
+            );
+            expect(
+              item.completedTarget,
+              preserve ? OutputTarget.appleHeic : OutputTarget.hdrJpeg,
             );
             if (preserve) {
               expect(XdRemuxFFI.verifyStylesOutput(item.outputPath), isTrue);

@@ -224,6 +224,8 @@ void main() {
         'status': 'converted',
         'inputSize': 1,
         'inputMtimeMs': 2,
+        'motionPhotoMode': 'stillAndVideo',
+        'appleLivePhotoMode': 'appleLivePhoto',
       });
       final restored = Checkpoint.fromJsonl(
         '{"type":"header","configHash":"h","totalJobs":1,'
@@ -232,7 +234,16 @@ void main() {
       );
       expect(restored, isNotNull);
       expect(restored!.items.single.status, CheckpointItemStatus.converted);
-      expect(restored.items.single.motionPhotoMode, 'livePhotoPair');
+      expect(restored.items.single.motionPhotoMode, 'stillAndVideo');
+      expect(restored.items.single.photoOptions, isNull);
+      expect(
+        restored.items.single.motionPhotoModeOverride,
+        MotionPhotoMode.stillAndVideo,
+      );
+      expect(
+        restored.items.single.appleLivePhotoModeOverride,
+        AppleLivePhotoModeSelection.appleLivePhoto,
+      );
     });
 
     test('MotionPhotoSummary round-trips all rich stream and audio fields', () {
