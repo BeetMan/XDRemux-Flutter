@@ -141,6 +141,7 @@ class TransferService {
       path: result['path'] as String,
       outputDirectory: result['outputDirectory'] as String,
       name: result['name'] as String,
+      moviePath: result['moviePath'] as String?,
     );
   }
 

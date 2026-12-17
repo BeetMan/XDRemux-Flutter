@@ -89,6 +89,45 @@ Future<String> zipLivePhotoBundle(String bundleDir) async {
   return zipPath;
 }
 
+/// Moves a verified Live Photo or Motion Photo into place together with its
+/// companion, restoring any previous output if a move fails.
+void publishLivePhotoOutput(
+  Directory stage,
+  List<(FileSystemEntity, String)> outputs,
+) {
+  final backups = <(FileSystemEntity, String)>[];
+  final published = <FileSystemEntity>[];
+  try {
+    for (final (source, target) in outputs) {
+      final type = FileSystemEntity.typeSync(target, followLinks: false);
+      if (type == FileSystemEntityType.notFound) continue;
+      final FileSystemEntity old;
+      if (source is Directory && type == FileSystemEntityType.directory) {
+        old = Directory(target);
+      } else if (source is File && type == FileSystemEntityType.file) {
+        old = File(target);
+      } else {
+        throw FileSystemException('Unexpected Live Photo output type', target);
+      }
+      final backup = old.renameSync(
+        '${stage.path}${Platform.pathSeparator}backup-${backups.length}',
+      );
+      backups.add((backup, target));
+    }
+    for (final (source, target) in outputs) {
+      published.add(source.renameSync(target));
+    }
+  } catch (_) {
+    for (final output in published.reversed) {
+      output.deleteSync(recursive: output is Directory);
+    }
+    for (final (backup, target) in backups.reversed) {
+      backup.renameSync(target);
+    }
+    rethrow;
+  }
+}
+
 enum GalleryExportKind { image, independentPair, livePhoto }
 
 class GalleryExportResult {

@@ -41,6 +41,34 @@ void main() {
     );
   });
 
+  test(
+    'queue materialization uses member sizes and writes just the pair',
+    () async {
+      final pvt = Directory('${temp.path}/Queue.pvt')..createSync();
+      File('${pvt.path}/Queue.heic').writeAsBytesSync(_stillBytes);
+      File('${pvt.path}/other-name.mov').writeAsBytesSync(_movieBytes);
+      File('${pvt.path}/metadata.plist').writeAsStringSync('metadata');
+      final zip = await zipLivePhotoBundle(pvt.path);
+      addTearDown(() => File(zip).parent.delete(recursive: true));
+      expect(
+        await livePhotoQueueBytes(zip, 'Queue.pvt.zip'),
+        _stillBytes.length + _movieBytes.length,
+      );
+      final stage = Directory('${temp.path}/stage')..createSync();
+      final result = await extractLivePhotoQueueInputs(
+        zip,
+        stage.path,
+        'Queue.pvt.zip',
+      );
+      expect(await File(result.still).readAsBytes(), _stillBytes);
+      expect(await File(result.movie).readAsBytes(), _movieBytes);
+      expect(
+        stage.listSync().map((file) => file.uri.pathSegments.last),
+        unorderedEquals(['Queue.heic', 'other-name.mov']),
+      );
+    },
+  );
+
   test('the preview still comes out of a received zip', () async {
     final pvt = Directory('${temp.path}/IMG_2.pvt')..createSync();
     File('${pvt.path}/IMG_2.heic').writeAsBytesSync(_stillBytes);

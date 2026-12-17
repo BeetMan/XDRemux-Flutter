@@ -236,6 +236,7 @@ class ImportProbe {
             appleLiveDiscovery = <String, dynamic>{
               'found': false,
               'mismatch': true,
+              'code': verified['code'],
               'candidatePath': explicitAppleLiveMoviePath,
               'errorMessage': verified['errorMessage'],
             };

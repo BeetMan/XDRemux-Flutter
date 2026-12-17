@@ -54,6 +54,14 @@ String transferErrorText(String code) => switch (code) {
     'Connection failed: check address, port, LAN and firewall',
   ),
   'no_space' => t('可用空间不足，请清理后重试', 'Not enough free space'),
+  'unsupported_live_photo' => t(
+    '暂不支持将此实况照片加入转换队列',
+    'This Live Photo cannot be added to the conversion queue',
+  ),
+  'live_photo_pair_mismatch' => t(
+    '照片与视频不匹配',
+    'The photo and video do not match',
+  ),
   'invalid_live_photo' => t(
     '实况照片包内容不完整，原文件已保留在收件箱',
     'The Live Photo package is incomplete; the inbox original is retained',

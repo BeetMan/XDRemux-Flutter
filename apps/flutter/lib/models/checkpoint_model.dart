@@ -97,6 +97,7 @@ class CheckpointItem {
   /// Verified Apple Live Photo companion video and chosen Google Motion Photo
   /// export target, persisted so resuming restores the exact pair & format.
   final String? appleLiveMoviePath;
+  final String? queueId;
   final String appleLivePhotoMode;
 
   CheckpointItem({
@@ -121,6 +122,7 @@ class CheckpointItem {
     this.motionPhoto,
     this.motionPhotoMode = 'livePhotoPair',
     this.appleLiveMoviePath,
+    this.queueId,
     this.appleLivePhotoMode = 'googleHeic',
   });
 
@@ -148,6 +150,7 @@ class CheckpointItem {
         if (huaweiPortrait != null) 'huaweiPortrait': huaweiPortrait,
         if (motionPhoto != null) 'motionPhoto': motionPhoto,
         'motionPhotoMode': motionPhotoMode,
+        if (queueId != null) 'queueId': queueId,
         if (appleLiveMoviePath != null)
           'appleLiveMoviePath': appleLiveMoviePath,
         if (appleLiveMoviePath != null)
@@ -184,6 +187,7 @@ class CheckpointItem {
               : null,
       motionPhotoMode: json['motionPhotoMode'] as String? ?? 'livePhotoPair',
       appleLiveMoviePath: json['appleLiveMoviePath'] as String?,
+      queueId: json['queueId'] as String?,
       appleLivePhotoMode: json['appleLivePhotoMode'] as String? ?? 'googleHeic',
     );
   }

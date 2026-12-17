@@ -12,6 +12,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/app_models.dart';
 import '../models/checkpoint_model.dart';
 import 'transfer/transfer_queue.dart';
+import 'transfer/transfer_storage.dart';
+import 'transfer/transfer_copy.dart';
 
 class CheckpointService {
   CheckpointService._();
@@ -111,64 +113,51 @@ class CheckpointService {
     return hash.toRadixString(16).padLeft(16, '0');
   }
 
-  /// Remove persistent picker copies for checkpoint items, skipping any paths
-  /// currently retained by the active UI queue.
+  /// Persist the queue edit before releasing the files that it owned.
+  static Future<void> releaseQueueInputs(
+    Iterable<String> paths, {
+    Future<void> Function()? persist,
+  }) => TransferQueue.withInputAccess(() async {
+    await persist?.call();
+    for (final path in paths) {
+      await _cleanupSingleMaterializedInput(path);
+    }
+  });
+
   static Future<void> cleanupMaterializedInputs(
     Checkpoint checkpoint, {
     Set<String> retainedPaths = const {},
-  }) => TransferQueue.withInputAccess(
-    () => _cleanupMaterializedInputs(checkpoint, retainedPaths: retainedPaths),
-  );
+  }) => TransferQueue.withInputAccess(() async {
+    for (final item in checkpoint.items) {
+      await _cleanupSingleMaterializedInput(
+        item.inputPath,
+        retainedPaths: retainedPaths,
+      );
+    }
+  });
 
-  static Future<void> _cleanupMaterializedInputs(
-    Checkpoint checkpoint, {
+  static Future<void> cleanupSingleMaterializedInput(String inputPath) =>
+      releaseQueueInputs([inputPath]);
+
+  static Future<void> _cleanupSingleMaterializedInput(
+    String inputPath, {
     Set<String> retainedPaths = const {},
   }) async {
-    final supportDir = await getApplicationSupportDirectory();
-    final dir = Directory(
-      '${supportDir.path}${Platform.pathSeparator}$_materializedInputDirName',
-    );
-    for (final item in checkpoint.items) {
-      if (!_isWithin(item.inputPath, dir.path)) continue;
-      if (retainedPaths.contains(item.inputPath)) continue;
-      try {
-        final file = File(item.inputPath);
-        if (file.existsSync()) await file.delete();
-        final parent = file.parent;
-        await _removeTransferMarker(parent);
-        if (parent.existsSync() && parent.listSync().isEmpty) {
-          await parent.delete();
-        }
-      } catch (_) {}
-    }
-    try {
-      if (dir.existsSync()) {
-        for (final entity in dir.listSync()) {
-          if (entity is Directory && entity.listSync().isEmpty) {
-            await entity.delete();
-          }
-        }
-        if (dir.listSync().isEmpty) await dir.delete();
-      }
-    } catch (_) {}
-  }
-
-  /// Remove a persistent picker copy for a single path when removed from queue.
-  static Future<void> cleanupSingleMaterializedInput(String inputPath) =>
-      TransferQueue.withInputAccess(
-        () => _cleanupSingleMaterializedInput(inputPath),
-      );
-  static Future<void> _cleanupSingleMaterializedInput(String inputPath) async {
     try {
       final supportDir = await getApplicationSupportDirectory();
       final dir = Directory(
         '${supportDir.path}${Platform.pathSeparator}$_materializedInputDirName',
       );
       if (!_isWithin(inputPath, dir.path)) return;
+      final retained = {...retainedPaths, ...TransferQueue.retainedInputPaths};
+      if (retained.contains(inputPath)) return;
+      if (transferReceiptIdForInput(inputPath) != null) {
+        await cleanReleasedTransferCopy(inputPath, retained);
+        return;
+      }
       final file = File(inputPath);
       if (file.existsSync()) await file.delete();
       final parent = file.parent;
-      await _removeTransferMarker(parent);
       if (parent.existsSync() && parent.listSync().isEmpty) {
         await parent.delete();
       }
@@ -195,16 +184,6 @@ class CheckpointService {
         if (dir.listSync().isEmpty) await dir.delete();
       }
     } catch (_) {}
-  }
-
-  static Future<void> _removeTransferMarker(Directory bucket) async {
-    final name = bucket.path.split(RegExp(r'[/\\]')).last;
-    if (!RegExp(r'^transfer-[0-9a-f-]{36}$').hasMatch(name)) return;
-    final marker = File('${bucket.path}${Platform.pathSeparator}receipt.json');
-    if (await FileSystemEntity.type(marker.path, followLinks: false) ==
-        FileSystemEntityType.file) {
-      await marker.delete();
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -264,16 +243,13 @@ class CheckpointService {
     await file.parent.create(recursive: true);
     final tmpPath = '${file.path}.tmp';
     final tmpFile = File(tmpPath);
-    await tmpFile.writeAsString(checkpoint.toJsonl(), flush: true);
     try {
+      await tmpFile.writeAsString(checkpoint.toJsonl(), flush: true);
       await tmpFile.rename(file.path);
     } on FileSystemException {
-      // Extremely defensive: if the rename target vanished mid-flight the
-      // checkpoint is simply skipped (the next save rewrites it).
-      if (await tmpFile.exists()) {
-        await tmpFile.delete();
-      }
       if (requirePersistence) rethrow;
+    } finally {
+      if (await tmpFile.exists()) await tmpFile.delete();
     }
   }
 
@@ -311,12 +287,23 @@ class CheckpointService {
   // Delete
   // ---------------------------------------------------------------------------
 
-  /// Delete the checkpoint file (called when all conversions succeed).
-  static Future<void> delete() async {
-    final file = await _getFile();
-    if (file.existsSync()) {
-      await file.delete();
-    }
+  /// Delete behind any already queued saves.
+  static Future<void> delete() {
+    final task = _saveChain.then((_) async {
+      final file = await _getFile();
+      if (await file.exists()) await file.delete();
+    });
+    _saveChain = task.catchError((_) {});
+    return task;
+  }
+
+  static Future<void> discardUncommittedSave() {
+    final task = _saveChain.then((_) async {
+      final file = File('${(await _getFile()).path}.tmp');
+      if (await file.exists()) await file.delete();
+    });
+    _saveChain = task.catchError((_) {});
+    return task;
   }
 
   // ---------------------------------------------------------------------------
@@ -329,6 +316,21 @@ class CheckpointService {
   static bool isSourceUnchanged(CheckpointItem item) {
     try {
       final file = File(item.inputPath);
+      final movie = item.appleLiveMoviePath;
+      if (isTransferLivePhotoInput(item.inputPath, movie)) {
+        final marker = File(
+          '${file.parent.path}${Platform.pathSeparator}receipt.json',
+        );
+        final data = jsonDecode(marker.readAsStringSync()) as Map;
+        final members = transferCopyMembers(data);
+        final video = File(movie!);
+        return members.length == 2 &&
+            data['id'] == transferReceiptIdForInput(item.inputPath) &&
+            members[0].name == file.uri.pathSegments.last &&
+            members[1].name == video.uri.pathSegments.last &&
+            file.lengthSync() == members[0].size &&
+            video.lengthSync() == members[1].size;
+      }
       if (!file.existsSync()) return false;
       final stat = file.statSync();
       return stat.size == item.inputSize &&
@@ -381,6 +383,10 @@ class CheckpointService {
         motionPhoto: item.motionPhoto?.toJson(),
         motionPhotoMode: item.motionPhotoMode.name,
         appleLiveMoviePath: item.appleLiveMoviePath,
+        queueId:
+            isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)
+            ? item.id
+            : null,
         appleLivePhotoMode: item.appleLivePhotoMode.name,
       );
     }).toList();

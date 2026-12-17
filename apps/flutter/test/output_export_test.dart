@@ -69,6 +69,35 @@ class FakeDestination implements OutputExportDestination {
 }
 
 void main() {
+  test(
+    'publishing an incomplete Apple pair restores both prior outputs',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'xdremux-apple-publish-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final stage = await Directory('${root.path}/stage').create();
+      final still = await File(
+        '${root.path}/photo.heic',
+      ).writeAsString('previous still');
+      final movie = await File(
+        '${root.path}/photo.mov',
+      ).writeAsString('previous movie');
+      final converted = await File(
+        '${stage.path}/photo.heic',
+      ).writeAsString('new still');
+      expect(
+        () => publishLivePhotoOutput(stage, [
+          (converted, still.path),
+          (File('${stage.path}/photo.mov'), movie.path),
+        ]),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await still.readAsString(), 'previous still');
+      expect(await movie.readAsString(), 'previous movie');
+    },
+  );
+
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory temp;
   late QueueItem pair;

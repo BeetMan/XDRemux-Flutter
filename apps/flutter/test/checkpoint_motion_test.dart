@@ -10,6 +10,34 @@ import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 
 void main() {
+  test('managed Live Photo output paths keep same-name receipts separate', () {
+    const ids = [
+      '33333333-3333-4333-8333-333333333333',
+      '44444444-4444-4444-8444-444444444444',
+    ];
+    final root = Directory.systemTemp.path;
+    final config = ConversionConfig();
+    for (final custom in [null, '$root/custom']) {
+      config.outputDirectory = custom;
+      for (final id in ids) {
+        final original = '$root/xdremux_checkpoint_inputs/transfer-$id/IMG_3715.HEIC';
+        final output = config.outputPathFor(
+          original,
+          fallbackDir: '$root/mobile',
+          hasAppleLiveMovie: true,
+          managedTransferLivePhoto: true,
+          appleLivePhotoMode: AppleLivePhotoMode.googleJpeg,
+        );
+        expect(File(output).parent.uri.pathSegments.where((p) => p.isNotEmpty).last, id);
+        expect(File(output).uri.pathSegments.last, 'IMG_3715_MP.jpg');
+        expect(
+          File(output).parent.parent.uri.pathSegments.where((p) => p.isNotEmpty).last,
+          custom == null ? 'xdremux_transfer_outputs' : 'custom',
+        );
+      }
+    }
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('Live composition refuses to overwrite its original source', () async {
     await expectLater(
