@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/models/app_models.dart';
@@ -45,6 +46,20 @@ QueueItem photoItem(
         )
       : null,
 );
+
+CheckpointItem parseLegacyCheckpointItem(Map<String, Object?> itemJson) {
+  final itemLine = jsonEncode({'type': 'item', ...itemJson});
+  return Checkpoint.fromJsonl(
+    '{"type":"header","configHash":"h","totalJobs":1,'
+    '"startedAt":"2026-09-02T08:00:00Z","appVersion":"0.5.0"}\n'
+    '$itemLine\n',
+  )!.items.single;
+}
+
+CheckpointItem roundTripCheckpointItem(CheckpointItem item) =>
+    CheckpointItem.fromJson(
+      jsonDecode(jsonEncode(item.toJson())) as Map<String, dynamic>,
+    );
 
 void main() {
   group('PhotoOptions inheritance and effective resolution', () {
@@ -491,28 +506,167 @@ void main() {
     });
 
     test(
-      'old-format checkpoint migrates legacy concrete modes as explicit choices',
+      'same-name ordinary transfer receipts restore and replan into separate output dirs',
       () {
-        final legacyJson = jsonEncode({
-          'type': 'item',
-          'queueId': 'legacy-queue',
-          'inputPath': '/in/legacy.heic',
-          'outputPath': '/receipt/legacy-out.heic',
-          'appleLiveMoviePath': '/in/legacy.mov',
+        const firstId = '55555555-5555-4555-8555-555555555555';
+        const secondId = '66666666-6666-4666-8666-666666666666';
+        final root = Directory.systemTemp.path.replaceAll(
+          RegExp(r'[/\\]+$'),
+          '',
+        );
+        String path(List<String> parts) =>
+            [root, ...parts].join(Platform.pathSeparator);
+        String inputPath(String id) =>
+            path(['xdremux_checkpoint_inputs', 'transfer-$id', 'A.HEIC']);
+        String receiptOutputDir(String id) =>
+            path(['xdremux_transfer_outputs', id]);
+        final fallbackDir = path(['mobile', 'output']);
+        final config = configWithTarget(OutputTarget.oppoHeic);
+        final records = [
+          CheckpointItem(
+            inputPath: inputPath(firstId),
+            outputPath: path(['stale', 'A_iso.heic']),
+            status: CheckpointItemStatus.pending,
+          ),
+          CheckpointItem(
+            inputPath: inputPath(secondId),
+            outputPath: path(['stale', 'A_iso.heic']),
+            status: CheckpointItemStatus.failed,
+          ),
+        ];
+
+        final restored = [
+          for (final record in records)
+            CheckpointService.queueItemFromCheckpoint(
+              record,
+              config,
+              fallbackId: 'restored-${record.inputPath}',
+              fallbackDir: fallbackDir,
+            ),
+        ];
+        expect(restored[0].outputPath, isNot(restored[1].outputPath));
+        for (var i = 0; i < restored.length; i++) {
+          final id = i == 0 ? firstId : secondId;
+          expect(
+            File(restored[i].outputPath).parent.path,
+            receiptOutputDir(id),
+          );
+          expect(
+            File(restored[i].outputPath).uri.pathSegments.last,
+            'A_iso.heic',
+          );
+        }
+
+        String replanned(QueueItem item) {
+          final resolution = resolveAndApplyPhotoSettings(config, item);
+          return resolution.effectiveConfig.outputPathFor(
+            item.inputPath,
+            fallbackDir: fallbackDir,
+            captureModeFolderName: item.captureModeFolderName,
+            appleLivePhotoMode: resolution.appleLivePhotoMode,
+            hasAppleLiveMovie: item.hasAppleLivePair,
+            managedTransferLivePhoto: isTransferLivePhotoInput(
+              item.inputPath,
+              item.appleLiveMoviePath,
+            ),
+          );
+        }
+
+        var replannedPaths = [for (final item in restored) replanned(item)];
+        expect(replannedPaths[0], isNot(replannedPaths[1]));
+        expect(File(replannedPaths[0]).parent.path, receiptOutputDir(firstId));
+        expect(File(replannedPaths[1]).parent.path, receiptOutputDir(secondId));
+
+        config.outputTarget = OutputTarget.hdrJpeg;
+        replannedPaths = [for (final item in restored) replanned(item)];
+        expect(replannedPaths[0], isNot(replannedPaths[1]));
+        for (var i = 0; i < replannedPaths.length; i++) {
+          final id = i == 0 ? firstId : secondId;
+          expect(File(replannedPaths[i]).parent.path, receiptOutputDir(id));
+          expect(replannedPaths[i].toLowerCase().endsWith('.jpg'), isTrue);
+        }
+
+        final customDir = path(['custom-output']);
+        config.outputDirectory = customDir;
+        for (final item in restored) {
+          expect(File(replanned(item)).parent.path, customDir);
+        }
+      },
+    );
+
+    test(
+      'old-format ordinary still keeps inheriting instead of becoming custom',
+      () {
+        final legacyItem = parseLegacyCheckpointItem({
+          'inputPath': '/in/static.heic',
+          'outputPath': '/out/static.heic',
           'status': 'converted',
           'inputSize': 1,
           'inputMtimeMs': 2,
+          'motionPhotoMode': 'livePhotoPair',
+        });
+        expect(legacyItem.photoOptions, isNull);
+        expect(legacyItem.motionPhotoModeOverride, isNull);
+        expect(legacyItem.appleLivePhotoModeOverride, isNull);
+
+        final restored = CheckpointService.queueItemFromCheckpoint(
+          legacyItem,
+          configWithTarget(OutputTarget.hdrJpeg),
+          fallbackId: 'restored-static',
+        );
+        expect(restored.hasCustomPhotoSettings, isFalse);
+
+        final savedAgain = roundTripCheckpointItem(legacyItem);
+        expect(savedAgain.photoOptions, isNull);
+        expect(savedAgain.motionPhotoModeOverride, isNull);
+        expect(savedAgain.appleLivePhotoModeOverride, isNull);
+      },
+    );
+
+    test(
+      'old-format embedded Motion Photo preserves only its legacy motion mode',
+      () {
+        final legacyItem = parseLegacyCheckpointItem({
+          'inputPath': '/in/motion.heic',
+          'outputPath': '/out/motion.heic',
+          'status': 'converted',
+          'inputSize': 1,
+          'inputMtimeMs': 2,
+          'motionPhoto': const {'kind': 'androidMotionPhotoV1'},
           'motionPhotoMode': 'still',
+        });
+        expect(legacyItem.motionPhotoModeOverride, MotionPhotoMode.still);
+        expect(legacyItem.appleLivePhotoModeOverride, isNull);
+
+        final global = configWithTarget(OutputTarget.oppoHeic);
+        final restored = CheckpointService.queueItemFromCheckpoint(
+          legacyItem,
+          global,
+          fallbackId: 'restored-motion',
+        );
+        final resolution = resolveAndApplyPhotoSettings(global, restored);
+        expect(resolution.motionPhotoMode, MotionPhotoMode.still);
+
+        final savedAgain = roundTripCheckpointItem(legacyItem);
+        expect(savedAgain.motionPhotoModeOverride, MotionPhotoMode.still);
+        expect(savedAgain.appleLivePhotoModeOverride, isNull);
+      },
+    );
+
+    test(
+      'old-format Apple Live pair preserves Apple mode without motion override',
+      () {
+        final legacyItem = parseLegacyCheckpointItem({
+          'inputPath': '/in/live.heic',
+          'outputPath': '/receipt/live-out.heic',
+          'status': 'converted',
+          'inputSize': 1,
+          'inputMtimeMs': 2,
+          'motionPhotoMode': 'livePhotoPair',
+          'appleLiveMoviePath': '/in/live.mov',
           'appleLivePhotoMode': 'appleLivePhoto',
         });
-        final checkpoint = Checkpoint.fromJsonl(
-          '{"type":"header","configHash":"h","totalJobs":1,'
-          '"startedAt":"2026-09-02T08:00:00Z","appVersion":"0.5.0"}\n'
-          '$legacyJson\n',
-        )!;
-        final legacyItem = checkpoint.items.single;
-        expect(legacyItem.photoOptions, isNull);
-        expect(legacyItem.motionPhotoModeOverride, MotionPhotoMode.still);
+        expect(legacyItem.motionPhotoModeOverride, isNull);
         expect(
           legacyItem.appleLivePhotoModeOverride,
           AppleLivePhotoModeSelection.appleLivePhoto,
@@ -523,14 +677,12 @@ void main() {
           appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy.googleJpeg,
         );
         final restored = CheckpointService.queueItemFromCheckpoint(
-          checkpoint.items.single,
+          legacyItem,
           currentGlobal,
-          fallbackId: 'restored-legacy',
+          fallbackId: 'restored-legacy-live',
         );
-        expect(restored.inputPath, '/in/legacy.heic');
-        expect(restored.appleLiveMoviePath, '/in/legacy.mov');
-        expect(restored.outputPath, '/receipt/legacy-out.heic');
-        expect(restored.motionPhotoModeOverride, MotionPhotoMode.still);
+        expect(restored.outputPath, '/receipt/live-out.heic');
+        expect(restored.motionPhotoModeOverride, isNull);
         expect(
           restored.appleLivePhotoModeOverride,
           AppleLivePhotoModeSelection.appleLivePhoto,
@@ -540,12 +692,18 @@ void main() {
           currentGlobal,
           restored,
         );
-        expect(resolution.motionPhotoMode, MotionPhotoMode.still);
         expect(
           resolution.appleLivePhotoMode,
           AppleLivePhotoMode.appleLivePhoto,
         );
         expect(resolution.effectiveConfig.outputTarget, OutputTarget.appleHeic);
+
+        final savedAgain = roundTripCheckpointItem(legacyItem);
+        expect(savedAgain.motionPhotoModeOverride, isNull);
+        expect(
+          savedAgain.appleLivePhotoModeOverride,
+          AppleLivePhotoModeSelection.appleLivePhoto,
+        );
       },
     );
 

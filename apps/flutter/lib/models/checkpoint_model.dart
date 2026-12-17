@@ -207,18 +207,23 @@ class CheckpointItem {
         json['motionPhotoModeOverride'] as String?,
       );
     } else {
-      // Legacy records only stored the concrete modes then in use. Treat those
-      // saved modes as explicit per-item choices so restart recovery does not
-      // silently reinterpret a queue the user had already arranged.
+      // Legacy records wrote concrete defaults even for ordinary stills. Only
+      // a corresponding source makes one of those modes a real per-item choice.
       final legacyAppleMode = _enumByName(
         AppleLivePhotoMode.values,
         json['appleLivePhotoMode'] as String?,
       );
-      appleLiveOverride = AppleLivePhotoModeSelection.fromMode(legacyAppleMode);
-      motionOverride = _enumByName(
-        MotionPhotoMode.values,
-        json['motionPhotoMode'] as String?,
-      );
+      final appleLiveMoviePath = json['appleLiveMoviePath'] as String?;
+      appleLiveOverride =
+          appleLiveMoviePath != null && appleLiveMoviePath.isNotEmpty
+              ? AppleLivePhotoModeSelection.fromMode(legacyAppleMode)
+              : null;
+      motionOverride = json['motionPhoto'] is Map
+          ? _enumByName(
+              MotionPhotoMode.values,
+              json['motionPhotoMode'] as String?,
+            )
+          : null;
     }
     final photoOptionsJson = json['photoOptions'];
     final photoOptions = photoOptionsJson is Map

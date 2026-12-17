@@ -3047,11 +3047,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           item.startedAt = null;
           item.finishedAt = null;
           item.progress = null;
-          item.outputPath = _config.outputPathFor(
+          final photoResolution = resolveAndApplyPhotoSettings(_config, item);
+          item.outputPath = photoResolution.effectiveConfig.outputPathFor(
             item.inputPath,
             fallbackDir: _androidOutputDir,
             captureModeFolderName: item.captureModeFolderName,
-            appleLivePhotoMode: item.appleLivePhotoMode,
+            appleLivePhotoMode: photoResolution.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
             managedTransferLivePhoto: isTransferLivePhotoInput(
               item.inputPath, item.appleLiveMoviePath,
@@ -3308,7 +3309,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           effectivePath,
           probe,
           portrait: layers.portrait,
-          fallbackDir: transferInput?.outputDirectory ?? _androidOutputDir,
+          fallbackDir: _androidOutputDir,
         );
         if (item.status == QueueItemStatus.failed) {
           final refusal = planRefusal(probe.plan);
@@ -3356,12 +3357,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               (verified['presentationTimestampUs'] as num?)?.toInt();
           item.appleLiveTimestampSource =
               verified['presentationTimestampSource'] as String?;
-          item.appleLivePhotoMode = _config.effectiveAppleLivePhotoMode;
-          item.outputPath = _config.outputPathFor(
+          final photoResolution = resolveAndApplyPhotoSettings(_config, item);
+          item.outputPath = photoResolution.effectiveConfig.outputPathFor(
             item.inputPath,
-            fallbackDir: transferInput?.outputDirectory ?? _androidOutputDir,
+            fallbackDir: _androidOutputDir,
             captureModeFolderName: item.captureModeFolderName,
-            appleLivePhotoMode: item.appleLivePhotoMode,
+            appleLivePhotoMode: photoResolution.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
             managedTransferLivePhoto: isTransferLivePhotoInput(
               item.inputPath, item.appleLiveMoviePath,
@@ -3479,7 +3480,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       input.path,
       prepared.probe!,
       portrait: layers.portrait,
-      fallbackDir: input.outputDirectory,
+      fallbackDir: _androidOutputDir,
       queueId: 'transfer-${input.receiptId}',
     );
     _queue.add(item);

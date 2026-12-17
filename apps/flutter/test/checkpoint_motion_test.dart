@@ -236,14 +236,8 @@ void main() {
       expect(restored!.items.single.status, CheckpointItemStatus.converted);
       expect(restored.items.single.motionPhotoMode, 'stillAndVideo');
       expect(restored.items.single.photoOptions, isNull);
-      expect(
-        restored.items.single.motionPhotoModeOverride,
-        MotionPhotoMode.stillAndVideo,
-      );
-      expect(
-        restored.items.single.appleLivePhotoModeOverride,
-        AppleLivePhotoModeSelection.appleLivePhoto,
-      );
+      expect(restored.items.single.motionPhotoModeOverride, isNull);
+      expect(restored.items.single.appleLivePhotoModeOverride, isNull);
     });
 
     test('MotionPhotoSummary round-trips all rich stream and audio fields', () {

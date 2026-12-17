@@ -919,6 +919,8 @@ class ConversionConfig {
   ///
   /// [fallbackDir] is used when [outputDirectory] is null and the platform
   /// requires an app-specific writable directory (e.g. Android scoped storage).
+  /// Transfer receipts keep their isolated output directory ahead of that
+  /// platform fallback; an explicit [outputDirectory] still takes precedence.
   String outputPathFor(
     String inputPath, {
     String? fallbackDir,
@@ -937,7 +939,7 @@ class ConversionConfig {
         : '${input.parent.parent.parent.path}${sep}xdremux_transfer_outputs$sep$receiptId';
     final baseDirectory = managedLive
         ? (outputDirectory == null ? transferOutput! : '$outputDirectory$sep$receiptId')
-        : (outputDirectory ?? fallbackDir ?? transferOutput ?? input.parent.path);
+        : (outputDirectory ?? transferOutput ?? fallbackDir ?? input.parent.path);
     // Android: capture-mode subdirectories are handled by the gallery album
     // (Pictures/<mode>), not the file system. Desktop: use subdirectories.
     final useSubdir =
