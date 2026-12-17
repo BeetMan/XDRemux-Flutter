@@ -68,6 +68,12 @@ dependencies:
   # Open release page in browser
   url_launcher: any  # OHOS fork reports 6.1.12
 
+  # Zip a Live Photo .pvt bundle directory into one shareable file
+  archive: ^4.0.0
+
+  # Streaming integrity verification for local-transfer checkpoint copies
+  crypto: 3.0.8
+
   # Windows system tray (minimize to tray during long batches)
   tray_manager: ^0.5.3
 

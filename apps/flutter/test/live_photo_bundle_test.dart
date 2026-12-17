@@ -63,6 +63,14 @@ const _plist =
     '<plist version="1.0"><dict><key>PFVideoComplementMetadataVersionKey</key>'
     '<string>1</string></dict></plist>\n';
 
+/// Non-text payloads so the ZIP round trip cannot pass through UTF-8 decoding.
+final _stillBytes = List<int>.unmodifiable(
+  List<int>.generate(32 * 1024, (i) => (i * 29 + 17) & 0xff),
+);
+final _movieBytes = List<int>.unmodifiable(
+  List<int>.generate(48 * 1024, (i) => (i * 53 + 11) & 0xff),
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -105,8 +113,8 @@ void main() {
       temp = await Directory.systemTemp.createTemp('xdremux-pvt-test-');
       bundle = '${temp.path}/out.pvt';
       await Directory(bundle).create();
-      await File('$bundle/out.heic').writeAsString('fake still');
-      await File('$bundle/out.mov').writeAsString('fake movie');
+      await File('$bundle/out.heic').writeAsBytes(_stillBytes);
+      await File('$bundle/out.mov').writeAsBytes(_movieBytes);
       await File('$bundle/metadata.plist').writeAsString(_plist);
       item = QueueItem(
         id: 'pvt',
@@ -218,7 +226,15 @@ void main() {
         final heic = archive.files.firstWhere(
           (f) => f.name == 'out.pvt/out.heic',
         );
-        expect(utf8.decode(heic.content), 'fake still');
+        expect(heic.content, _stillBytes);
+        final mov = archive.files.firstWhere(
+          (f) => f.name == 'out.pvt/out.mov',
+        );
+        expect(mov.content, _movieBytes);
+        final metadata = archive.files.firstWhere(
+          (f) => f.name == 'out.pvt/metadata.plist',
+        );
+        expect(utf8.decode(metadata.content), _plist);
         await File(zip).parent.delete(recursive: true);
       },
     );
