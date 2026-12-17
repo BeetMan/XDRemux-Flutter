@@ -186,4 +186,3 @@ jobs:
           name: windows-arm64-installer
           path: apps/flutter/build/installer/XDRemux-Windows-arm64-${{ env.TAG_VERSION }}-Setup.exe
           if-no-files-found: error
-
