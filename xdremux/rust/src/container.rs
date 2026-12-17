@@ -601,7 +601,16 @@ pub fn watermark_overlay_rect(
 
 /// Find the start of the QTI box in the data. Returns the absolute offset
 /// of the 4-byte size header preceding the QTI marker.
+///
+/// The QTI box only exists in OPPO camera HEIF files. A JPEG source never has
+/// one: its private tail is a camera `jxrs` or a Gallery `wtmk` project, and
+/// both describe the JPEG's own pixels, so neither may be carried into a
+/// converted HEIC. Refusing JPEG here also keeps a chance "QTI " byte run in
+/// compressed data or EXIF/XMP from being taken for a tail start.
 fn find_qti_box_start(data: &[u8]) -> Option<usize> {
+    if data.starts_with(JPEG_START) {
+        return None;
+    }
     for marker in QTI_MARKERS {
         if let Some(pos) = data.windows(marker.len()).position(|w| w == *marker) {
             if pos >= 4 {
@@ -1704,6 +1713,34 @@ mod tests {
         assert_eq!(strip_oppo_tail(&tail), tail);
         // extract_lhdr is for OPPO camera HEIC tails, not this JPEG project.
         assert!(extract_lhdr_from_bytes(&tail).is_err());
+    }
+
+    #[test]
+    fn jpeg_sources_never_yield_a_qti_tail_even_with_stray_marker_bytes() {
+        // Compressed data or EXIF/XMP text can contain "QTI " by chance. A
+        // JPEG has no ISOBMFF QTI box, so neither its Gallery project nor any
+        // bytes after the stray marker may be appended to a HEIC output.
+        let tail = make_gallery_wtmk_jpeg(&[
+            ("hdr.transform.data", b"xxQTI Debug yy"),
+            ("edit.project.config", b"[]"),
+            ("filter.info", b"baseline-bytes"),
+        ]);
+        assert!(tail.windows(4).any(|w| w == b"QTI "));
+        for policy in [
+            OppoCameraTail::Watermark,
+            OppoCameraTail::Compact,
+            OppoCameraTail::Preserve,
+            OppoCameraTail::PreserveWithoutPortrait,
+        ] {
+            assert!(get_oppo_tail(&tail, policy).is_none(), "{policy:?}");
+        }
+        assert!(get_oppo_tail_without_display_adjustments(&tail).is_none());
+        assert_eq!(strip_oppo_tail(&tail), tail);
+        // The Gallery project itself stays readable for the details view.
+        assert_eq!(
+            extract_tail_entry(&tail, "filter.info").as_deref(),
+            Some(&b"baseline-bytes"[..]),
+        );
     }
 
     #[test]

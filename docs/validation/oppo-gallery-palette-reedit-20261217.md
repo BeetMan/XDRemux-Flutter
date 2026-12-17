@@ -138,4 +138,28 @@ manifest JSON位于EOF前546 B；`555 = 546 + 9`，这比原HEVC的 `jxrs` foote
 - **UI 三端**：Flutter `oppo_tail_details.dart`、Apple `VendorPrivateInfo.swift`、Harmony `VendorPrivateInfo.ts` 优先显示 `galleryEdit.current` 为「滤镜」，另有「拍摄基线」行显示 `filter`（B4型为当前97/55、基线52）；畸形工程显示「当前滤镜未知」/等价英文而不显示基线为当前。
 - **真机回报实测**：Rust probe 对 `GalleryEdit_...221539.jpg` 输出 `filter.intensity=52`、`galleryEdit.strength=0.97`、`current.intensity=97.0`；对二次输出 `...224033.jpg` 输出基线52、`strength=0.55`、`current.intensity=55.0`。原B4 HEIC仍只有 `filter.intensity=52`，无 `galleryEdit`。
 - **验证**：`cargo test --lib` **479 passed / 4 ignored**；`rustfmt --check` 两个改动模块通过；Flutter `oppo_tail_details_test.dart` **10 passed**（含320/390宽详情渲染既有项）；Apple `PhotoDetailsTextTests` **7 passed**；Harmony `vendor_private_info_test.mjs`通过。
-- **边界**：本轮仍只读；无生成 `wtmk`/写回 Gallery 工程、无 `edit.project.entity` 缓存恢复、无 mask wtmk 样本。转换为其他载体时是否保留/降级 Gallery工程是后续产品决策。
+- **边界**：本轮仍只读；无生成 `wtmk`/写回 Gallery 工程、无 `edit.project.entity` 缓存恢复、无 mask wtmk 样本。转换为其他载体时的规则见 §8。
+
+## 8. 转换路径：Gallery `wtmk` JPEG 作为输入（2026-12-18）
+
+用两份真实 Gallery 输出（`221539.jpg` 强度0.97、`224033.jpg` 强度0.55）和源 B4 HEIC 跑 `pipeline::run_pipeline`，逐项检查输出私有尾。一次性探针 `examples/wtmk_probe.rs` 未入库。
+
+| 输入 | 输出配置 | 结果 | 输出私有尾 |
+|---|---|---|---|
+| Gallery `wtmk` JPEG ×2 | OPPO 默认 / `preserve` / `preserveWithoutPortrait`（HEIC） | 成功，`mode=uhdr`，分类 x7「普通拍照」 | **无**：`wtmk` 工程、`filter.info`、`hdr.transform.data`、`watermark.device` 全部不带入 |
+| 同上 | Apple（HEIC） | 成功，`mode=uhdr` | 无 |
+| 同上 | JPEG 输出（Apple / OPPO） | **失败**：`static HDR JPEG export container parse: meta box not found` | — |
+| 源 B4 相机 HEIC | OPPO 默认 / `preserve` | 成功 | 6条 `jxrs` 原样（行为不变） |
+| 源 B4 相机 HEIC | Apple / JPEG | 成功 | 无 |
+
+**输出规则（已定，代码已固定）**：JPEG 来源的私有尾——相机 `jxrs`（Live Photo JPEG）和 Gallery `wtmk`——**一律不移植到转换后的 HEIC**，任何 `oppoCameraTail` 策略都一样。理由：
+
+- Gallery 输出的像素已经烘焙了当前编辑；`filter.info` 是拍摄基线（强度52），单独带过去会让 OPPO 图库从错误的起点再调一遍。
+- `edit.project.*` 指向图库私有缓存里的原始 HEIC，`wtmk` 又是 JPEG 专用的尾格式，搬进 HEIC 既不能被 Gallery 识别为工程，也可能被误读。
+- Apple/干净输出本来就不带私有尾，不存在重复套用滤镜的风险。
+
+此前这个结果只是**偶然成立**：尾部复制靠全文件搜索 `QTI ` 标记定位，JPEG 恰好没有。压缩数据或 EXIF/XMP 中偶然出现这4字节时，标记之后的全部字节（含 Gallery 工程）会被当成尾接到 HEIC 后面；`strip_oppo_tail` 也会在该处截断 JPEG。现在 `container::find_qti_box_start` 对 JPEG 数据直接返回无，新增单测 `jpeg_sources_never_yield_a_qti_tail_even_with_stray_marker_bytes` 先复现失败、修复后通过；真实文件的输出与修复前逐项相同。
+
+**另发现、未在本轮修复**：任何 Ultra HDR JPEG 输入（含相机 Live Photo JPEG、去掉尾的 Gallery JPEG）选 JPEG 输出都失败，而 `plan_output` 对同一组合报告 `convertible: true`——计划与实际执行不一致，与 `wtmk` 无关，需单独处理。
+
+**仍待真机**：输出的 HEIC 在 OPPO 图库里显示为普通照片、不可调色盘再编辑，属预期；未在真机上打开确认。
