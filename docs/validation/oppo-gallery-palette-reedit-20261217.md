@@ -163,3 +163,30 @@ manifest JSON位于EOF前546 B；`555 = 546 + 9`，这比原HEVC的 `jxrs` foote
 **另发现、未在本轮修复**：任何 Ultra HDR JPEG 输入（含相机 Live Photo JPEG、去掉尾的 Gallery JPEG）选 JPEG 输出都失败，而 `plan_output` 对同一组合报告 `convertible: true`——计划与实际执行不一致，与 `wtmk` 无关，需单独处理。
 
 **仍待真机**：输出的 HEIC 在 OPPO 图库里显示为普通照片、不可调色盘再编辑，属预期；未在真机上打开确认。
+
+## 9. 第二轮手机实验（2026-12-17 23:56 – 12-18 00:07）
+
+设备同上（PKJ110 / 17.0.2.300 / 图库 17.31.12），用 `tools/research/oppo_gallery_adb.py` 经无线 ADB 操作，只动研究副本，每次"存为新图"。证据：`research-artifacts/palette-p0-20261217/gallery-r2/`（截图 00–16、`pulled/` 拉回的 3 个新文件及哈希、`xdremux-out/` 推送的 2 个 XDRemux 输出、`device-hashes-after.txt`）。实验后 B4 研究副本、两份旧 Gallery 输出、移动副本的 SHA-256 与原值一致。
+
+| # | 实验 | 结果 |
+|---|---|---|
+| 1 | Gallery 输出 `221539.jpg` 复制到 `/sdcard/Pictures/PaletteMove/` 后打开 | 仍显示 ProXDR；编辑器右上为"复原"，清透选中；调色盘面板显示 **100/100/97/无**（当前值，不是基线 52）。**同机换目录不影响再编辑。** 跨设备、清图库缓存未测 |
+| 2a | XDRemux OPPO 输出（B4 相机 HEIC → HEIC，`jxrs` 6 条保留）推回图库 | 显示 ProXDR；调色盘面板 **100/100/52/无**，与原片一致：**图库识别为调色盘照片且可再编辑** |
+| 2b | XDRemux 输出（Gallery 97 JPEG → HEIC，私有尾不移植）推回图库 | 显示 ProXDR（有增益图）；调色盘面板为中性 **00/00/无**、无强度条：**作为普通照片处理，不带调色盘状态**，符合 §8 规则 |
+| 3a | B4 副本改风格 清透→琥珀 后另存（`IMG_20261218_000123.jpg`） | 切风格时影调/饱和度复位为 0/0、强度 100（不继承拍摄值）。工程：`global_key_execute_command="hu_po.bin"`、`"hu_po.bin":1.0`、`tone=0`、`filter_saturation=1.0`；`filter.info` 仍为清透/52/tone100/sat2.0 |
+| 3b | B4 副本改为 标准，影调拖到 100 后另存（`IMG_20261218_000242.jpg`） | 标准无强度条。工程：`global_key_execute_command="default"`、`"default":1.0`、`tone=100`、`filter_saturation=1.0`。**图库不写空命令**；相机同风格（B1）却写 `filterType=""`、`filterEnable=0` |
+| 4 | B4 副本 清透：柔光弱、饱和度 −50、强度 0 后另存（`IMG_20261218_000521.jpg`），重开 | 工程：`soft_light_type=1`（无 = −1）、`filter_saturation=0.5`、`"qing_tou.bin":0.0`；重开面板 **100/−50/0/弱** |
+
+**由此确认的格式事实**
+
+- `filter_saturation = 1 + UI/100` 在 −50（0.5）、−1、0、+100 四点成立，负向已实测。
+- Gallery `soft_light_type`：−1 = 无，1 = 弱（"中"及以上未测，推测 2…）。
+- 风格强度存为风格键的 0–1 值；强度 0 写 `0.0`，不省略。
+- 切换风格会把影调/饱和度复位为 0、强度 100；`galleryEdit.current` 只取工程值、不借拍摄基线的做法与之一致（若借基线，3a 会被显示成 tone100/sat2.0）。
+
+**发现的显示问题（未在本轮修改）**
+
+1. 图库"标准"编辑（3b）在详情里显示为 `default，强度 100，调色盘`：内部名 `default` 外露，且标准并无强度。
+2. 相机"标准"成片（B1，tone100、调色盘生效）在详情里显示为 `未启用`：`filterEnable=0` 只表示没有具名风格，不表示调色盘关闭。
+
+**工具操作要点**（已写进脚本或此处）：选中风格卡要点卡片图（描述"双击调整色彩风格"），点文字无效；面板顶部数值条可点，点"风格强度"切回十字+强度条视图；柔光是横向刻度尺，单指向左拖一格（约 208 px）即 无→弱；十字中心约 (720,2547)，约 1.58 px/单位，上 = 影调、右 = 饱和度；MediaStore 路径为 `/storage/emulated/0/…`。

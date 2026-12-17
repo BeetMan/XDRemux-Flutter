@@ -74,6 +74,13 @@ class ScreenStateTests(unittest.TestCase):
         self.assertEqual(g.screen_state(g.parse_nodes(dump(node("照片")))), {"screen": "unknown"})
 
 
+class StoragePathTests(unittest.TestCase):
+    def test_sdcard_alias_maps_to_mediastore_path(self):
+        self.assertEqual(g.storage_path("/sdcard/DCIM/Camera/a.jpg"), "/storage/emulated/0/DCIM/Camera/a.jpg")
+        self.assertEqual(g.storage_path("/storage/emulated/0/x.jpg"), "/storage/emulated/0/x.jpg")
+        self.assertEqual(g.storage_path("/sdcardx/a.jpg"), "/sdcardx/a.jpg")
+
+
 class SummaryTests(unittest.TestCase):
     def test_gallery_project_fields_without_private_paths(self):
         report = [{

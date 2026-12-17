@@ -56,6 +56,7 @@ PALETTE_VALUE_IDS = {
 CONFIRM_ID = "photoeditor_action_confirm"  # 保存 / 复原 (top) or 完成 (panel)
 SAVE_AS_NEW_ID = "button1"  # "存为新图" in the save dialog
 STYLE_NAME_ID = "base_editorMenuItem_item_name"
+SELECTED_CARD_DESC = "双击调整色彩风格"  # image of the selected style card
 
 
 # ---------------------------------------------------------------------------
@@ -250,8 +251,15 @@ def cmd_info(adb: Adb, _args) -> dict:
     }
 
 
+def storage_path(device_path: str) -> str:
+    """MediaStore records `/storage/emulated/0/...`, not the `/sdcard` alias."""
+    if device_path == "/sdcard" or device_path.startswith("/sdcard/"):
+        return "/storage/emulated/0" + device_path[len("/sdcard"):]
+    return device_path
+
+
 def media_id(adb: Adb, device_path: str) -> Optional[str]:
-    where = f"_data='{device_path}'"
+    where = f"_data='{storage_path(device_path)}'"
     out = adb.shell(
         "content query --uri content://media/external/images/media --projection _id "
         f"--where {shlex.quote(where)}",
@@ -327,7 +335,13 @@ def cmd_panel(adb: Adb, args) -> dict:
     state = screen_state(nodes)
     if not state.get("selectedStyle"):
         return {"note": "no style card is selected; pick one with `style NAME`", **state}
-    adb.tap_node(_require(nodes, "selected style", short_id=STYLE_NAME_ID, text=state["selectedStyle"]))
+    # Tapping the style's text label does nothing; the selected card's image
+    # (described "双击调整色彩风格") opens the palette panel.
+    card = find(nodes, desc=SELECTED_CARD_DESC)
+    if card:
+        adb.tap_node(card[0])
+    else:
+        adb.tap_node(_require(nodes, "selected style", short_id=STYLE_NAME_ID, text=state["selectedStyle"]))
     _settle()
     return screen_state(adb.dump())
 
