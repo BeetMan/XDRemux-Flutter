@@ -238,7 +238,7 @@ class MotionPhotoService {
           }
         }
         await srcFile.copy(target);
-        written.add(target.split(Platform.pathSeparator).last);
+        written.add(target);
       }
       return written;
     } finally {

@@ -1063,6 +1063,16 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }) {
     final hadAdmissionIssue = item.admissionIssue != null;
     var issue = _admissionIssueFromPlan(plan);
+    // A Google motion export is produced by the dedicated exporter, which
+    // repackages the compressed still instead of running the HEIC pipeline.
+    // A request-level refusal of that pipeline (for example ISO HDR with
+    // OPPO compatibility) therefore cannot block it — while an unusable
+    // source stays unusable for every exporter.
+    if (issue != null &&
+        resolution.exportsGoogleMotionPhoto &&
+        issue.kind == PhotoAdmissionIssueKind.requestUnsupported) {
+      issue = null;
+    }
     if (issue == null && portraitReason != null) {
       issue = PhotoAdmissionIssue(
         PhotoAdmissionIssueKind.sourceCapability,
@@ -1129,7 +1139,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Map<String, dynamic>? knownPlan,
     bool force = false,
   }) async {
-    final resolution = resolveAndApplyPhotoSettings(_config, item);
+    // Resolve without applying: a completed item keeps the concrete modes
+    // that produced its output. Mutating them here would make a finished
+    // Google single file look like an Apple Live pair that needs a MOV
+    // whenever the inherited default changes after completion.
+    final resolution = PhotoSettingsResolver.resolveForItem(_config, item);
     final layers = RequestedLayers.of(resolution.effectiveConfig);
     final fingerprint = _admissionFingerprintFor(resolution);
     if (!force &&
@@ -2712,7 +2726,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _startConversion({
     Set<String> explicitRerunIds = const <String>{},
   }) async {
-    if (!_canStart) return;
+    if (!_canStart && explicitRerunIds.isEmpty) return;
     final evaluation = await _confirmRound(explicitRerunIds: explicitRerunIds);
     if (evaluation == null || !mounted) return;
     await _startExecutionRound(evaluation, batch: true);
@@ -3138,7 +3152,18 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final candidate = producesLivePair && runConfig.livePhotoBundle
           ? livePhotoBundledPath(outputPath)
           : (checkDestination ? outputPath : inputPath);
+      // Split-mode skip is complete only when the video sidecars exist too:
+      // a still left over from an interrupted export must not suppress the
+      // retry that rewrites its .motion.mp4 / .primary.mp4 companions.
+      final splitStem = candidate.replaceFirst(RegExp(r'\.[^./\\]+$'), '');
+      final splitSidecarsComplete =
+          item.motionPhoto == null ||
+          effectiveMotionPhotoMode != MotionPhotoMode.stillAndVideo ||
+          (File('$splitStem.motion.mp4').existsSync() &&
+              (!item.motionPhoto!.isDualStream ||
+                  File('$splitStem.primary.mp4').existsSync()));
       if (runConfig.skipExisting &&
+          splitSidecarsComplete &&
           (!checkDestination || File(candidate).existsSync()) &&
           await XdRemuxService.verifyOutputForBackend(
             runConfig.backend,

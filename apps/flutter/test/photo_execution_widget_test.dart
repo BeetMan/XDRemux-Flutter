@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
+import 'package:xdremux/services/output_export_service.dart';
 
 void main() {
   setUp(CheckpointService.resetForTesting);
@@ -372,5 +373,90 @@ void main() {
         !appleStill.existsSync() ||
         !appleMovie.existsSync() ||
         !oppoStill.existsSync(),
+  );
+
+  testWidgets(
+    'reassessment after a default change keeps a completed Google export single-file',
+    (tester) async {
+      if (!appleStill.existsSync() || !appleMovie.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-phantom-pair-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'jpegQuality': 95,
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+        'appleLivePhotoDefaultPolicy': 'googleJpeg',
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await appleStill.copy('${inputDir.path}/e.heic');
+          await appleMovie.copy('${inputDir.path}/e.mov');
+          await appleStill.copy('${inputDir.path}/f.heic');
+        });
+        await pumpApp(tester, temp);
+        // The pair enters first so it can complete alone; f joins later as
+        // the pending item that makes a second batch round selectable.
+        await dropFiles(tester, [
+          '${inputDir.path}/e.heic',
+          '${inputDir.path}/e.mov',
+        ], 1);
+
+        var state = homeState(tester);
+        final e = state.queueItems.single;
+        expect(e.hasAppleLivePair, isTrue);
+        expect(e.photoOptions, isNull, reason: 'e must inherit the default');
+        unawaited(state.convertQueueItem(e.id));
+        await waitForTerminal(
+          tester,
+          () => e.status.isTerminal && state.lastCompletedRound != null,
+        );
+        expect(e.status, QueueItemStatus.converted, reason: e.errorMessage);
+        expect(e.appleLivePhotoMode, AppleLivePhotoMode.googleJpeg);
+        expect(hasLivePhotoOutput(e), isFalse);
+
+        // Inherit-then-change: the global default flips to Apple Live Photo,
+        // which makes the completed item's probe fingerprint stale. A later
+        // batch preflight re-probes it; the reassessment must not rewrite the
+        // modes that produced its finished Google single-file export.
+        await dropFiles(tester, ['${inputDir.path}/f.heic'], 2);
+        state.conversionConfig.appleLivePhotoDefaultPolicy =
+            AppleLivePhotoDefaultPolicy.appleLivePhoto;
+
+        unawaited(state.startBatchConversion());
+        for (var i = 0; i < 80 && !tester.any(find.byType(AlertDialog)); i++) {
+          await pumpReal(tester);
+        }
+        if (tester.any(find.text('取消'))) {
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
+        } else {
+          // No confirmation needed: the round may already be running. Wait it
+          // out so the reassessment has definitely finished either way.
+          await waitForTerminal(
+            tester,
+            () => !state.isProcessing,
+            tenthsOfSecond: 600,
+          );
+        }
+
+        expect(
+          e.appleLivePhotoMode,
+          AppleLivePhotoMode.googleJpeg,
+          reason: 'completed modes must survive reassessment',
+        );
+        expect(hasLivePhotoOutput(e), isFalse);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+    skip: !appleStill.existsSync() || !appleMovie.existsSync(),
   );
 }
