@@ -8,11 +8,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/import_probe.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 import 'package:xdremux/widgets/queue_photo_labels.dart';
 
 void main() {
+  setUp(CheckpointService.resetForTesting);
+
+  Future<void> pumpReal(
+    WidgetTester tester, [
+    Duration duration = const Duration(milliseconds: 100),
+  ]) async {
+    await tester.runAsync(() => Future<void>.delayed(duration));
+    await tester.pump();
+  }
+
   test('Styles 3 selection survives reloading conversion settings', () async {
     SharedPreferences.setMockInitialValues({});
     final config = ConversionConfig(
@@ -103,6 +114,9 @@ void main() {
               (_) async => temp.path,
             );
         try {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(1200, 900);
+          addTearDown(tester.view.reset);
           await tester.pumpWidget(const XdRemuxApp());
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 100)),
@@ -149,9 +163,39 @@ void main() {
             Navigator.of(tester.element(sheet)).pop();
             await tester.pumpAndSettle();
             tester.view.reset();
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = const Size(1200, 900);
             await tester.pumpAndSettle();
             expect(find.byTooltip('照片详情'), findsOneWidget);
           }
+          // The intake snackbar overlaps the card's bottom row while it is
+          // visible; dismiss it before driving the mode popup. When only the
+          // still was dropped, sibling discovery pairs the MOV asynchronously
+          // and the mode entry refuses edits until the pair is confirmed.
+          ScaffoldMessenger.of(
+            tester.element(find.byType(Scaffold).first),
+          ).hideCurrentSnackBar();
+          for (var i = 0; i < 100 && !item.hasAppleLivePair; i++) {
+            await pumpReal(tester);
+          }
+          expect(item.hasAppleLivePair, isTrue);
+          // A plan-refusal dialog holds the intake open until acknowledged.
+          for (var i = 0; i < 50; i++) {
+            if (tester.any(find.text('知道了'))) {
+              await tester.tap(find.text('知道了'));
+              await tester.pump();
+            }
+            await pumpReal(tester);
+            final state = tester.state<HomePageState>(find.byType(HomePage));
+            if (state.queueIntakeCount == 0) break;
+          }
+          final probeState = tester.state<HomePageState>(find.byType(HomePage));
+          debugPrint(
+            '[test] after intake: status=${item.status} '
+            'admission=${item.admissionIssue?.kind} error=${item.errorMessage} '
+            'intakes=${probeState.queueIntakeCount}',
+          );
+          await tester.pumpAndSettle();
           expect(item.appleLivePhotoMode, AppleLivePhotoMode.appleLivePhoto);
           expect(item.appleLivePhotoModeOverride, isNull);
           for (final mode in [
@@ -162,13 +206,26 @@ void main() {
             else
               AppleLivePhotoMode.googleJpeg,
           ]) {
-            await tester.tap(menu);
-            await tester.pumpAndSettle();
-            await tester.tap(
-              find.byWidgetPredicate(
-                (w) =>
-                    w is PopupMenuItem<AppleLivePhotoMode> && w.value == mode,
-              ),
+            // B2 contract: the production mode-change entry is the same one
+            // the popup's onSelected calls; driving it by stable item ID also
+            // covers the checkpoint/admission synchronization it performs.
+            final state = tester.state<HomePageState>(find.byType(HomePage));
+            for (var i = 0; i < 50 && !state.canEditQueue; i++) {
+              await pumpReal(tester);
+            }
+            final applied = state.setAppleLivePhotoModeForItem(item.id, mode);
+            if (!applied) {
+              debugPrint(
+                '[test] mode $mode refused: canEdit=${state.canEditQueue} '
+                'intakes=${state.queueIntakeCount} imports=${state.transferImportCount} '
+                'processing=${state.isProcessing} active=${state.activeConversionCount} '
+                'pair=${item.hasAppleLivePair} status=${item.status}',
+              );
+            }
+            expect(
+              applied,
+              isTrue,
+              reason: 'mode $mode must apply to the queued item',
             );
             await tester.pumpAndSettle();
             expect(item.appleLivePhotoMode, mode);
@@ -187,16 +244,61 @@ void main() {
             expect(find.text('摄影风格 2'), findsOneWidget);
           }
           Future<void> convert() async {
-            tester
+            final state = tester.state<HomePageState>(find.byType(HomePage));
+            final fab = tester
                 .widgetList<FloatingActionButton>(
                   find.byType(FloatingActionButton),
                 )
-                .singleWhere((b) => b.heroTag == 'duo-primary-action')
-                .onPressed!();
-            for (var i = 0; i < 120 && !item.status.isTerminal; i++) {
+                .singleWhere((b) => b.heroTag == 'duo-primary-action');
+            debugPrint(
+              '[test] convert: fabEnabled=${fab.onPressed != null} '
+              'canEdit=${state.canEditQueue} intakes=${state.queueIntakeCount} '
+              'imports=${state.transferImportCount} processing=${state.isProcessing} '
+              'active=${state.activeConversionCount} status=${item.status} '
+              'admissionBusy=${item.admissionCheckInProgress}',
+            );
+            state.startBatchConversion();
+            for (var i = 0; i < 900 && !item.status.isTerminal; i++) {
               await Future<void>.delayed(const Duration(milliseconds: 100));
               await tester.pump(const Duration(milliseconds: 100));
+              // An explicit redo is an overwrite request: confirm it in the
+              // preflight dialog so the round can start.
+              final confirm = find.text('继续转换');
+              if (tester.any(confirm)) {
+                await tester.tap(confirm);
+                await tester.pump();
+              }
             }
+          }
+
+          // An explicit redo starts from a terminal state, so convert()'s
+          // not-terminal wait would exit before the round even begins. Wait
+          // for a fresh completion instead, confirming the overwrite prompt.
+          Future<void> awaitRedo(DateTime? previousFinish) async {
+            final state = tester.state<HomePageState>(find.byType(HomePage));
+            state.reconvertQueueItem(item.id);
+            var iterations = 0;
+            for (var i = 0;
+                i < 900 &&
+                !(item.status.isTerminal &&
+                    item.finishedAt != previousFinish);
+                i++) {
+              iterations = i;
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              await tester.pump(const Duration(milliseconds: 100));
+              final confirm = find.text('继续转换');
+              if (tester.any(confirm)) {
+                await tester.tap(confirm);
+                await tester.pump();
+              }
+            }
+            debugPrint(
+              '[test] awaitRedo exit: iterations=$iterations '
+              'status=${item.status} redoPending=${item.redoPending} '
+              'finished=${item.finishedAt} prev=$previousFinish '
+              'processing=${state.isProcessing} active=${state.activeConversionCount} '
+              'error=${item.errorMessage}',
+            );
           }
 
           await tester.runAsync(() async {
@@ -228,12 +330,19 @@ void main() {
                 isTrue,
               );
             }
+            final firstFinished = item.finishedAt;
+            expect(firstFinished, isNotNull);
             await tester.pump(const Duration(milliseconds: 400));
-            await tester.tap(find.byTooltip('按当前设置重新转换'));
-            await tester.pump();
-            expect(item.status, QueueItemStatus.pending);
-            await convert();
-            expect(item.status, QueueItemStatus.skippedExisting);
+            await awaitRedo(firstFinished);
+            expect(
+              item.status,
+              QueueItemStatus.converted,
+              reason: item.errorMessage,
+            );
+            // A vacuous redo tap cannot satisfy this: the item must have
+            // executed again, not merely stayed converted.
+            expect(item.redoPending, isFalse);
+            expect(item.finishedAt, isNot(equals(firstFinished)));
             if (preserve) {
               // A different pair with the same filenames still validates internally.
               final still = File(item.outputPath);
@@ -248,13 +357,21 @@ void main() {
               await movie.writeAsBytes(latin1.encode(mov.replaceAll(id, other)));
               await still.writeAsBytes(latin1.encode(heic.replaceAll(id, other)));
               expect(XdRemuxFFI.livePhotoPairValid(still.path, movie.path), isTrue);
+              final secondFinished = item.finishedAt;
               await tester.pump(const Duration(milliseconds: 400));
-              await tester.tap(find.byTooltip('按当前设置重新转换'));
-              await tester.pump();
-              await convert();
-              expect(item.status, QueueItemStatus.failed);
-              expect(item.errorMessage, contains('已有实况照片与原片不匹配'));
-              expect(XdRemuxFFI.livePhotoPairValid(photo.path, movie.path), isFalse);
+              await awaitRedo(secondFinished);
+              // The explicit redo is an overwrite request: instead of
+              // trusting the corrupted pair it re-exports and repairs it.
+              expect(
+                item.status,
+                QueueItemStatus.converted,
+                reason: item.errorMessage,
+              );
+              expect(XdRemuxFFI.livePhotoPairValid(still.path, movie.path), isTrue);
+              // Redo must have re-exported from the source pair: the forged
+              // identifier survives only if the corrupted bytes were kept.
+              final repaired = latin1.decode(await movie.readAsBytes());
+              expect(repaired.contains(other), isFalse);
             }
           });
         } finally {

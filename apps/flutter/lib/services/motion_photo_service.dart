@@ -26,9 +26,11 @@ class MotionPhotoService {
     String inputPath,
     String outputPath, {
     bool bundle = false,
+    String? publishOutputPath,
   }) async {
-    final movTarget = outputPath.replaceAll(RegExp(r'\.[^.]+$'), '.mov');
-    for (final target in [outputPath, movTarget]) {
+    final publishStillPath = publishOutputPath ?? outputPath;
+    final movTarget = publishStillPath.replaceAll(RegExp(r'\.[^.]+$'), '.mov');
+    for (final target in [publishStillPath, movTarget]) {
       if (File(inputPath).absolute.path == File(target).absolute.path ||
           (File(target).existsSync() &&
               FileSystemEntity.identicalSync(inputPath, target))) {
@@ -61,7 +63,7 @@ class MotionPhotoService {
         throw StateError('Live Photo pair is missing');
       }
       if (bundle) {
-        final bundlePath = outputPath.replaceAll(RegExp(r'\.[^.]+$'), '.pvt');
+        final bundlePath = publishStillPath.replaceAll(RegExp(r'\.[^.]+$'), '.pvt');
         // Rust re-checks the pair, swaps the bundle in and reads it back; if
         // that check fails it restores the previous bundle. A retry replaces
         // the previous bundle of the same name.
@@ -93,7 +95,7 @@ class MotionPhotoService {
         () => XdRemuxFFI.publishLivePhotoPair(
           still,
           movie,
-          outputPath,
+          publishStillPath,
           movTarget,
           replace: true,
         ),
@@ -103,7 +105,7 @@ class MotionPhotoService {
           '${published['errorMessage'] ?? 'Live Photo publication failed'}',
         );
       }
-      return outputPath;
+      return publishStillPath;
     } finally {
       // Published or not, a leftover staging directory only wastes space in
       // the temporary folder; it must not change the item's result.

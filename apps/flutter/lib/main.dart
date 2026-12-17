@@ -514,6 +514,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _outputExports = OutputExportService();
   bool _savingGallery = false;
   Checkpoint? _checkpoint;
+  PhotoExecutionRound? _activeRound;
+  PhotoExecutionSchedule? _activeSchedule;
+  PhotoExecutionRound? _lastCompletedRound;
+
+  /// Most recent finished round, retained for diagnostics and scheduler
+  /// tests. It is immutable round accounting; new rounds never mutate it.
+  PhotoExecutionRound? get lastCompletedRound => _lastCompletedRound;
+  final Map<String, Future<void>> _admissionChecks = <String, Future<void>>{};
 
   /// Android: app-specific external directory for output (scoped storage).
   String? _androidOutputDir;
@@ -2677,39 +2685,98 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ),
         actions: [
-          if (canContinue)
+          if (allowContinue)
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: Text(t('取消', 'Cancel')),
             ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, canContinue),
+            onPressed: () => Navigator.pop(ctx, allowContinue),
             child: Text(confirmLabel),
           ),
         ],
       ),
     );
-    return result == true && canContinue;
+    return result == true && allowContinue;
   }
 
-  Future<void> _startConversion() async {
+  Future<void> _startConversion({
+    Set<String> explicitRerunIds = const <String>{},
+  }) async {
     if (!_canStart) return;
+    final evaluation = await _confirmRound(explicitRerunIds: explicitRerunIds);
+    if (evaluation == null || !mounted) return;
+    await _startExecutionRound(evaluation, batch: true);
+  }
 
-    // Retry failed, reset cancelled
-    for (int i = 0; i < _queue.length; i++) {
-      if (_queue[i].status == QueueItemStatus.failed ||
-          _queue[i].status == QueueItemStatus.cancelled) {
-        XdRemuxService.takeCancellation(_queue[i].id);
-        _queue[i].status = QueueItemStatus.pending;
-        _queue[i].errorMessage = null;
-        _queue[i].startedAt = null;
-        _queue[i].finishedAt = null;
-      }
+  Future<void> reconvertQueueItem(String itemId) =>
+      convertQueueItem(itemId, explicitRerun: true);
+
+  /// Live conversion defaults. Detail editors snapshot this object through
+  /// PhotoOptions; execution never reads it directly after round confirmation.
+  ConversionConfig get conversionConfig => _config;
+
+  bool get canEditQueue => _canEditQueue;
+  int get queueIntakeCount => _queueIntakes;
+  int get transferImportCount => TransferQueue.imports;
+  bool get isProcessing => _isProcessing;
+  int get activeConversionCount => _activeConversions;
+
+  Future<void> startBatchConversion() => _startConversion();
+
+  /// Read-only queue view for detail/editor surfaces. Mutations must go
+  /// through the ID-based methods below so checkpoint, admission and conflict
+  /// state stay synchronized.
+  List<QueueItem> get queueItems => List.unmodifiable(_queue);
+
+  /// Read the latest conflict-aware execution plan for one queue item. This
+  /// is intentionally a fresh build: merely viewing a photo never creates or
+  /// mutates its overrides, while queue mates still participate in artifact
+  /// collision and protection checks.
+  PhotoItemPlan? photoExecutionPlanForItem(String itemId) {
+    if (_queueItemById(itemId) == null) return null;
+    return buildPhotoQueuePlanSnapshot(
+      _queue,
+      _config,
+      fallbackDir: _androidOutputDir,
+      forceRerunIds: {
+        for (final item in _queue)
+          if (item.redoPending) item.id,
+      },
+    ).byItemId[itemId];
+  }
+
+  /// Production single-photo entry used by retry/re-convert actions and by
+  /// the scheduler tests. [itemId] is stable across queue reordering/removal.
+  Future<void> convertQueueItem(
+    String itemId, {
+    bool explicitRerun = false,
+  }) async {
+    if (_isProcessing ||
+        _activeConversions != 0 ||
+        TransferQueue.importing ||
+        _queueIntakes != 0) {
+      return;
     }
-    _refreshOutputPaths();
+    final evaluation = await _confirmRound(
+      itemId: itemId,
+      explicitRerun: explicitRerun,
+    );
+    if (evaluation == null || !mounted) return;
+    await _startExecutionRound(evaluation, batch: false);
+  }
 
-    if (!await _runPreflight()) return;
-    if (!mounted) return;
+  Future<void> _startExecutionRound(
+    _RoundPlanEvaluation evaluation, {
+    required bool batch,
+  }) async {
+    if (evaluation.tasks.isEmpty || _isProcessing || !mounted) return;
+
+    setState(() {
+      _preflightIssues.clear();
+      _isProcessing = true;
+      _statusText = t('准备转换...', 'Preparing conversion...');
+    });
 
     // Android: check battery optimization before starting a batch.
     // ColorOS/other OEMs freeze the Dart VM in background without this.
@@ -2718,86 +2785,170 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!mounted) return;
     }
 
-    setState(() {
-      _preflightIssues.clear();
-      _isProcessing = true;
-      _statusText = t('准备转换...', 'Preparing conversion...');
-    });
+    final round = PhotoExecutionRound(tasks: evaluation.tasks, batch: batch);
+    final schedule = PhotoExecutionSchedule(
+      evaluation.tasks.map((task) => task.itemId).toList(),
+    );
+    _activeRound = round;
+    _activeSchedule = schedule;
+
+    // Only now—after the user confirmed—consume the retry/cancel/redo state
+    // of exactly the IDs selected into this round.
+    for (final task in evaluation.tasks) {
+      final item = _queueItemById(task.itemId);
+      if (item == null) continue;
+      XdRemuxService.takeCancellation(item.id);
+      item.status = QueueItemStatus.pending;
+      item.errorMessage = null;
+      item.startedAt = null;
+      item.finishedAt = null;
+      item.progress = null;
+      item.outputPath = task.plan.outputPath;
+      item.outputPlanStatus = outputPlanStatusFor(task.plan);
+      item.redoPending = task.forceRerun;
+      item.appleLivePhotoMode = task.plan.appleLivePhotoMode;
+      item.motionPhotoMode = task.plan.resolution.motionPhotoMode;
+    }
 
     // Android: start foreground service so the OS doesn't freeze the
     // conversion isolates when the app goes to background.
     await ForegroundService.start();
 
-    // M6: Create or update checkpoint
+    // M6: Create or update checkpoint after the round membership is fixed.
     _initCheckpoint();
 
-    final concurrency = _config.maxConcurrentJobs.clamp(1, 4);
+    final concurrency = evaluation.tasks.first.config.maxConcurrentJobs.clamp(
+      1,
+      4,
+    );
     _currentConcurrency = concurrency;
 
     // Single batch-level progress timer.
     _startProgressTimer(concurrency);
 
-    int active = 0;
-    int cursor = 0;
+    void finishIfDone() => _finishActiveRoundIfDone();
 
     void scheduleNext() {
       if (!mounted || !_isProcessing) return;
       setState(() {});
 
-      // Feed next pending item
-      while (active < concurrency && cursor < _queue.length) {
-        if (_queue[cursor].status == QueueItemStatus.pending &&
-            !_queue[cursor].outputPlanStatus.blocksConversion) {
-          final idx = cursor;
-          _queue[idx].status = QueueItemStatus.running;
-          _queue[idx].startedAt = DateTime.now();
-          _queue[idx].errorMessage = null;
-          _currentFileName = _queue[idx].fileName;
-          active++;
+      if (!round.cancelRequested) {
+        final slots = concurrency - schedule.runningCount;
+        for (final itemId in schedule.dispatch(slots)) {
+          final task = round.tasksById[itemId];
+          final item = _queueItemById(itemId);
+          if (task == null || item == null) {
+            schedule.complete(itemId);
+            continue;
+          }
+          item.status = QueueItemStatus.running;
+          item.startedAt = DateTime.now();
+          item.errorMessage = null;
+          _currentFileName = item.fileName;
           _activeConversions++;
-          unawaited(_convertOne(idx).whenComplete(() {
-            active--;
-            _activeConversions--;
-            if (!mounted) return;
-            if (_isProcessing) {
-              scheduleNext();
-            } else {
-              setState(() {});
+          final conversion = _convertOne(item.id, task).catchError((
+            Object error,
+          ) {
+            debugPrint(
+              '[XDRemux][execution] unhandled conversion error: $error',
+            );
+            if (item.status == QueueItemStatus.running) {
+              item.status = QueueItemStatus.failed;
+              item.errorMessage = _backendError(
+                task.config.backend,
+                error.toString(),
+              );
+              item.finishedAt = DateTime.now();
+              item.progress = null;
             }
-          }));
+            _recordExecutionOutcome(item, task);
+          });
+          unawaited(
+            conversion.whenComplete(() {
+              schedule.complete(item.id);
+              _activeConversions--;
+              if (!mounted) return;
+              if (_isProcessing) {
+                scheduleNext();
+              } else {
+                setState(() {});
+              }
+            }),
+          );
         }
-        cursor++;
       }
-
-      // Check if done
-      if (active == 0 && cursor >= _queue.length) {
-        _progressTimer?.cancel();
-        setState(() {
-          _isProcessing = false;
-          _currentConcurrency = 0;
-          _currentFileName = '';
-        });
-        _updateStatusText();
-        ForegroundService.stop();
-        _onBatchComplete();
-      }
+      finishIfDone();
     }
 
     scheduleNext();
   }
 
-  Future<void> _convertOne(int index) async {
-    final item = _queue[index];
-    final runConfig = _config.copy();
+  OutputTarget _completedTargetFor(PhotoItemPlan plan) {
+    if (plan.resolution.preservesAppleLivePhoto) return OutputTarget.appleHeic;
+    if (plan.resolution.exportsGoogleMotionPhoto) {
+      return plan.appleLivePhotoMode == AppleLivePhotoMode.googleJpeg
+          ? OutputTarget.hdrJpeg
+          : OutputTarget.oppoHeic;
+    }
+    return plan.effectiveConfig.outputTarget;
+  }
+
+  /// Record the terminal outcome of exactly one confirmed round task.
+  /// Publication history is append-only: even after a failed redo, the old
+  /// output remains a user artifact other plans may never overwrite.
+  void _recordExecutionOutcome(
+    QueueItem item,
+    PhotoExecutionTask task, {
+    List<String> extraOutputPaths = const <String>[],
+  }) {
+    if (item.status == QueueItemStatus.converted ||
+        item.status == QueueItemStatus.skippedExisting) {
+      item.redoPending = false;
+      item.completedTarget = _completedTargetFor(task.plan);
+      item.completedAppleLivePhotoMode = item.hasAppleLivePair
+          ? task.plan.appleLivePhotoMode
+          : null;
+      item.completedMotionPhotoMode = item.motionPhoto != null
+          ? task.plan.resolution.effectiveMotionPhotoMode
+          : null;
+      final published = <String>[
+        for (final artifact in publishedPhotoOutputArtifactsFor(item))
+          artifact.path,
+        ...extraOutputPaths,
+      ];
+      for (final path in published) {
+        if (path.isEmpty) continue;
+        final type = FileSystemEntity.typeSync(path, followLinks: false);
+        if (type == FileSystemEntityType.notFound) continue;
+        if (!item.publishedOutputPaths.contains(path)) {
+          item.publishedOutputPaths.add(path);
+        }
+      }
+    }
+    _activeRound?.recordOutcome(item.id, item.status);
+    _updateCheckpointForItem(item);
+  }
+
+  Future<void> _convertOne(String itemId, PhotoExecutionTask task) async {
+    final item = _queueItemById(itemId);
+    if (item == null) return;
+    final plan = task.plan;
+    final resolution = plan.resolution;
+    final exportsGoogleMotionPhoto = resolution.exportsGoogleMotionPhoto;
+    final preservesAppleLivePhoto = resolution.preservesAppleLivePhoto;
+    final effectiveMotionPhotoMode = resolution.effectiveMotionPhotoMode;
+    final runConfig = plan.effectiveConfig.copy();
+    if (task.forceRerun) runConfig.skipExisting = false;
     // macOS/iOS: the GPU switch picks the core's encoder (VideoToolbox or
     // x265) for this conversion and its Live Photo.
     HardwareEncodeService.selectCoreEncoder(hardware: runConfig.hardwareEncode);
-    final inputPath = item.inputPath;
+    final inputPath = plan.inputPath;
     // A retried .pvt item converts at its planned flat path again; composing
     // then rebuilds (or, with bundling off, replaces) the pair.
-    final destination = livePhotoFlatPath(item.outputPath);
+    final destination = livePhotoFlatPath(plan.outputPath);
     var outputPath = destination;
     item.outputPath = destination;
+    final writtenMotionVideos = <String>[];
     Directory? liveStage;
     var publishedLiveOutput = false;
 
@@ -2808,24 +2959,18 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       liveStage = stage;
       return '${stage.path}${Platform.pathSeparator}${file.uri.pathSegments.last}';
     }
+
     runConfig.backend = ConversionBackend.rust;
     item.backend = runConfig.backend;
-    item.completedTarget = runConfig.outputTarget;
-    if (item.preservesAppleLivePhoto) {
-      item.completedTarget = OutputTarget.appleHeic;
-    } else if (item.exportsGoogleMotionPhoto) {
-      item.completedTarget =
-          item.appleLivePhotoMode == AppleLivePhotoMode.googleJpeg
-          ? OutputTarget.hdrJpeg
-          : OutputTarget.oppoHeic;
-    }
-    if (item.preservesAppleLivePhoto) {
+    if (preservesAppleLivePhoto) {
       runConfig.outputMode = OutputMode.apple;
       runConfig.outputContainer = OutputContainer.heic;
     }
     final requested = RequestedLayers.of(runConfig);
-    if (item.hasAppleLivePair && !item.exportsGoogleMotionPhoto &&
-        item.hdrKind == 'iso' && runConfig.outputContainer == OutputContainer.heic) {
+    if (item.hasAppleLivePair &&
+        !exportsGoogleMotionPhoto &&
+        item.hdrKind == 'iso' &&
+        runConfig.outputContainer == OutputContainer.heic) {
       // Export the original layers unchanged unless the user asks for an
       // upgrade. Verification still checks all requested layers.
       if (item.sourceStyles >= (requested.styles3 ? 3 : 2)) {
@@ -2842,16 +2987,28 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : runConfig.oppoCameraTail;
 
     if (runConfig.applePortrait &&
-        !item.exportsGoogleMotionPhoto &&
+        !exportsGoogleMotionPhoto &&
         runConfig.outputContainer == OutputContainer.heic) {
-      final reason = await _portraitRejection(item);
+      String? reason;
+      try {
+        reason = await _portraitRejection(item);
+      } catch (error) {
+        reason = t(
+          '人像能力检查失败: $error',
+          'Portrait capability check failed: $error',
+        );
+      }
       if (reason != null) {
         item.status = QueueItemStatus.failed;
         item.errorMessage = reason;
         item.finishedAt = DateTime.now();
         item.progress = null;
         if (mounted) setState(() {});
-        _updateCheckpointForItem(item);
+        _recordExecutionOutcome(
+          item,
+          task,
+          extraOutputPaths: writtenMotionVideos,
+        );
         return;
       }
     }
@@ -2865,23 +3022,21 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       // Task B: Apple Live Photo (HEIC + MOV) -> single Google Motion Photo
       // (`google-heic` or `google-jpeg`). Never overwrites either input.
-      if (item.exportsGoogleMotionPhoto) {
+      if (exportsGoogleMotionPhoto) {
         final moviePath = item.appleLiveMoviePath!;
-        final target = item.appleLivePhotoMode.rustTarget!;
+        final target = plan.appleLivePhotoMode.rustTarget!;
         if (outputWouldOverwriteInput(inputPath, outputPath) ||
             outputWouldOverwriteInput(moviePath, outputPath)) {
           throw StateError(
-            t('输出不能覆盖原始照片或实况视频', 'Output must not overwrite the original photo or Live Photo video'),
+            t(
+              '输出不能覆盖原始照片或实况视频',
+              'Output must not overwrite the original photo or Live Photo video',
+            ),
           );
         }
         if (runConfig.skipExisting &&
             File(outputPath).existsSync() &&
-            await Isolate.run(
-              () => XdRemuxFFI.verifyGoogleMotionPhotoOutput(
-                outputPath,
-                target,
-              ),
-            )) {
+            await _verifyGoogleMotionOutputOnBackground(outputPath, target)) {
           item.status = QueueItemStatus.skippedExisting;
           item.finishedAt = DateTime.now();
           item.progress = null;
@@ -2890,18 +3045,20 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             item.progressHandle = 0;
           }
           if (mounted) setState(() {});
-          _updateCheckpointForItem(item);
+          _recordExecutionOutcome(
+            item,
+            task,
+            extraOutputPaths: writtenMotionVideos,
+          );
           return;
         }
         outputPath = await stageLiveOutput();
-        final mpReport = await Isolate.run(
-          () => XdRemuxFFI.exportGoogleMotionPhoto(
-            inputPath,
-            moviePath,
-            outputPath,
-            target,
-            jpegQuality: runConfig.jpegQuality,
-          ),
+        final mpReport = await _exportGoogleMotionPhotoOnBackground(
+          inputPath,
+          moviePath,
+          outputPath,
+          target,
+          runConfig.jpegQuality,
         );
         final cancelled =
             item.status == QueueItemStatus.cancelled ||
@@ -2927,25 +3084,49 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.finishedAt = DateTime.now();
         item.progress = null;
         if (mounted) setState(() {});
-        _updateCheckpointForItem(item);
+        _recordExecutionOutcome(
+          item,
+          task,
+          extraOutputPaths: writtenMotionVideos,
+        );
         return;
       }
 
       final isJpegContainer =
           runConfig.outputContainer == OutputContainer.jpeg &&
-          !item.preservesAppleLivePhoto;
+          !preservesAppleLivePhoto;
       if ((item.huaweiHdr || item.huaweiPortrait != null) &&
           outputWouldOverwriteInput(inputPath, outputPath)) {
-        throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
+        throw StateError(
+          t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'),
+        );
       }
       if (item.hasAppleLivePair &&
           (outputWouldOverwriteInput(inputPath, outputPath) ||
-              (item.preservesAppleLivePhoto && !runConfig.livePhotoBundle &&
-                  outputWouldOverwriteInput(item.appleLiveMoviePath!, livePhotoMoviePath(outputPath))))) {
-        throw StateError(t('输出不能覆盖原始照片或实况视频', 'Output must not overwrite the original photo or Live Photo video'));
+              (preservesAppleLivePhoto &&
+                  !runConfig.livePhotoBundle &&
+                  outputWouldOverwriteInput(
+                    item.appleLiveMoviePath!,
+                    livePhotoMoviePath(outputPath),
+                  )))) {
+        throw StateError(
+          t(
+            '输出不能覆盖原始照片或实况视频',
+            'Output must not overwrite the original photo or Live Photo video',
+          ),
+        );
       }
-      final checkDestination = isJpegContainer || item.hasAppleLivePair;
-      final candidate = item.preservesAppleLivePhoto && runConfig.livePhotoBundle
+      final producesLivePair =
+          preservesAppleLivePhoto ||
+          (!isJpegContainer &&
+              item.motionPhoto != null &&
+              effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair);
+      final writesMotionArtifacts =
+          item.motionPhoto != null &&
+          effectiveMotionPhotoMode != MotionPhotoMode.still;
+      final checkDestination =
+          isJpegContainer || item.hasAppleLivePair || writesMotionArtifacts;
+      final candidate = producesLivePair && runConfig.livePhotoBundle
           ? livePhotoBundledPath(outputPath)
           : (checkDestination ? outputPath : inputPath);
       if (runConfig.skipExisting &&
@@ -2958,25 +3139,22 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             applePhotographicStyles3: requested.styles3,
             applePortrait: requested.portrait,
           ) &&
-          (!item.preservesAppleLivePhoto ||
-              await BackgroundFfi.run(
-                () => runConfig.livePhotoBundle
-                    ? XdRemuxFFI.livePhotoBundleValid(livePhotoBundleDir(candidate)!)
-                    : XdRemuxFFI.livePhotoPairValid(candidate, livePhotoMoviePath(candidate)),
-                label: 'verify-live-output',
+          (!producesLivePair ||
+              await _livePhotoOutputValidOnBackground(
+                candidate,
+                runConfig.livePhotoBundle,
               ))) {
-        if (item.preservesAppleLivePhoto &&
-            !await BackgroundFfi.run(
-              () => XdRemuxFFI.livePhotoPairValid(
-                inputPath,
-                livePhotoMoviePath(candidate),
-              ),
-              label: 'verify-live-source',
+        if (preservesAppleLivePhoto &&
+            !await _livePhotoPairValidOnBackground(
+              inputPath,
+              livePhotoMoviePath(candidate),
             )) {
-          throw StateError(t(
-            '已有实况照片与原片不匹配，请更换输出目录。',
-            'The existing Live Photo belongs to a different source. Choose another output folder.',
-          ));
+          throw StateError(
+            t(
+              '已有实况照片与原片不匹配，请更换输出目录。',
+              'The existing Live Photo belongs to a different source. Choose another output folder.',
+            ),
+          );
         }
         if (checkDestination) item.outputPath = candidate;
         item.status = QueueItemStatus.skippedExisting;
@@ -2987,16 +3165,28 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           item.progressHandle = 0;
         }
         if (mounted) setState(() {});
-        _updateCheckpointForItem(item);
+        _recordExecutionOutcome(
+          item,
+          task,
+          extraOutputPaths: writtenMotionVideos,
+        );
         return;
       }
 
       // The existing output is deleted next. Never when it is the original
       // under another name (letter case, symlink, linked output folder).
       if (outputWouldOverwriteInput(inputPath, outputPath)) {
-        throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
+        throw StateError(
+          t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'),
+        );
       }
-      if (item.preservesAppleLivePhoto) outputPath = await stageLiveOutput();
+      final composesEmbeddedLivePair =
+          !isJpegContainer &&
+          item.motionPhoto != null &&
+          effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair;
+      if (preservesAppleLivePhoto || composesEmbeddedLivePair) {
+        outputPath = await stageLiveOutput();
+      }
       // The core publishes the still itself: a same-directory partial, the
       // previous file moved aside, and that previous file restored if the
       // new bytes do not read back. Deleting it here would drop the last
@@ -3134,11 +3324,16 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           oppoCameraTail: isJpegContainer
               ? OppoCameraTailMode.automatic.rustValue
               : effectiveOppoCameraTail.rustValue,
-          applePhotographicStyles:
-              isJpegContainer ? false : runConfig.applePhotographicStyles,
+          applePhotographicStyles: isJpegContainer
+              ? false
+              : runConfig.applePhotographicStyles,
           applePortrait: isJpegContainer ? false : runConfig.applePortrait,
-          applePhotographicStyles3:
-              isJpegContainer ? false : runConfig.applePhotographicStyles3,
+          applePhotographicStyles3: isJpegContainer
+              ? false
+              : runConfig.applePhotographicStyles3,
+          hevcEncoder: HardwareEncodeService.coreEncoderName(
+            hardware: runConfig.hardwareEncode,
+          ),
           progressHandle: item.progressHandle,
         ),
       )).toMap();
@@ -3155,12 +3350,13 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // video stream(s) next to the output. Failures degrade to a note on
         // the card; the converted still is kept either way.
         if (item.motionPhoto != null &&
-            item.motionPhotoMode == MotionPhotoMode.stillAndVideo) {
+            effectiveMotionPhotoMode == MotionPhotoMode.stillAndVideo) {
           try {
             final written = await MotionPhotoService.exportVideos(
               inputPath,
               outputPath,
             );
+            writtenMotionVideos.addAll(written);
             // Mobile: the output directory is app-specific and unreachable
             // from gallery apps, so put the exported videos in the gallery
             // as well (that is the point of this mode on a phone).
@@ -3170,15 +3366,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 granted = await FileActionService.requestGalleryPermission();
               }
               if (granted) {
-                final parent = File(outputPath).parent.path;
-                for (final name in written) {
-                  await Gal.putVideo(
-                    '$parent${Platform.pathSeparator}$name',
-                    album: 'XDRemux',
-                  );
+                for (final path in written) {
+                  await Gal.putVideo(path, album: 'XDRemux');
                 }
               } else {
-                item.errorMessage = t('视频已导出到输出目录（未授予相册权限）', 'Video exported to output directory (gallery permission not granted)');
+                item.errorMessage = t(
+                  '视频已导出到输出目录（未授予相册权限）',
+                  'Video exported to output directory (gallery permission not granted)',
+                );
               }
             }
           } catch (e) {
@@ -3192,16 +3387,20 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // Apple Photos yields the Live Photo.
         if (!isJpegContainer &&
             item.motionPhoto != null &&
-            item.motionPhotoMode == MotionPhotoMode.livePhotoPair) {
+            effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair) {
           try {
             item.outputPath = await MotionPhotoService.composeLivePhoto(
               inputPath,
               outputPath,
               bundle: runConfig.livePhotoBundle,
+              publishOutputPath: destination,
             );
           } catch (e) {
             item.status = QueueItemStatus.failed;
-            item.errorMessage = t('Live Photo 合成失败: $e', 'Live Photo composition failed: $e');
+            item.errorMessage = t(
+              'Live Photo 合成失败: $e',
+              'Live Photo composition failed: $e',
+            );
             debugPrint('[XDRemux][motion] live photo compose failed: $e');
           }
         }
@@ -3209,14 +3408,12 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // converts (adding Photographic Styles 2/3 when enabled while keeping
         // ContentIdentifier), attach matching style tracks to the MOV when
         // needed and publish the pair.
-        if (!isJpegContainer && item.preservesAppleLivePhoto) {
+        if (!isJpegContainer && preservesAppleLivePhoto) {
           try {
-            final paired = await Isolate.run(
-              () => XdRemuxFFI.pairAppleLiveMovie(
-                outputPath,
-                item.appleLiveMoviePath!,
-                bundle: runConfig.livePhotoBundle,
-              ),
+            final paired = await _pairAppleLiveMovieOnBackground(
+              outputPath,
+              item.appleLiveMoviePath!,
+              bundle: runConfig.livePhotoBundle,
             );
             if (paired['success'] != true || paired['stillPath'] == null) {
               throw StateError(
@@ -3291,7 +3488,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (mounted) setState(() {});
 
     // M6: Update checkpoint after each file completes
-    _updateCheckpointForItem(item);
+    _recordExecutionOutcome(item, task, extraOutputPaths: writtenMotionVideos);
   }
 
   /// Hardware-encoding conversion path:
@@ -3310,15 +3507,18 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // Synchronous FFI call — do not block the UI isolate. prepareTiles is
       // short (parse + decode + tile), but keep the same isolate discipline as
       // the software path.
+      final tileInputPath = item.inputPath;
+      final tileOppoCompat = runConfig.outputMode == OutputMode.apple
+          ? OppoCompatMode.off.rustValue
+          : runConfig.oppoCompatibility.rustValue;
+      final tileOppoCameraTail = runConfig.outputMode == OutputMode.apple
+          ? OppoCameraTailMode.off.rustValue
+          : runConfig.oppoCameraTail.rustValue;
       prepared = await Isolate.run(
         () => XdRemuxFFI.prepareTiles(
-          item.inputPath,
-          oppoCompat: runConfig.outputMode == OutputMode.apple
-              ? OppoCompatMode.off.rustValue
-              : runConfig.oppoCompatibility.rustValue,
-          oppoCameraTail: runConfig.outputMode == OutputMode.apple
-              ? OppoCameraTailMode.off.rustValue
-              : runConfig.oppoCameraTail.rustValue,
+          tileInputPath,
+          oppoCompat: tileOppoCompat,
+          oppoCameraTail: tileOppoCameraTail,
           progressHandle: handle,
         ),
       );
@@ -3664,49 +3864,28 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _retryFailed() {
     if (!_canEditQueue) return;
-    bool hadFailed = false;
-    for (int i = 0; i < _queue.length; i++) {
-      if (_queue[i].status == QueueItemStatus.failed) {
-        _queue[i].status = QueueItemStatus.pending;
-        _queue[i].errorMessage = null;
-        _queue[i].startedAt = null;
-        _queue[i].finishedAt = null;
-        hadFailed = true;
-      }
-    }
-    if (hadFailed) _refreshOutputPaths();
+    // Failed items are already batch candidates. Keep their error state
+    // visible through preflight; only the confirmed execution round consumes
+    // it for the IDs actually selected.
+    unawaited(_startConversion());
   }
 
   void _reconvertAll() {
     if (!_canEditQueue) return;
-    setState(() {
-      for (int i = 0; i < _queue.length; i++) {
-        final item = _queue[i];
-        if (item.status.isTerminal) {
-          item.status = QueueItemStatus.pending;
-          item.errorMessage = null;
-          item.startedAt = null;
-          item.finishedAt = null;
-          item.progress = null;
-          final photoResolution = resolveAndApplyPhotoSettings(_config, item);
-          item.outputPath = photoResolution.effectiveConfig.outputPathFor(
-            item.inputPath,
-            fallbackDir: _androidOutputDir,
-            captureModeFolderName: item.captureModeFolderName,
-            appleLivePhotoMode: photoResolution.appleLivePhotoMode,
-            hasAppleLiveMovie: item.hasAppleLivePair,
-            managedTransferLivePhoto: isTransferLivePhotoInput(
-              item.inputPath, item.appleLiveMoviePath,
-            ),
-          );
-          item.outputPlanStatus = File(item.outputPath).existsSync()
-              ? OutputPlanStatus.willOverwriteExisting
-              : OutputPlanStatus.ready;
-        }
-      }
-    });
-    _validateOutputPlans();
-    _updateStatusText();
+    final terminalIds = <String>{
+      for (final item in _queue)
+        if (item.status.isTerminal) item.id,
+    };
+    if (terminalIds.isEmpty) return;
+    // The button itself is the explicit redo intent. Preflight still gets its
+    // overwrite confirmation, and cancelling it leaves every terminal state
+    // untouched; only confirmed round membership consumes the intent.
+    unawaited(_startConversion(explicitRerunIds: terminalIds));
+  }
+
+  void _removeItemById(String itemId) {
+    final index = _queue.indexWhere((item) => item.id == itemId);
+    if (index >= 0) _removeItem(index);
   }
 
   void _removeItem(int index) {
@@ -4235,85 +4414,115 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return SafeArea(
           child: SingleChildScrollView(
             child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (Platform.isAndroid || Platform.isIOS)
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (Platform.isAndroid || Platform.isIOS)
+                  ListTile(
+                    leading: const Icon(Icons.photo_library),
+                    title: Text(
+                      hasLivePhotoOutput(item)
+                          ? (Platform.isIOS
+                                ? t('保存 Live Photo', 'Save Live Photo')
+                                : t('保存 HEIF + MOV', 'Save HEIF + MOV'))
+                          : t('保存到相册', 'Save to gallery'),
+                    ),
+                    subtitle: Text(_galleryAlbumSubtitle(item)),
+                    onTap: () => Navigator.pop(ctx, _OutputAction.save),
+                  ),
                 ListTile(
-                  leading: const Icon(Icons.photo_library),
-                  title: Text(hasLivePhotoOutput(item)
-                      ? (Platform.isIOS ? t('保存 Live Photo', 'Save Live Photo') : t('保存 HEIF + MOV', 'Save HEIF + MOV'))
-                      : t('保存到相册', 'Save to gallery')),
-                  subtitle: Text(_galleryAlbumSubtitle(item)),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.save),
+                  leading: const Icon(Icons.share),
+                  title: Text(
+                    hasLivePhotoOutput(item)
+                        ? (livePhotoBundleDir(item.outputPath) != null
+                              ? t('分享 .pvt 包', 'Share .pvt bundle')
+                              : t('分享配对原文件', 'Share paired originals'))
+                        : t('分享', 'Share'),
+                  ),
+                  subtitle: hasLivePhotoOutput(item)
+                      ? Text(
+                          livePhotoBundleDir(item.outputPath) != null
+                              ? (sharesLivePhotoBundleDirectly(
+                                      Platform.operatingSystem,
+                                    )
+                                    ? t(
+                                        '直接发送 .pvt 包，苹果设备收到即为 Live Photo',
+                                        'Sends the .pvt bundle; Apple devices receive one Live Photo',
+                                      )
+                                    : t(
+                                        '打包为 zip 发送；在 Mac 上解压后可导入照片',
+                                        'Sent as a zip; unzip on a Mac and import into Photos',
+                                      ))
+                              : t(
+                                  '一起发送 HEIF + MOV，不是仅静图',
+                                  'Send HEIF + MOV together, not just the still',
+                                ),
+                        )
+                      : PlatformX.isOhos
+                      ? Text(t('以文件发送原件', 'Send the original as a file'))
+                      : null,
+                  onTap: () => Navigator.pop(ctx, _OutputAction.share),
                 ),
-              ListTile(
-                leading: const Icon(Icons.share),
-                title: Text(hasLivePhotoOutput(item)
-                    ? (livePhotoBundleDir(item.outputPath) != null
-                        ? t('分享 .pvt 包', 'Share .pvt bundle')
-                        : t('分享配对原文件', 'Share paired originals'))
-                    : t('分享', 'Share')),
-                subtitle: hasLivePhotoOutput(item)
-                    ? Text(livePhotoBundleDir(item.outputPath) != null
-                        ? (sharesLivePhotoBundleDirectly(Platform.operatingSystem)
-                            ? t('直接发送 .pvt 包，苹果设备收到即为 Live Photo', 'Sends the .pvt bundle; Apple devices receive one Live Photo')
-                            : t('打包为 zip 发送；在 Mac 上解压后可导入照片', 'Sent as a zip; unzip on a Mac and import into Photos'))
-                        : t('一起发送 HEIF + MOV，不是仅静图', 'Send HEIF + MOV together, not just the still'))
-                    : PlatformX.isOhos
-                    ? Text(t('以文件发送原件', 'Send the original as a file'))
-                    : null,
-                onTap: () => Navigator.pop(ctx, _OutputAction.share),
-              ),
-              if (TransferBindings.available)
+                if (TransferBindings.available)
+                  ListTile(
+                    leading: const Icon(Icons.send),
+                    title: Text(t('局域网发送', 'Send over LAN')),
+                    subtitle: Text(
+                      t(
+                        '发送转换结果；原文件可在互传页添加',
+                        'Sends the converted file; add originals on the transfer page',
+                      ),
+                    ),
+                    onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
+                  ),
+                if (Platform.isMacOS)
+                  ListTile(
+                    leading: const Icon(Icons.folder_open),
+                    title: Text(t('在访达中显示', 'Reveal in Finder')),
+                    subtitle: Text(
+                      livePhotoBundleDir(item.outputPath) != null
+                          ? t(
+                              '定位生成的 .pvt 实况包',
+                              'Show the generated .pvt bundle',
+                            )
+                          : t('定位已转换的输出文件', 'Show the converted output file'),
+                    ),
+                    onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
+                  ),
                 ListTile(
-                  leading: const Icon(Icons.send),
-                  title: Text(t('局域网发送', 'Send over LAN')),
-                  subtitle: Text(t('发送转换结果；原文件可在互传页添加', 'Sends the converted file; add originals on the transfer page')),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
-                ),
-              if (Platform.isMacOS)
-                ListTile(
-                  leading: const Icon(Icons.folder_open),
-                  title: Text(t('在访达中显示', 'Reveal in Finder')),
+                  leading: const Icon(Icons.open_in_new),
+                  title: Text(t('打开', 'Open')),
                   subtitle: Text(
-                    livePhotoBundleDir(item.outputPath) != null
-                        ? t('定位生成的 .pvt 实况包', 'Show the generated .pvt bundle')
-                        : t('定位已转换的输出文件', 'Show the converted output file'),
+                    Platform.isMacOS
+                        ? t('用系统默认应用打开', 'Open with system default app')
+                        : t('用系统图库打开', 'Open with system gallery'),
                   ),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
+                  onTap: () => Navigator.pop(ctx, _OutputAction.open),
                 ),
-              ListTile(
-                leading: const Icon(Icons.open_in_new),
-                title: Text(t('打开', 'Open')),
-                subtitle: Text(
-                  Platform.isMacOS
-                      ? t('用系统默认应用打开', 'Open with system default app')
-                      : t('用系统图库打开', 'Open with system gallery'),
-                ),
-                onTap: () => Navigator.pop(ctx, _OutputAction.open),
-              ),
-              ListTile(
-                leading: const Icon(Icons.info_outline),
-                title: Text(t('照片详情', 'Photo details')),
-                subtitle: Text(
-                  t('查看 EXIF、HDR 及实况参数', 'View EXIF, HDR, and live photo parameters'),
-                ),
-                onTap: () => Navigator.pop(ctx, _OutputAction.details),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.refresh),
-                title: Text(t('重新转换', 'Re-convert')),
-                subtitle: Text(
-                  t(
-                    '按当前设置重新转换并覆盖旧输出',
-                    'Re-convert with current settings and overwrite',
+                ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: Text(t('照片详情', 'Photo details')),
+                  subtitle: Text(
+                    t(
+                      '查看 EXIF、HDR 及实况参数',
+                      'View EXIF, HDR, and live photo parameters',
+                    ),
                   ),
+                  onTap: () => Navigator.pop(ctx, _OutputAction.details),
                 ),
-                onTap: () => Navigator.pop(ctx, _OutputAction.reconvert),
-              ),
-            ],
-          ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.refresh),
+                  title: Text(t('重新转换', 'Re-convert')),
+                  subtitle: Text(
+                    t(
+                      '按当前设置重新转换并覆盖旧输出',
+                      'Re-convert with current settings and overwrite',
+                    ),
+                  ),
+                  onTap: () => Navigator.pop(ctx, _OutputAction.reconvert),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -4363,8 +4572,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           );
         }
       case _OutputAction.reconvert:
-        final index = _queue.indexOf(item);
-        if (index >= 0) _retryItem(index);
+        unawaited(convertQueueItem(item.id, explicitRerun: true));
     }
   }
 
@@ -4393,32 +4601,30 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ? _buildMobileActionBar(theme)
               : null,
           body: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: _buildDropTarget(
-                        context,
-                        _buildBody(theme, compact),
-                      ),
-                    ),
-                    // Overlays sit above the home indicator: the body runs to
-                    // the screen edge once the bottom bar is gone.
-                    if (_hasVerticalBar)
-                      Positioned(
-                        left: _verticalBarOnLeft ? 6 : null,
-                        right: _verticalBarOnLeft ? null : 6,
-                        bottom: 10 + _overlayBottomInset(compact),
-                        child: _buildTrailingBar(theme),
-                      ),
-                    if (!_hasVerticalBar && _floatPrimaryAction)
-                      Positioned(
-                        right: 20 +
-                            MediaQuery.paddingOf(context).right +
-                            (_showSidePalette ? 56 : 0),
-                        bottom: 20 + _overlayBottomInset(compact),
-                        child: _buildPrimaryFab(theme),
-                      ),
-                  ],
+            children: [
+              Positioned.fill(
+                child: _buildDropTarget(context, _buildBody(theme, compact)),
+              ),
+              // Overlays sit above the home indicator: the body runs to
+              // the screen edge once the bottom bar is gone.
+              if (_hasVerticalBar)
+                Positioned(
+                  left: _verticalBarOnLeft ? 6 : null,
+                  right: _verticalBarOnLeft ? null : 6,
+                  bottom: 10 + _overlayBottomInset(compact),
+                  child: _buildTrailingBar(theme),
                 ),
+              if (!_hasVerticalBar && _floatPrimaryAction)
+                Positioned(
+                  right:
+                      20 +
+                      MediaQuery.paddingOf(context).right +
+                      (_showSidePalette ? 56 : 0),
+                  bottom: 20 + _overlayBottomInset(compact),
+                  child: _buildPrimaryFab(theme),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -5486,8 +5692,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 label: Text(t('重新尝试', 'Retry')),
                 onPressed: () {
                   Navigator.pop(ctx);
-                  final index = _queue.indexOf(item);
-                  if (index >= 0) _retryItem(index);
+                  unawaited(convertQueueItem(item.id));
                 },
               ),
             ),
@@ -5586,34 +5791,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _showPendingActions(item);
       }
     }
-  }
-
-  void _retryItem(int index) {
-    if (index < 0 || index >= _queue.length) return;
-    setState(() {
-      final item = _queue[index];
-      item.status = QueueItemStatus.pending;
-      item.errorMessage = null;
-      item.startedAt = null;
-      item.finishedAt = null;
-      item.progress = null;
-      final photoResolution = resolveAndApplyPhotoSettings(_config, item);
-      item.outputPath = photoResolution.effectiveConfig.outputPathFor(
-        item.inputPath,
-        fallbackDir: _androidOutputDir,
-        captureModeFolderName: item.captureModeFolderName,
-        appleLivePhotoMode: photoResolution.appleLivePhotoMode,
-        hasAppleLiveMovie: item.hasAppleLivePair,
-        managedTransferLivePhoto: isTransferLivePhotoInput(
-          item.inputPath, item.appleLiveMoviePath,
-        ),
-      );
-      item.outputPlanStatus = File(item.outputPath).existsSync()
-          ? OutputPlanStatus.willOverwriteExisting
-          : OutputPlanStatus.ready;
-    });
-    _validateOutputPlans();
-    _updateStatusText();
   }
 
   Widget _buildFooter(ThemeData theme) {

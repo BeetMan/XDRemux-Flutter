@@ -1099,6 +1099,7 @@ class XdRemuxFFI {
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
     bool applePortrait = false,
+    String? hevcEncoder,
     int progressHandle = 0,
   }) {
     final inPtr = inputPath.toNativeUtf8();
@@ -1112,6 +1113,7 @@ class XdRemuxFFI {
       'applePhotographicStyles': applePhotographicStyles,
       'applePhotographicStyles3': applePhotographicStyles3,
       'applePortrait': applePortrait,
+      if (hevcEncoder != null) 'hevcEncoder': hevcEncoder,
     }).toNativeUtf8();
     ffi.Pointer<Utf8> report = ffi.nullptr;
     try {
