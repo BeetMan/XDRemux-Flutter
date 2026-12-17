@@ -455,6 +455,32 @@ class _PreflightIssue {
       : t('$fileName：$title（$detail）', '$fileName: $title ($detail)');
 }
 
+class _RoundPlanEvaluation {
+  final bool batch;
+  final bool explicitRerun;
+  final PhotoQueuePlanSnapshot snapshot;
+  final List<PhotoExecutionTask> tasks;
+  final List<(QueueItem, PhotoItemPlan)> blockedItems;
+  final List<_PreflightIssue> issues;
+  final bool hasGlobalBlocking;
+  final String fingerprint;
+
+  const _RoundPlanEvaluation({
+    required this.batch,
+    required this.explicitRerun,
+    required this.snapshot,
+    required this.tasks,
+    required this.blockedItems,
+    required this.issues,
+    required this.hasGlobalBlocking,
+    required this.fingerprint,
+  });
+
+  bool get canRun => tasks.isNotEmpty && !hasGlobalBlocking;
+  bool get hasBlockedItems => blockedItems.isNotEmpty;
+  bool get hasWarnings => issues.any((issue) => !issue.isBlocking);
+}
+
 // ============================================================================
 // HomePage
 // ============================================================================
@@ -1992,247 +2018,612 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  OutputPlanStatus _computeOutputPlan(String inputPath, String outputPath) {
-    try {
-      final inputFile = File(inputPath);
-      if (!inputFile.existsSync()) return OutputPlanStatus.inputMissing;
-      // An empty file-name suffix with output next to the source turns
-      // IMG_1.HEIC into IMG_1.heic: on a case-insensitive volume that is the
-      // original itself, which conversion would delete first.
-      if (outputWouldOverwriteInput(inputPath, outputPath)) {
-        return OutputPlanStatus.outputIsInput;
-      }
-
-      final outputFile = File(outputPath);
-      final parent = outputFile.parent;
-      if (parent.existsSync() &&
-          !parent.path.endsWith(Platform.pathSeparator)) {
-        try {
-          if (FileSystemEntity.typeSync(parent.path) !=
-              FileSystemEntityType.directory) {
-            return OutputPlanStatus.outputParentIsFile;
-          }
-        } catch (_) {}
-      }
-
-      if (!outputFile.existsSync()) return OutputPlanStatus.ready;
-
-      if (_config.skipExisting) {
-        return OutputPlanStatus.skipsExistingValidOutput;
-      }
-      return OutputPlanStatus.willOverwriteExisting;
-    } catch (_) {
-      return OutputPlanStatus.ready;
+  void _applyPhotoItemPlan(QueueItem item, PhotoItemPlan plan) {
+    // Completed outputs keep the concrete modes that produced them. A later
+    // inherited default must not make a completed Google single file look
+    // like an Apple Live pair merely because the next run would use that mode.
+    final publishedResult =
+        item.status == QueueItemStatus.converted ||
+        item.status == QueueItemStatus.skippedExisting;
+    if (!publishedResult) {
+      item.applyPhotoSettingsResolution(plan.resolution);
     }
+    item.outputPath = plan.outputPath;
+    item.outputPlanStatus = outputPlanStatusFor(plan);
   }
 
+  PhotoItemPlan _buildCurrentPhotoPlan(
+    QueueItem item, {
+    bool forceRerun = false,
+  }) {
+    return buildPhotoItemPlan(
+      item,
+      _config,
+      fallbackDir: _androidOutputDir,
+      forceRerun: forceRerun || item.redoPending,
+    );
+  }
+
+  /// Pairing/unpairing changes the source capabilities, so admission must be
+  /// evaluated again even when the requested layer fingerprint is unchanged.
+  Future<void> _replanItemAfterCapabilityChange(QueueItem item) async {
+    await _assessItemAdmission(item, force: true);
+    final plan = _buildCurrentPhotoPlan(item);
+    _applyPhotoItemPlan(item, plan);
+  }
+
+  /// Refresh every visible output diagnostic from the artifact-aware queue
+  /// snapshot. Active-round items are deliberately left untouched so their
+  /// confirmed paths and modes cannot be rewritten by later global edits.
   void _validateOutputPlans() {
-    // Mark duplicate output paths
-    final seen = <String, List<int>>{};
-    for (int i = 0; i < _queue.length; i++) {
-      final item = _queue[i];
-      if (item.status == QueueItemStatus.pending ||
-          item.status == QueueItemStatus.failed ||
-          item.status == QueueItemStatus.cancelled) {
-        seen.putIfAbsent(item.outputPath, () => []).add(i);
-      }
-    }
-    for (final entry in seen.values) {
-      if (entry.length > 1) {
-        for (final i in entry) {
-          _queue[i].outputPlanStatus = OutputPlanStatus.duplicateOutput;
-        }
-      }
-    }
+    final snapshot = buildPhotoQueuePlanSnapshot(
+      _queue,
+      _config,
+      fallbackDir: _androidOutputDir,
+      forceRerunIds: {
+        for (final item in _queue)
+          if (item.redoPending) item.id,
+      },
+    );
+    _applyPlanSnapshotToQueue(snapshot);
+  }
+
+  void _markTerminalItemForRedo(QueueItem item) {
+    if (!item.status.isTerminal) return;
+    item.redoPending = true;
+    item.status = QueueItemStatus.pending;
+    item.errorMessage = null;
+    item.startedAt = null;
+    item.finishedAt = null;
+    item.progress = null;
+  }
+
+  void _reassessAndReplanItem(
+    QueueItem item, {
+    bool force = false,
+    void Function()? afterPersist,
+  }) {
+    unawaited(
+      _assessItemAdmission(item, force: force).then((_) {
+        if (!mounted) return;
+        setState(() {
+          final plan = _buildCurrentPhotoPlan(item);
+          _applyPhotoItemPlan(item, plan);
+          _validateOutputPlans();
+        });
+        _syncCheckpointQueueItems();
+        afterPersist?.call();
+      }),
+    );
+  }
+
+  /// B2/B3 production edit entry: mutate the conversion-options group for
+  /// exactly [itemId]. The first edit snapshots the current global defaults
+  /// inside that item; merely reading a plan never creates this override.
+  bool updatePhotoOptionsForItem(
+    String itemId,
+    PhotoOptions Function(PhotoOptions options) update,
+  ) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null) return false;
+    setState(() {
+      item.updatePhotoOptions(_config, update);
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _syncCheckpointQueueItems();
+    _reassessAndReplanItem(item);
+    return true;
+  }
+
+  /// Restore inheritance for all per-photo settings of exactly [itemId].
+  /// A no-op reset leaves the item untouched; resetting a completed custom
+  /// output is an explicit redo intent, while its old files stay protected.
+  bool resetPhotoSettingsForItem(String itemId) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || !item.hasCustomPhotoSettings) return false;
+    setState(() {
+      item.resetPhotoSettings();
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _syncCheckpointQueueItems();
+    _reassessAndReplanItem(item, force: true);
+    return true;
+  }
+
+  bool setMotionPhotoModeForItem(String itemId, MotionPhotoMode mode) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || item.motionPhoto == null) return false;
+    _changeMotionMode(item, mode);
+    return true;
+  }
+
+  bool setAppleLivePhotoModeForItem(String itemId, AppleLivePhotoMode mode) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || !item.hasAppleLivePair) return false;
+    _changeAppleLiveMode(item, mode);
+    return true;
+  }
+
+  bool followOutputTargetForAppleLivePhotoItem(String itemId) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || !item.hasAppleLivePair) return false;
+    setState(() {
+      item.followOutputTargetForAppleLivePhoto();
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _syncCheckpointQueueItems();
+    _reassessAndReplanItem(item, force: true);
+    return true;
   }
 
   void _changeMotionMode(QueueItem item, MotionPhotoMode? mode) {
     if (mode == null || !_canEditQueue) return;
-    setState(() => item.overrideMotionPhotoMode(mode));
+    setState(() {
+      item.overrideMotionPhotoMode(mode);
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _syncCheckpointQueueItems();
+    _reassessAndReplanItem(item);
   }
 
   void _changeAppleLiveMode(QueueItem item, AppleLivePhotoMode? mode) {
     if (mode == null || !_canEditQueue) return;
     setState(() {
       item.overrideAppleLivePhotoMode(mode);
-      item.status = QueueItemStatus.pending;
-      item.errorMessage = null;
-      final photoResolution = resolveAndApplyPhotoSettings(_config, item);
-      item.outputPath = photoResolution.effectiveConfig.outputPathFor(
-        item.inputPath,
-        fallbackDir: _androidOutputDir,
-        captureModeFolderName: item.captureModeFolderName,
-        appleLivePhotoMode: photoResolution.appleLivePhotoMode,
-        hasAppleLiveMovie: item.hasAppleLivePair,
-        managedTransferLivePhoto: isTransferLivePhotoInput(
-          item.inputPath, item.appleLiveMoviePath,
-        ),
-      );
-      item.outputPlanStatus = _computeOutputPlan(item.inputPath, item.outputPath);
+      if (item.status != QueueItemStatus.running) {
+        _markTerminalItemForRedo(item);
+      }
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    if (isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
-      unawaited(_saveTransferQueue().catchError((Object _) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(t('无法保存队列设置', 'Could not save queue settings'))),
-          );
+    _syncCheckpointQueueItems();
+    _reassessAndReplanItem(
+      item,
+      force: true,
+      afterPersist: () {
+        if (isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
+          _saveTransferQueue().catchError((Object _) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(t('无法保存队列设置', 'Could not save queue settings')),
+                ),
+              );
+            }
+          });
         }
-      }));
-    }
+      },
+    );
   }
 
   void _refreshOutputPaths({bool refreshAll = false}) {
     _preflightIssues.clear();
+    final admissionChecks = <Future<void>>[];
     for (int i = 0; i < _queue.length; i++) {
       final item = _queue[i];
+      if (_activeRound?.contains(item.id) == true) continue;
       if (item.status == QueueItemStatus.running) continue;
       if (refreshAll ||
           item.status == QueueItemStatus.pending ||
           item.status == QueueItemStatus.failed ||
           item.status == QueueItemStatus.cancelled) {
-        final photoResolution = resolveAndApplyPhotoSettings(_config, item);
-        item.outputPath = photoResolution.effectiveConfig.outputPathFor(
-          item.inputPath,
-          fallbackDir: _androidOutputDir,
-          captureModeFolderName: item.captureModeFolderName,
-          appleLivePhotoMode: photoResolution.appleLivePhotoMode,
-          hasAppleLiveMovie: item.hasAppleLivePair,
-          managedTransferLivePhoto: isTransferLivePhotoInput(
-            item.inputPath, item.appleLiveMoviePath,
-          ),
-        );
-        item.outputPlanStatus = _computeOutputPlan(
-          item.inputPath,
-          item.outputPath,
-        );
+        final plan = _buildCurrentPhotoPlan(item);
+        _applyPhotoItemPlan(item, plan);
+        if (item.admissionProbeFingerprint !=
+            _admissionFingerprintFor(plan.resolution)) {
+          admissionChecks.add(_assessItemAdmission(item));
+        }
       }
     }
     _validateOutputPlans();
-    setState(() {});
+    if (mounted) setState(() {});
+    if (admissionChecks.isNotEmpty) {
+      unawaited(
+        Future.wait(admissionChecks).then((_) {
+          if (!mounted) return;
+          _refreshOutputPaths();
+        }),
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Conversion preflight and execution
   // ---------------------------------------------------------------------------
 
-  List<_PreflightIssue> _collectPreflightIssues() {
-    final issues = <_PreflightIssue>[];
-    final runnable = _queue.where(
-      (item) =>
-          item.status == QueueItemStatus.pending ||
-          item.status == QueueItemStatus.failed ||
-          item.status == QueueItemStatus.cancelled,
-    );
-
-    if (runnable.isEmpty) {
-      issues.add(
-        _PreflightIssue(
-          severity: _PreflightSeverity.blocking,
-          title: t('没有待处理文件', 'No pending files'),
-          detail: t('请先添加照片，或重试失败项目。', 'Add photos first, or retry failed items.'),
-        ),
-      );
-      return issues;
+  QueueItem? _queueItemById(String id) {
+    for (final item in _queue) {
+      if (item.id == id) return item;
     }
-
-    for (final item in runnable) {
-      final file = File(item.inputPath);
-      if (!file.existsSync()) {
-        issues.add(
-          _PreflightIssue(
-            severity: _PreflightSeverity.blocking,
-            title: t('输入文件不可用', 'Input file unavailable'),
-            fileName: item.fileName,
-            detail: t('文件不存在或临时源已失效。请重新添加该文件。', 'File does not exist or the temporary source is gone. Re-add the file.'),
-          ),
-        );
-        continue;
-      }
-      if (!isSupportedInputPath(item.inputPath)) {
-        issues.add(
-          _PreflightIssue(
-            severity: _PreflightSeverity.blocking,
-            title: t('输入格式不支持', 'Unsupported input format'),
-            fileName: item.fileName,
-            detail: t('仅支持 HEIC / HEIF 文件。', 'Only HEIC / HEIF files are supported.'),
-          ),
-        );
-      }
-      if (item.outputPlanStatus.blocksConversion) {
-        issues.add(
-          _PreflightIssue(
-            severity: _PreflightSeverity.blocking,
-            title: t('输出计划不可用', 'Output plan unavailable'),
-            fileName: item.fileName,
-            detail: item.outputPlanStatus.displayName,
-          ),
-        );
-      } else if (item.outputPlanStatus ==
-          OutputPlanStatus.willOverwriteExisting) {
-        issues.add(
-          _PreflightIssue(
-            severity: _PreflightSeverity.warning,
-            title: t('将覆盖已有输出', 'Will overwrite existing output'),
-            fileName: item.fileName,
-            detail: t('输出文件已存在，继续后会覆盖它。', 'The output file already exists and will be overwritten.'),
-          ),
-        );
-      }
-    }
-
-    if (!_backendCapabilities.isAvailable(_config.backend)) {
-      issues.add(
-        _PreflightIssue(
-          severity: _PreflightSeverity.blocking,
-          title: t('转换后端不可用', 'Conversion backend unavailable'),
-          detail: _backendCapabilities.statusFor(_config.backend),
-        ),
-      );
-    }
-    return issues;
+    return null;
   }
 
-  Future<bool> _runPreflight() async {
-    final issues = _collectPreflightIssues();
-    if (!mounted) return false;
+  bool _roundSelectableStatus(QueueItemStatus status) =>
+      status == QueueItemStatus.pending ||
+      status == QueueItemStatus.failed ||
+      status == QueueItemStatus.cancelled;
+
+  void _applyPlanSnapshotToQueue(PhotoQueuePlanSnapshot snapshot) {
+    for (final item in _queue) {
+      if (_activeRound?.contains(item.id) == true) continue;
+      final plan = snapshot.byItemId[item.id];
+      if (plan != null) _applyPhotoItemPlan(item, plan);
+    }
+  }
+
+  String _planBlockTitle(PhotoPlanBlock block, QueueItem item) {
+    if (block.kind == PhotoPlanBlockKind.admissionBlocked) {
+      final message = item.admissionIssue?.message ?? block.message;
+      final separator = message.indexOf('：');
+      if (separator > 0) return message.substring(0, separator);
+      return t(
+        '当前设置无法应用于这张照片',
+        'The current settings cannot be applied to this photo',
+      );
+    }
+    return switch (block.kind) {
+      PhotoPlanBlockKind.inputMissing => t('输入文件不可用', 'Input file unavailable'),
+      PhotoPlanBlockKind.unsupportedInput => t(
+        '输入格式不支持',
+        'Unsupported input format',
+      ),
+      PhotoPlanBlockKind.admissionChecking => t(
+        '仍在检查设置',
+        'Settings are still being checked',
+      ),
+      PhotoPlanBlockKind.admissionBlocked => t(
+        '当前设置无法应用',
+        'Settings cannot be applied',
+      ),
+      PhotoPlanBlockKind.outputIsInput => t(
+        '输出会覆盖原图',
+        'Output would overwrite the original',
+      ),
+      PhotoPlanBlockKind.outputParentIsFile => t(
+        '输出路径不可用',
+        'Output path unavailable',
+      ),
+      PhotoPlanBlockKind.duplicateOutput => t('输出路径冲突', 'Output path conflict'),
+      PhotoPlanBlockKind.protectedInput => t(
+        '输出会覆盖另一输入',
+        'Output would overwrite another input',
+      ),
+      PhotoPlanBlockKind.protectedOutput => t(
+        '输出会覆盖已有成品',
+        'Output would overwrite a published result',
+      ),
+    };
+  }
+
+  String _planBlockDetail(PhotoPlanBlock block) {
+    final otherName = block.otherItemId == null
+        ? null
+        : _queueItemById(block.otherItemId!)?.fileName;
+    final base = switch (block.kind) {
+      PhotoPlanBlockKind.inputMissing => t(
+        '文件不存在或临时源已失效。请重新添加该文件。',
+        'File does not exist or the temporary source is gone. Re-add the file.',
+      ),
+      PhotoPlanBlockKind.unsupportedInput => t(
+        '仅支持 HEIC / HEIF / JPEG 文件。',
+        'Only HEIC / HEIF / JPEG files are supported.',
+      ),
+      PhotoPlanBlockKind.admissionChecking => t(
+        '请等待这张照片的最新设置检查完成。',
+        'Wait for the latest settings check for this photo to finish.',
+      ),
+      PhotoPlanBlockKind.admissionBlocked => block.message,
+      PhotoPlanBlockKind.outputIsInput => t(
+        '输出路径指向原始照片或实况视频。',
+        'The output path points at the original photo or Live Photo video.',
+      ),
+      PhotoPlanBlockKind.outputParentIsFile => t(
+        '输出路径的上一级不是文件夹。',
+        'The parent of the output path is not a directory.',
+      ),
+      PhotoPlanBlockKind.duplicateOutput => t(
+        '它与 ${otherName ?? '另一张照片'} 会写入同一路径。',
+        'It writes to the same path as ${otherName ?? 'another photo'}.',
+      ),
+      PhotoPlanBlockKind.protectedInput => t(
+        '它会覆盖 ${otherName ?? '另一张照片'} 的原始文件。',
+        'It would overwrite the original file of ${otherName ?? 'another photo'}.',
+      ),
+      PhotoPlanBlockKind.protectedOutput => t(
+        '它会覆盖 ${otherName ?? '另一张照片'} 已发布的成品。',
+        'It would overwrite a published result of ${otherName ?? 'another photo'}.',
+      ),
+    };
+    if (block.path == null || block.path!.isEmpty) return base;
+    return '$base\n${block.path}';
+  }
+
+  _RoundPlanEvaluation _buildRoundEvaluation({
+    String? itemId,
+    bool explicitRerun = false,
+    Set<String> explicitRerunIds = const <String>{},
+  }) {
+    final batch = itemId == null;
+    final forceRerunIds = <String>{
+      for (final item in _queue)
+        if (item.redoPending) item.id,
+      if (batch) ...explicitRerunIds,
+      if (!batch && explicitRerun) itemId,
+    };
+    final snapshot = buildPhotoQueuePlanSnapshot(
+      _queue,
+      _config,
+      fallbackDir: _androidOutputDir,
+      forceRerunIds: forceRerunIds,
+    );
+
+    final candidates = <QueueItem>[];
+    QueueItem? singleItem;
+    if (batch) {
+      candidates.addAll(
+        _queue.where(
+          (item) =>
+              _roundSelectableStatus(item.status) ||
+              explicitRerunIds.contains(item.id),
+        ),
+      );
+    } else {
+      singleItem = _queueItemById(itemId);
+      if (singleItem != null && singleItem.status != QueueItemStatus.running) {
+        final successful =
+            singleItem.status == QueueItemStatus.converted ||
+            singleItem.status == QueueItemStatus.skippedExisting ||
+            singleItem.status == QueueItemStatus.skippedPolicy;
+        if ((successful && explicitRerun) ||
+            (!successful && _roundSelectableStatus(singleItem.status))) {
+          candidates.add(singleItem);
+        }
+      }
+    }
+
+    final tasks = batch
+        ? selectBatchTasks(_queue, snapshot, explicitRerunIds: explicitRerunIds)
+        : [
+            if (singleItem != null && candidates.isNotEmpty)
+              ?selectSingleTask(
+                singleItem,
+                snapshot,
+                explicitRerun: explicitRerun,
+              ),
+          ];
+    final selectedIds = tasks.map((task) => task.itemId).toSet();
+    final blockedItems = <(QueueItem, PhotoItemPlan)>[
+      for (final item in candidates)
+        if (!selectedIds.contains(item.id) &&
+            snapshot.byItemId[item.id] != null)
+          (item, snapshot.byItemId[item.id]!),
+    ];
+
+    final issues = <_PreflightIssue>[];
+    var hasGlobalBlocking = false;
+    if (candidates.isEmpty) {
+      hasGlobalBlocking = true;
+      issues.add(
+        _PreflightIssue(
+          severity: _PreflightSeverity.blocking,
+          title: batch
+              ? t('没有待处理文件', 'No pending files')
+              : t('这张照片不能执行', 'This photo cannot run'),
+          detail: batch
+              ? t('请先添加照片，或重试失败项目。', 'Add photos first, or retry failed items.')
+              : singleItem == null
+              ? t('任务已不在当前队列中。', 'The task is no longer in the queue.')
+              : t(
+                  '当前状态不支持这次执行；成功的照片需要明确重新转换。',
+                  'The current state cannot be executed; a successful photo needs an explicit re-conversion.',
+                ),
+        ),
+      );
+    }
+
+    for (final (item, plan) in blockedItems) {
+      for (final block in plan.blockers) {
+        issues.add(
+          _PreflightIssue(
+            severity: _PreflightSeverity.blocking,
+            title: _planBlockTitle(block, item),
+            fileName: item.fileName,
+            detail: _planBlockDetail(block),
+          ),
+        );
+      }
+    }
+
+    if (tasks.isNotEmpty) {
+      final backends = tasks.map((task) => task.config.backend).toSet();
+      for (final backend in backends) {
+        if (!_backendCapabilities.isAvailable(backend)) {
+          hasGlobalBlocking = true;
+          issues.add(
+            _PreflightIssue(
+              severity: _PreflightSeverity.blocking,
+              title: t('转换后端不可用', 'Conversion backend unavailable'),
+              detail: _backendCapabilities.statusFor(backend),
+            ),
+          );
+        }
+      }
+    }
+
+    for (final task in tasks) {
+      final item = _queueItemById(task.itemId);
+      if (item == null || !task.plan.willOverwriteExisting) continue;
+      final existing = task.plan.existingArtifactPaths;
+      issues.add(
+        _PreflightIssue(
+          severity: _PreflightSeverity.warning,
+          title: t('将覆盖已有输出', 'Will overwrite existing output'),
+          fileName: item.fileName,
+          detail:
+              t(
+                '输出文件已存在，继续后会覆盖它。',
+                'The output file already exists and will be overwritten.',
+              ) +
+              (existing.isEmpty
+                  ? ''
+                  : '\n${existing.take(3).join('\n')}${existing.length > 3 ? '\n…' : ''}'),
+        ),
+      );
+    }
+
+    final fingerprint = [
+      batch,
+      explicitRerun,
+      explicitRerunIds.toList()..sort(),
+      snapshot.fingerprint,
+      tasks.map((task) => task.fingerprint).join('\n'),
+      blockedItems
+          .map((entry) => '${entry.$1.id}:${entry.$2.executionFingerprint()}')
+          .join('\n'),
+      candidates.map((item) => '${item.id}:${item.status.name}').join(','),
+      issues.map((issue) => issue.displayText).join('\n'),
+    ].join('\n--\n');
+
+    return _RoundPlanEvaluation(
+      batch: batch,
+      explicitRerun: explicitRerun,
+      snapshot: snapshot,
+      tasks: tasks,
+      blockedItems: blockedItems,
+      issues: issues,
+      hasGlobalBlocking: hasGlobalBlocking,
+      fingerprint: fingerprint,
+    );
+  }
+
+  void _presentRoundIssues(_RoundPlanEvaluation evaluation) {
+    if (!mounted) return;
     setState(() {
       _preflightIssues
         ..clear()
-        ..addAll(issues);
-      if (issues.any((issue) => issue.isBlocking)) {
+        ..addAll(evaluation.issues);
+      if (evaluation.issues.any((issue) => issue.isBlocking)) {
         _statusText = t('需要修复转换前检查问题', 'Fix preflight issues to continue');
-      } else if (issues.isNotEmpty) {
+      } else if (evaluation.issues.isNotEmpty) {
         _statusText = t('转换前检查发现警告', 'Preflight warnings');
       } else {
         _statusText = t('检查通过，准备转换', 'Checks passed, ready to convert');
       }
     });
+  }
 
-    final blocking = issues.where((issue) => issue.isBlocking).toList();
-    if (blocking.isNotEmpty) {
-      await _showPreflightDialog(
-        title: t('无法开始转换', 'Cannot start conversion'),
-        issues: blocking,
-        confirmLabel: t('返回队列', 'Back to queue'),
+  /// Build, explain and confirm the executable round. No queue status is
+  /// reset here: cancellation leaves every item exactly as it was, and only a
+  /// confirmed round may consume failed/cancelled/redo state.
+  Future<_RoundPlanEvaluation?> _confirmRound({
+    String? itemId,
+    bool explicitRerun = false,
+    Set<String> explicitRerunIds = const <String>{},
+  }) async {
+    while (true) {
+      await _waitForAdmissionChecks(itemId: itemId);
+      if (!mounted) return null;
+      final evaluation = _buildRoundEvaluation(
+        itemId: itemId,
+        explicitRerun: explicitRerun,
+        explicitRerunIds: explicitRerunIds,
       );
-      return false;
-    }
-    if (issues.isEmpty) return true;
+      // Never execute a newly resolved target with an admission result for
+      // the previous request. Normally edit handlers start this probe already;
+      // this is the safety net for restore/transfer completion races.
+      final staleChecks = <Future<void>>[
+        for (final item in _queue)
+          if ((itemId == null || item.id == itemId) &&
+              _activeRound?.contains(item.id) != true)
+            if (evaluation.snapshot.byItemId[item.id] case final plan?)
+              if (!item.admissionCheckInProgress &&
+                  item.admissionProbeFingerprint !=
+                      _admissionFingerprintFor(plan.resolution))
+                _assessItemAdmission(item),
+      ];
+      if (staleChecks.isNotEmpty) {
+        await Future.wait(staleChecks);
+        continue;
+      }
+      _presentRoundIssues(evaluation);
 
-    return _showPreflightDialog(
-      title: t('开始前检查', 'Preflight check'),
-      issues: issues,
-      confirmLabel: t('继续转换', 'Continue'),
-    );
+      var proceed = false;
+      if (!evaluation.canRun) {
+        if (evaluation.issues.isNotEmpty) {
+          await _showPreflightDialog(
+            title: evaluation.batch
+                ? t('无法开始转换', 'Cannot start conversion')
+                : t('无法转换这张照片', 'Cannot convert this photo'),
+            issues: evaluation.issues,
+            confirmLabel: t('返回队列', 'Back to queue'),
+            canContinue: false,
+          );
+        }
+        return null;
+      }
+
+      if (evaluation.issues.isEmpty) {
+        proceed = true;
+      } else {
+        final confirmLabel = evaluation.hasBlockedItems
+            ? t(
+                '只转换可处理的 ${evaluation.tasks.length} 张',
+                'Convert only the ${evaluation.tasks.length} usable photos',
+              )
+            : t('继续转换', 'Continue');
+        proceed = await _showPreflightDialog(
+          title: evaluation.hasBlockedItems
+              ? t('部分照片无法转换', 'Some photos cannot be converted')
+              : t('开始前检查', 'Preflight check'),
+          issues: evaluation.issues,
+          confirmLabel: confirmLabel,
+          canContinue: true,
+        );
+      }
+      if (!proceed || !mounted) return null;
+
+      // An admission probe may have completed while the confirmation dialog
+      // was open. Never start from a stale plan: rebuild once more and show
+      // the updated confirmation when the round changed.
+      await _waitForAdmissionChecks(itemId: itemId);
+      final confirmed = _buildRoundEvaluation(
+        itemId: itemId,
+        explicitRerun: explicitRerun,
+        explicitRerunIds: explicitRerunIds,
+      );
+      if (confirmed.fingerprint == evaluation.fingerprint && confirmed.canRun) {
+        _presentRoundIssues(confirmed);
+        return confirmed;
+      }
+    }
   }
 
   Future<bool> _showPreflightDialog({
     required String title,
     required List<_PreflightIssue> issues,
     required String confirmLabel,
+    bool? canContinue,
   }) async {
-    final canContinue = issues.every((issue) => !issue.isBlocking);
+    final allowContinue =
+        canContinue ?? issues.every((issue) => !issue.isBlocking);
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -2246,7 +2637,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  canContinue
+                  allowContinue
                       ? t('以下项目需要你确认：', 'Please confirm the following:')
                       : t('请先处理以下问题后再开始：', 'Fix the following issues first:'),
                 ),
@@ -4868,7 +5259,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
             if (!_isProcessing && blocking > 0)
-              TextButton(onPressed: _runPreflight, child: Text(t('检查', 'Check'))),
+              TextButton(
+                onPressed: () => unawaited(_confirmRound()),
+                child: Text(t('检查', 'Check')),
+              ),
             if (!_isProcessing && done && _totalFiles > 0)
               TextButton.icon(
                 icon: const Icon(Icons.replay, size: 16),
