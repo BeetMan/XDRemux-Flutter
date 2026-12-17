@@ -95,6 +95,20 @@ const unnamedRows = Object.fromEntries(unnamedGallery[0].rows.map((row) => [row.
 assert.equal(unnamedRows['滤镜'], '未记录名称，调色盘');
 assert.equal(unnamedRows['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
 
+// 标准 style: camera filterEnable 0 with the palette on, and Gallery's
+// "default" command (reported as enabled: false). Neither is "off".
+const cameraStandard = vendorPrivateBlocks({
+  oppo: { filter: { enabled: false, intensity: 100, palette: true, tone: 100 } }
+});
+assert.equal(cameraStandard[0].rows.find((row) => row.label === '滤镜').text, '标准，调色盘');
+const galleryStandard = vendorPrivateBlocks({
+  oppo: {
+    filter: { enabled: true, intensity: 52, lut: 'qing_tou.bin', palette: true },
+    galleryEdit: { footerTag: 'wtmk', current: { enabled: false, palette: true, softLight: true, tone: 100 } }
+  }
+});
+assert.equal(galleryStandard[0].rows.find((row) => row.label === '滤镜').text, '标准，柔光，调色盘');
+
 const none = vendorPrivateBlocks({ oppo: { watermark: { kind: 'none' } } });
 assert.equal(none[0].rows.find((row) => row.label === '水印').text, '无');
 

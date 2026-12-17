@@ -232,6 +232,10 @@ fn rounded2(value: f64) -> Option<f64> {
     value.is_finite().then(|| (value * 100.0).round() / 100.0)
 }
 
+/// `global_key_execute_command` Gallery writes for its 标准 (Standard) style,
+/// observed on Gallery 17.31.12 (docs/validation/oppo-gallery-palette-reedit-20261217.md §9).
+const GALLERY_STANDARD_STYLE: &str = "default";
+
 /// Read Gallery's NUL-terminated `edit.project.config` JSON. The report only
 /// exposes checked editing fields, never license/temp/cache paths.
 fn gallery_edit(data: &[u8], baseline: Option<&Value>) -> Option<Value> {
@@ -304,11 +308,16 @@ fn gallery_edit(data: &[u8], baseline: Option<&Value>) -> Option<Value> {
             }
         }
     }
-    if let Some(lut) = arguments
+    let command = arguments
         .get("global_key_execute_command")
         .and_then(Value::as_str)
-        .filter(|lut| !lut.is_empty())
-    {
+        .filter(|lut| !lut.is_empty());
+    if command == Some(GALLERY_STANDARD_STYLE) {
+        // Gallery's 标准 style: no named LUT and no strength slider. Report it
+        // the way the camera's filter.info does for the same style (empty
+        // filterType, filterEnable 0), so the views read both alike.
+        current.insert("enabled".into(), json!(false));
+    } else if let Some(lut) = command {
         current.insert("enabled".into(), json!(true));
         current.insert("lut".into(), json!(lut));
         if let Some(strength) = arguments
@@ -805,6 +814,23 @@ mod tests {
             })
         );
         assert!(report["galleryEdit"].get("strength").is_none());
+    }
+
+    #[test]
+    fn gallery_standard_style_reads_like_the_camera_standard_style() {
+        // Real shape from a Gallery 标准 edit with tone 100 (report §9, 3b):
+        // the command is "default" with a 1.0 strength key.
+        let baseline = gallery_baseline_filter();
+        let config = br#"[{"effectName":"FilterEffect","arguments":{"paletteAlgoUsed":true,"portraitMaskUsed":false,"tone":100,"filter_saturation":1.0,"soft_light_type":-1,"global_key_execute_command":"default","default":1.0},"version":0.1}]"#;
+        let file =
+            gallery_wtmk_file(&[("edit.project.config", config), ("filter.info", &baseline)]);
+        let current = &inspect(&file).expect("report")["galleryEdit"]["current"];
+        assert_eq!(current["enabled"], false);
+        assert!(current.get("lut").is_none(), "{current}");
+        assert!(current.get("intensity").is_none(), "{current}");
+        assert_eq!(current["palette"], true);
+        assert_eq!(current["tone"], 100);
+        assert_eq!(current["saturation"], 1.0);
     }
 
     #[test]

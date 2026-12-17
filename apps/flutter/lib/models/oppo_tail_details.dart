@@ -162,7 +162,14 @@ class OppoTailDetails {
 
   String _filterRecipe(Map<String, dynamic> filter) {
     if (filter['enabled'] == false) {
-      return t('未启用', 'Off');
+      // No named style. With the palette active this is OPPO's 标准 style
+      // (camera filterEnable 0, Gallery "default"), which has no strength.
+      if (filter['palette'] != true) return t('未启用', 'Off');
+      return _join([
+        t('标准', 'Standard'),
+        if (filter['softLight'] == true) t('柔光', 'soft light'),
+        t('调色盘', 'palette'),
+      ]);
     }
     return _join([
       (filter['lut'] as String?) ?? t('未记录名称', 'No name recorded'),

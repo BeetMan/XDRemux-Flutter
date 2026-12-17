@@ -194,6 +194,23 @@ void main() {
       expect(unnamed['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
     });
 
+    test('标准 style reads as 标准, not off and not default', () {
+      // Camera 标准 with the palette on (filterEnable 0) and Gallery's
+      // "default" command, which Rust reports as enabled: false.
+      final camera = rowsOf({
+        'filter': {'enabled': false, 'intensity': 100, 'palette': true, 'tone': 100},
+      });
+      expect(camera['滤镜'], '标准，调色盘');
+      final gallery = rowsOf({
+        'filter': {'enabled': true, 'intensity': 52, 'lut': 'qing_tou.bin', 'palette': true},
+        'galleryEdit': {
+          'footerTag': 'wtmk',
+          'current': {'enabled': false, 'palette': true, 'softLight': true, 'tone': 100},
+        },
+      });
+      expect(gallery['滤镜'], '标准，柔光，调色盘');
+    });
+
     test('watermark kinds and a rear portrait', () {
       expect(
         rowsOf({

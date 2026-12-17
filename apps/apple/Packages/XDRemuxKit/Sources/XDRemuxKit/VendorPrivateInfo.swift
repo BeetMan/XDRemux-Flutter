@@ -121,7 +121,15 @@ public struct OppoPrivateTail: Codable, Equatable, Sendable {
     }
 
     private func filterRecipe(_ filter: OppoFilter) -> String {
-        if filter.enabled == false { return "未启用" }
+        if filter.enabled == false {
+            // No named style. With the palette active this is OPPO's 标准
+            // style (camera filterEnable 0, Gallery "default"): no strength.
+            guard filter.palette == true else { return "未启用" }
+            var parts = ["标准"]
+            if filter.softLight == true { parts.append("柔光") }
+            parts.append("调色盘")
+            return parts.joined(separator: "，")
+        }
         var parts = [filter.lut ?? "未记录名称"]
         if let intensity = filter.intensity { parts.append("强度 \(plain(intensity))") }
         if filter.softLight == true { parts.append("柔光") }

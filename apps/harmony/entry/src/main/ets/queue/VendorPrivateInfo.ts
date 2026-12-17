@@ -227,7 +227,17 @@ function watermarkRows(watermark: OppoWatermark | undefined): VendorPrivateRow[]
 
 function filterRecipe(filter: OppoFilterInfo): string {
   if (filter.enabled === false) {
-    return '未启用';
+    // No named style. With the palette active this is OPPO's 标准 style
+    // (camera filterEnable 0, Gallery "default"), which has no strength.
+    if (filter.palette !== true) {
+      return '未启用';
+    }
+    const standard: string[] = ['标准'];
+    if (filter.softLight === true) {
+      standard.push('柔光');
+    }
+    standard.push('调色盘');
+    return standard.join('，');
   }
   const parts: string[] = [filter.lut !== undefined ? filter.lut : '未记录名称'];
   if (filter.intensity !== undefined) {
