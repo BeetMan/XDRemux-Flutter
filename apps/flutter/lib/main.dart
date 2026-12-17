@@ -2891,14 +2891,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return; // Don't record non-terminal states
     }
 
-    CheckpointService.updateItemStatus(
-      _checkpoint!,
-      item.inputPath,
-      cpStatus,
-      outputPath: item.outputPath,
-      error: item.errorMessage,
-      completedTarget: item.completedTarget?.name,
-    );
+    CheckpointService.updateItemStatus(_checkpoint!, item, cpStatus);
     _saveCheckpoint();
   }
 

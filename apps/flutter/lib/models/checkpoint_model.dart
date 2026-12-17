@@ -103,13 +103,13 @@ class CheckpointItem {
   /// Motion Photo detection result (null when not a Motion Photo) and the
   /// per-card handling mode, so restore reproduces the exact queue state.
   final Map<String, dynamic>? motionPhoto;
-  final String motionPhotoMode;
+  String motionPhotoMode;
 
   /// Verified Apple Live Photo companion video and chosen Google Motion Photo
   /// export target, persisted so resuming restores the exact pair & format.
   final String? appleLiveMoviePath;
   final String? queueId;
-  final String appleLivePhotoMode;
+  String appleLivePhotoMode;
 
   /// Per-photo conversion-options snapshot. Null means the photo inherits the
   /// current global target/quality/Apple editing defaults.

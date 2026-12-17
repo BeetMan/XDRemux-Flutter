@@ -490,10 +490,8 @@ void main() {
 
       CheckpointService.updateItemStatus(
         checkpoint,
-        item.inputPath,
+        item,
         CheckpointItemStatus.converted,
-        outputPath: item.outputPath,
-        completedTarget: item.completedTarget?.name,
       );
       final updated = checkpoint.items.single;
       expect(updated.status, CheckpointItemStatus.converted);
@@ -503,6 +501,49 @@ void main() {
 
       final wire = Checkpoint.fromJsonl(checkpoint.toJsonl())!;
       expect(wire.items.single.completedTarget, 'appleHeic');
+    });
+
+    test('resume uses the modes in effect when each output was written', () {
+      final pair = photoItem('pair', appleLivePair: true);
+      final embedded = photoItem('embedded', motionPhoto: true);
+      final items = [pair, embedded];
+      final initial = configWithTarget(OutputTarget.appleHeic);
+      for (final item in items) {
+        resolveAndApplyPhotoSettings(initial, item);
+      }
+      final checkpoint = Checkpoint(
+        header: CheckpointHeader(
+          configHash: 'initial',
+          totalJobs: items.length,
+          startedAt: DateTime.utc(2026),
+          appVersion: '0.4.8',
+        ),
+        items: CheckpointService.createItemsFromQueue(items),
+      );
+      final changed = configWithTarget(
+        OutputTarget.oppoHeic,
+        motionPhotoDefaultMode: MotionPhotoMode.still,
+      );
+      pair.outputPath = '/out/pair_MP.heic';
+      for (final item in items) {
+        resolveAndApplyPhotoSettings(changed, item);
+        CheckpointService.updateItemStatus(
+          checkpoint,
+          item,
+          CheckpointItemStatus.converted,
+        );
+      }
+      final restored = Checkpoint.fromJsonl(checkpoint.toJsonl())!.items.map(
+        (row) => CheckpointService.queueItemFromCheckpoint(
+          row,
+          initial,
+          fallbackId: row.inputPath,
+        ),
+      ).toList();
+      expect(restored.first.outputPath, pair.outputPath);
+      expect(restored.first.appleLivePhotoMode, AppleLivePhotoMode.googleHeic);
+      expect(restored.last.motionPhotoMode, MotionPhotoMode.still);
+      expect(restored.every((item) => !item.hasCustomPhotoSettings), isTrue);
     });
 
     test(

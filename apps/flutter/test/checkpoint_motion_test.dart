@@ -207,9 +207,14 @@ void main() {
       );
       CheckpointService.updateItemStatus(
         checkpoint,
-        '/in/a.heic',
+        QueueItem(
+          id: 'a',
+          inputPath: '/in/a.heic',
+          outputPath: '/out/a.pvt/a.heic',
+          appleLiveMoviePath: '/in/a.mov',
+          appleLivePhotoMode: AppleLivePhotoMode.appleLivePhoto,
+        ),
         CheckpointItemStatus.skippedExisting,
-        outputPath: '/out/a.pvt/a.heic',
       );
       final restored = Checkpoint.fromJsonl(checkpoint.toJsonl())!.items.single;
       expect(restored.status, CheckpointItemStatus.skippedExisting);

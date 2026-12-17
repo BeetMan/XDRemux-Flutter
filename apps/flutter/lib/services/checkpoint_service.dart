@@ -471,18 +471,18 @@ class CheckpointService {
   /// Update a checkpoint item's status after conversion.
   static void updateItemStatus(
     Checkpoint checkpoint,
-    String inputPath,
-    CheckpointItemStatus status, {
-    required String outputPath,
-    String? error,
-    String? completedTarget,
-  }) {
+    QueueItem result,
+    CheckpointItemStatus status,
+  ) {
     for (final item in checkpoint.items) {
-      if (item.inputPath == inputPath) {
+      if (item.inputPath == result.inputPath) {
         item.status = status;
-        item.outputPath = outputPath;
-        item.error = error;
-        item.completedTarget = completedTarget ?? item.completedTarget;
+        item.outputPath = result.outputPath;
+        item.error = result.errorMessage;
+        item.completedTarget = result.completedTarget?.name ?? item.completedTarget;
+        // A pending item may have inherited new defaults since batch start.
+        item.appleLivePhotoMode = result.appleLivePhotoMode.name;
+        item.motionPhotoMode = result.motionPhotoMode.name;
         item.finishedAt = DateTime.now();
         break;
       }
