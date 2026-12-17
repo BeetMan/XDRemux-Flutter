@@ -1362,3 +1362,130 @@ fn oppo_uhdr_heic_exports_dual_layer_jpeg() {
     assert!(output.gain_map_width <= output.primary_width);
     assert!(output.gain_map_height <= output.primary_height);
 }
+
+fn exif_tiff_with_orientation(orientation: u16) -> Vec<u8> {
+    let mut tiff = tiny_exif_tiff();
+    // IFD0 entry 0 value field sits at 8 (IFD) + 2 (count) + 8.
+    tiff[18..20].copy_from_slice(&orientation.to_le_bytes());
+    tiff
+}
+
+/// A synthetic Ultra HDR (ISO 21496-1 + MPF) JPEG whose pixels are stored in
+/// capture orientation with Exif Orientation 6, like a phone held upright.
+fn synthetic_uhdr_jpeg() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let primary_rgb = rgb_pixels(32, 24);
+    let gain_rgb = rgb_pixels(16, 12);
+    let primary = encode_jpeg(32, 24, 3, &primary_rgb).unwrap();
+    let gain = encode_jpeg(16, 12, 3, &gain_rgb).unwrap();
+    let exif = exif_tiff_with_orientation(6);
+    let source = assemble_hdr_jpeg(
+        &primary,
+        &gain,
+        &rgb_metadata(),
+        StaticJpegMetadata {
+            exif_tiff: Some(&exif),
+            icc_profile: None,
+            xmp_packet: None,
+        },
+    )
+    .unwrap();
+    (source.bytes, primary_rgb, gain_rgb)
+}
+
+fn jpeg_pipeline_dir(tag: &str) -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "xdremux-uhdr-jpeg-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+#[test]
+fn ultra_hdr_jpeg_source_plans_and_runs_to_dual_layer_jpeg() {
+    use xdremux_core::exif::ExifOrientation;
+    let (source, primary_rgb, gain_rgb) = synthetic_uhdr_jpeg();
+    let source_floats = xdremux_core::uhdr_jpeg::parse(&source)
+        .unwrap()
+        .expect("synthetic source parses as a gain-map JPEG")
+        .meta_floats;
+    let directory = jpeg_pipeline_dir("uhdr");
+    let input = directory.join("uhdr.jpg");
+    std::fs::write(&input, &source).unwrap();
+    let input = input.to_str().unwrap();
+
+    for (name, config) in [
+        (
+            "apple",
+            r#"{"outputMode":"apple","outputContainer":"jpeg"}"#,
+        ),
+        ("oppo", r#"{"outputMode":"oppo","outputContainer":"jpeg"}"#),
+    ] {
+        let plan = xdremux_core::pipeline::plan_output(input, config);
+        assert_eq!(plan["convertible"], true, "{name} plan: {plan}");
+
+        let output = directory.join(format!("{name}.jpg"));
+        let report =
+            xdremux_core::pipeline::run_pipeline(input, output.to_str().unwrap(), config, 0);
+        assert_eq!(report["success"], true, "{name} run: {report}");
+        assert_eq!(report["container"], "jpeg");
+
+        let bytes = std::fs::read(&output).unwrap();
+        let index = index_dual_layer_jpeg(&bytes).expect("finished MPF/ISO layout indexes");
+        let parsed = xdremux_core::uhdr_jpeg::parse(&bytes)
+            .unwrap()
+            .expect("output parses as a gain-map JPEG");
+        assert_floats_close(&parsed.meta_floats, &source_floats);
+        let exif = parsed.exif_tiff.expect("source Exif carried forward");
+        assert_eq!(
+            xdremux_core::exif::parse_exif_orientation(&exif).unwrap(),
+            ExifOrientation::Normal,
+            "pixels are baked upright, so Orientation must be reset"
+        );
+
+        // Both layers are rotated into presentation orientation together.
+        let (primary_out, w, h) = decode_rgb(&bytes[index.base.range.clone()]);
+        let (expected, ew, eh) =
+            orient_components8(&primary_rgb, 32, 24, 3, ExifOrientation::Rotate90Clockwise);
+        assert_eq!((w, h), (ew, eh));
+        let (mean, _) = mean_max_error(&primary_out, &expected);
+        assert!(mean < 4.0, "{name} primary drifted: mean {mean}");
+        let (gain_out, gw, gh) = decode_rgb(&bytes[index.gain_map.range.clone()]);
+        let (expected, ew, eh) =
+            orient_components8(&gain_rgb, 16, 12, 3, ExifOrientation::Rotate90Clockwise);
+        assert_eq!((gw, gh), (ew, eh));
+        let (mean, _) = mean_max_error(&gain_out, &expected);
+        assert!(mean < 4.0, "{name} gain map drifted: mean {mean}");
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn plain_sdr_jpeg_to_jpeg_is_refused_alike_by_plan_and_run() {
+    let source = encode_jpeg(32, 24, 3, &rgb_pixels(32, 24)).unwrap();
+    let directory = jpeg_pipeline_dir("sdr");
+    let input = directory.join("sdr.jpg");
+    std::fs::write(&input, &source).unwrap();
+    let input = input.to_str().unwrap();
+    let config = r#"{"outputMode":"apple","outputContainer":"jpeg"}"#;
+
+    let plan = xdremux_core::pipeline::plan_output(input, config);
+    assert_eq!(plan["convertible"], false, "{plan}");
+    let output = directory.join("out.jpg");
+    let report = xdremux_core::pipeline::run_pipeline(input, output.to_str().unwrap(), config, 0);
+    assert_eq!(report["success"], false, "{report}");
+    assert_eq!(plan["convertError"], report["errorMessage"]);
+    assert!(
+        report["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("no gain map"),
+        "{report}"
+    );
+    assert!(!output.exists());
+    let _ = std::fs::remove_dir_all(&directory);
+}

@@ -1,8 +1,9 @@
-//! Real HEIF input for static dual-layer HDR JPEG export.
+//! Real HEIF (and gain-map JPEG) input for static dual-layer HDR JPEG export.
 //!
 //! The JPEG assembler in [`crate::jpeg_export`] is container-agnostic. This
-//! module owns the source-specific half: locating standard ISO `tmap` pairs or
-//! OPPO LHDR/UHDR camera-tail gain data, decoding primary and gain images into
+//! module owns the source-specific half: locating standard ISO `tmap` pairs,
+//! OPPO LHDR/UHDR camera-tail gain data or an Ultra HDR JPEG's MPF gain map,
+//! decoding primary and gain images into
 //! a shared presentation coordinate frame, preserving capture metadata, and
 //! validating the serialized ISO operation by reading the finished JPEG back.
 
@@ -431,6 +432,9 @@ where
             format!("JPEG quality {quality} is outside 1..=100"),
         ));
     }
+    if data.starts_with(&[0xFF, 0xD8]) {
+        return export_from_gain_map_jpeg(data, quality, build_xmp);
+    }
     let meta = crate::isobmff::parse_source_meta(data)
         .map_err(|error| invalid("container parse", error))?;
 
@@ -478,6 +482,120 @@ where
     let gain_image = orient_component(gain.image, gain_orientation)?;
     validate_companion_geometry(&primary, &gain_image)?;
 
+    let exif_tiff = bare_tiff_from_heif_exif(data)?;
+    finish_export(
+        primary,
+        gain_image,
+        gain.metadata,
+        gain.exact_iso_parameters,
+        exif_tiff,
+        primary_orientation,
+        quality,
+        build_xmp,
+    )
+}
+
+/// Export from a gain-map JPEG source (Google Ultra HDR / ISO 21496-1 / Apple
+/// HDR JPEG, including OPPO camera JPEGs). The base JPEG and the MPF gain map
+/// share the capture frame, so both follow the Exif Orientation; the result is
+/// rebuilt through the same encoder and readback checks as HEIF sources.
+fn export_from_gain_map_jpeg<F>(
+    data: &[u8],
+    quality: u8,
+    build_xmp: F,
+) -> Result<HeifStaticHdrJpegExport, String>
+where
+    F: FnOnce(usize) -> Result<Option<Vec<u8>>, String>,
+{
+    let (info, kind) = crate::uhdr_jpeg::parse_with_kind(data)
+        .map_err(|error| invalid("gain-map JPEG parse", error))?
+        .ok_or_else(|| invalid("gain-map JPEG parse", "input is not a JPEG"))?;
+    if matches!(kind, crate::uhdr_jpeg::GainMapKind::Identity) {
+        return Err(invalid("locate", NO_JPEG_GAIN_MAP));
+    }
+    let mut metadata = crate::iso21496::build_iso_metadata_from_uhdr(&info.meta_floats)
+        .map_err(|error| invalid("gain metadata", error))?;
+    metadata.use_base_color_space = info.use_base_color_space;
+    crate::iso21496::validate_iso_meta(&metadata)
+        .map_err(|error| invalid("gain metadata", error))?;
+    if metadata.base_rendition_is_hdr {
+        return Err(invalid(
+            "gain metadata",
+            "an HDR base rendition cannot be exported as this SDR-base JPEG",
+        ));
+    }
+
+    let icc_profile =
+        crate::jpeg_color::read_rgb_icc(data).map_err(|error| invalid("ICC profile", error))?;
+    let (pixels, width, height) = crate::jpeg_decode::decode_jpeg_to_rgb(data)
+        .map_err(|error| invalid("primary decode", error.to_string()))?;
+    let primary = ComponentImage {
+        width,
+        height,
+        channels: 3,
+        pixels,
+        icc_profile,
+        nclx: heif_item_decode::Nclx::default(),
+    };
+    let (pixels, width, height) = crate::jpeg_decode::decode_jpeg_to_rgb(&info.gainmap_jpeg)
+        .map_err(|error| invalid("gain-map decode", error.to_string()))?;
+    let gain_image = ComponentImage {
+        width,
+        height,
+        channels: 3,
+        pixels,
+        icc_profile: None,
+        nclx: heif_item_decode::Nclx::default(),
+    };
+
+    let orientation = info
+        .exif_tiff
+        .as_deref()
+        .map(crate::exif::parse_exif_orientation)
+        .transpose()
+        .map_err(|error| invalid("Exif orientation", error))?
+        .unwrap_or(ExifOrientation::Normal);
+    let primary = orient_component(primary, orientation)?;
+    let gain_image = orient_component(gain_image, orientation)?;
+    validate_companion_geometry(&primary, &gain_image)?;
+
+    let exif_tiff = info.exif_tiff.map(|mut tiff| {
+        crate::exif::normalize_tiff_orientation(&mut tiff);
+        tiff
+    });
+    finish_export(
+        primary,
+        gain_image,
+        metadata,
+        None,
+        exif_tiff,
+        orientation,
+        quality,
+        build_xmp,
+    )
+}
+
+/// Why a plain SDR JPEG cannot become a dual-layer HDR JPEG. Shared with
+/// `pipeline::plan_output` so the plan refuses exactly what a run refuses.
+pub(crate) const NO_JPEG_GAIN_MAP: &str =
+    "JPEG source has no gain map, so there is no HDR layer to export";
+
+/// Encode presentation-oriented primary and gain images, assemble the
+/// dual-layer JPEG and read the ISO operation back.
+#[allow(clippy::too_many_arguments)]
+fn finish_export<F>(
+    primary: ComponentImage,
+    gain_image: ComponentImage,
+    metadata: IsoMeta,
+    exact_iso_parameters: Option<Vec<u8>>,
+    exif_tiff: Option<Vec<u8>>,
+    orientation_applied: ExifOrientation,
+    quality: u8,
+    build_xmp: F,
+) -> Result<HeifStaticHdrJpegExport, String>
+where
+    F: FnOnce(usize) -> Result<Option<Vec<u8>>, String>,
+{
     let primary_jpeg = jpeg_export::encode_jpeg_with_quality(
         primary.width,
         primary.height,
@@ -493,28 +611,22 @@ where
         &gain_image.pixels,
         gain_quality,
     )?;
-    let exif_tiff = bare_tiff_from_heif_exif(data)?;
     let assemble = |xmp: Option<&[u8]>| -> Result<HdrJpegExport, String> {
         let static_metadata = StaticJpegMetadata {
             exif_tiff: exif_tiff.as_deref(),
             icc_profile: primary.icc_profile.as_deref(),
             xmp_packet: xmp,
         };
-        if let Some(exact) = &gain.exact_iso_parameters {
+        if let Some(exact) = &exact_iso_parameters {
             jpeg_export::assemble_hdr_jpeg_with_iso_parameters(
                 &primary_jpeg,
                 &gain_jpeg,
-                &gain.metadata,
+                &metadata,
                 static_metadata,
                 exact,
             )
         } else {
-            jpeg_export::assemble_hdr_jpeg(
-                &primary_jpeg,
-                &gain_jpeg,
-                &gain.metadata,
-                static_metadata,
-            )
+            jpeg_export::assemble_hdr_jpeg(&primary_jpeg, &gain_jpeg, &metadata, static_metadata)
         }
     };
     let baseline = assemble(None)?;
@@ -523,7 +635,7 @@ where
     } else {
         baseline
     };
-    validate_finished_jpeg(&assembled.bytes, &gain.metadata)?;
+    validate_finished_jpeg(&assembled.bytes, &metadata)?;
 
     let HdrJpegExport {
         bytes,
@@ -534,12 +646,12 @@ where
         bytes,
         primary_range,
         gain_map_range,
-        iso_metadata: gain.metadata,
+        iso_metadata: metadata,
         primary_width: primary.width,
         primary_height: primary.height,
         gain_map_width: gain_image.width,
         gain_map_height: gain_image.height,
-        orientation_applied: primary_orientation,
+        orientation_applied,
     })
 }
 

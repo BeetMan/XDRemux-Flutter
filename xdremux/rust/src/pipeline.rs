@@ -1076,6 +1076,27 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                     Some(reason.clone()),
                     Some("unusable"),
                 ),
+                // A plain SDR JPEG converts to HEIC with an identity gain map,
+                // but has no HDR layer for a dual-layer JPEG; the JPEG export
+                // refuses it with this same reason.
+                crate::iso_source::IsoSource::Other
+                    if cfg.output_container == OutputContainer::Jpeg
+                        && matches!(
+                            crate::uhdr_jpeg::parse_with_kind(&data),
+                            Ok(Some((_, crate::uhdr_jpeg::GainMapKind::Identity)))
+                        ) =>
+                {
+                    (
+                        None,
+                        None,
+                        false,
+                        Some(format!(
+                            "static HDR JPEG export locate: {}",
+                            crate::jpeg_export_heif::NO_JPEG_GAIN_MAP
+                        )),
+                        Some("request"),
+                    )
+                }
                 crate::iso_source::IsoSource::Other => match extract() {
                     Ok(extracted) => {
                         let fam = if extracted.mode == "uhdr"
