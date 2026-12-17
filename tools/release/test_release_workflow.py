@@ -176,18 +176,129 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
         self.assertIn("inputs.platforms != 'ios'", job_block(RELEASE, "android"))
         self.assertIn("inputs.platforms != 'android'", job_block(RELEASE, "ios"))
 
-    def test_publish_is_push_tag_gated_by_exactly_five_shipping_platforms(self):
+    def test_manifest_runs_after_every_shipping_platform_for_manual_and_tag_builds(self):
+        block = job_block(RELEASE, "manifest")
+        self.assertIn("needs: [version, windows, android, macos, ios, linux]", block)
+        self.assertIn("always()", block)
+        for job in ("version", "windows", "android", "macos", "ios", "linux"):
+            with self.subTest(job=job):
+                self.assertIn(f"needs.{job}.result == 'success'", block)
+        # Manual all must run the same manifest; publish itself is gated below.
+        self.assertNotIn("github.event_name == 'push'", block)
+        self.assertIn("uses: actions/download-artifact@v8", block)
+        self.assertIn("path: dist", block)
+        self.assertIn("tools/release/check_release_manifest.py", block)
+        for flag in (
+            "--package-version",
+            "--build-number",
+            "--asset-version",
+            "--windows-asset-version",
+            "--android-asset-version",
+            "--macos-asset-version",
+            "--ios-asset-version",
+            "--linux-asset-version",
+            "--release-push",
+            "--prerelease",
+        ):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, block)
+        for output in (
+            "package_version",
+            "build_number",
+            "asset_version",
+            "windows_asset_version",
+            "android_asset_version",
+            "macos_asset_version",
+            "ios_asset_version",
+            "linux_asset_version",
+            "release_push",
+            "prerelease",
+        ):
+            with self.subTest(output=output):
+                self.assertIn(
+                    f"{output}: ${{{{ needs.version.outputs.{output} }}}}",
+                    block.split("steps:", 1)[0],
+                )
+        for variable, output in {
+            "PACKAGE_VERSION": "package_version",
+            "BUILD_NUMBER": "build_number",
+            "ASSET_VERSION": "asset_version",
+            "WINDOWS_ASSET_VERSION": "windows_asset_version",
+            "ANDROID_ASSET_VERSION": "android_asset_version",
+            "MACOS_ASSET_VERSION": "macos_asset_version",
+            "IOS_ASSET_VERSION": "ios_asset_version",
+            "LINUX_ASSET_VERSION": "linux_asset_version",
+            "RELEASE_PUSH": "release_push",
+            "PRERELEASE": "prerelease",
+        }.items():
+            with self.subTest(env=variable):
+                self.assertIn(
+                    f"{variable}: ${{{{ needs.version.outputs.{output} }}}}",
+                    block,
+                )
+
+    def test_publish_is_push_tag_gated_by_five_platforms_and_manifest(self):
         block = job_block(RELEASE, "publish")
-        self.assertIn("needs: [windows, android, macos, ios, linux]", block)
+        self.assertIn("needs: [windows, android, macos, ios, linux, manifest]", block)
         self.assertNotIn("windows-arm64", block)
         self.assertIn("always() && github.event_name == 'push'", block)
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", block)
-        for job in ("windows", "android", "macos", "ios", "linux"):
+        for job in ("windows", "android", "macos", "ios", "linux", "manifest"):
             with self.subTest(job=job):
                 self.assertIn(f"needs.{job}.result == 'success'", block)
         self.assertIn("draft: true", block)
         self.assertIn("prerelease: ${{ contains(github.ref_name, '-') }}", block)
         self.assertIn("body_path: tools/installer/RELEASE_NOTES_${{ github.ref_name }}.md", block)
+
+    def test_publish_rechecks_and_uploads_only_the_exact_seven_verified_names(self):
+        block = job_block(RELEASE, "publish")
+        self.assertIn("tools/release/check_release_manifest.py", block)
+        self.assertIn("needs.manifest.outputs.package_version", block)
+        self.assertIn("permissions:\n      contents: write", block)
+        self.assertNotIn("XDRemux-Windows-*-Setup.exe", block)
+        self.assertNotIn("XDRemux-Android-*.apk", block)
+        self.assertNotIn("softprops/action-gh-release@v3", block.split("Re-verify", 1)[0])
+        for expected in (
+            "dist/windows-installer/XDRemux-Windows-${{ needs.manifest.outputs.windows_asset_version }}-Setup.exe",
+            "dist/android-apk/XDRemux-Android-${{ needs.manifest.outputs.android_asset_version }}.apk",
+            "dist/macos-dmg/XDRemux-macOS-${{ needs.manifest.outputs.macos_asset_version }}.dmg",
+            "dist/ios-ipa/XDRemux-iOS-${{ needs.manifest.outputs.ios_asset_version }}-unsigned.ipa",
+            "dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.AppImage",
+            "dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.tar.gz",
+            "dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.sha256",
+        ):
+            with self.subTest(asset=expected):
+                files = block.split("          files: |", 1)[1]
+                self.assertEqual(files.count(expected.strip()), 1)
+        self.assertLess(block.index("Re-verify the seven downloaded assets"), block.index("Publish release"))
+
+    def test_release_is_read_only_by_default_and_only_publish_may_write(self):
+        header = RELEASE.split("\njobs:\n", 1)[0]
+        self.assertIn("permissions:\n  contents: read\n", header)
+        self.assertNotIn("contents: write", header)
+        self.assertEqual(RELEASE.count("contents: write"), 1)
+        self.assertIn("permissions:\n      contents: write", job_block(RELEASE, "publish"))
+        for job in ("version", "windows", "android", "macos", "ios", "linux", "manifest"):
+            with self.subTest(job=job):
+                self.assertNotIn("contents: write", job_block(RELEASE, job))
+        self.assertIn("permissions:\n      contents: read", job_block(RELEASE, "linux"))
+
+    def test_linux_reuse_is_read_only_and_standalone_attach_keeps_write(self):
+        header = LINUX.split("\njobs:\n", 1)[0]
+        self.assertIn("permissions:\n  contents: read\n", header)
+        self.assertNotIn("contents: write", header)
+        self.assertEqual(LINUX.count("contents: write"), 1)
+        self.assertNotIn("contents: write", job_block(LINUX, "linux-x64"))
+        attach = job_block(LINUX, "attach-release")
+        self.assertIn("contents: write", attach)
+        self.assertIn("github.workflow == 'Linux'", attach)
+        self.assertIn("github.event_name == 'workflow_dispatch'", attach)
+        self.assertIn("inputs.attach_release_tag != ''", attach)
+        trigger = LINUX.split("\njobs:\n", 1)[0]
+        self.assertIn("workflow_call:", trigger)
+        self.assertIn("workflow_dispatch:", trigger)
+        self.assertIn("attach_release_tag:", trigger)
+        self.assertIn("version: ${{ needs.version.outputs.linux_asset_version }}", job_block(RELEASE, "linux"))
 
     def test_windows_arm64_is_a_manual_experiment_outside_release(self):
         self.assertNotIn("\n  windows-arm64:\n", "\n" + RELEASE)

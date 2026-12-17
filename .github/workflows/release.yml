@@ -16,7 +16,7 @@ on:
         options: [all, ios, android]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   X265_TAG: 4.2
@@ -655,11 +655,73 @@ jobs:
     needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
     name: Linux preview packages
+    permissions:
+      contents: read
     uses: ./.github/workflows/linux.yml
     with:
       version: ${{ needs.version.outputs.linux_asset_version }}
       package_version: ${{ needs.version.outputs.package_version }}
       build_number: ${{ needs.version.outputs.build_number }}
+
+  manifest:
+    name: Verify seven release assets
+    # Runs for both manual all-platform rehearsals and tag pushes, but only
+    # after every shipping build succeeded. Targeted android/ios rehearsals
+    # verify their own packages and deliberately skip this cross-platform gate.
+    needs: [version, windows, android, macos, ios, linux]
+    if: >-
+      always() && needs.version.result == 'success'
+      && needs.windows.result == 'success'
+      && needs.android.result == 'success'
+      && needs.macos.result == 'success'
+      && needs.ios.result == 'success'
+      && needs.linux.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      package_version: ${{ needs.version.outputs.package_version }}
+      build_number: ${{ needs.version.outputs.build_number }}
+      asset_version: ${{ needs.version.outputs.asset_version }}
+      windows_asset_version: ${{ needs.version.outputs.windows_asset_version }}
+      android_asset_version: ${{ needs.version.outputs.android_asset_version }}
+      macos_asset_version: ${{ needs.version.outputs.macos_asset_version }}
+      ios_asset_version: ${{ needs.version.outputs.ios_asset_version }}
+      linux_asset_version: ${{ needs.version.outputs.linux_asset_version }}
+      release_push: ${{ needs.version.outputs.release_push }}
+      prerelease: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download this run's release assets
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+
+      - name: Verify exactly seven assets match the resolved versions
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          ASSET_VERSION: ${{ needs.version.outputs.asset_version }}
+          WINDOWS_ASSET_VERSION: ${{ needs.version.outputs.windows_asset_version }}
+          ANDROID_ASSET_VERSION: ${{ needs.version.outputs.android_asset_version }}
+          MACOS_ASSET_VERSION: ${{ needs.version.outputs.macos_asset_version }}
+          IOS_ASSET_VERSION: ${{ needs.version.outputs.ios_asset_version }}
+          LINUX_ASSET_VERSION: ${{ needs.version.outputs.linux_asset_version }}
+          RELEASE_PUSH: ${{ needs.version.outputs.release_push }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          python3 tools/release/check_release_manifest.py \
+            --dist dist \
+            --package-version "$PACKAGE_VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --asset-version "$ASSET_VERSION" \
+            --windows-asset-version "$WINDOWS_ASSET_VERSION" \
+            --android-asset-version "$ANDROID_ASSET_VERSION" \
+            --macos-asset-version "$MACOS_ASSET_VERSION" \
+            --ios-asset-version "$IOS_ASSET_VERSION" \
+            --linux-asset-version "$LINUX_ASSET_VERSION" \
+            --release-push "$RELEASE_PUSH" \
+            --prerelease "$PRERELEASE"
 
   publish:
     name: Publish GitHub Release
@@ -668,7 +730,12 @@ jobs:
     # gated this job, and v0.4.4 was published without the IPA after the hosted
     # macOS arm64 queue cancelled the iOS job. Windows ARM64 is a separate
     # workflow_dispatch experiment and is not part of the release gate.
-    needs: [windows, android, macos, ios, linux]
+    needs: [windows, android, macos, ios, linux, manifest]
+    # Release stays read-only by default; only this tag-gated publishing job
+    # may create the draft. The reusable Linux workflow's write-capable attach
+    # job is disabled whenever it is called from Release.
+    permissions:
+      contents: write
     # Folded to one line on purpose: the expression parser must see a single
     # string, not YAML newlines. Checking every result for success also excludes
     # failed, skipped and cancelled dependencies even though always() is used.
@@ -680,39 +747,45 @@ jobs:
       && needs.macos.result == 'success'
       && needs.ios.result == 'success'
       && needs.linux.result == 'success'
+      && needs.manifest.result == 'success'
     runs-on: ubuntu-latest
+    env:
+      PACKAGE_VERSION: ${{ needs.manifest.outputs.package_version }}
+      BUILD_NUMBER: ${{ needs.manifest.outputs.build_number }}
+      ASSET_VERSION: ${{ needs.manifest.outputs.asset_version }}
+      WINDOWS_ASSET_VERSION: ${{ needs.manifest.outputs.windows_asset_version }}
+      ANDROID_ASSET_VERSION: ${{ needs.manifest.outputs.android_asset_version }}
+      MACOS_ASSET_VERSION: ${{ needs.manifest.outputs.macos_asset_version }}
+      IOS_ASSET_VERSION: ${{ needs.manifest.outputs.ios_asset_version }}
+      LINUX_ASSET_VERSION: ${{ needs.manifest.outputs.linux_asset_version }}
+      RELEASE_PUSH: ${{ needs.manifest.outputs.release_push }}
+      PRERELEASE: ${{ needs.manifest.outputs.prerelease }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Download release assets
+      - name: Download verified run's release assets
         uses: actions/download-artifact@v8
         with:
           path: dist
 
-      # The gate above requires the jobs, but an upload can still end up empty;
-      # fail here instead of creating a release that misses a platform.
-      - name: Verify every shipping platform produced an asset
-        shell: bash
+      # The gate above requires both the five platforms and the manifest job.
+      # Re-check the downloaded files in the publishing job itself so the upload
+      # below can only receive the exact seven names that passed here.
+      - name: Re-verify the seven downloaded assets before publishing
         run: |
-          set -euo pipefail
-          missing=0
-          for pattern in \
-            "dist/windows-installer/XDRemux-Windows-*-Setup.exe" \
-            "dist/android-apk/XDRemux-Android-*.apk" \
-            "dist/macos-dmg/XDRemux-macOS-*.dmg" \
-            "dist/ios-ipa/XDRemux-iOS-*-unsigned.ipa" \
-            "dist/linux-x64-release/XDRemux-Linux-*.AppImage" \
-            "dist/linux-x64-release/XDRemux-Linux-*.tar.gz" \
-            "dist/linux-x64-release/XDRemux-Linux-*.sha256"; do
-            if compgen -G "$pattern" >/dev/null; then
-              echo "found: $pattern"
-            else
-              echo "::error::missing release asset: $pattern"
-              missing=1
-            fi
-          done
-          test "$missing" -eq 0
+          python3 tools/release/check_release_manifest.py \
+            --dist dist \
+            --package-version "$PACKAGE_VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --asset-version "$ASSET_VERSION" \
+            --windows-asset-version "$WINDOWS_ASSET_VERSION" \
+            --android-asset-version "$ANDROID_ASSET_VERSION" \
+            --macos-asset-version "$MACOS_ASSET_VERSION" \
+            --ios-asset-version "$IOS_ASSET_VERSION" \
+            --linux-asset-version "$LINUX_ASSET_VERSION" \
+            --release-push "$RELEASE_PUSH" \
+            --prerelease "$PRERELEASE"
 
       - name: Publish release
         uses: softprops/action-gh-release@v3
@@ -727,10 +800,10 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: tools/installer/RELEASE_NOTES_${{ github.ref_name }}.md
           files: |
-            dist/windows-installer/XDRemux-Windows-*-Setup.exe
-            dist/android-apk/XDRemux-Android-*.apk
-            dist/macos-dmg/XDRemux-macOS-*.dmg
-            dist/ios-ipa/XDRemux-iOS-*-unsigned.ipa
-            dist/linux-x64-release/XDRemux-Linux-*.AppImage
-            dist/linux-x64-release/XDRemux-Linux-*.tar.gz
-            dist/linux-x64-release/XDRemux-Linux-*.sha256
+            dist/windows-installer/XDRemux-Windows-${{ needs.manifest.outputs.windows_asset_version }}-Setup.exe
+            dist/android-apk/XDRemux-Android-${{ needs.manifest.outputs.android_asset_version }}.apk
+            dist/macos-dmg/XDRemux-macOS-${{ needs.manifest.outputs.macos_asset_version }}.dmg
+            dist/ios-ipa/XDRemux-iOS-${{ needs.manifest.outputs.ios_asset_version }}-unsigned.ipa
+            dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.AppImage
+            dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.tar.gz
+            dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.sha256
