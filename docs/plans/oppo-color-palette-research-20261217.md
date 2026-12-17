@@ -333,6 +333,25 @@ palette-samples/
 3. **图库里换风格**：清透 → 标准 / 琥珀，记录 `edit.project.config` 实际写法，验证 `galleryEdit.current` 在无风格命令时不回落基线的处理。
 4. **补覆盖**：柔光非零、饱和度负向、强度 0。
 
+**脚本**：`tools/research/oppo_gallery_adb.py`（按 resource-id/文字定位，只读 + 点击；从不选"覆盖原图"、不删文件、不清应用数据；离线测试 `test_oppo_gallery_adb.py`）。每步可加 `screencap` 留证。
+
+```bash
+T=tools/research/oppo_gallery_adb.py; OUT=research-artifacts/palette-p0-20261217/gallery-r2
+python3 -I $T info
+# 实验1 可移植性：复制到别的目录再打开，看是否仍显示 97、右上是否为"复原"
+python3 -I $T copy /sdcard/DCIM/Camera/IMG_20261217_221539.jpg /sdcard/Pictures/PaletteMove/IMG_20261217_221539.jpg
+python3 -I $T open /sdcard/Pictures/PaletteMove/IMG_20261217_221539.jpg && python3 -I $T panel
+# 实验2 XDRemux 输出回图库：先在 Mac 上转换，再推送、打开、看能否进调色盘
+python3 -I $T push OUT_B4_oppo.heic --name PaletteResearch_B4_xdremux_oppo.heic
+python3 -I $T open <mediaId> --mime heic && python3 -I $T panel
+# 实验3 换风格并另存，然后拉取解析
+python3 -I $T style 琥珀 && python3 -I $T read
+S=$(adb shell date +%s); python3 -I $T save-new && python3 -I $T pull-new --since $S --dest $OUT
+# 实验4 补覆盖：在调色盘面板里用 swipe 拖强度条（52→97 实测 726→870 @y2820）/十字，读值后 save-new
+```
+
+清图库缓存（`pm clear`）会丢图库设置与编辑记录，脚本不做；如需此项须你在手机上手动确认后执行。
+
 ### 第 4 项：真人人像（原 T2）
 
 - 后置人像模式、识别到人脸、调色盘风格非中性（如 tone100）、强度 100；拍 2–3 张确认稳定。原片只留本机。

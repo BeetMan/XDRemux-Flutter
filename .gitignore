@@ -147,6 +147,8 @@ tools/research/*
 # Read-only ColorOS Palette P1 inspector/validator and its self-contained tests.
 !tools/research/oppo_palette.py
 !tools/research/test_oppo_palette.py
+!tools/research/oppo_gallery_adb.py
+!tools/research/test_oppo_gallery_adb.py
 
 # Recreatable
 **/.fvm/
