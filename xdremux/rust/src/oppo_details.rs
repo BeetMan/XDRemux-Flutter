@@ -284,17 +284,32 @@ fn gallery_edit(data: &[u8], baseline: Option<&Value>) -> Option<Value> {
         return Some(Value::Object(report));
     };
 
-    // Start with the capture baseline so unchanged fields such as source
-    // orientation/version stay visible, then overlay the saved Gallery edit.
-    let mut current = baseline
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    current.insert("enabled".into(), json!(true));
+    // Carry over only capture facts that a Gallery edit cannot change. Every
+    // edit field (style, strength, tone, saturation, soft light, palette)
+    // comes from the saved project alone: copying the whole baseline would
+    // report the capture-time style and strength as current whenever Gallery
+    // omits a key, e.g. after switching to a style without a LUT command.
+    let mut current = Map::new();
+    if let Some(baseline) = baseline.and_then(Value::as_object) {
+        for key in [
+            "version",
+            "sourceOrientation",
+            "mirrored",
+            "colorTemperature",
+            "luxIndex",
+            "captureMode",
+        ] {
+            if let Some(value) = baseline.get(key) {
+                current.insert(key.into(), value.clone());
+            }
+        }
+    }
     if let Some(lut) = arguments
         .get("global_key_execute_command")
         .and_then(Value::as_str)
+        .filter(|lut| !lut.is_empty())
     {
+        current.insert("enabled".into(), json!(true));
         current.insert("lut".into(), json!(lut));
         if let Some(strength) = arguments
             .get(lut)
@@ -763,6 +778,33 @@ mod tests {
         assert_eq!(report2["filter"]["intensity"], 52);
         assert_eq!(report2["galleryEdit"]["strength"], 0.55);
         assert_eq!(report2["galleryEdit"]["current"]["intensity"], 55.0);
+    }
+
+    #[test]
+    fn gallery_current_does_not_inherit_capture_style_or_edit_values() {
+        // Hypothetical project without a LUT command (e.g. switched to a
+        // style Gallery stores differently): the capture-time qing_tou/52,
+        // tone and saturation must not be shown as the current edit.
+        let baseline = gallery_baseline_filter();
+        let config = br#"[{"effectName":"FilterEffect","arguments":{"paletteAlgoUsed":true,"global_key_execute_command":"","qing_tou.bin":0.97},"version":0.1}]"#;
+        let file =
+            gallery_wtmk_file(&[("edit.project.config", config), ("filter.info", &baseline)]);
+        let report = inspect(&file).expect("report");
+        assert_eq!(report["filter"]["intensity"], 52);
+        assert_eq!(report["filter"]["lut"], "qing_tou.bin");
+        assert_eq!(
+            report["galleryEdit"]["current"],
+            json!({
+                "captureMode": "common",
+                "colorTemperature": 4572.0,
+                "luxIndex": 394.8,
+                "mirrored": false,
+                "palette": true,
+                "sourceOrientation": 90,
+                "version": 5.1,
+            })
+        );
+        assert!(report["galleryEdit"].get("strength").is_none());
     }
 
     #[test]

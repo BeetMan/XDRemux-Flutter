@@ -58,7 +58,7 @@ manifest JSON位于EOF前546 B；`555 = 546 + 9`，这比原HEVC的 `jxrs` foote
 ```json
 [{"effectName":"FilterEffect","arguments":{
   "paletteAlgoUsed":true,"portraitMaskUsed":false,
-  "filter_saturation":2.0,"tone":100,"softLight_type":-1,
+  "filter_saturation":2.0,"tone":100,"soft_light_type":-1,
   "color_temperature":4572.0,"lux_index":394.79773,
   "filter_lut_type":1,"captureMode":"common",
   "qing_tou.bin":0.97,

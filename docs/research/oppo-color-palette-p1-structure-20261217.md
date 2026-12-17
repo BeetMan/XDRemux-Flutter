@@ -206,7 +206,7 @@ python3 tools/research/oppo_palette.py validate /path/final.heic [--json] [--str
 python3 tools/research/oppo_palette.py diff     /path/a.heic /path/b.heic [--json]
 python3 tools/research/oppo_palette.py pixel-stats   /path/final.heic [--max-dim 256] [--json]
 python3 tools/research/oppo_palette.py pixel-compare /path/a.heic /path/b.heic [--max-dim 256] [--json]
-python3 -m unittest -v tools/research/test_oppo_palette.py
+python3 -m unittest discover -v -s tools/research -p test_oppo_palette.py
 ```
 
 - `inspect`：按真实字节格式分JPEG/HEIC，解析 `jxrs/jxrsq/wtmk` footer、manifest、每条 payload位置/长度/哈希、`filter.info`228B字段；给出 `palette_active`、`heic_baseline_no_palette_metadata`、`likely_quick_jpeg_intermediate` 等分类。
