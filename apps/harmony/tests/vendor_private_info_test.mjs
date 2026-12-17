@@ -83,6 +83,18 @@ assert.equal(badRows['滤镜'], undefined);
 assert.equal(badRows['图库当前滤镜'], '工程数据不可读，当前滤镜未知');
 assert.equal(badRows['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
 
+// A saved project without a style command: current has no style or strength,
+// and the baseline must not fill them in.
+const unnamedGallery = vendorPrivateBlocks({
+  oppo: {
+    filter: { enabled: true, intensity: 52, lut: 'qing_tou.bin', palette: true },
+    galleryEdit: { footerTag: 'wtmk', current: { palette: true, version: 5.1 } }
+  }
+});
+const unnamedRows = Object.fromEntries(unnamedGallery[0].rows.map((row) => [row.label, row.text]));
+assert.equal(unnamedRows['滤镜'], '未记录名称，调色盘');
+assert.equal(unnamedRows['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
+
 const none = vendorPrivateBlocks({ oppo: { watermark: { kind: 'none' } } });
 assert.equal(none[0].rows.find((row) => row.label === '水印').text, '无');
 

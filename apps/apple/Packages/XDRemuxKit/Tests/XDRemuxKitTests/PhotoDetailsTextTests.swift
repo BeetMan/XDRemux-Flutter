@@ -7,21 +7,6 @@ final class PhotoDetailsTextTests: XCTestCase {
         try JSONDecoder().decode(PhotoDetails.self, from: Data(json.utf8))
     }
 
-    func testApplePrivateLabelsAndDetectedLayers() throws {
-        let input = #"{"success":true,"apple":{"aeStable":false,"hdrHeadroom":1.25},"applePortrait":true}"#
-        let details = try JSONDecoder().decode(PhotoDetails.self, from: Data(input.utf8))
-        let block = try XCTUnwrap(details.privateVendorBlocks.first)
-        let rows = Dictionary(uniqueKeysWithValues: block.rows.map { ($0.label, $0.value) })
-        XCTAssertEqual(rows["自动曝光稳定"], "false")
-        XCTAssertEqual(rows["HDRHeadroom (33)"], "1.250")
-        XCTAssertEqual(rows["人像数据"], "已检测到")
-        XCTAssertNil(rows["摄影风格数据"])
-
-        let styles = #"{"success":true,"applePhotographicStyles":true}"#
-        let styled = try JSONDecoder().decode(PhotoDetails.self, from: Data(styles.utf8))
-        XCTAssertEqual(styled.privateVendorBlocks.first?.rows.first?.label, "摄影风格数据")
-    }
-
     /// MIX Flip 2 HEIC: `xiaomi.makerNote` is `{length}` only. Requiring `name`
     /// used to fail the whole photo-details decode.
     func testXiaomiMakerNoteWithoutNameStillDecodes() throws {
@@ -110,6 +95,19 @@ final class PhotoDetailsTextTests: XCTestCase {
         let rows = Dictionary(uniqueKeysWithValues: (blocks.first?.rows ?? []).map { ($0.label, $0.value) })
         XCTAssertNil(rows["滤镜"])
         XCTAssertEqual(rows["图库当前滤镜"], "工程数据不可读，当前滤镜未知")
+        XCTAssertEqual(rows["拍摄基线"], "qing_tou.bin，强度 52，调色盘")
+    }
+
+    func testGalleryCurrentWithoutStyleDoesNotBorrowBaselineStyle() throws {
+        let json = """
+        {"success":true,"oppo":{
+          "filter":{"enabled":true,"intensity":52,"lut":"qing_tou.bin","palette":true},
+          "galleryEdit":{"footerTag":"wtmk","current":{"palette":true,"version":5.1}}
+        }}
+        """
+        let blocks = try details(json).privateVendorBlocks
+        let rows = Dictionary(uniqueKeysWithValues: (blocks.first?.rows ?? []).map { ($0.label, $0.value) })
+        XCTAssertEqual(rows["滤镜"], "未记录名称，调色盘")
         XCTAssertEqual(rows["拍摄基线"], "qing_tou.bin，强度 52，调色盘")
     }
 

@@ -175,6 +175,23 @@ void main() {
       expect(malformed.containsKey('滤镜'), isFalse);
       expect(malformed['图库当前滤镜'], '工程数据不可读，当前滤镜未知');
       expect(malformed['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
+
+      // A saved project without a style command: the core leaves style and
+      // strength out of current, and the sheet must not fill in the baseline.
+      final unnamed = rowsOf({
+        'filter': {
+          'enabled': true,
+          'intensity': 52,
+          'lut': 'qing_tou.bin',
+          'palette': true,
+        },
+        'galleryEdit': {
+          'footerTag': 'wtmk',
+          'current': {'palette': true, 'version': 5.1},
+        },
+      });
+      expect(unnamed['滤镜'], '未记录名称，调色盘');
+      expect(unnamed['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
     });
 
     test('watermark kinds and a rear portrait', () {
