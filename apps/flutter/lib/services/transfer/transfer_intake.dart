@@ -2,6 +2,7 @@ import 'dart:isolate';
 import 'transfer_copy.dart';
 import 'transfer_models.dart';
 import 'transfer_service.dart';
+import 'transfer_storage.dart';
 import 'transfer_queue.dart';
 
 /// P2.2 wires the page's explicit import action to this handoff. The queue owns
@@ -36,6 +37,13 @@ class TransferIntake {
           throw const TransferException('invalid_ack');
         }
         await Isolate.run(() => persistTransferAck(input.path, ack));
+      } else if (input.moviePath != null &&
+          (ack.status == TransferIntakeStatus.unsupported ||
+              ack.status == TransferIntakeStatus.rejected)) {
+        await cleanReleasedTransferCopy(
+          input.path,
+          TransferQueue.retainedInputPaths,
+        );
       }
       return ack;
     } on TransferException catch (e) {

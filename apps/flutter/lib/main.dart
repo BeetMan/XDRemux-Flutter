@@ -409,7 +409,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     TransferQueue.register(
       this,
       _acceptTransferInput,
-      retainedInputs: () => _queue.map((item) => item.inputPath).toSet(),
+      retainedInputs: () => {
+        for (final item in _queue) ...[
+          item.inputPath,
+          ?item.appleLiveMoviePath,
+        ],
+      },
     );
     TransferQueue.addImportListener(_onTransferImportsChanged);
     PlatformLayoutTraits.refresh().then((_) {
@@ -500,13 +505,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// Check if a previous incomplete checkpoint exists and prompt to resume.
   Future<void> _checkForResumeCheckpoint() async {
+    await CheckpointService.discardUncommittedSave();
     final checkpoint = await CheckpointService.load();
     if (checkpoint == null) return;
     if (checkpoint.allSuccess) {
       // Previous run completed successfully; remove stale state and any
       // persistent picker copies left by an interrupted cleanup.
-      await CheckpointService.cleanupMaterializedInputs(checkpoint);
       await CheckpointService.delete();
+      await CheckpointService.cleanupMaterializedInputs(checkpoint);
       return;
     }
     if (!mounted) return;
@@ -523,8 +529,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } else {
       // User declined or dismissed — discard old checkpoint and its private
       // picker copies as well.
-      await CheckpointService.cleanupMaterializedInputs(checkpoint);
       await CheckpointService.delete();
+      await CheckpointService.cleanupMaterializedInputs(checkpoint);
     }
   }
 
@@ -566,7 +572,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
 
       final restoredItem = QueueItem(
-        id: _makeId(),
+        id: cpItem.queueId ?? _makeId(),
         inputPath: cpItem.inputPath,
         outputPath: cpItem.outputPath,
         status: status,
@@ -849,12 +855,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
 
   bool get _canEditQueue =>
-      !_isProcessing && !TransferQueue.importing && _queueIntakes == 0;
+      !_isProcessing && _activeConversions == 0 &&
+      !TransferQueue.importing && _queueIntakes == 0;
 
   /// Picker, share and drop intakes that are queued or still adding files.
   /// Probing runs off the UI isolate, so the queue stays interactive while an
   /// intake runs; editing and starting a conversion wait until it finishes.
   int _queueIntakes = 0;
+  int _activeConversions = 0;
   Future<void> _queueIntakeTail = Future<void>.value();
 
   /// Runs queue intakes one at a time, so each one sees the files the
@@ -889,6 +897,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool get _canStart =>
       !TransferQueue.importing &&
       _queueIntakes == 0 &&
+      _activeConversions == 0 &&
       !_isProcessing &&
       _queue.any((item) => item.status == QueueItemStatus.pending);
 
@@ -1309,6 +1318,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ImportProbeResult probe, {
     required String? fallbackDir,
     required bool portrait,
+    String? queueId,
   }) async {
     final classification = probe.classification;
     final folderName = classification['folderName'] as String?;
@@ -1329,6 +1339,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       captureModeFolderName: folderName,
       appleLivePhotoMode: appleLiveMode,
       hasAppleLiveMovie: hasAppleLive,
+      managedTransferLivePhoto: isTransferLivePhotoInput(
+        effectivePath, appleLiveMoviePath,
+      ),
     );
     final huaweiReport = probe.huaweiReport;
     final reportedHuaweiHdr = huaweiReport['isHuaweiHdr'] == true;
@@ -1345,7 +1358,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 huaweiPortrait != null && huaweiPortrait['safeToTransform'] == true,
           );
     final item = QueueItem(
-      id: _makeId(),
+      id: queueId ?? _makeId(),
       inputPath: effectivePath,
       outputPath: outputPath,
       outputPlanStatus: _computeOutputPlan(effectivePath, outputPath),
@@ -1598,7 +1611,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             !item.inputPath.toLowerCase().endsWith('.heif')) {
           continue;
         }
-        if (_normalizedFileStem(item.inputPath) != entry.key) continue;
+        if (_normalizedFileStem(item.inputPath) != entry.key ||
+            isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
+          continue;
+        }
         final verified = await BackgroundFfi.run(
           () => XdRemuxFFI.verifyAppleLivePair(item.inputPath, moviePath),
           label: 'verify-apple-live',
@@ -1617,6 +1633,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             captureModeFolderName: item.captureModeFolderName,
             appleLivePhotoMode: item.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
+            managedTransferLivePhoto: isTransferLivePhotoInput(
+              item.inputPath, item.appleLiveMoviePath,
+            ),
           );
           if (item.status == QueueItemStatus.failed) {
             item.status = QueueItemStatus.pending;
@@ -1821,10 +1840,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         captureModeFolderName: item.captureModeFolderName,
         appleLivePhotoMode: mode,
         hasAppleLiveMovie: true,
+        managedTransferLivePhoto: isTransferLivePhotoInput(
+          item.inputPath, item.appleLiveMoviePath,
+        ),
       );
       item.outputPlanStatus = _computeOutputPlan(item.inputPath, item.outputPath);
       _validateOutputPlans();
     });
+    if (isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
+      unawaited(_saveTransferQueue().catchError((Object _) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(t('无法保存队列设置', 'Could not save queue settings'))),
+          );
+        }
+      }));
+    }
   }
 
   void _refreshOutputPaths({bool refreshAll = false}) {
@@ -1842,6 +1873,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           captureModeFolderName: item.captureModeFolderName,
           appleLivePhotoMode: item.appleLivePhotoMode,
           hasAppleLiveMovie: item.hasAppleLivePair,
+          managedTransferLivePhoto: isTransferLivePhotoInput(
+            item.inputPath, item.appleLiveMoviePath,
+          ),
         );
         item.outputPlanStatus = _computeOutputPlan(
           item.inputPath,
@@ -2104,10 +2138,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _queue[idx].errorMessage = null;
           _currentFileName = _queue[idx].fileName;
           active++;
-          _convertOne(idx).then((_) {
+          _activeConversions++;
+          unawaited(_convertOne(idx).whenComplete(() {
             active--;
-            scheduleNext();
-          });
+            _activeConversions--;
+            if (!mounted) return;
+            if (_isProcessing) {
+              scheduleNext();
+            } else {
+              setState(() {});
+            }
+          }));
         }
         cursor++;
       }
@@ -2138,8 +2179,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final inputPath = item.inputPath;
     // A retried .pvt item converts at its planned flat path again; composing
     // then rebuilds (or, with bundling off, replaces) the pair.
-    final outputPath = livePhotoFlatPath(item.outputPath);
-    item.outputPath = outputPath;
+    final destination = livePhotoFlatPath(item.outputPath);
+    var outputPath = destination;
+    item.outputPath = destination;
+    Directory? liveStage;
+    var publishedLiveOutput = false;
+
+    Future<String> stageLiveOutput() async {
+      final file = File(destination);
+      await file.parent.create(recursive: true);
+      final stage = await file.parent.createTemp('.xdremux-live-');
+      liveStage = stage;
+      return '${stage.path}${Platform.pathSeparator}${file.uri.pathSegments.last}';
+    }
     runConfig.backend = ConversionBackend.rust;
     item.backend = runConfig.backend;
     item.completedTarget = runConfig.outputTarget;
@@ -2217,6 +2269,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _updateCheckpointForItem(item);
           return;
         }
+        outputPath = await stageLiveOutput();
         final mpReport = await Isolate.run(
           () => XdRemuxFFI.exportGoogleMotionPhoto(
             inputPath,
@@ -2233,6 +2286,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           item.status = QueueItemStatus.cancelled;
           item.errorMessage = t('已取消', 'Cancelled');
         } else if (mpReport['success'] == true) {
+          publishLivePhotoOutput(liveStage!, [(File(outputPath), destination)]);
+          publishedLiveOutput = true;
           item.status = QueueItemStatus.converted;
           item.errorMessage = null;
         } else {
@@ -2317,6 +2372,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (outputWouldOverwriteInput(inputPath, outputPath)) {
         throw StateError(t('输出不能覆盖原始照片', 'Output must not overwrite the original photo'));
       }
+      if (item.preservesAppleLivePhoto) outputPath = await stageLiveOutput();
       // The core publishes the still itself: a same-directory partial, the
       // previous file moved aside, and that previous file restored if the
       // new bytes do not read back. Deleting it here would drop the last
@@ -2436,7 +2492,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Platform.isAndroid &&
           runConfig.hardwareEncode &&
           await HardwareEncodeService.isAvailable()) {
-        result = await _convertOneHardware(item, runConfig);
+        result = await _convertOneHardware(item, runConfig, outputPath);
       }
 
       result ??= (await XdRemuxService.convertWithBackend(
@@ -2543,7 +2599,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 '${paired['errorMessage'] ?? 'Apple Live Photo pairing failed'}',
               );
             }
-            item.outputPath = paired['stillPath'] as String;
+            if (item.status == QueueItemStatus.cancelled ||
+                XdRemuxService.takeCancellation(item.id)) {
+              item.status = QueueItemStatus.cancelled;
+            } else if (runConfig.livePhotoBundle) {
+              final target = livePhotoBundledPath(destination);
+              publishLivePhotoOutput(liveStage!, [
+                (Directory(paired['bundlePath'] as String), livePhotoBundleDir(target)!),
+              ]);
+              publishedLiveOutput = true;
+              item.outputPath = target;
+            } else {
+              publishLivePhotoOutput(liveStage!, [
+                (File(paired['stillPath'] as String), destination),
+                (File(paired['videoPath'] as String), livePhotoMoviePath(destination)),
+              ]);
+              publishedLiveOutput = true;
+            }
           } catch (e) {
             item.status = QueueItemStatus.failed;
             item.errorMessage = t(
@@ -2570,6 +2642,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.status = QueueItemStatus.failed;
         item.errorMessage = _backendError(runConfig.backend, e.toString());
       }
+    } finally {
+      final stage = liveStage;
+      if (stage != null) {
+        try {
+          final recovery = stage.listSync().any(
+            (entry) => entry.uri.pathSegments
+                .where((part) => part.isNotEmpty)
+                .any(RegExp(r'^backup-[0-9]+$').hasMatch),
+          );
+          if (publishedLiveOutput || !recovery) await stage.delete(recursive: true);
+        } on FileSystemException {
+          debugPrint('[XDRemux][motion] could not remove staged output');
+        }
+      }
     }
 
     if (item.progressHandle != 0) {
@@ -2592,6 +2678,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<Map<String, dynamic>?> _convertOneHardware(
     QueueItem item,
     ConversionConfig runConfig,
+    String outputPath,
   ) async {
     final handle = item.progressHandle;
     PreparedTilesResult? prepared;
@@ -2653,7 +2740,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         () => XdRemuxFFI.assembleTiles(
           prep.opaque,
           streams,
-          item.outputPath,
+          outputPath,
           progressHandle: handle,
         ),
       );
@@ -2664,7 +2751,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         // Structural sanity check: a corrupt assembly must not be kept, or the
         // user gets a silently broken HDR file. Fall back if it fails.
-        final valid = await XdRemuxService.verifyOutput(item.outputPath);
+        final valid = await XdRemuxService.verifyOutput(outputPath);
         if (!valid) {
           return null;
         }
@@ -2926,16 +3013,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _statusText = t('就绪', 'Ready');
       _currentFileName = '';
     });
-    // M6: Clear checkpoint when queue is manually cleared.
-    _checkpoint = null;
-    if (oldCheckpoint != null) {
-      unawaited(CheckpointService.cleanupMaterializedInputs(oldCheckpoint));
-    }
+    _releaseQueueInputs({
+      ...removedPaths,
+      if (oldCheckpoint != null)
+        for (final item in oldCheckpoint.items) item.inputPath,
+    });
     unawaited(CheckpointService.cleanupAllMaterializedInputs());
-    for (final path in removedPaths) {
-      unawaited(CheckpointService.cleanupSingleMaterializedInput(path));
-    }
-    unawaited(CheckpointService.delete());
   }
 
   void _clearCompleted() {
@@ -2958,12 +3041,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _statusText = t('就绪', 'Ready');
       }
     });
-    final remainingPaths = _queue.map((i) => i.inputPath).toSet();
-    for (final path in removedPaths) {
-      if (!remainingPaths.contains(path)) {
-        unawaited(CheckpointService.cleanupSingleMaterializedInput(path));
-      }
-    }
+    _releaseQueueInputs(removedPaths);
   }
 
   void _retryFailed() {
@@ -2998,6 +3076,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             captureModeFolderName: item.captureModeFolderName,
             appleLivePhotoMode: item.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
+            managedTransferLivePhoto: isTransferLivePhotoInput(
+              item.inputPath, item.appleLiveMoviePath,
+            ),
           );
           item.outputPlanStatus = File(item.outputPath).existsSync()
               ? OutputPlanStatus.willOverwriteExisting
@@ -3023,10 +3104,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _statusText = t('就绪', 'Ready');
       }
     });
-    final remainingPaths = _queue.map((i) => i.inputPath).toSet();
-    if (!remainingPaths.contains(removed.inputPath)) {
-      unawaited(CheckpointService.cleanupSingleMaterializedInput(removed.inputPath));
-    }
+    _releaseQueueInputs([removed.inputPath]);
+  }
+
+  void _releaseQueueInputs(Iterable<String> paths) {
+    unawaited(CheckpointService.releaseQueueInputs(paths, persist: () async {
+      if (_checkpoint == null) return;
+      if (_queue.isEmpty) {
+        await CheckpointService.delete();
+        _checkpoint = null;
+      } else {
+        await _saveTransferQueue();
+      }
+    }).catchError((Object _) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(t('无法保存队列变更', 'Could not save queue changes'))),
+        );
+      }
+    }));
   }
 
   void _openOrganizePage() {
@@ -3052,7 +3148,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (File(item.inputPath).existsSync())
                 TransferSource(
                   name: item.inputPath.split(Platform.pathSeparator).last,
-                  original: item.inputPath,
+                  originals: originalTransferPaths(item),
                   converted: item.isSuccessful &&
                           File(item.outputPath).existsSync()
                       ? outputTransferPaths(item)
@@ -3268,7 +3364,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             !item.inputPath.toLowerCase().endsWith('.heif')) {
           continue;
         }
-        if (_normalizedFileStem(item.inputPath) != entry.key) continue;
+        if (_normalizedFileStem(item.inputPath) != entry.key ||
+            isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
+          continue;
+        }
         final verified = await BackgroundFfi.run(
           () => XdRemuxFFI.verifyAppleLivePair(item.inputPath, moviePath),
           label: 'verify-apple-live',
@@ -3287,6 +3386,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             captureModeFolderName: item.captureModeFolderName,
             appleLivePhotoMode: item.appleLivePhotoMode,
             hasAppleLiveMovie: item.hasAppleLivePair,
+            managedTransferLivePhoto: isTransferLivePhotoInput(
+              item.inputPath, item.appleLiveMoviePath,
+            ),
           );
           if (item.status == QueueItemStatus.failed) {
             item.status = QueueItemStatus.pending;
@@ -3355,21 +3457,63 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<TransferIntakeAck> _acceptTransferInput(TransferInput input) async {
-    if (!mounted || _isProcessing) {
+    if (!mounted || _isProcessing || _activeConversions > 0) {
       return const TransferIntakeAck(TransferIntakeStatus.rejected);
     }
     if (!isSupportedInputPath(input.path)) {
       return const TransferIntakeAck(TransferIntakeStatus.unsupported);
     }
     final previous = _queue.where((q) => q.inputPath == input.path).toList();
-    final status = previous.isNotEmpty
-        ? TransferIntakeStatus.duplicate
-        : await _enqueuePaths([input.path],
-            verb: t('接收', 'Received'), transferInput: input);
+    final ack = previous.isNotEmpty
+        ? const TransferIntakeAck(TransferIntakeStatus.duplicate)
+        : input.moviePath != null
+        ? await TransferQueue.withAdmission(
+            () => _runQueueIntake(() => _enqueueTransferLivePhoto(input)),
+          )
+        : TransferIntakeAck(await _enqueuePaths(
+            [input.path], verb: t('接收', 'Received'), transferInput: input,
+          ));
     final items = _queue.where((q) => q.inputPath == input.path).toList();
-    if (items.isEmpty) return TransferIntakeAck(status);
-    // ACK requires durable queue state, including imports made before a batch starts.
-    _checkpoint = Checkpoint(
+    if (items.isEmpty) return ack;
+    await _saveTransferQueue();
+    return TransferIntakeAck(ack.status, queueId: items.first.id);
+  }
+
+  Future<TransferIntakeAck> _enqueueTransferLivePhoto(TransferInput input) async {
+    final movie = input.moviePath!;
+    final layers = RequestedLayers.of(_config);
+    final prepared = await _PreparedInput.prepare(
+      input.path,
+      skip: false,
+      layers: layers,
+      explicitAppleLiveMoviePath: movie,
+    );
+    final discovery = prepared.probe?.appleLiveDiscovery;
+    if (discovery?['found'] != true || discovery?['moviePath'] != movie) {
+      return TransferIntakeAck(
+        TransferIntakeStatus.unsupported,
+        reason: discovery?['code'] == 'live_photo_pair_mismatch'
+            ? 'live_photo_pair_mismatch'
+            : 'unsupported_live_photo',
+      );
+    }
+
+    final item = await _queueItemFromProbe(
+      input.path,
+      prepared.probe!,
+      portrait: layers.portrait,
+      fallbackDir: input.outputDirectory,
+      queueId: 'transfer-${input.receiptId}',
+    );
+    _queue.add(item);
+    _preflightIssues.clear();
+    _validateOutputPlans();
+    _updateStatusText();
+    return const TransferIntakeAck(TransferIntakeStatus.added);
+  }
+
+  Future<void> _saveTransferQueue() async {
+    final checkpoint = Checkpoint(
       header: CheckpointHeader(
         configHash: CheckpointService.computeConfigHash(_config),
         totalJobs: _queue.length,
@@ -3378,8 +3522,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
       items: CheckpointService.createItemsFromQueue(_queue),
     );
-    await CheckpointService.save(_checkpoint!, requirePersistence: true);
-    return TransferIntakeAck(status, queueId: items.first.id);
+    _checkpoint = checkpoint;
+    await CheckpointService.save(checkpoint, requirePersistence: true);
   }
 
   void _revealInExplorer(String path) {
@@ -4801,7 +4945,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     switch (action) {
       case _PendingItemAction.sendOriginal:
         await _openTransfer(
-          paths: [item.inputPath],
+          paths: originalTransferPaths(item),
           source: t('原文件', 'Original file'),
         );
       case _PendingItemAction.details:
@@ -4852,6 +4996,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         captureModeFolderName: item.captureModeFolderName,
         appleLivePhotoMode: item.appleLivePhotoMode,
         hasAppleLiveMovie: item.hasAppleLivePair,
+        managedTransferLivePhoto: isTransferLivePhotoInput(
+          item.inputPath, item.appleLiveMoviePath,
+        ),
       );
       item.outputPlanStatus = File(item.outputPath).existsSync()
           ? OutputPlanStatus.willOverwriteExisting

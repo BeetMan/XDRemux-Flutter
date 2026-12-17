@@ -818,27 +818,18 @@ class ConversionConfig {
     OutputContainer? container,
     AppleLivePhotoMode? appleLivePhotoMode,
     bool hasAppleLiveMovie = false,
+    bool managedTransferLivePhoto = false,
   }) {
     final input = File(inputPath);
-    // Imported transfer inputs are checkpoint-owned; defaults must never write
-    // converted output beside them, including after settings changes/restart.
-    final bucketParts = input.parent.uri.pathSegments
-        .where((s) => s.isNotEmpty)
-        .toList();
-    final bucket = bucketParts.isEmpty ? '' : bucketParts.last;
-    final parent = input.parent.parent;
-    final parentParts = parent.uri.pathSegments
-        .where((s) => s.isNotEmpty)
-        .toList();
-    final transferInput =
-        RegExp(r'^transfer-[0-9a-f-]{36}$').hasMatch(bucket) &&
-        parentParts.isNotEmpty &&
-        parentParts.last == 'xdremux_checkpoint_inputs';
-    final transferOutput = transferInput
-        ? '${parent.parent.path}${Platform.pathSeparator}xdremux_transfer_outputs${Platform.pathSeparator}${bucket.substring(9)}'
-        : null;
-    final baseDirectory =
-        outputDirectory ?? fallbackDir ?? transferOutput ?? input.parent.path;
+    final receiptId = transferReceiptIdForInput(inputPath);
+    final managedLive = managedTransferLivePhoto && receiptId != null;
+    final sep = Platform.pathSeparator;
+    final transferOutput = receiptId == null
+        ? null
+        : '${input.parent.parent.parent.path}${sep}xdremux_transfer_outputs$sep$receiptId';
+    final baseDirectory = managedLive
+        ? (outputDirectory == null ? transferOutput! : '$outputDirectory$sep$receiptId')
+        : (outputDirectory ?? fallbackDir ?? transferOutput ?? input.parent.path);
     // Android: capture-mode subdirectories are handled by the gallery album
     // (Pictures/<mode>), not the file system. Desktop: use subdirectories.
     final useSubdir =
@@ -870,6 +861,23 @@ class ConversionConfig {
     return '$dir${Platform.pathSeparator}$stem$fileNameSuffix.${effectiveContainer.extension}';
   }
 }
+
+String? transferReceiptIdForInput(String inputPath) {
+  final parent = File(inputPath).parent;
+  final bucket = parent.uri.pathSegments.where((part) => part.isNotEmpty).lastOrNull;
+  final inputs = parent.parent.uri.pathSegments.where((part) => part.isNotEmpty).lastOrNull;
+  if (inputs != 'xdremux_checkpoint_inputs' ||
+      bucket == null ||
+      !RegExp(r'^transfer-[0-9a-f-]{36}$').hasMatch(bucket)) {
+    return null;
+  }
+  return bucket.substring('transfer-'.length);
+}
+
+bool isTransferLivePhotoInput(String still, String? movie) =>
+    movie != null && movie.isNotEmpty &&
+    transferReceiptIdForInput(still) != null &&
+    File(still).parent.path == File(movie).parent.path;
 
 // ---------------------------------------------------------------------------
 // QueueItem

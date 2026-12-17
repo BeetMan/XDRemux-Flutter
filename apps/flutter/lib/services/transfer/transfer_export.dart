@@ -20,8 +20,9 @@ class TransferExport {
   static Future<bool> save(
     TransferController transfer,
     String receiptId,
-    String name,
-  ) async {
+    String name, {
+    bool originalZip = false,
+  }) async {
     if (Platform.isAndroid) {
       // Do not depend on an OEM picker delivering Flutter's paused event.
       await transfer.stop();
@@ -60,7 +61,7 @@ class TransferExport {
     if (PlatformX.isDesktop) {
       final directory = await FilePicker.getDirectoryPath();
       if (directory == null) return false;
-      if (isLivePhotoZip(name)) {
+      if (isLivePhotoZip(name) && !originalZip) {
         await _unpack(transfer, receiptId, directory, name);
       } else {
         await transfer.exportDesktop(receiptId, directory);
@@ -79,7 +80,7 @@ class TransferExport {
       );
       await directory.create(recursive: true);
       // iOS shares a .pvt folder as one Live Photo package.
-      if (Platform.isIOS && isLivePhotoZip(name)) {
+      if (Platform.isIOS && isLivePhotoZip(name) && !originalZip) {
         final parts = await _unpack(transfer, receiptId, directory.path, name);
         await FileActionService.shareFiles([
           parts.bundle,

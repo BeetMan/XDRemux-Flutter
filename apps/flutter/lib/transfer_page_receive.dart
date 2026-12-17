@@ -193,23 +193,49 @@ extension _ReceiveTab on _TransferPageState {
     });
   }
 
+  bool _queueCandidate(String name) =>
+      transferImageName(name) || isLivePhotoZip(name);
+
+  String _intakeFailure(TransferIntakeAck ack) => ack.reason == null
+      ? t('未加入队列，收件箱文件已保留', 'Not added; inbox file retained')
+      : transferErrorText(ack.reason!);
+
   Future<void> _importAll() async {
-    var added = 0, skipped = 0;
+    final runtimeId = await transfer.loadAllInbox();
+    var added = 0, duplicates = 0;
+    final failures = <String>[];
     for (final row in transfer.inbox.values.toList()) {
-      if (!transferImageName(row['name'] as String)) continue;
-      final ack = await transfer.importReceipt(row['id'] as String);
-      if (ack.status == TransferIntakeStatus.added) {
-        added++;
-      } else if (ack.status != TransferIntakeStatus.duplicate) {
-        skipped++;
+      final name = row['name'] as String;
+      if (!_queueCandidate(name)) continue;
+      try {
+        final ack = await transfer.importReceipt(
+          row['id'] as String,
+          runtimeId: runtimeId,
+        );
+        switch (ack.status) {
+          case TransferIntakeStatus.added:
+            added++;
+          case TransferIntakeStatus.duplicate:
+            duplicates++;
+          default:
+            failures.add('$name — ${_intakeFailure(ack)}');
+        }
+      } catch (error) {
+        final code = TransferController.code(error);
+        failures.add('$name — ${transferErrorText(code)}');
+        if (code == 'closed' || code == 'worker_stopped') break;
       }
     }
-    _notify(
-      t(
-        '已加入转换队列 $added 张${skipped > 0 ? '，$skipped 张未加入' : ''}',
-        'Added $added to the conversion queue${skipped > 0 ? ', $skipped not added' : ''}',
-      ),
+
+    final summary = t(
+      '已加入 $added 张，已在队列 $duplicates 张，失败 ${failures.length} 张',
+      '$added added, $duplicates already queued, ${failures.length} failed',
     );
+    if (failures.isEmpty) {
+      _notify(summary);
+    } else if (mounted) {
+      _update(() => _message = [summary, ...failures].join('\n'));
+    }
   }
 
   Widget _offerCard(Map<String, dynamic> row, bool disabled) {
@@ -703,9 +729,10 @@ extension _ReceiveTab on _TransferPageState {
                   onPressed: disabled ? null : () => _run(_saveAll),
                   label: Text(t('全部存入相册', 'Save all to Photos')),
                 ),
-              if (transfer.inbox.values.any(
-                (r) => transferImageName(r['name'] as String),
-              ))
+              if (transfer.moreInbox ||
+                  transfer.inbox.values.any(
+                    (r) => _queueCandidate(r['name'] as String),
+                  ))
                 FilledButton.tonalIcon(
                   key: const ValueKey('import-all'),
                   icon: const Icon(Icons.playlist_add),
@@ -740,7 +767,6 @@ extension _ReceiveTab on _TransferPageState {
     final scheme = theme.colorScheme;
     final id = row['id'] as String;
     final name = row['name'] as String;
-    final image = transferImageName(name);
     final movie = _pairedMovie(row);
     final live = isLivePhotoZip(name) || movie != null;
     return Container(
@@ -755,12 +781,10 @@ extension _ReceiveTab on _TransferPageState {
         children: [
           Row(
             children: [
-              if (live || image)
+              if (live || transferImageName(name))
                 _thumbnail(
                   row,
-                  live
-                      ? Icons.motion_photos_on_outlined
-                      : Icons.image_outlined,
+                  live ? Icons.motion_photos_on_outlined : Icons.image_outlined,
                 )
               else
                 Icon(
@@ -788,7 +812,7 @@ extension _ReceiveTab on _TransferPageState {
           Wrap(
             spacing: 4,
             children: [
-              if (image)
+              if (_queueCandidate(name))
                 TextButton.icon(
                   icon: const Icon(Icons.playlist_add, size: 18),
                   onPressed: disabled
@@ -804,10 +828,7 @@ extension _ReceiveTab on _TransferPageState {
                               '已在转换队列中',
                               'Already in conversion queue',
                             ),
-                            _ => t(
-                              '未加入队列，收件箱文件已保留',
-                              'Not added; inbox file retained',
-                            ),
+                            _ => _intakeFailure(ack),
                           });
                         }),
                   label: Text(t('加入转换队列', 'Add to conversion queue')),
@@ -868,6 +889,25 @@ extension _ReceiveTab on _TransferPageState {
                       : t('导出文件', 'Export file'),
                 ),
               ),
+              if (isLivePhotoZip(name) &&
+                  (PlatformX.isDesktop || Platform.isIOS))
+                TextButton.icon(
+                  icon: const Icon(Icons.archive_outlined, size: 18),
+                  onPressed: disabled
+                      ? null
+                      : () => _run(() async {
+                          final saved = await TransferExport.save(
+                            transfer,
+                            id,
+                            name,
+                            originalZip: true,
+                          );
+                          if (saved && !TransferExport.viaShareSheet) {
+                            _notify(t('已导出', 'Exported'));
+                          }
+                        }),
+                  label: Text(t('导出原 ZIP', 'Export original ZIP')),
+                ),
               TextButton.icon(
                 style: TextButton.styleFrom(foregroundColor: scheme.error),
                 icon: const Icon(Icons.delete_outline, size: 18),

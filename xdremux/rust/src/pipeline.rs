@@ -744,7 +744,12 @@ pub fn verify_apple_live_pair(still_path: &str, movie_path: &str) -> Value {
         }
     };
     if let Err(reason) = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes) {
-        return json!({ "paired": false, "errorMessage": reason });
+        let code = if reason.starts_with("Apple Live Photo content identifiers do not match") {
+            "live_photo_pair_mismatch"
+        } else {
+            "unsupported_live_photo"
+        };
+        return json!({ "paired": false, "code": code, "errorMessage": reason });
     }
     let (ts, src) = crate::motion_photo_export::cover_timestamp_us(&video_bytes).unwrap_or((
         None,

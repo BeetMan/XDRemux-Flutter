@@ -3,8 +3,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/output_export_service.dart';
 import 'package:xdremux/services/transfer/transfer_controller.dart';
 import 'package:xdremux/services/transfer/transfer_models.dart';
+import 'package:xdremux/services/transfer/transfer_queue.dart';
 import 'package:xdremux/services/transfer/transfer_service.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 import 'package:xdremux/transfer_page.dart';
@@ -17,6 +20,7 @@ class _Native extends TransferService {
   bool commandsClosed = false;
   String? startError;
   String? probeError;
+  String? receiptReadError;
   Future<void>? probeGate;
   Future<void>? startGate;
   Completer<void>? startEntered;
@@ -28,6 +32,11 @@ class _Native extends TransferService {
   final receipts = <Map<String, dynamic>>[];
   final events = <Map<String, dynamic>>[];
   String? lastAlias;
+  Future<TransferInput> Function(String id)? prepare;
+  @override
+  Future<TransferInput> prepareInput(String id) =>
+      prepare?.call(id) ?? super.prepareInput(id);
+
   @override
   Future<TransferAvailability> start({
     required String supportRoot,
@@ -128,6 +137,7 @@ class _Native extends TransferService {
             .take(64)
             .toList();
       case 'acquire_receipt':
+        if (receiptReadError case final error?) throw TransferException(error);
         return {
           'lease_id': 1,
           'path': '/private/data',
@@ -759,7 +769,14 @@ void main() {
     tester,
   ) async {
     final dir = Directory.systemTemp.createTempSync('queue').path;
-    for (final name in ['A.HEIC', 'A_iso.heic', 'B.HEIC']) {
+    addTearDown(() => Directory(dir).deleteSync(recursive: true));
+    final live = QueueItem(
+      id: 'live',
+      inputPath: '$dir/A.HEIC',
+      appleLiveMoviePath: '$dir/clip.mov',
+      outputPath: '$dir/A_iso.heic',
+    );
+    for (final name in ['A.HEIC', 'clip.mov', 'A_iso.heic', 'B.HEIC']) {
       File('$dir/$name').writeAsBytesSync([1]);
     }
     await tester.pumpWidget(
@@ -769,10 +786,10 @@ void main() {
           sources: [
             TransferSource(
               name: 'A.HEIC',
-              original: '$dir/A.HEIC',
+              originals: originalTransferPaths(live),
               converted: ['$dir/A_iso.heic'],
             ),
-            TransferSource(name: 'B.HEIC', original: '$dir/B.HEIC'),
+            TransferSource(name: 'B.HEIC', originals: ['$dir/B.HEIC']),
           ],
         ),
       ),
@@ -789,6 +806,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('A_iso.heic'), findsOneWidget);
     expect(find.text('B.HEIC'), findsNothing);
+    expect(find.text('clip.mov'), findsNothing);
     await add();
     await tester.tap(find.text('原文件'));
     await tester.pumpAndSettle();
@@ -797,6 +815,7 @@ void main() {
     expect(find.text('A_iso.heic'), findsOneWidget);
     expect(find.text('A.HEIC'), findsOneWidget);
     expect(find.text('B.HEIC'), findsOneWidget);
+    expect(find.text('clip.mov'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   test('a subnet scan finds a peer that multicast missed', () async {
@@ -821,6 +840,80 @@ void main() {
       hasLength(1),
     );
   });
+
+  testWidgets(
+    'queue all continues past a broken ZIP to the next receipt page',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1280);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('queue-all-'),
+      );
+      final bucket = await tester.runAsync(
+        () => Directory('${root!.path}/copy').create(),
+      );
+      await tester.runAsync(
+        () => File('${bucket!.path}/receipt.json').writeAsString('{}'),
+      );
+      addTearDown(() => root!.delete(recursive: true));
+      native.receiptReadError = 'invalid_live_photo';
+      native.receipts.addAll([
+        {'id': '000', 'name': 'Broken.pvt.zip', 'size': 3},
+        for (var i = 1; i <= 63; i++)
+          {'id': i.toString().padLeft(3, '0'), 'name': '$i.bin', 'size': 3},
+        {'id': '064', 'name': 'Next.heic', 'size': 3},
+        {'id': '065', 'name': 'Next.mov', 'size': 3},
+      ]);
+      final attempted = <String>[];
+      native.prepare = (id) async {
+        attempted.add(id);
+        if (id == '000') throw const TransferException('invalid_live_photo');
+        return TransferInput(
+          receiptId: id,
+          name: 'Next.heic',
+          path: '${bucket!.path}/Next.heic',
+          outputDirectory: root!.path,
+        );
+      };
+      final owner = Object();
+      TransferQueue.register(
+        owner,
+        (_) async => const TransferIntakeAck(
+          TransferIntakeStatus.added,
+          queueId: 'queued',
+        ),
+      );
+      addTearDown(() => TransferQueue.unregister(owner));
+      XdRemuxService.thumbnailRendererForTesting = (_, _) async => null;
+      addTearDown(() => XdRemuxService.thumbnailRendererForTesting = null);
+      await tester.runAsync(controller.ensureLocal);
+      expect(controller.moreInbox, isTrue);
+      await tester.pumpWidget(
+        MaterialApp(home: TransferPage(controller: controller)),
+      );
+      await tester.tap(find.byKey(const ValueKey('tab-receive')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.runAsync(
+        () => tester.tap(find.byKey(const ValueKey('import-all'))),
+      );
+      for (
+        var i = 0;
+        i < 40 && !tester.any(find.textContaining('已加入 1 张'));
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(attempted, ['000', '064']);
+      expect(find.textContaining('已加入 1 张'), findsOneWidget);
+      expect(find.textContaining('Broken.pvt.zip —'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('a still and its same-named MOV read as one Live Photo', (
     tester,
