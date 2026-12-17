@@ -160,6 +160,19 @@ class OppoTailDetails {
     }
   }
 
+  /// Soft light with its Gallery level when Rust read one.
+  String _softLight(Map<String, dynamic> filter) {
+    switch (filter['softLightLevel']) {
+      case 'weak':
+        return t('柔光（弱）', 'soft light (weak)');
+      case 'medium':
+        return t('柔光（中）', 'soft light (medium)');
+      case 'strong':
+        return t('柔光（强）', 'soft light (strong)');
+    }
+    return t('柔光', 'soft light');
+  }
+
   String _filterRecipe(Map<String, dynamic> filter) {
     if (filter['enabled'] == false) {
       // No named style. With the palette active this is OPPO's 标准 style
@@ -167,7 +180,7 @@ class OppoTailDetails {
       if (filter['palette'] != true) return t('未启用', 'Off');
       return _join([
         t('标准', 'Standard'),
-        if (filter['softLight'] == true) t('柔光', 'soft light'),
+        if (filter['softLight'] == true) _softLight(filter),
         t('调色盘', 'palette'),
       ]);
     }
@@ -178,7 +191,7 @@ class OppoTailDetails {
           '强度 ${_number(filter['intensity'] as num)}',
           'intensity ${_number(filter['intensity'] as num)}',
         ),
-      if (filter['softLight'] == true) t('柔光', 'soft light'),
+      if (filter['softLight'] == true) _softLight(filter),
       if (filter['palette'] == true) t('调色盘', 'palette'),
     ]);
   }

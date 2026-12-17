@@ -45,6 +45,8 @@ export interface OppoFilterInfo {
   lut?: string;
   intensity?: number;
   softLight?: boolean;
+  /** Gallery edits only: weak, medium or strong. */
+  softLightLevel?: string;
   palette?: boolean;
   colorTemperature?: number;
   luxIndex?: number;
@@ -225,6 +227,20 @@ function watermarkRows(watermark: OppoWatermark | undefined): VendorPrivateRow[]
   return [{ label: '水印', text: '无' }];
 }
 
+/** Soft light with its Gallery level when Rust read one. */
+function softLightText(filter: OppoFilterInfo): string {
+  if (filter.softLightLevel === 'weak') {
+    return '柔光（弱）';
+  }
+  if (filter.softLightLevel === 'medium') {
+    return '柔光（中）';
+  }
+  if (filter.softLightLevel === 'strong') {
+    return '柔光（强）';
+  }
+  return '柔光';
+}
+
 function filterRecipe(filter: OppoFilterInfo): string {
   if (filter.enabled === false) {
     // No named style. With the palette active this is OPPO's 标准 style
@@ -234,7 +250,7 @@ function filterRecipe(filter: OppoFilterInfo): string {
     }
     const standard: string[] = ['标准'];
     if (filter.softLight === true) {
-      standard.push('柔光');
+      standard.push(softLightText(filter));
     }
     standard.push('调色盘');
     return standard.join('，');
@@ -244,7 +260,7 @@ function filterRecipe(filter: OppoFilterInfo): string {
     parts.push('强度 ' + plain(filter.intensity));
   }
   if (filter.softLight === true) {
-    parts.push('柔光');
+    parts.push(softLightText(filter));
   }
   if (filter.palette === true) {
     parts.push('调色盘');

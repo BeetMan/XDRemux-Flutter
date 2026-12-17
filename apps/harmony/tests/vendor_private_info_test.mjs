@@ -104,10 +104,10 @@ assert.equal(cameraStandard[0].rows.find((row) => row.label === '滤镜').text, 
 const galleryStandard = vendorPrivateBlocks({
   oppo: {
     filter: { enabled: true, intensity: 52, lut: 'qing_tou.bin', palette: true },
-    galleryEdit: { footerTag: 'wtmk', current: { enabled: false, palette: true, softLight: true, tone: 100 } }
+    galleryEdit: { footerTag: 'wtmk', current: { enabled: false, palette: true, softLight: true, softLightLevel: 'medium', tone: 100 } }
   }
 });
-assert.equal(galleryStandard[0].rows.find((row) => row.label === '滤镜').text, '标准，柔光，调色盘');
+assert.equal(galleryStandard[0].rows.find((row) => row.label === '滤镜').text, '标准，柔光（中），调色盘');
 
 const none = vendorPrivateBlocks({ oppo: { watermark: { kind: 'none' } } });
 assert.equal(none[0].rows.find((row) => row.label === '水印').text, '无');

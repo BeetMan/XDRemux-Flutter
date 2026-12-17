@@ -236,6 +236,18 @@ fn rounded2(value: f64) -> Option<f64> {
 /// observed on Gallery 17.31.12 (docs/validation/oppo-gallery-palette-reedit-20261217.md §9).
 const GALLERY_STANDARD_STYLE: &str = "default";
 
+/// Gallery's `soft_light_type` values, read back from the soft light ruler on
+/// Gallery 17.31.12: -1 无, 1 弱, 0 中, 2 强 (report §9-§10). The order is not
+/// the ruler's, so each value is mapped on its own; others get no level.
+fn gallery_soft_light_level(soft_light_type: i64) -> Option<&'static str> {
+    match soft_light_type {
+        1 => Some("weak"),
+        0 => Some("medium"),
+        2 => Some("strong"),
+        _ => None,
+    }
+}
+
 /// Read Gallery's NUL-terminated `edit.project.config` JSON. The report only
 /// exposes checked editing fields, never license/temp/cache paths.
 fn gallery_edit(data: &[u8], baseline: Option<&Value>) -> Option<Value> {
@@ -372,6 +384,9 @@ fn gallery_edit(data: &[u8], baseline: Option<&Value>) -> Option<Value> {
     }
     if let Some(soft_light_type) = arguments.get("soft_light_type").and_then(Value::as_i64) {
         current.insert("softLight".into(), json!(soft_light_type >= 0));
+        if let Some(level) = gallery_soft_light_level(soft_light_type) {
+            current.insert("softLightLevel".into(), json!(level));
+        }
     }
     report.insert("current".into(), Value::Object(current));
     if let Some(raw_save) = container::extract_gallery_wtmk_entry(data, "edit.project.save_option")
@@ -814,6 +829,33 @@ mod tests {
             })
         );
         assert!(report["galleryEdit"].get("strength").is_none());
+    }
+
+    #[test]
+    fn gallery_soft_light_levels_follow_the_values_read_back_on_device() {
+        let baseline = gallery_baseline_filter();
+        for (value, on, level) in [
+            (-1, false, None),
+            (1, true, Some("weak")),
+            (0, true, Some("medium")),
+            (2, true, Some("strong")),
+            (3, true, None),
+        ] {
+            let config = format!(
+                r#"[{{"effectName":"FilterEffect","arguments":{{"paletteAlgoUsed":true,"soft_light_type":{value},"global_key_execute_command":"qing_tou.bin","qing_tou.bin":0.52}},"version":0.1}}]"#
+            );
+            let file = gallery_wtmk_file(&[
+                ("edit.project.config", config.as_bytes()),
+                ("filter.info", &baseline),
+            ]);
+            let current = &inspect(&file).expect("report")["galleryEdit"]["current"];
+            assert_eq!(current["softLight"], on, "{value}: {current}");
+            assert_eq!(
+                current.get("softLightLevel").and_then(Value::as_str),
+                level,
+                "{value}: {current}"
+            );
+        }
     }
 
     #[test]

@@ -205,10 +205,16 @@ void main() {
         'filter': {'enabled': true, 'intensity': 52, 'lut': 'qing_tou.bin', 'palette': true},
         'galleryEdit': {
           'footerTag': 'wtmk',
-          'current': {'enabled': false, 'palette': true, 'softLight': true, 'tone': 100},
+          'current': {
+            'enabled': false,
+            'palette': true,
+            'softLight': true,
+            'softLightLevel': 'medium',
+            'tone': 100,
+          },
         },
       });
-      expect(gallery['滤镜'], '标准，柔光，调色盘');
+      expect(gallery['滤镜'], '标准，柔光（中），调色盘');
     });
 
     test('watermark kinds and a rear portrait', () {

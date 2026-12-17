@@ -120,11 +120,11 @@ final class PhotoDetailsTextTests: XCTestCase {
         let gallery = """
         {"success":true,"oppo":{
           "filter":{"enabled":true,"intensity":52,"lut":"qing_tou.bin","palette":true},
-          "galleryEdit":{"footerTag":"wtmk","current":{"enabled":false,"palette":true,"softLight":true,"tone":100}}
+          "galleryEdit":{"footerTag":"wtmk","current":{"enabled":false,"palette":true,"softLight":true,"softLightLevel":"medium","tone":100}}
         }}
         """
         let galleryRows = Dictionary(uniqueKeysWithValues: (try details(gallery).privateVendorBlocks.first?.rows ?? []).map { ($0.label, $0.value) })
-        XCTAssertEqual(galleryRows["滤镜"], "标准，柔光，调色盘")
+        XCTAssertEqual(galleryRows["滤镜"], "标准，柔光（中），调色盘")
     }
 
     func testMegapixelsRoundsByMagnitude() throws {
