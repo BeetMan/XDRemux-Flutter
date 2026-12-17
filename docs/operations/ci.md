@@ -1,6 +1,6 @@
 # CI 剖析
 
-> 九个 workflow：`.github/workflows/ci.yml`（日常）、`conformance.yml`（一致性）、`apple-ci.yml`（原生 SwiftUI 应用）、`apple-vt-core.yml`（VideoToolbox 后端内核测试）、`ohos-ci.yml`（鸿蒙 Rust 冒烟）、`harmony-native-ci.yml`（鸿蒙原生宿主回归）、`transfer-ci.yml`（局域网互传库）、`linux.yml`（Linux PR / 可复用构建）、`release.yml`（发版及只构建预检，见 `operations/releasing.md`）。
+> 十个 workflow：`.github/workflows/ci.yml`（日常）、`conformance.yml`（一致性）、`apple-ci.yml`（原生 SwiftUI 应用）、`apple-vt-core.yml`（VideoToolbox 后端内核测试）、`ohos-ci.yml`（鸿蒙 Rust 冒烟）、`harmony-native-ci.yml`（鸿蒙原生宿主回归）、`transfer-ci.yml`（局域网互传库）、`linux.yml`（Linux PR / 可复用构建）、`release.yml`（发版及只构建预检，见 `operations/releasing.md`）、`windows-arm64.yml`（Windows ARM64 手动实验）。
 > 只有 `ci.yml` 对每个 PR 都跑；其余都带路径过滤，改到相关目录才触发。改了 FFI 导出的 Rust PR，合并前在 Mac 上跑 `tools/apple/verify_local.sh`，因为 `apple-ci.yml` 在 PR 上只认 Apple 路径（PR #101 为省 macOS runner 定的规则）。
 
 ## 1. ci.yml（push/PR 日常）
@@ -72,8 +72,8 @@ Job 结构与缓存策略：
 - **Windows**：NASM 安装 -> x265 -> Rust -> Flutter -> Inno Setup（`BuildArch` 参数）
 - **Android**：SDK 36 约束（runner 无 API 37）+ JVM target 分插件对齐已固化在构建脚本；JDK 用 Temurin 21（PR #124：AGP 9.3.1 自带的 lint 32.3.1 调用 JDK 21 才有的 `List.removeLast()`，JDK 17 下 `lintVitalAnalyzeRelease` 崩溃；退回 17 需 AGP ≥ 9.3.2，见 `operations/releasing.md` §4）
 - **macOS / iOS**：内核以 `XDREMUX_HEVC_BACKEND=videotoolbox+x265` 编入两个 HEVC 后端（PR #116）；构建后分别用 `otool -L` / `strings` 与 `nm` 核对产物同时含 VideoToolbox 与 x265，再用 `grep` 扫 Dart 绑定里的每个 `xdremux_*` 符号（PR #123 把正则放宽到含数字的名字）
-- **publish job**：汇集 dist/ 下各产物挂到 Release 草稿（`draft: true`，供维护者补传本地鸿蒙 HAP 并验包后再公开）；不生成/覆盖 Release 文案；只有 `push` 事件且 full ref 以 `refs/tags/v` 开头才可能运行。`needs` 包含全部构建 job（`[windows, windows-arm64, android, macos, ios, linux]`，曾因漏 needs 导致 pre.2 缺 ARM64 包，`0eb097b` 修），但逐项 success 检查只要求五个正式平台，排除失败、跳过和取消
-- **windows-arm64**：`continue-on-error: true`，只做实验性构建、不出安装包，失败不阻断 publish（与 README「不提供 Windows ARM64 安装包」一致）
+- **publish job**：汇集 dist/ 下各产物挂到 Release 草稿（`draft: true`，供维护者补传本地鸿蒙 HAP 并验包后再公开）；不生成/覆盖 Release 文案；只有 `push` 事件且 full ref 以 `refs/tags/v` 开头才可能运行，`needs` 为五个正式构建 job（`[windows, android, macos, ios, linux]`），逐项 success 检查排除失败、跳过和取消
+- **windows-arm64**：已移入 `windows-arm64.yml`，仅 `workflow_dispatch`；保留 `windows-11-arm`、显式 ARM64 Flutter SDK、PE 架构核验和独立安装器命名，产物不进正式 Release，实验失败不影响五端发布门禁（与 README「不提供 Windows ARM64 安装包」一致）
 - 鸿蒙 hap 不进 release.yml：本地构建（Windows `tools/ohos/build_hap.ps1`，macOS `tools/ohos/build_hap.sh`，见 `operations/building.md`）后手动挂资产；两个脚本会先核对 `libxdremux_core.so` 导出了 Dart 绑定查到的每个 FFI 符号，核心比绑定旧就直接失败（PR #123）
 - iOS 使用 `xcode-27`，显式选择 Xcode 27.2，先检查 SDK/API，再构建归档和校验 FFI；不降级 Duo 功能来适配旧 SDK。
 - Linux 通过 `linux.yml` 的 `workflow_call` 构建，Release 显式传入统一解析的包内版本、构建号和资产版本，与四个既有平台一起参与 publish 成功和附件存在性门禁；保持预览平台标记。独立 Linux 上传 job 不在被 Release 调用时运行。
@@ -84,7 +84,7 @@ Job 结构与缓存策略：
 | Runner | 用途 | 备注 |
 |---|---|---|
 | windows-2022 | release.yml Windows x64 | - |
-| windows-11-arm | release.yml Windows ARM64 实验 | 公开仓库免费原生 ARM runner |
+| windows-11-arm | windows-arm64.yml Windows ARM64 实验 | 公开仓库免费原生 ARM runner |
 | windows-latest | transfer-ci.yml `windows` | - |
 | ubuntu-latest | release.yml Android + publish、ci.yml、conformance.yml、ohos-ci.yml、harmony-native-ci.yml、transfer-ci.yml `ohos`、linux.yml 上传 job | - |
 | ubuntu-22.04 | linux.yml 构建、transfer-ci.yml `unix` 的 Linux 项 | README 的 Linux 预览包要求 glibc ≥ 2.35（Ubuntu 22.04+） |
@@ -97,6 +97,6 @@ iOS 使用 `xcode-27` + 显式 Xcode 27.2；Linux 使用 `ubuntu-22.04`。Xcode 
 
 - release.yml 改动先在 fork/手动 dispatch 验证再上主分支（每次失败都烧 runner 时间）
 - 资产 path 声明与命名拼接必须同步改
-- 承诺交付的平台必须参与 publish gate；Windows ARM64 是非阻塞实验例外，不应把该例外扩展到 iOS 或 Linux。
-- 但 publish 的 `needs` 必须列全（否则产物可能缺席，见上）
+- 承诺交付的平台必须参与 publish gate；Windows ARM64 不在交付承诺内，只能保留在独立手动实验 workflow 中，不应把该例外扩展到 iOS 或 Linux。
+- publish 的 `needs` 必须列全五个正式构建 job（否则产物可能缺席，见上），实验性 job 不列入。
 - 新增 workflow 时同步更新本页首行的清单与 §4 的 runner 表

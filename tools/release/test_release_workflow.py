@@ -5,6 +5,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 LINUX = (ROOT / ".github/workflows/linux.yml").read_text(encoding="utf-8")
+ARM64 = (ROOT / ".github/workflows/windows-arm64.yml").read_text(encoding="utf-8")
 
 
 def job_block(text, job):
@@ -52,7 +53,8 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
 
     def test_publish_is_push_tag_gated_by_exactly_five_shipping_platforms(self):
         block = job_block(RELEASE, "publish")
-        self.assertIn("needs: [windows, windows-arm64, android, macos, ios, linux]", block)
+        self.assertIn("needs: [windows, android, macos, ios, linux]", block)
+        self.assertNotIn("windows-arm64", block)
         self.assertIn("always() && github.event_name == 'push'", block)
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", block)
         for job in ("windows", "android", "macos", "ios", "linux"):
@@ -61,6 +63,18 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
         self.assertIn("draft: true", block)
         self.assertIn("prerelease: ${{ contains(github.ref_name, '-') }}", block)
         self.assertIn("body_path: tools/installer/RELEASE_NOTES_${{ github.ref_name }}.md", block)
+
+    def test_windows_arm64_is_a_manual_experiment_outside_release(self):
+        self.assertNotIn("\n  windows-arm64:\n", "\n" + RELEASE)
+        self.assertNotIn("dist/windows-arm64-installer/", RELEASE)
+        trigger = ARM64.split("permissions:", 1)[0]
+        self.assertIn("workflow_dispatch:", trigger)
+        self.assertNotIn("push:", trigger)
+        block = job_block(ARM64, "windows-arm64")
+        self.assertIn("runs-on: windows-11-arm", block)
+        self.assertIn("architecture: arm64", block)
+        self.assertIn("0xAA64", block)
+        self.assertIn("XDRemux-Windows-arm64-${{ env.TAG_VERSION }}-Setup.exe", block)
 
     def test_every_flutter_build_uses_the_same_package_version_and_build_number(self):
         self.assertIn('--build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD_NUMBER"', RELEASE)

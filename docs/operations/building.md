@@ -219,4 +219,4 @@ cargo run --release -p xdremux-core --example styles_diag -- <file.heic>
 
 ## 5. 安装包
 
-Windows：Inno Setup（`tools/installer/xdremux.iss`，`BuildArch` 参数化 x64/ARM64）。
+Windows：Inno Setup（`tools/installer/xdremux.iss`，`BuildArch` 参数化 x64/ARM64）。正式 Release 只构建 x64；ARM64 使用 `.github/workflows/windows-arm64.yml` 手动实验，产物不进 Release。

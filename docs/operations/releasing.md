@@ -24,7 +24,6 @@ tag 去掉开头的 `v` 和可选 `-pre.N` / `-rc.N` 后缀后，必须等于 pu
 
 ```
 XDRemux-Windows-<tag>-Setup.exe          (x64)
-XDRemux-Windows-arm64-<tag>-Setup.exe
 XDRemux-Android-<tag>.apk
 XDRemux-iOS-<tag>-unsigned.ipa
 XDRemux-macOS-<tag>.dmg
@@ -34,7 +33,7 @@ XDRemux-Linux-<tag>-x64.sha256
 XDRemux-HarmonyOS-<tag>-unsigned.hap     （本地构建，见 §3.5）
 ```
 
-资产名由各平台 `TAG_VERSION` / Linux `version` 输入拼接，改名需同时改 `release.yml` 的 path 声明。Windows ARM64 是实验资产，可能因上游 SDK 缺失而缺席，不阻塞发布。
+资产名由各平台 `TAG_VERSION` / Linux `version` 输入拼接，改名需同时改 `release.yml` 的 path 声明。Windows ARM64 不是正式 Release 资产；实验安装器见 §3.2。
 
 手动预检只构建、不发布，并保留平台历史 CI 命名（即使手动选择的 ref 是 tag）：
 
@@ -50,18 +49,17 @@ XDRemux-HarmonyOS-<tag>-unsigned.hap     （本地构建，见 §3.5）
 |---|---|---|
 | version | ubuntu-latest | 读取 pubspec 与事件/full ref，输出包内版本、构建号及各平台资产版本；tag 校验失败在这里结束 |
 | Windows installer | windows-2022 | x64 Setup.exe（x265 缓存 + NASM） |
-| Windows ARM64 | windows-11-arm | arm64 Setup.exe（x265 无汇编，实验性） |
 | Android | ubuntu-latest | APK（SDK 36 / build-tools 36.0.0） |
 | macOS | macos-latest | DMG（`v0.4.7` 之后产物包内应用改为 `XDRemux Flutter.app`，附「隐私与安全性」`.inetloc` 快捷入口，资产文件名仍为 `XDRemux-macOS-*.dmg`） |
 | iOS | xcode-27，显式选 Xcode 27.2 | unsigned IPA（自 `v0.4.8` 起桌面显示名为 `XDRemux Flutter`，保留包名 `io.github.beetman.xdremux`；编译前验证 Duo API，打包前校验所有 Dart FFI 符号） |
 | Linux | ubuntu-22.04（复用 linux.yml） | x64 AppImage / tar.gz / sha256（预览） |
-| publish | ubuntu-latest | 汇总挂载到草稿 Release（`draft: true`，`needs` 含全部构建 job） |
+| publish | ubuntu-latest | 汇总挂载到草稿 Release（`draft: true`，`needs` 为五个正式构建 job） |
 
-macOS / iOS 已纳入 CI；Windows ARM64 为实验性且非发布阻塞，x265 按 runner 实际 VS 版本选择 CMake 生成器。
+macOS / iOS 已纳入 CI；Windows ARM64 移到独立的 `windows-arm64.yml` 手动实验 workflow，不出现在正式 Release 的 needs、上传清单或下载承诺中。x265 在 ARM64 实验里按 runner 实际 VS 版本选择 CMake 生成器。
 
 两个 macOS DMG（CI 的 Flutter 版、本机 `package_release.sh` 的原生版）的安装窗口都由 `tools/apple/dmg/make_dmg.sh` 生成：app → Applications 拖拽布局、浅色网格背景，图标名字底下有中灰底（Finder 的标签颜色随系统外观变，纯浅或纯深的底都会让其中一种外观看不清），许可证文件和「隐私与安全性」快捷入口排在窗口底部，快捷入口带“系统设置”图标（打包时从本机系统取，仓库不存 Apple 素材）。布局由 dmgbuild 直接写 `.DS_Store`，需要 Python ≥ 3.11（CI 固定 3.12；本机首次运行会装到 `~/.cache/xdremux/dmgbuild-venv`）。装不上时 CI 和 `package_release.sh` 都直接失败（两者都设 `XDREMUX_DMG_STRICT=1`），不会签一张没有布局的镜像。改窗口尺寸或图标位置要同时改 `settings.py` 与 `gen_background.swift`，再用 `swift tools/apple/dmg/gen_background.swift` 重新生成背景。
 
-`publish` 只在 `github.event_name == 'push'` 且 ref 以 `refs/tags/v` 开头时评估发布，并要求 **windows / android / macos / ios / linux 全部成功**；`always()` 只用于让条件能看到依赖结果，逐项 `success` 检查会显式排除失败、跳过和取消。Windows ARM64 虽在 `needs` 中以便成功时一起下载，但因 `continue-on-error` 不参与 success 门禁。job 内还额外校验正式平台产物文件已落地，缺任何一个都不创建 Release 草稿。如果 macOS/iOS 因托管 runner 容量被取消，tag 会存在但没有 Release 草稿：先重跑失败 job，再 `Re-run all jobs`（被 `needs` 跳过的 publish 不会被“重跑失败 job”带走）。Release 草稿生成后不会立刻出现在 `/releases/latest`，方便先补传鸿蒙 HAP 并验包再公开。
+`publish` 只在 `github.event_name == 'push'` 且 ref 以 `refs/tags/v` 开头时评估发布，并要求 **windows / android / macos / ios / linux 全部成功**；`always()` 只用于让条件能看到依赖结果，逐项 `success` 检查会显式排除失败、跳过和取消。job 内还额外校验各类产物文件已落地，缺任何一个都不创建 Release 草稿。如果 macOS/iOS 因托管 runner 容量被取消，tag 会存在但没有 Release 草稿：先重跑失败 job，再 `Re-run all jobs`（被 `needs` 跳过的 publish 不会被“重跑失败 job”带走）。Release 草稿生成后不会立刻出现在 `/releases/latest`，方便先补传鸿蒙 HAP 并验包再公开。
 
 ### 3.1 只构建的发版预检
 
@@ -80,6 +78,16 @@ iOS 使用 `xcode-27` runner，并显式设置 `DEVELOPER_DIR=/Applications/Xcod
 
 Linux 使用 `workflow_call` 复用构建。Release 调用时显式传入统一解析出的包内版本、构建号和资产版本；Linux workflow 不再从当前 ref 推断 tag，因此手动选择 tag 也不会把预检误当发布。独立 Linux 手动上传 job 不会在 Release 调用时执行；统一附件由 `publish` 汇总上传。Flutter OHOS 仍需 §3.5 的本地出包，CI 的 OHOS Rust smoke 不等于 HAP 验收。
 
+### 3.2 Windows ARM64 实验
+
+`.github/workflows/windows-arm64.yml` 仅支持 `workflow_dispatch`。合入默认分支后按需运行：
+
+```bash
+gh workflow run windows-arm64.yml -R BeetMan/XDRemux-Flutter --ref main
+```
+
+实验保留 `windows-11-arm` 原生 runner、显式 ARM64 Flutter SDK、x265 无汇编构建、EXE/DLL PE 架构核验和独立的 `XDRemux-Windows-arm64-<ci-run-id>-Setup.exe` 命名。产物只作为 workflow artifact 供验证，不上传到正式 Release；实验失败不影响 Windows x64、Android、macOS、iOS 或 Linux 的发布门禁。
+
 ## 3.5 鸿蒙 hap（本地发布流程）
 
 鸿蒙不进 CI（见 `operations/ci.md` §2.5）。本地发布：
@@ -96,10 +104,10 @@ Linux 使用 `workflow_call` 复用构建。Release 调用时显式传入统一�
 - JVM target 不一致（`compileReleaseJavaWithJavac (11) vs Kotlin (17)`）-> 分插件对齐（`f258f3e`）
 - Android API 37 缺失 -> 锁 SDK 36（`27e8094`）
 - Windows ARM runner 的 x265 汇编不支持 -> `-DENABLE_ASSEMBLY=OFF`（`d24aecc`）
-- publish job 漏 needs windows-arm64 -> pre.2 缺 ARM64 包（`0eb097b` 修）
+- 在 ARM64 仍位于 `release.yml` 的历史结构中，publish job 漏 needs windows-arm64 -> pre.2 缺 ARM64 包（`0eb097b` 修）。1.5 起 ARM64 独立成手动实验，不再是 publish needs
 - Release 失败但 tag 已推：**先征得维护者同意再移动 tag**（v0.3.0 曾强移到修复提交）
-- v0.4.4：托管 macOS arm64 runner 容量不足，iOS job 排队 15 分钟后被判 `The job was not acquired by Runner of type hosted`，而 publish 当时只 gate windows+android，于是 Release 缺 iOS IPA。补救方式：本机用同一 Flutter/Xcode 线 `flutter build ipa --release --no-codesign`，校验 Dart FFI 符号后打包上传到已有 Release；同时给 publish 加上 macOS/iOS 成功门禁与产物校验（见 §3）。
-- v0.4.4：Windows ARM64 job 用 `architecture: arm64` 请求 Flutter SDK 会在 setup 阶段 4 秒失败（`Unable to determine Flutter version ... architecture: arm64`），说明上游没有该版本的 Windows ARM64 SDK；`continue-on-error` 保证不阻塞发布。
+- v0.4.4：托管 macOS arm64 runner 容量不足，iOS job 排队 15 分钟后被判 `The job was not acquired by Runner of type hosted`，而 publish 当时只 gate windows+android，于是 Release 缺 iOS IPA。补救方式：本机用同一 Flutter/Xcode 线 `flutter build ipa --release --no-codesign`，校验 Dart FFI 符号后打包上传到已有 Release；同时给 publish 加上 macOS/iOS 成功门禁与产物校验（见 §3）
+- v0.4.4：Windows ARM64 job 用 `architecture: arm64` 请求 Flutter SDK 会在 setup 阶段 4 秒失败（`Unable to determine Flutter version ... architecture: arm64`），说明上游没有该版本的 Windows ARM64 SDK；当时靠 `continue-on-error` 不阻塞发布，1.5 起该实验在独立 workflow 中失败与否均不影响 Release
 - Flutter 3.50（AGP 9.3.1）：lint 32.3.1 自带的 intellij-core 调用 JDK 21 才有的 `List.removeLast()`，Android job 在 Temurin 17 上 `lintVitalAnalyzeRelease` 崩溃（`NoSuchMethodError`，预检 run `43480790620`）-> 改用 JDK 21（`58e1613`）。Google 在 AGP 9.3.2 修了这个崩溃；以后若退回 JDK 17，AGP 至少要 9.3.2。
 
 ## 5. 发版后验证

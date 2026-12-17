@@ -159,164 +159,6 @@ jobs:
           path: apps/flutter/build/installer/XDRemux-Windows-${{ env.TAG_VERSION }}-Setup.exe
           if-no-files-found: error
 
-  windows-arm64:
-    needs: version
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
-    name: Windows ARM64 installer (experimental)
-    # Flutter publishes no Windows ARM64 SDK for the pinned version (verified
-    # 2026-10-21: "Unable to determine Flutter version for channel: stable
-    # version: 3.47.7 architecture: arm64"), so this job fails in setup within
-    # seconds and ships no installer. continue-on-error keeps the release green;
-    # the staging guard below still refuses a mislabeled x64 bundle if an ARM64
-    # SDK appears in a later Flutter release.
-    continue-on-error: true
-    runs-on: windows-11-arm
-    env:
-      APP_VERSION: ${{ needs.version.outputs.package_version }}
-      APP_BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
-      TAG_VERSION: ${{ needs.version.outputs.windows_asset_version }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Restore x265 build
-        id: x265-cache
-        uses: actions/cache@v6
-        with:
-          path: xdremux/rust/vendor/x265
-          key: x265-windows-arm64-${{ env.X265_TAG }}
-          # See the x64 job: tag runs cannot hit ref-scoped main-branch
-          # caches, so restore-keys falls back to the latest main build.
-          restore-keys: |
-            x265-windows-arm64-${{ env.X265_TAG }}
-
-      - name: Build x265
-        if: steps.x265-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          git clone --depth 1 --branch $env:X265_TAG `
-            https://bitbucket.org/multicoreware/x265_git.git `
-            xdremux/rust/vendor/x265
-          New-Item -ItemType Directory -Force `
-            xdremux/rust/vendor/x265/include | Out-Null
-          Copy-Item xdremux/rust/vendor/x265/source/x265.h `
-            xdremux/rust/vendor/x265/include/x265.h
-          # x265's assembly only covers x86 (NASM) and aarch64-with-GNU-as;
-          # MSVC ARM64 gets the portable C path.
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $vsVersion = & $vswhere -latest -products '*' -property installationVersion
-          $generator = switch ([int]($vsVersion.Split('.')[0])) {
-            18 { 'Visual Studio 18 2026' }
-            17 { 'Visual Studio 17 2022' }
-            default { throw "Unsupported Visual Studio version: $vsVersion" }
-          }
-          cmake -S xdremux/rust/vendor/x265/source `
-            -B xdremux/rust/vendor/x265/build_windows `
-            -G $generator -A ARM64 `
-            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF `
-            -DENABLE_ASSEMBLY=OFF `
-            -DXDREMUX_SKIP_RC=ON
-          cmake --build xdremux/rust/vendor/x265/build_windows `
-            --config Release --target x265-static
-          Copy-Item xdremux/rust/vendor/x265/build_windows/x265_config.h `
-            xdremux/rust/vendor/x265/include/x265_config.h
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2.24.0
-        with:
-          channel: stable
-          flutter-version: 3.50.3
-          # The windows-11-arm image reports an x64 runner arch, so the default
-          # resolves to the x64 SDK; the preflight proved that the resulting
-          # `flutter build windows` output is x64 too (PE 0x8664), which the
-          # staging guard below refuses. Ask for the arm64 SDK explicitly: if
-          # Flutter publishes no ARM64 build for this version the action fails
-          # here instead of producing a mislabeled installer.
-          architecture: arm64
-          cache: true
-
-      - name: Build Rust core
-        run: cargo build -p xdremux-core --release
-
-      # ring needs clang for aarch64-pc-windows-msvc. Without the library the
-      # installer still ships and hides the transfer entry.
-      - name: Build local transfer library
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal
-          ./tools/native/build-transfer.ps1 -Platform windows
-
-      - name: Install Dart dependencies
-        working-directory: apps/flutter
-        run: flutter pub get --enforce-lockfile
-
-      # path_provider_android brings the jni FFI package into Flutter's
-      # generated Windows plugin list, but Windows does not ship a JVM.
-      - name: Exclude Android JNI plugin from Windows build
-        shell: pwsh
-        run: |
-          $plugins = 'apps/flutter/windows/flutter/generated_plugins.cmake'
-          (Get-Content $plugins) | Where-Object { $_ -notmatch '^\s+jni\s*$' } | Set-Content $plugins
-
-      - name: Build Windows app
-        working-directory: apps/flutter
-        run: flutter build windows --release --no-pub --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD_NUMBER"
-
-      # Emulated x64 Dart may build an x64 runner even on an ARM64 host.
-      # A directory rename must never disguise a mixed-architecture bundle.
-      - name: Stage and validate ARM64 output
-        shell: pwsh
-        run: |
-          $src = 'apps/flutter/build/windows/x64'
-          $dst = 'apps/flutter/build/windows/arm64'
-          if ((Test-Path $src) -and -not (Test-Path $dst)) {
-            Copy-Item $src $dst -Recurse
-          }
-          $names = @('xdremux.exe', 'xdremux_core.dll', 'flutter_windows.dll')
-          if (Test-Path (Join-Path $dst 'runner/Release/xdremux_transfer.dll')) {
-            $names += 'xdremux_transfer.dll'
-          }
-          foreach ($name in $names) {
-            $path = Join-Path $dst "runner/Release/$name"
-            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $path))
-            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
-            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
-            if ($machine -ne 0xAA64) {
-              throw ("Refusing mixed ARM64 installer: {0} is PE machine 0x{1:X4}" -f $name, $machine)
-            }
-          }
-
-      - name: Build Inno Setup installer
-        shell: pwsh
-        run: |
-          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          }
-          if (-not (Test-Path $iscc)) {
-            throw 'Inno Setup compiler was not found on the runner'
-          }
-          & $iscc "/DAppVersion=$env:APP_VERSION" "/DBuildArch=arm64" tools/installer/xdremux.iss
-
-      - name: Rename installer for release
-        shell: pwsh
-        run: |
-          $src = "apps/flutter/build/installer/XDRemuxSetup-arm64-$env:APP_VERSION.exe"
-          $dst = "apps/flutter/build/installer/XDRemux-Windows-arm64-$env:TAG_VERSION-Setup.exe"
-          Copy-Item $src $dst
-
-      - name: Upload Windows ARM64 installer
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-arm64-installer
-          path: apps/flutter/build/installer/XDRemux-Windows-arm64-${{ env.TAG_VERSION }}-Setup.exe
-          if-no-files-found: error
-
   android:
     needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'ios'
@@ -780,10 +622,9 @@ jobs:
     # Every shipping platform must have built before the release exists: a
     # missing DMG or IPA used to be invisible because only Windows and Android
     # gated this job, and v0.4.4 was published without the IPA after the hosted
-    # macOS arm64 queue cancelled the iOS job. windows-arm64 stays out of the
-    # success gate because it is an experimental continue-on-error build, but it
-    # remains in needs so a successful installer is downloaded with the others.
-    needs: [windows, windows-arm64, android, macos, ios, linux]
+    # macOS arm64 queue cancelled the iOS job. Windows ARM64 is a separate
+    # workflow_dispatch experiment and is not part of the release gate.
+    needs: [windows, android, macos, ios, linux]
     # Folded to one line on purpose: the expression parser must see a single
     # string, not YAML newlines. Checking every result for success also excludes
     # failed, skipped and cancelled dependencies even though always() is used.
@@ -843,7 +684,6 @@ jobs:
           body_path: tools/installer/RELEASE_NOTES_${{ github.ref_name }}.md
           files: |
             dist/windows-installer/XDRemux-Windows-*-Setup.exe
-            dist/windows-arm64-installer/XDRemux-Windows-arm64-*-Setup.exe
             dist/android-apk/XDRemux-Android-*.apk
             dist/macos-dmg/XDRemux-macOS-*.dmg
             dist/ios-ipa/XDRemux-iOS-*-unsigned.ipa
