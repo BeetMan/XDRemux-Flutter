@@ -113,6 +113,8 @@ tools/ohos/*
 !tools/release/
 tools/release/*
 !tools/release/*.py
+!tools/release/*.sh
+!tools/release/*.ps1
 # Apple SDK preflight sources (not generated probes or bytecode).
 !tools/apple/
 tools/apple/*

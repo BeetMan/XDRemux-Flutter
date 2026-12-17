@@ -26,6 +26,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CBINDGEN_VERSION: 0.29.4
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -56,14 +59,18 @@ jobs:
             ~/.cargo/git
             ~/.cargo/bin/cbindgen
             target
-          key: cargo-apple-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-apple-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-cbindgen-${{ env.CBINDGEN_VERSION }}
 
-      - name: Install cbindgen and xcodegen
+      - name: Install pinned cbindgen and xcodegen
         run: |
-          command -v cbindgen >/dev/null || cargo install cbindgen --locked
+          if ! command -v cbindgen >/dev/null 2>&1 \
+              || [ "$(cbindgen --version)" != "cbindgen $CBINDGEN_VERSION" ]; then
+            cargo install cbindgen --version "$CBINDGEN_VERSION" --locked --force
+          fi
+          test "$(cbindgen --version)" = "cbindgen $CBINDGEN_VERSION"
           brew install xcodegen
 
-      - name: Check the committed C header is current
+      - name: Verify cbindgen version and the committed C header
         run: tools/apple/check_header.sh
 
       - name: Build XDRemuxCore.xcframework (macOS + simulator, arm64, VideoToolbox)

@@ -1,32 +1,15 @@
 name: Linux
 
-# Builds the Linux desktop release artifacts (AppImage + tar.gz) without
-# publishing, and can optionally attach them to an existing GitHub release.
-#
-# Shared by PR checks, build-only dispatch and release.yml. Linux stays a
-# preview target even though its artifacts now participate in the release gate.
+# Standalone Linux entry for PR checks and manual build/attach. The build lives
+# in the read-only reusable linux-build.yml so release.yml can reuse it while
+# keeping its own default token permissions read-only. Only the manual attach
+# job in this wrapper requests write access, and it never runs for PR builds.
 on:
-  workflow_call:
-    inputs:
-      version:
-        description: 'Asset version (plain x.y.z or x.y.z-pre/rc.N; defaults to pubspec)'
-        type: string
-        required: false
-        default: ''
-      package_version:
-        description: 'Package version supplied by the release resolver (validated against pubspec)'
-        type: string
-        required: false
-        default: ''
-      build_number:
-        description: 'Build number supplied by the release resolver (validated against pubspec)'
-        type: string
-        required: false
-        default: ''
   pull_request:
     branches: [main]
     paths:
       - '.github/workflows/linux.yml'
+      - '.github/workflows/linux-build.yml'
       - 'apps/flutter/**'
       - 'xdremux/rust/**'
       - 'Cargo.*'
@@ -46,148 +29,12 @@ on:
 permissions:
   contents: read
 
-env:
-  X265_TAG: 4.2
-  PUB_HOSTED_URL: https://pub.flutter-io.cn
-  # No FLUTTER_STORAGE_BASE_URL: subosito/flutter-action reads the release
-  # manifest from it, and the China mirror served hosted runners non-JSON
-  # on 2026-12-05. The other workflows already fetch Flutter from Google.
-
 jobs:
   linux-x64:
     name: Linux x64 AppImage and tar.gz
-    # Build on the oldest supported distro so the resulting binaries keep a
-    # glibc baseline that also runs on newer distributions (Ubuntu 22.04 =
-    # glibc 2.35).
-    runs-on: ubuntu-22.04
-    outputs:
-      version: ${{ steps.version.outputs.asset_version }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Install native dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake ninja-build nasm \
-            libnuma-dev \
-            libgtk-3-dev libayatana-appindicator3-dev libnotify-dev \
-            libfuse2
-          clang --version
-          cmake --version
-
-      - name: Test packaging helpers and user-level installer
-        run: python3 -m unittest discover -s tools/linux -p 'test_*.py' -v
-
-      - name: Restore x265 build
-        id: x265-cache
-        uses: actions/cache@v6
-        with:
-          path: xdremux/rust/vendor/x265
-          # Never reuse objects compiled on ubuntu-latest with a newer glibc.
-          key: x265-linux-jammy-${{ env.X265_TAG }}-asm
-
-      - name: Build x265
-        if: steps.x265-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euxo pipefail
-          git clone --depth 1 --branch "$X265_TAG" \
-            https://bitbucket.org/multicoreware/x265_git.git \
-            xdremux/rust/vendor/x265
-          mkdir -p xdremux/rust/vendor/x265/include
-          cp xdremux/rust/vendor/x265/source/x265.h \
-            xdremux/rust/vendor/x265/include/x265.h
-          cmake -S xdremux/rust/vendor/x265/source \
-            -B xdremux/rust/vendor/x265/build_desktop \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_SHARED=OFF \
-            -DENABLE_CLI=OFF
-          cmake --build xdremux/rust/vendor/x265/build_desktop \
-            --target x265-static --parallel 4
-          cp xdremux/rust/vendor/x265/build_desktop/x265_config.h \
-            xdremux/rust/vendor/x265/include/x265_config.h
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build Rust core
-        run: cargo build --locked -p xdremux-core --release
-
-      - name: Build local transfer library
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal
-          bash tools/native/build-transfer.sh linux
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2.24.0
-        with:
-          channel: stable
-          flutter-version: 3.50.3
-          cache: true
-
-      - name: Resolve package and asset versions
-        id: version
-        shell: bash
-        env:
-          REQUESTED_VERSION: ${{ inputs.version }}
-          REQUESTED_PACKAGE_VERSION: ${{ inputs.package_version }}
-          REQUESTED_BUILD_NUMBER: ${{ inputs.build_number }}
-        run: python3 tools/release/resolve_version.py --mode linux --pubspec apps/flutter/pubspec.yaml
-
-      - name: Install Dart dependencies
-        working-directory: apps/flutter
-        run: flutter pub get --enforce-lockfile
-
-      - name: Build Linux app
-        working-directory: apps/flutter
-        run: >
-          flutter build linux --release --no-pub
-          --build-name="${{ steps.version.outputs.package_version }}"
-          --build-number="${{ steps.version.outputs.build_number }}"
-
-      - name: Verify Linux portability and dependency baseline
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle="apps/flutter/build/linux/x64/release/bundle"
-          max_glibc="$(objdump -T "$bundle/lib/libxdremux_core.so" \
-            | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)"
-          echo "Rust core max GLIBC requirement: $max_glibc"
-          # Ubuntu 22.04 ships glibc 2.35; fail if the build quietly raises the
-          # requirement (e.g. by linking objects built against newer headers).
-          if [ "$(printf '%s\n' GLIBC_2.35 "$max_glibc" | sort -V | tail -n 1)" != "GLIBC_2.35" ]; then
-            echo "::error::libxdremux_core.so requires $max_glibc, newer than the Ubuntu 22.04 baseline"
-            exit 1
-          fi
-          if readelf -d "$bundle/xdremux" | grep -q 'libayatana-appindicator3'; then
-            echo "::error::runner still links libayatana-appindicator3 (tray_manager should be filtered on Linux)"
-            exit 1
-          fi
-          if [ -e "$bundle/lib/libdartjni.so" ]; then
-            echo "::error::libdartjni.so should not be bundled on Linux"
-            exit 1
-          fi
-
-      - name: Package AppImage and tar.gz
-        run: |
-          bash tools/linux/package_linux.sh \
-            "${{ steps.version.outputs.asset_version }}" \
-            --output dist
-
-      - name: Show artifacts
-        run: |
-          ls -lh dist
-          cat dist/*.sha256
-
-      - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-x64-release
-          path: dist/*
-          if-no-files-found: error
+    uses: ./.github/workflows/linux-build.yml
+    with:
+      version: ${{ inputs.version }}
 
   attach-release:
     name: Attach to existing release (manual only)
