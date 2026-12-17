@@ -54,6 +54,27 @@ export interface OppoFilterInfo {
   version?: number;
 }
 
+export interface OppoGallerySaveOption {
+  qualityValue?: number;
+  sizeGradeValue?: number;
+  customLongSide?: number;
+}
+
+/** Gallery edit state read from the `wtmk` project on a saved JPEG. */
+export interface OppoGalleryEdit {
+  footerTag?: string;
+  effectName?: string;
+  effectVersion?: number;
+  current?: OppoFilterInfo;
+  strength?: number;
+  paletteAlgoUsed?: boolean;
+  portraitMaskUsed?: boolean;
+  lutType?: number;
+  hasContentEdit?: boolean;
+  saveOption?: OppoGallerySaveOption;
+  error?: string;
+}
+
 export interface OppoPortraitInfo {
   camera?: string;
   depthWidth?: number;
@@ -69,6 +90,7 @@ export interface OppoPrivateTail {
   entries?: OppoTailEntry[];
   watermark?: OppoWatermark;
   filter?: OppoFilterInfo;
+  galleryEdit?: OppoGalleryEdit;
   portrait?: OppoPortraitInfo;
   sourceImage?: OppoPixelSize;
 }
@@ -203,48 +225,70 @@ function watermarkRows(watermark: OppoWatermark | undefined): VendorPrivateRow[]
   return [{ label: '水印', text: '无' }];
 }
 
-function filterRows(filter: OppoFilterInfo | undefined): VendorPrivateRow[] {
-  if (filter === undefined) {
+function filterRecipe(filter: OppoFilterInfo): string {
+  if (filter.enabled === false) {
+    return '未启用';
+  }
+  const parts: string[] = [filter.lut !== undefined ? filter.lut : '未记录名称'];
+  if (filter.intensity !== undefined) {
+    parts.push('强度 ' + plain(filter.intensity));
+  }
+  if (filter.softLight === true) {
+    parts.push('柔光');
+  }
+  if (filter.palette === true) {
+    parts.push('调色盘');
+  }
+  return join(parts);
+}
+
+function filterRows(filter: OppoFilterInfo | undefined,
+  galleryEdit: OppoGalleryEdit | undefined): VendorPrivateRow[] {
+  let displayed = filter;
+  if (galleryEdit !== undefined) {
+    const current = galleryEdit.current;
+    if (current === undefined) {
+      const rows: VendorPrivateRow[] = [{
+        label: '图库当前滤镜',
+        text: galleryEdit.error === undefined ? '未记录当前参数' : '工程数据不可读，当前滤镜未知'
+      }];
+      if (filter !== undefined) {
+        rows.push({ label: '拍摄基线', text: filterRecipe(filter) });
+      }
+      return rows;
+    }
+    displayed = current;
+  }
+  if (displayed === undefined) {
     return [];
   }
   const rows: VendorPrivateRow[] = [];
-  if (filter.enabled === false) {
-    rows.push({ label: '滤镜', text: '未启用' });
-  } else {
-    const parts: string[] = [filter.lut !== undefined ? filter.lut : '未记录名称'];
-    if (filter.intensity !== undefined) {
-      parts.push('强度 ' + plain(filter.intensity));
-    }
-    if (filter.softLight === true) {
-      parts.push('柔光');
-    }
-    if (filter.palette === true) {
-      parts.push('调色盘');
-    }
-    rows.push({ label: '滤镜', text: join(parts) });
+  rows.push({ label: '滤镜', text: filterRecipe(displayed) });
+  if (galleryEdit !== undefined && galleryEdit.current !== undefined && filter !== undefined) {
+    rows.push({ label: '拍摄基线', text: filterRecipe(filter) });
   }
   const scene: string[] = [];
-  if (filter.colorTemperature !== undefined) {
-    scene.push('色温 ' + trimNumber(filter.colorTemperature));
+  if (displayed.colorTemperature !== undefined) {
+    scene.push('色温 ' + trimNumber(displayed.colorTemperature));
   }
-  if (filter.luxIndex !== undefined) {
-    scene.push('照度指数 ' + trimNumber(filter.luxIndex));
+  if (displayed.luxIndex !== undefined) {
+    scene.push('照度指数 ' + trimNumber(displayed.luxIndex));
   }
   if (scene.length > 0) {
     rows.push({ label: '拍摄时的光线', text: join(scene) });
   }
-  if (filter.captureMode !== undefined) {
-    rows.push({ label: '相机记录的模式', text: filter.captureMode });
+  if (displayed.captureMode !== undefined) {
+    rows.push({ label: '相机记录的模式', text: displayed.captureMode });
   }
-  if (filter.sourceOrientation !== undefined) {
-    const parts: string[] = [plain(filter.sourceOrientation) + '°'];
-    if (filter.mirrored === true) {
+  if (displayed.sourceOrientation !== undefined) {
+    const parts: string[] = [plain(displayed.sourceOrientation) + '°'];
+    if (displayed.mirrored === true) {
       parts.push('成片左右镜像');
     }
     rows.push({ label: '原图方向', text: join(parts) });
   }
-  if (filter.version !== undefined) {
-    rows.push({ label: '滤镜数据版本', text: filter.version.toFixed(1) });
+  if (displayed.version !== undefined) {
+    rows.push({ label: '滤镜数据版本', text: displayed.version.toFixed(1) });
   }
   return rows;
 }
@@ -279,7 +323,7 @@ function oppoBlock(oppo: OppoPrivateTail): VendorPrivateBlock | undefined {
   for (let i = 0; i < marks.length; i++) {
     rows.push(marks[i]);
   }
-  const filters = filterRows(oppo.filter);
+  const filters = filterRows(oppo.filter, oppo.galleryEdit);
   for (let i = 0; i < filters.length; i++) {
     rows.push(filters[i]);
   }

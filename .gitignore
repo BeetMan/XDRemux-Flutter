@@ -144,6 +144,9 @@ tools/research/*
 !tools/research/generate_codec_controls.py
 !tools/research/test_codec_library_poc.py
 !tools/research/uhdr-control-metadata.cfg
+# Read-only ColorOS Palette P1 inspector/validator and its self-contained tests.
+!tools/research/oppo_palette.py
+!tools/research/test_oppo_palette.py
 
 # Recreatable
 **/.fvm/

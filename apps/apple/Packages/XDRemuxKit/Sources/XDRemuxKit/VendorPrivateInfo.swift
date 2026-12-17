@@ -27,6 +27,13 @@ public struct PrivateVendorRow: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct ApplePrivateMetadata: Codable, Equatable, Sendable {
+    public var version, colorTemperature, focusPosition, afConfidence: Int?
+    public var aeStable, afStable: Bool?
+    public var signalToNoiseRatio, hdrHeadroom, hdrGain: Double?
+    public var photoIdentifier, contentIdentifier: String?
+}
+
 extension PhotoDetails {
     /// Private-data sections in display order, one per recognized brand.
     /// Empty when the file has none.
@@ -44,6 +51,27 @@ extension PhotoDetails {
                 blocks.append(PrivateVendorBlock(brand: "xiaomi", title: "小米私有数据", rows: rows))
             }
         }
+        if apple != nil || applePhotographicStyles == true || applePortrait == true {
+            var rows: [PrivateVendorRow] = []
+            func add(_ label: String, _ value: String?) {
+                if let value { rows.append(.init(label: label, value: value)) }
+            }
+            func decimal(_ value: Double?) -> String? { value.map { String(format: "%.3f", $0) } }
+            add("MakerNote 版本", apple?.version.map(String.init))
+            add("色温", apple?.colorTemperature.map { "\($0) K" })
+            add("自动曝光稳定", apple?.aeStable.map(String.init))
+            add("自动对焦稳定", apple?.afStable.map(String.init))
+            add("对焦位置", apple?.focusPosition.map(String.init))
+            add("对焦置信度", apple?.afConfidence.map(String.init))
+            add("信噪比", decimal(apple?.signalToNoiseRatio))
+            add("HDRHeadroom (33)", decimal(apple?.hdrHeadroom))
+            add("HDRGain (48)", decimal(apple?.hdrGain))
+            add("照片标识", apple?.photoIdentifier)
+            add("内容标识", apple?.contentIdentifier)
+            if applePhotographicStyles == true { add("摄影风格数据", "已检测到") }
+            if applePortrait == true { add("人像数据", "已检测到") }
+            if !rows.isEmpty { blocks.append(.init(brand: "apple", title: "苹果私有数据", rows: rows)) }
+        }
         return blocks
     }
 }
@@ -55,6 +83,9 @@ public struct OppoPrivateTail: Codable, Equatable, Sendable {
     public var entries: [OppoTailEntry]?
     public var watermark: OppoWatermark?
     public var filter: OppoFilter?
+    /// Present on Gallery-edited `wtmk` JPEGs. `filter` is then the retained
+    /// capture baseline, while `galleryEdit.current` is the displayed edit.
+    public var galleryEdit: OppoGalleryEdit?
     public var portrait: OppoPortrait?
     public var sourceImage: OppoPixelSize?
 
@@ -117,17 +148,37 @@ public struct OppoPrivateTail: Codable, Equatable, Sendable {
         }
     }
 
+    private func filterRecipe(_ filter: OppoFilter) -> String {
+        if filter.enabled == false { return "未启用" }
+        var parts = [filter.lut ?? "未记录名称"]
+        if let intensity = filter.intensity { parts.append("强度 \(plain(intensity))") }
+        if filter.softLight == true { parts.append("柔光") }
+        if filter.palette == true { parts.append("调色盘") }
+        return parts.joined(separator: "，")
+    }
+
     private func filterRows() -> [PrivateVendorRow] {
-        guard let filter else { return [] }
-        var rows: [PrivateVendorRow] = []
-        if filter.enabled == false {
-            rows.append(PrivateVendorRow(label: "滤镜", value: "未启用"))
+        let displayFilter: OppoFilter?
+        if let galleryEdit {
+            guard let current = galleryEdit.current else {
+                var rows = [PrivateVendorRow(
+                    label: "图库当前滤镜",
+                    value: galleryEdit.error == nil ? "未记录当前参数" : "工程数据不可读，当前滤镜未知"
+                )]
+                if let filter {
+                    rows.append(PrivateVendorRow(label: "拍摄基线", value: filterRecipe(filter)))
+                }
+                return rows
+            }
+            displayFilter = current
         } else {
-            var parts = [filter.lut ?? "未记录名称"]
-            if let intensity = filter.intensity { parts.append("强度 \(plain(intensity))") }
-            if filter.softLight == true { parts.append("柔光") }
-            if filter.palette == true { parts.append("调色盘") }
-            rows.append(PrivateVendorRow(label: "滤镜", value: parts.joined(separator: "，")))
+            displayFilter = filter
+        }
+        guard let filter = displayFilter else { return [] }
+        var rows: [PrivateVendorRow] = []
+        rows.append(PrivateVendorRow(label: "滤镜", value: filterRecipe(filter)))
+        if galleryEdit?.current != nil, let baseline = self.filter {
+            rows.append(PrivateVendorRow(label: "拍摄基线", value: filterRecipe(baseline)))
         }
         var scene: [String] = []
         if let temperature = filter.colorTemperature { scene.append("色温 \(trimNumber(temperature))") }
@@ -209,6 +260,29 @@ public struct OppoFilter: Codable, Equatable, Sendable {
     public var sourceOrientation: Double?
     public var mirrored: Bool?
     public var version: Double?
+}
+
+public struct OppoGallerySaveOption: Codable, Equatable, Sendable {
+    public var qualityValue: Double?
+    public var sizeGradeValue: Double?
+    public var customLongSide: Double?
+}
+
+/// Gallery `edit.project.config` state. `current` has the same shape as the
+/// capture `filter` block, with the saved edit overlaid on capture metadata.
+/// Malformed/unsupported projects set `error` and omit `current`.
+public struct OppoGalleryEdit: Codable, Equatable, Sendable {
+    public var footerTag: String?
+    public var effectName: String?
+    public var effectVersion: Double?
+    public var current: OppoFilter?
+    public var strength: Double?
+    public var paletteAlgoUsed: Bool?
+    public var portraitMaskUsed: Bool?
+    public var lutType: Double?
+    public var hasContentEdit: Bool?
+    public var saveOption: OppoGallerySaveOption?
+    public var error: String?
 }
 
 public struct OppoPortrait: Codable, Equatable, Sendable {

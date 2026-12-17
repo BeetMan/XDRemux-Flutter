@@ -48,6 +48,41 @@ assert.equal(rows['条目清单'], 'src.image (2.12 MB)\nfilter.info (140 B)\npr
 assert.deepEqual(vendorPrivateBlocks(undefined), []);
 assert.deepEqual(vendorPrivateBlocks({}), []);
 
+// Gallery wtmk JPEG: the capture baseline stays visible, but the saved edit
+// is the current filter shown to the user.
+const gallery = vendorPrivateBlocks({
+  oppo: {
+    filter: {
+      enabled: true, intensity: 52, lut: 'qing_tou.bin', palette: true,
+      saturation: 2, softLight: false, tone: 100, version: 5.1
+    },
+    galleryEdit: {
+      footerTag: 'wtmk', effectName: 'FilterEffect', effectVersion: 0.1,
+      strength: 0.97, paletteAlgoUsed: true, portraitMaskUsed: false, lutType: 1,
+      saveOption: { qualityValue: 97, sizeGradeValue: 100, customLongSide: 0 },
+      current: {
+        enabled: true, intensity: 97, lut: 'qing_tou.bin', palette: true,
+        saturation: 2, softLight: false, tone: 100, version: 5.1
+      }
+    }
+  }
+});
+const galleryRows = Object.fromEntries(gallery[0].rows.map((row) => [row.label, row.text]));
+assert.equal(galleryRows['滤镜'], 'qing_tou.bin，强度 97，调色盘');
+assert.equal(galleryRows['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
+assert.equal(galleryRows['滤镜数据版本'], '5.1');
+
+const malformedGallery = vendorPrivateBlocks({
+  oppo: {
+    filter: { enabled: true, intensity: 52, lut: 'qing_tou.bin', palette: true },
+    galleryEdit: { footerTag: 'wtmk', error: 'edit.project.config is not valid JSON' }
+  }
+});
+const badRows = Object.fromEntries(malformedGallery[0].rows.map((row) => [row.label, row.text]));
+assert.equal(badRows['滤镜'], undefined);
+assert.equal(badRows['图库当前滤镜'], '工程数据不可读，当前滤镜未知');
+assert.equal(badRows['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
+
 const none = vendorPrivateBlocks({ oppo: { watermark: { kind: 'none' } } });
 assert.equal(none[0].rows.find((row) => row.label === '水印').text, '无');
 

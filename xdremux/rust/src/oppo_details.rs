@@ -30,8 +30,12 @@ pub fn inspect(data: &[u8]) -> Option<Value> {
         report.insert("device".into(), json!(device));
     }
     report.insert("watermark".into(), watermark(data));
-    if let Some(filter) = filter_info(data) {
-        report.insert("filter".into(), filter);
+    let filter = filter_info(data);
+    if let Some(filter) = &filter {
+        report.insert("filter".into(), filter.clone());
+    }
+    if let Some(edit) = gallery_edit(data, filter.as_ref()) {
+        report.insert("galleryEdit".into(), edit);
     }
     let portrait = if has("rear.depth") {
         Some(rear_portrait(data))
@@ -167,6 +171,9 @@ fn watermark(data: &[u8]) -> Value {
 /// `filter.info`, the display-time filter recipe. Field order and the version
 /// each field appears in come from the Gallery 17.24.12 parser; the three
 /// luma floats of version 5.1 are left out because their offset is unsettled.
+/// Gallery 17.31.12 still reads the same fields for 5.2; that version only
+/// changes where the palette portrait mask is carried (`portrait_mask_jpeg_crypt`
+/// in the tail instead of `portrait_mask_jpeg`).
 /// See docs/research/oppo-gallery-17.24.12-20261114.md §1.
 fn filter_info(data: &[u8]) -> Option<Value> {
     let info = container::extract_tail_entry(data, "filter.info")?;
@@ -216,6 +223,159 @@ fn filter_info(data: &[u8]) -> Option<Value> {
         }
         if let Some(mode) = info.get(156..206).and_then(ascii_field) {
             report.insert("captureMode".into(), json!(mode));
+        }
+    }
+    Some(Value::Object(report))
+}
+
+fn rounded2(value: f64) -> Option<f64> {
+    value.is_finite().then(|| (value * 100.0).round() / 100.0)
+}
+
+/// Read Gallery's NUL-terminated `edit.project.config` JSON. The report only
+/// exposes checked editing fields, never license/temp/cache paths.
+fn gallery_edit(data: &[u8], baseline: Option<&Value>) -> Option<Value> {
+    container::gallery_wtmk_footer(data)?;
+    let mut report = Map::new();
+    report.insert("footerTag".into(), json!("wtmk"));
+    let Some(raw) = container::extract_gallery_wtmk_entry(data, "edit.project.config") else {
+        report.insert("error".into(), json!("edit.project.config is missing"));
+        return Some(Value::Object(report));
+    };
+    let end = raw.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    let parsed: Value = match serde_json::from_slice(&raw[..end]) {
+        Ok(value) => value,
+        Err(_) => {
+            report.insert(
+                "error".into(),
+                json!("edit.project.config is not valid JSON"),
+            );
+            return Some(Value::Object(report));
+        }
+    };
+    let Some(effect) = parsed
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item.get("effectName").is_some()))
+    else {
+        report.insert(
+            "error".into(),
+            json!("edit.project.config has no effect object"),
+        );
+        return Some(Value::Object(report));
+    };
+    let Some(effect_name) = effect.get("effectName").and_then(Value::as_str) else {
+        report.insert("error".into(), json!("edit effect has no name"));
+        return Some(Value::Object(report));
+    };
+    report.insert("effectName".into(), json!(effect_name));
+    if let Some(version) = effect
+        .get("version")
+        .and_then(Value::as_f64)
+        .and_then(rounded2)
+    {
+        report.insert("effectVersion".into(), json!(version));
+    }
+    if effect_name != "FilterEffect" {
+        report.insert("error".into(), json!("unsupported Gallery effectName"));
+        return Some(Value::Object(report));
+    }
+    let Some(arguments) = effect.get("arguments").and_then(Value::as_object) else {
+        report.insert("error".into(), json!("FilterEffect arguments are missing"));
+        return Some(Value::Object(report));
+    };
+
+    // Start with the capture baseline so unchanged fields such as source
+    // orientation/version stay visible, then overlay the saved Gallery edit.
+    let mut current = baseline
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    current.insert("enabled".into(), json!(true));
+    if let Some(lut) = arguments
+        .get("global_key_execute_command")
+        .and_then(Value::as_str)
+    {
+        current.insert("lut".into(), json!(lut));
+        if let Some(strength) = arguments
+            .get(lut)
+            .and_then(Value::as_f64)
+            .and_then(rounded2)
+        {
+            // Gallery stores strength as 0..1 (0.97); the details view uses
+            // OPPO's 0..100 intensity units, matching filter.info.
+            if let Some(percent) = rounded2(strength * 100.0) {
+                current.insert("intensity".into(), json!(percent));
+            }
+            report.insert("strength".into(), json!(strength));
+        }
+    }
+    if let Some(tone) = arguments.get("tone").and_then(Value::as_i64) {
+        current.insert("tone".into(), json!(tone));
+    }
+    if let Some(saturation) = arguments
+        .get("filter_saturation")
+        .and_then(Value::as_f64)
+        .and_then(rounded2)
+    {
+        current.insert("saturation".into(), json!(saturation));
+    }
+    if let Some(temp) = arguments
+        .get("color_temperature")
+        .and_then(Value::as_f64)
+        .and_then(rounded2)
+    {
+        current.insert("colorTemperature".into(), json!(temp));
+    }
+    if let Some(lux) = arguments
+        .get("lux_index")
+        .and_then(Value::as_f64)
+        .and_then(rounded2)
+    {
+        current.insert("luxIndex".into(), json!(lux));
+    }
+    if let Some(mode) = arguments.get("captureMode").and_then(Value::as_str) {
+        current.insert("captureMode".into(), json!(mode));
+    }
+    if let Some(palette) = arguments.get("paletteAlgoUsed").and_then(Value::as_bool) {
+        current.insert("palette".into(), json!(palette));
+        report.insert("paletteAlgoUsed".into(), json!(palette));
+    }
+    if let Some(portrait_mask) = arguments.get("portraitMaskUsed").and_then(Value::as_bool) {
+        report.insert("portraitMaskUsed".into(), json!(portrait_mask));
+    }
+    if let Some(lut_type) = arguments.get("filter_lut_type").and_then(Value::as_i64) {
+        report.insert("lutType".into(), json!(lut_type));
+    }
+    if let Some(soft_light_type) = arguments.get("soft_light_type").and_then(Value::as_i64) {
+        current.insert("softLight".into(), json!(soft_light_type >= 0));
+    }
+    report.insert("current".into(), Value::Object(current));
+    if let Some(raw_save) = container::extract_gallery_wtmk_entry(data, "edit.project.save_option")
+    {
+        let save_end = raw_save.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+        if let Ok(save) = serde_json::from_slice::<Value>(&raw_save[..save_end]) {
+            if let Some(save_obj) = save.as_object() {
+                let mut checked = Map::new();
+                for key in ["qualityValue", "sizeGradeValue", "customLongSide"] {
+                    if let Some(value) = save_obj.get(key).filter(|value| value.is_number()) {
+                        checked.insert(key.into(), value.clone());
+                    }
+                }
+                if !checked.is_empty() {
+                    report.insert("saveOption".into(), Value::Object(checked));
+                }
+            }
+        }
+    }
+    if let Some(raw_entity) = container::extract_gallery_wtmk_entry(data, "edit.project.entity") {
+        let entity_end = raw_entity
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| i + 1);
+        if let Ok(entity) = serde_json::from_slice::<Value>(&raw_entity[..entity_end]) {
+            if let Some(value) = entity.get("hasContentEdit").and_then(Value::as_bool) {
+                report.insert("hasContentEdit".into(), json!(value));
+            }
         }
     }
     Some(Value::Object(report))
@@ -408,6 +568,30 @@ mod tests {
     }
 
     #[test]
+    fn palette_v52_filter_and_encrypted_mask_entry_are_reported() {
+        let mut info = filter(5.2, 228);
+        for (offset, value) in [(140, 1i32), (144, 1), (148, 1), (152, 89)] {
+            info[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        info[156..206].fill(0);
+        info[156..162].copy_from_slice(b"common");
+        let mask = [0x5au8; 96];
+        let file = tail_file(&[("portrait_mask_jpeg_crypt", &mask), ("filter.info", &info)]);
+        let report = inspect(&file).expect("report");
+        assert_eq!(
+            report["entries"],
+            json!([
+                { "name": "portrait_mask_jpeg_crypt", "length": 96 },
+                { "name": "filter.info", "length": 228 },
+            ])
+        );
+        assert_eq!(report["filter"]["version"], 5.2);
+        assert_eq!(report["filter"]["palette"], true);
+        assert_eq!(report["filter"]["tone"], 89);
+        assert_eq!(report["filter"]["captureMode"], "common");
+    }
+
+    #[test]
     fn front_portrait_reads_the_config_fields() {
         // The 544-byte config of both front originals: depth 820x616, one
         // face, mirrorEnable 1, cameraRoll 270, f-number 4.5.
@@ -447,5 +631,161 @@ mod tests {
             inspect(&file).expect("report")["portrait"],
             json!({ "camera": "rear", "fNumber": 1.4 })
         );
+    }
+
+    /// Palette `filter.info` baseline like B4: strength 52, tone 100,
+    /// saturation 2.0, `qing_tou.bin`.
+    fn gallery_baseline_filter() -> Vec<u8> {
+        let mut info = vec![0u8; 228];
+        info[..4].copy_from_slice(&5.1f32.to_le_bytes());
+        for (offset, value) in [(4, 52i32), (8, 90), (24, 1), (140, 1), (144, 1), (152, 100)] {
+            info[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        info[28..40].copy_from_slice(b"qing_tou.bin");
+        info[128..132].copy_from_slice(&4572f32.to_le_bytes());
+        info[132..136].copy_from_slice(&394.79773f32.to_le_bytes());
+        info[136..140].copy_from_slice(&2.0f32.to_le_bytes());
+        info[156..162].copy_from_slice(b"common");
+        info
+    }
+
+    /// Synthetic Gallery "save as new image" JPEG: prefix + payloads +
+    /// manifest + `NUL wtmk u32(manifest+9)`.
+    fn gallery_wtmk_file(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut payload = b"\xff\xd8\xff\xe0\x00\x04\xff\xd9".to_vec();
+        let mut starts = Vec::new();
+        for (_, bytes) in entries {
+            starts.push(payload.len());
+            payload.extend_from_slice(bytes);
+        }
+        let payload_len = payload.len();
+        let mut manifest = String::from("[");
+        for (index, ((name, bytes), start)) in entries.iter().zip(starts).enumerate() {
+            if index > 0 {
+                manifest.push(',');
+            }
+            manifest.push_str(&format!(
+                r#"{{"length":{},"name":"{name}","offset":{},"version":1}}"#,
+                bytes.len(),
+                payload_len - start,
+            ));
+        }
+        manifest.push(']');
+        payload.extend_from_slice(manifest.as_bytes());
+        payload.push(0);
+        payload.extend_from_slice(b"wtmk");
+        payload.extend_from_slice(&((manifest.len() + 9) as u32).to_le_bytes());
+        payload
+    }
+
+    fn gallery_config(strength: &str) -> Vec<u8> {
+        format!(
+            r#"[{{"effectName":"FilterEffect","arguments":{{"portraitMaskUsed":false,"paletteAlgoUsed":true,"filter_saturation":2.0,"avgLuma":0.0,"meicam_licence_file_path":"assets:/license/private.lic","filter_lut_type":1,"color_temperature":4572.0,"tone":100,"soft_light_type":-1,"captureMode":"common","should_cached_for_user":false,"global_key_cache_keyword":"FilterEffect_internal","brightLuma":0.0,"global_key_execute_command":"qing_tou.bin","key_is_hdr_resource":true,"qing_tou.bin":{strength},"darkLuma":0.0,"lux_index":394.79773}},"version":0.1}}]"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn gallery_wtmk_reports_capture_baseline_and_current_edit_separately() {
+        let baseline = gallery_baseline_filter();
+        let config = gallery_config("0.97");
+        let save = br#"{"sizeGradeValue":100,"customLongSide":0,"qualityValue":97}"#;
+        let entity = br#"{"originalFileSubPath":"/edit/private/origin.heic","contentEditFileSubPath":"/edit/private/content.jpg","hasContentEdit":false}"#;
+        let file = gallery_wtmk_file(&[
+            ("private.emptyspace", b"\0"),
+            ("hdr.transform.data", b"transform"),
+            ("edit.project.config", &config),
+            ("edit.project.entity", entity),
+            ("edit.project.save_option", save),
+            ("watermark.device", &device("OPPO Find X8 Ultra")),
+            ("image.quality.enhanced", b"\0"),
+            ("filter.info", &baseline),
+        ]);
+        let report = inspect(&file).expect("Gallery report");
+
+        // The camera capture baseline is still reported verbatim.
+        assert_eq!(report["filter"]["intensity"], 52);
+        assert_eq!(report["filter"]["tone"], 100);
+        assert_eq!(report["filter"]["lut"], "qing_tou.bin");
+        assert_eq!(report["filter"]["palette"], true);
+        // UI takes galleryEdit.current when present: the saved strength wins.
+        let edit = &report["galleryEdit"];
+        assert_eq!(edit["effectName"], "FilterEffect");
+        assert_eq!(edit["effectVersion"], 0.1);
+        assert_eq!(edit["footerTag"], "wtmk");
+        assert_eq!(edit["strength"], 0.97);
+        assert_eq!(edit["paletteAlgoUsed"], true);
+        assert_eq!(edit["portraitMaskUsed"], false);
+        assert_eq!(edit["lutType"], 1);
+        assert_eq!(edit["hasContentEdit"], false);
+        assert_eq!(
+            edit["saveOption"],
+            json!({ "customLongSide": 0, "qualityValue": 97, "sizeGradeValue": 100 })
+        );
+        assert_eq!(
+            edit["current"],
+            json!({
+                "captureMode": "common",
+                "colorTemperature": 4572.0,
+                "enabled": true,
+                "intensity": 97.0,
+                "lut": "qing_tou.bin",
+                "luxIndex": 394.8,
+                "mirrored": false,
+                "palette": true,
+                "saturation": 2.0,
+                "softLight": false,
+                "sourceOrientation": 90,
+                "tone": 100,
+                "version": 5.1,
+            })
+        );
+        // Internal cache keys, license paths and temp paths are parsed but not
+        // copied into the public report.
+        let public = report.to_string();
+        for private in [
+            "meicam_licence_file_path",
+            "private.lic",
+            "global_key_cache_keyword",
+            "/edit/private",
+            "origin.heic",
+        ] {
+            assert!(!public.contains(private), "leaked {private}");
+        }
+
+        // A second edit of the same Gallery output only updates project state.
+        let config2 = gallery_config("0.55");
+        let second = gallery_wtmk_file(&[
+            ("edit.project.config", &config2),
+            ("filter.info", &baseline),
+        ]);
+        let report2 = inspect(&second).expect("second Gallery report");
+        assert_eq!(report2["filter"]["intensity"], 52);
+        assert_eq!(report2["galleryEdit"]["strength"], 0.55);
+        assert_eq!(report2["galleryEdit"]["current"]["intensity"], 55.0);
+    }
+
+    #[test]
+    fn malformed_gallery_project_is_reported_without_inventing_current_values() {
+        let baseline = gallery_baseline_filter();
+        let missing = gallery_wtmk_file(&[("filter.info", &baseline)]);
+        let report = inspect(&missing).expect("report");
+        assert_eq!(report["filter"]["intensity"], 52);
+        assert!(report["galleryEdit"]["error"].is_string());
+        assert!(report["galleryEdit"].get("current").is_none());
+
+        let bad = b"[{not json";
+        let malformed =
+            gallery_wtmk_file(&[("edit.project.config", bad), ("filter.info", &baseline)]);
+        let report = inspect(&malformed).expect("report");
+        assert_eq!(report["filter"]["intensity"], 52);
+        assert!(report["galleryEdit"]["error"].is_string());
+        assert!(report["galleryEdit"].get("current").is_none());
+
+        // Camera jxrs tails never grow a Gallery overlay block.
+        let camera = tail_file(&[("filter.info", &baseline)]);
+        let camera_report = inspect(&camera).expect("camera report");
+        assert_eq!(camera_report["filter"]["intensity"], 52);
+        assert!(camera_report.get("galleryEdit").is_none());
     }
 }

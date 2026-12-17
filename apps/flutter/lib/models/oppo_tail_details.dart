@@ -160,30 +160,65 @@ class OppoTailDetails {
     }
   }
 
-  List<OppoDetailRow> _filterRows() {
-    final filter = _object('filter');
-    if (filter == null) return const [];
-    final rows = <OppoDetailRow>[];
+  String _filterRecipe(Map<String, dynamic> filter) {
     if (filter['enabled'] == false) {
-      rows.add(OppoDetailRow(t('滤镜', 'Filter'), t('未启用', 'Off')));
+      return t('未启用', 'Off');
+    }
+    return _join([
+      (filter['lut'] as String?) ?? t('未记录名称', 'No name recorded'),
+      if (filter['intensity'] is num)
+        t(
+          '强度 ${_number(filter['intensity'] as num)}',
+          'intensity ${_number(filter['intensity'] as num)}',
+        ),
+      if (filter['softLight'] == true) t('柔光', 'soft light'),
+      if (filter['palette'] == true) t('调色盘', 'palette'),
+    ]);
+  }
+
+  List<OppoDetailRow> _filterRows() {
+    final baseline = _object('filter');
+    final galleryEdit = _object('galleryEdit');
+    Map<String, dynamic>? filter;
+    if (galleryEdit != null) {
+      final current = galleryEdit['current'];
+      if (current is! Map) {
+        final rows = [
+          OppoDetailRow(
+            t('图库当前滤镜', 'Gallery Current Filter'),
+            galleryEdit['error'] == null
+                ? t('未记录当前参数', 'No current parameters recorded')
+                : t(
+                    '工程数据不可读，当前滤镜未知',
+                    'Gallery project unreadable; current filter unknown',
+                  ),
+          ),
+        ];
+        if (baseline != null) {
+          rows.add(
+            OppoDetailRow(
+              t('拍摄基线', 'Capture Baseline'),
+              _filterRecipe(baseline),
+              selectable: true,
+            ),
+          );
+        }
+        return rows;
+      }
+      filter = Map<String, dynamic>.from(current);
     } else {
-      rows.add(
+      filter = baseline;
+    }
+    if (filter == null) return const [];
+    final rows = <OppoDetailRow>[
+      OppoDetailRow(t('滤镜', 'Filter'), _filterRecipe(filter), selectable: true),
+      if (galleryEdit != null && baseline != null)
         OppoDetailRow(
-          t('滤镜', 'Filter'),
-          _join([
-            (filter['lut'] as String?) ?? t('未记录名称', 'No name recorded'),
-            if (filter['intensity'] is num)
-              t(
-                '强度 ${filter['intensity']}',
-                'intensity ${filter['intensity']}',
-              ),
-            if (filter['softLight'] == true) t('柔光', 'soft light'),
-            if (filter['palette'] == true) t('调色盘', 'palette'),
-          ]),
+          t('拍摄基线', 'Capture Baseline'),
+          _filterRecipe(baseline),
           selectable: true,
         ),
-      );
-    }
+    ];
     final scene = [
       if (filter['colorTemperature'] is num)
         t(

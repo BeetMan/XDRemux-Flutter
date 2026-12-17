@@ -119,6 +119,64 @@ void main() {
       expect(rows.containsKey('拍摄时的光线'), isFalse);
     });
 
+    test('Gallery wtmk shows current edit with capture baseline separate', () {
+      final rows = rowsOf({
+        'filter': {
+          'enabled': true,
+          'intensity': 52,
+          'lut': 'qing_tou.bin',
+          'palette': true,
+          'saturation': 2.0,
+          'softLight': false,
+          'tone': 100,
+          'version': 5.1,
+        },
+        'galleryEdit': {
+          'footerTag': 'wtmk',
+          'effectName': 'FilterEffect',
+          'effectVersion': 0.1,
+          'strength': 0.97,
+          'paletteAlgoUsed': true,
+          'portraitMaskUsed': false,
+          'lutType': 1,
+          'saveOption': {
+            'qualityValue': 97,
+            'sizeGradeValue': 100,
+            'customLongSide': 0,
+          },
+          'current': {
+            'enabled': true,
+            'intensity': 97.0,
+            'lut': 'qing_tou.bin',
+            'palette': true,
+            'saturation': 2.0,
+            'softLight': false,
+            'tone': 100,
+            'version': 5.1,
+          },
+        },
+      });
+      expect(rows['滤镜'], 'qing_tou.bin，强度 97，调色盘');
+      expect(rows['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
+      expect(rows['滤镜数据版本'], '5.1');
+
+      final malformed = rowsOf({
+        'filter': {
+          'enabled': true,
+          'intensity': 52,
+          'lut': 'qing_tou.bin',
+          'palette': true,
+        },
+        'galleryEdit': {
+          'footerTag': 'wtmk',
+          'error': 'edit.project.config is not valid JSON',
+        },
+      });
+      expect(malformed.containsKey('滤镜'), isFalse);
+      expect(malformed['图库当前滤镜'], '工程数据不可读，当前滤镜未知');
+      expect(malformed['拍摄基线'], 'qing_tou.bin，强度 52，调色盘');
+    });
+
     test('watermark kinds and a rear portrait', () {
       expect(
         rowsOf({

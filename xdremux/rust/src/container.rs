@@ -23,6 +23,43 @@ pub struct ManifestEntry {
     pub length: u64,
 }
 
+/// Which application wrote the private footer found at EOF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateTailKind {
+    /// Camera capture main tail (`NUL + "jxrs" + u32`).
+    CameraJxrs,
+    /// Camera capture variant (`NUL + "jxrsq" + u32`).
+    CameraJxrsq,
+    /// Gallery "edit → save as new image" JPEG (`NUL + "wtmk" + u32`).
+    GalleryWtmk,
+}
+
+impl PrivateTailKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CameraJxrs => "jxrs",
+            Self::CameraJxrsq => "jxrsq",
+            Self::GalleryWtmk => "wtmk",
+        }
+    }
+}
+
+/// Validated Gallery `wtmk` footer/container bounds (PKJ110 / Gallery 17.31.12).
+///
+/// Observed layout: payload area + compact manifest JSON + `NUL + "wtmk"` +
+/// little-endian `u32` whose value equals `manifest_length + 9`. Entries use
+/// the same `{length,name,offset,version}` objects as camera tails, with
+/// `offset` counted backwards from the manifest start. Gallery uses this tag
+/// after editing a photo and saving it as a new JPEG; it is not a camera HEIC
+/// `jxrs` tail and `filter.info` inside it is the retained capture baseline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GalleryWtmkFooter {
+    pub footer_offset: usize,
+    pub manifest_offset: usize,
+    pub manifest_length: usize,
+    pub footer_value: u32,
+}
+
 /// Family classification from the LHDR metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
@@ -68,6 +105,11 @@ const PORTRAIT_EDITING_ENTRY_NAMES: &[&str] = &[
     "front.segment",
     "mesh.coord",
     "mesh.coord.config",
+    // Gallery's color-palette re-edit uses the plaintext mask before
+    // filter.info 5.2 and `portrait_mask_jpeg_crypt` from 5.2 on. The latter
+    // is only XOR-obfuscated, so it must follow the same portrait policy.
+    "portrait_mask_jpeg",
+    "portrait_mask_jpeg_crypt",
     "rear.depth",
     "rear.depth.config",
     "rear.spotlight",
@@ -723,6 +765,12 @@ fn is_private_hdr_tail_entry(name: &str) -> bool {
 /// offset within `data` and `extension_bytes` is a slice of `data` starting
 /// at that offset.
 fn find_extension_region(data: &[u8]) -> Result<(usize, &[u8]), String> {
+    // Gallery-edited JPEG: validate the real footer before the generic QTI /
+    // camera-tail scans. A JPEG has no JXRS/QTI capture region.
+    if gallery_wtmk_footer(data).is_some() {
+        return Ok((0, data));
+    }
+
     // Try QTI marker first
     if let Ok(ext_start) = find_extension_start(data) {
         return Ok((ext_start, &data[ext_start..]));
@@ -809,10 +857,90 @@ fn find_extension_start(data: &[u8]) -> Result<usize, String> {
 // Manifest parsing
 // ---------------------------------------------------------------------------
 
+const GALLERY_WTMK_TAG: &[u8] = b"wtmk";
+const WTMK_FOOTER_LEN: usize = 1 + GALLERY_WTMK_TAG.len() + 4;
+
+/// Parse a Gallery JPEG's `NUL + "wtmk" + u32 LE` footer and exact manifest.
+///
+/// The footer length value must equal manifest bytes plus the 9-byte footer.
+/// The manifest slice must be valid JSON with at least one named entry and
+/// each entry's backward offset/length must point inside the bytes before the
+/// manifest. This intentionally does not use substring searches: `wtmk` is
+/// only accepted when both the four-byte tag and length accounting validate.
+pub fn gallery_wtmk_footer(data: &[u8]) -> Option<GalleryWtmkFooter> {
+    // The only verified carrier is JPEG from Gallery "save as new image".
+    if !data.starts_with(&[0xff, 0xd8]) || data.len() <= WTMK_FOOTER_LEN + 2 {
+        return None;
+    }
+    let footer_offset = data.len() - WTMK_FOOTER_LEN;
+    let footer = &data[footer_offset..];
+    if footer[0] != 0 || &footer[1..1 + GALLERY_WTMK_TAG.len()] != GALLERY_WTMK_TAG {
+        return None;
+    }
+    let footer_value = u32::from_le_bytes([footer[5], footer[6], footer[7], footer[8]]);
+    let manifest_length = (footer_value as usize).checked_sub(WTMK_FOOTER_LEN)?;
+    let manifest_offset = footer_offset.checked_sub(manifest_length)?;
+    let raw = &data[manifest_offset..footer_offset];
+    if raw.len() < 2 || raw.first() != Some(&b'[') || raw.last() != Some(&b']') {
+        return None;
+    }
+    let json = std::str::from_utf8(raw).ok()?;
+    let entries = parse_manifest_json(json)?;
+    if entries.is_empty() {
+        return None;
+    }
+    for entry in &entries {
+        let start = (manifest_offset as u64).checked_sub(entry.offset)? as usize;
+        let end = start.checked_add(entry.length as usize)?;
+        if start < 2 || end > manifest_offset {
+            return None;
+        }
+    }
+    Some(GalleryWtmkFooter {
+        footer_offset,
+        manifest_offset,
+        manifest_length,
+        footer_value,
+    })
+}
+
+/// Which validated private footer, if any, is present at EOF.
+pub fn private_tail_kind(data: &[u8]) -> Option<PrivateTailKind> {
+    if gallery_wtmk_footer(data).is_some() {
+        return Some(PrivateTailKind::GalleryWtmk);
+    }
+    if data.windows(6).rposition(|w| w == b"\x00jxrsq").is_some() {
+        return Some(PrivateTailKind::CameraJxrsq);
+    }
+    if data.windows(5).rposition(|w| w == b"\x00jxrs").is_some() {
+        return Some(PrivateTailKind::CameraJxrs);
+    }
+    None
+}
+
+/// Extract one named payload from a Gallery-edited `wtmk` JPEG.
+///
+/// `None` for either an invalid footer or a missing/out-of-area entry.
+pub fn extract_gallery_wtmk_entry(data: &[u8], name: &str) -> Option<Vec<u8>> {
+    let footer = gallery_wtmk_footer(data)?;
+    let entries = parse_manifest(&data[footer.manifest_offset..footer.footer_offset])?.0;
+    let entry = entries.iter().find(|entry| entry.name == name)?;
+    let payload_length = footer.manifest_offset;
+    let start = payload_length.checked_sub(entry.offset as usize)?;
+    let end = start.checked_add(entry.length as usize)?;
+    (start >= 2 && end <= payload_length).then(|| data[start..end].to_vec())
+}
+
 /// Parse JSON manifest from the extension region tail.
 ///
 /// Returns `(entries, json_start_offset, json_end_offset)` or `None`.
 fn parse_manifest(data: &[u8]) -> Option<(Vec<ManifestEntry>, usize, usize)> {
+    if let Some(footer) = gallery_wtmk_footer(data) {
+        let entries = parse_manifest_json(
+            std::str::from_utf8(&data[footer.manifest_offset..footer.footer_offset]).ok()?,
+        )?;
+        return Some((entries, footer.manifest_offset, footer.footer_offset));
+    }
     let json_start = data.windows(2).rposition(|w| w == b"[{")?;
     let json_end = data[json_start..].iter().position(|&b| b == b']')? + json_start;
 
@@ -1313,6 +1441,38 @@ mod tests {
         payload
     }
 
+    /// Gallery 17.31.12 "save as new image" JPEG tail: JPEG prefix + payloads
+    /// + compact manifest + NUL+"wtmk"+u32(manifest length + 9).
+    fn make_gallery_wtmk_jpeg(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut payload = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0xff, 0xd9];
+        let mut positions = Vec::new();
+        for (_, bytes) in entries {
+            positions.push(payload.len());
+            payload.extend_from_slice(bytes);
+        }
+        let payload_len = payload.len();
+        let mut manifest = String::from("[");
+        for (index, ((name, bytes), start)) in entries.iter().zip(&positions).enumerate() {
+            if index > 0 {
+                manifest.push(',');
+            }
+            write!(
+                &mut manifest,
+                r#"{{"length":{},"name":"{}","offset":{},"version":1}}"#,
+                bytes.len(),
+                name,
+                payload_len - start,
+            )
+            .unwrap();
+        }
+        manifest.push(']');
+        payload.extend_from_slice(manifest.as_bytes());
+        payload.push(0);
+        payload.extend_from_slice(b"wtmk");
+        payload.extend_from_slice(&((manifest.len() + 9) as u32).to_le_bytes());
+        payload
+    }
+
     fn manifest_names(tail: &[u8]) -> Vec<String> {
         parse_manifest(tail)
             .unwrap()
@@ -1357,6 +1517,46 @@ mod tests {
         assert!(!without_portrait.contains(&"front.depth".to_string()));
         assert!(without_portrait.contains(&"local.uhdr.gainmap.data".to_string()));
         assert!(without_portrait.contains(&"camera.params".to_string()));
+    }
+
+    #[test]
+    fn portrait_mask_policies_cover_plaintext_and_encrypted_palette_masks() {
+        let tail = make_manifest_tail(&[
+            ("watermark.text", b"w"),
+            ("portrait_mask_jpeg", b"plain"),
+            ("portrait_mask_jpeg_crypt", b"crypt"),
+            ("front.depth", b"d"),
+            ("local.uhdr.gainmap.data", b"u"),
+        ]);
+
+        let compact = apply_oppo_tail_policy(&tail, OppoCameraTail::Compact).expect("compact tail");
+        assert_eq!(
+            manifest_names(&compact),
+            vec![
+                "watermark.text",
+                "portrait_mask_jpeg",
+                "portrait_mask_jpeg_crypt",
+                "front.depth",
+            ],
+        );
+
+        let without_portrait =
+            apply_oppo_tail_policy(&tail, OppoCameraTail::PreserveWithoutPortrait)
+                .expect("non-portrait tail");
+        assert_eq!(
+            manifest_names(&without_portrait),
+            vec!["watermark.text", "local.uhdr.gainmap.data"],
+        );
+        let without_portrait_or_hdr =
+            apply_oppo_tail_policy(&tail, OppoCameraTail::PreserveWithoutPortraitOrPrivateHdr)
+                .expect("non-portrait non-HDR tail");
+        assert_eq!(
+            manifest_names(&without_portrait_or_hdr),
+            vec!["watermark.text"],
+        );
+
+        let preserved = apply_oppo_tail_policy(&tail, OppoCameraTail::Preserve).expect("full tail");
+        assert_eq!(preserved, tail);
     }
 
     #[test]
@@ -1451,5 +1651,98 @@ mod tests {
         assert!(names.iter().any(|name| name == "xilter.info"));
         assert!(names.iter().any(|name| name == "xasictone.info"));
         assert!(names.iter().any(|name| name == "watermark.params"));
+    }
+
+    #[test]
+    fn gallery_wtmk_footer_is_validated_and_entries_are_extractable() {
+        let raw_json =
+            br#"[{"effectName":"FilterEffect","arguments":{"qing_tou.bin":0.97},"version":0.1}]"#;
+        let tail = make_gallery_wtmk_jpeg(&[
+            ("private.emptyspace", b"\0"),
+            ("hdr.transform.data", b"\x33\x33\xb3\x3f"),
+            ("edit.project.config", raw_json),
+            ("watermark.device", b"OPPO Find X8 Ultra"),
+            ("filter.info", b"baseline-bytes"),
+        ]);
+        let footer = gallery_wtmk_footer(&tail).expect("Gallery footer");
+        assert_eq!(private_tail_kind(&tail), Some(PrivateTailKind::GalleryWtmk));
+        assert_eq!(private_tail_kind(&tail).unwrap().as_str(), "wtmk");
+        assert_eq!(footer.footer_offset + 9, tail.len());
+        assert_eq!(
+            footer.footer_offset,
+            footer.manifest_offset + footer.manifest_length
+        );
+        assert_eq!(footer.footer_value as usize, footer.manifest_length + 9);
+        assert_eq!(
+            footer.manifest_offset,
+            tail.len() - 9 - footer.manifest_length
+        );
+        assert_eq!(
+            extract_gallery_wtmk_entry(&tail, "filter.info").as_deref(),
+            Some(&b"baseline-bytes"[..]),
+        );
+        assert_eq!(
+            extract_gallery_wtmk_entry(&tail, "edit.project.config").as_deref(),
+            Some(&raw_json[..]),
+        );
+        // Generic readers remain compatible through the exact Gallery branch.
+        assert_eq!(
+            extract_tail_entry(&tail, "filter.info").as_deref(),
+            Some(&b"baseline-bytes"[..]),
+        );
+        assert_eq!(
+            tail_entry_names(&tail),
+            vec![
+                "private.emptyspace",
+                "hdr.transform.data",
+                "edit.project.config",
+                "watermark.device",
+                "filter.info",
+            ],
+        );
+        // The HEIC/returned-photo stripper must not touch Gallery's JPEG tail.
+        assert_eq!(strip_oppo_tail(&tail), tail);
+        // extract_lhdr is for OPPO camera HEIC tails, not this JPEG project.
+        assert!(extract_lhdr_from_bytes(&tail).is_err());
+    }
+
+    #[test]
+    fn gallery_wtmk_footer_rejects_wrong_tag_length_json_or_bounds() {
+        let good = make_gallery_wtmk_jpeg(&[("filter.info", b"baseline-bytes")]);
+        assert!(gallery_wtmk_footer(&good).is_some());
+        let footer = gallery_wtmk_footer(&good).unwrap();
+
+        let mut wrong_tag = good.clone();
+        wrong_tag[good.len() - 8] = b'x';
+        assert!(gallery_wtmk_footer(&wrong_tag).is_none());
+
+        let mut wrong_len = good.clone();
+        let len_at = good.len() - 4;
+        wrong_len[len_at] ^= 1;
+        assert!(gallery_wtmk_footer(&wrong_len).is_none());
+
+        let mut bad_json = good.clone();
+        bad_json[footer.manifest_offset] = b'{';
+        assert!(gallery_wtmk_footer(&bad_json).is_none());
+
+        // Same-length replacement of the first entry's offset makes its
+        // backward start underflow before the payload area.
+        let mut out_of_bounds = good.clone();
+        let hay = std::str::from_utf8(&out_of_bounds[footer.manifest_offset..footer.footer_offset])
+            .unwrap()
+            .to_string();
+        let needle = r#""offset":14"#;
+        assert!(hay.contains(needle), "{hay}");
+        let hit = hay.find(needle).unwrap();
+        let at = footer.manifest_offset + hit;
+        out_of_bounds[at + 9..at + needle.len()].copy_from_slice(b"99");
+        assert_eq!(out_of_bounds.len(), good.len());
+        assert!(gallery_wtmk_footer(&out_of_bounds).is_none());
+
+        // An earlier occurrence of the tag inside a longer file is not EOF.
+        let mut embedded = vec![0xff, 0xd8];
+        embedded.extend_from_slice(&good);
+        embedded.extend_from_slice(&[0, b'w', b't', b'm', b'k', 1, 0, 0, 0, 1]);
+        assert!(gallery_wtmk_footer(&embedded).is_none());
     }
 }

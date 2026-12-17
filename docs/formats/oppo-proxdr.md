@@ -45,7 +45,7 @@ OPPO 相机 HEIC 的主图是标准 ISO HEIF（tile grid），其 HDR 能力不�
 | 私有 UHDR | `local.uhdr.gainmap.data`、`local.uhdr.gainmap.info` |
 | HDR 显示 | `hdr.transform.data`、`src.local.hdr.linear.mask`（另含 basictone/filter） |
 | 水印辅助 | `color.space`、`gr.effect.info`、`master.mode.preset.info`、`private.emptyspace` |
-| 人像编辑 | `crop.region`、`front/rear.depth(+.config)`、`front.hair.mask`、`front.matter.info`、`front.negevimg`、`front.segment`、`mesh.coord(+.config)`、`rear.spotlight`、`src.image(.block)` |
+| 人像编辑 | `crop.region`、`front/rear.depth(+.config)`、`front.hair.mask`、`front.matter.info`、`front.negevimg`、`front.segment`、`mesh.coord(+.config)`、`portrait_mask_jpeg`、`portrait_mask_jpeg_crypt`、`rear.spotlight`、`src.image(.block)` |
 | 水印本体 | `watermark(.config/.params/.color/.device/.master.params)`（见 oppo-watermark.md） |
 
 ## 5. OppoCameraTail 策略（FFI 值 0-9）
@@ -67,6 +67,8 @@ OPPO 相机 HEIC 的主图是标准 ISO HEIF（tile grid），其 HDR 能力不�
 | 255 | AUTOMATIC | 按输出模式选默认 |
 
 默认策略（`default_for_compat`）：OPPO 兼容输出 -> `Preserve`；Apple 标准输出 -> `PreserveWithoutPrivateHdr`（干净 ISO）。
+
+`portrait_mask_jpeg` / `portrait_mask_jpeg_crypt` 是调色盘重编辑用的人像遮罩，归入「人像编辑」组：`Compact` 保留，`PreserveWithoutPortrait` 和 `PreserveWithoutPortraitOrPrivateHdr` 一并去掉。后者只是对 JPEG 做了可逆 XOR，不是加密保护，不能因为名字带 `crypt` 就当普通不透明元数据保留。ColorOS 17.0.2.300 的相册源码显示：`filter.info` 版本 `< 5.2` 读明文条目；`>= 5.2` 且 `portraitMaskUsed != 0` 时改读 `portrait_mask_jpeg_crypt`。它们是 `FileExtendedContainer` 私有尾部的顶层条目（推断在主 `jxrs` 组，尚待新样张确认），未改变外层容器或 `filter.info` 的字段布局（见 `docs/research/oppo-camera-pipeline-17.0.2.300-20261217.md`）。
 
 写回场景的变体（v0.3.1 系列）：`get_oppo_tail_without_display_adjustments`（水印恢复后去掉显示调整类条目，避免旧滤镜作用在新像素上）、`disable_apple_filter_recipe`。
 
