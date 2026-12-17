@@ -46,6 +46,11 @@ String livePhotoBundledPath(String flat) {
   return '${flat.substring(0, cut)}$stem.pvt$separator$name';
 }
 
+List<String> originalTransferPaths(QueueItem item) => [
+  item.inputPath,
+  if (item.hasAppleLivePair) item.appleLiveMoviePath!,
+];
+
 /// Every file a converted [item] consists of: the still plus its MOV for a
 /// Live Photo (the `.pvt` folder when bundled), otherwise the output alone.
 List<String> outputTransferPaths(QueueItem item) {

@@ -3148,7 +3148,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (File(item.inputPath).existsSync())
                 TransferSource(
                   name: item.inputPath.split(Platform.pathSeparator).last,
-                  original: item.inputPath,
+                  originals: originalTransferPaths(item),
                   converted: item.isSuccessful &&
                           File(item.outputPath).existsSync()
                       ? outputTransferPaths(item)
@@ -4945,7 +4945,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     switch (action) {
       case _PendingItemAction.sendOriginal:
         await _openTransfer(
-          paths: [item.inputPath, ?item.appleLiveMoviePath],
+          paths: originalTransferPaths(item),
           source: t('原文件', 'Original file'),
         );
       case _PendingItemAction.details:

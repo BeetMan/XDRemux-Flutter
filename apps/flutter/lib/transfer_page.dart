@@ -110,11 +110,11 @@ String _bytes(int n) {
 class TransferSource {
   const TransferSource({
     required this.name,
-    required this.original,
+    required this.originals,
     this.converted = const [],
   });
   final String name;
-  final String original;
+  final List<String> originals;
 
   /// Converted output files (a Live Photo is its still and MOV, or its `.pvt`
   /// folder); empty until converted.

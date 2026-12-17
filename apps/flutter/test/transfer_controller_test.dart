@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/output_export_service.dart';
 import 'package:xdremux/services/transfer/transfer_controller.dart';
 import 'package:xdremux/services/transfer/transfer_models.dart';
 import 'package:xdremux/services/transfer/transfer_queue.dart';
@@ -767,7 +769,14 @@ void main() {
     tester,
   ) async {
     final dir = Directory.systemTemp.createTempSync('queue').path;
-    for (final name in ['A.HEIC', 'A_iso.heic', 'B.HEIC']) {
+    addTearDown(() => Directory(dir).deleteSync(recursive: true));
+    final live = QueueItem(
+      id: 'live',
+      inputPath: '$dir/A.HEIC',
+      appleLiveMoviePath: '$dir/clip.mov',
+      outputPath: '$dir/A_iso.heic',
+    );
+    for (final name in ['A.HEIC', 'clip.mov', 'A_iso.heic', 'B.HEIC']) {
       File('$dir/$name').writeAsBytesSync([1]);
     }
     await tester.pumpWidget(
@@ -777,10 +786,10 @@ void main() {
           sources: [
             TransferSource(
               name: 'A.HEIC',
-              original: '$dir/A.HEIC',
+              originals: originalTransferPaths(live),
               converted: ['$dir/A_iso.heic'],
             ),
-            TransferSource(name: 'B.HEIC', original: '$dir/B.HEIC'),
+            TransferSource(name: 'B.HEIC', originals: ['$dir/B.HEIC']),
           ],
         ),
       ),
@@ -797,6 +806,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('A_iso.heic'), findsOneWidget);
     expect(find.text('B.HEIC'), findsNothing);
+    expect(find.text('clip.mov'), findsNothing);
     await add();
     await tester.tap(find.text('原文件'));
     await tester.pumpAndSettle();
@@ -805,6 +815,7 @@ void main() {
     expect(find.text('A_iso.heic'), findsOneWidget);
     expect(find.text('A.HEIC'), findsOneWidget);
     expect(find.text('B.HEIC'), findsOneWidget);
+    expect(find.text('clip.mov'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   test('a subnet scan finds a peer that multicast missed', () async {
