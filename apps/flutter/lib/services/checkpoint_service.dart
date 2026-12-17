@@ -7,6 +7,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/app_models.dart';
@@ -21,6 +22,14 @@ class CheckpointService {
   static const _fileName = 'xdremux_checkpoint.jsonl';
   static const _materializedInputDirName = 'xdremux_checkpoint_inputs';
   static File? _checkpointFile;
+
+  /// Test-only hook: drop the cached checkpoint location and pending writes
+  /// so a mocked documents directory in the next test is honored.
+  @visibleForTesting
+  static void resetForTesting() {
+    _checkpointFile = null;
+    _saveChain = Future<void>.value();
+  }
 
   // ---------------------------------------------------------------------------
   // File location
@@ -384,14 +393,16 @@ class CheckpointService {
         motionPhoto: item.motionPhoto?.toJson(),
         motionPhotoMode: item.motionPhotoMode.name,
         appleLiveMoviePath: item.appleLiveMoviePath,
-        queueId:
-            isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)
-            ? item.id
-            : null,
+        queueId: item.id,
         appleLivePhotoMode: item.appleLivePhotoMode.name,
         photoOptions: item.photoOptions,
         appleLivePhotoModeOverride: item.appleLivePhotoModeOverride,
         motionPhotoModeOverride: item.motionPhotoModeOverride,
+        admissionIssue: item.admissionIssue,
+        redoPending: item.redoPending,
+        completedAppleLivePhotoMode: item.completedAppleLivePhotoMode?.name,
+        completedMotionPhotoMode: item.completedMotionPhotoMode?.name,
+        publishedOutputPaths: item.publishedOutputPaths,
       );
     }).toList();
   }
@@ -449,6 +460,15 @@ class CheckpointService {
       ),
       appleLivePhotoModeOverride: cpItem.appleLivePhotoModeOverride,
       photoOptions: cpItem.photoOptions,
+      admissionIssue: cpItem.admissionIssue,
+      redoPending: cpItem.redoPending,
+      completedAppleLivePhotoMode: AppleLivePhotoMode.values
+          .where((mode) => mode.name == cpItem.completedAppleLivePhotoMode)
+          .firstOrNull,
+      completedMotionPhotoMode: MotionPhotoMode.values
+          .where((mode) => mode.name == cpItem.completedMotionPhotoMode)
+          .firstOrNull,
+      publishedOutputPaths: List<String>.of(cpItem.publishedOutputPaths),
     );
 
     if (status == QueueItemStatus.pending || status == QueueItemStatus.failed) {
@@ -475,14 +495,29 @@ class CheckpointService {
     CheckpointItemStatus status,
   ) {
     for (final item in checkpoint.items) {
-      if (item.inputPath == result.inputPath) {
+      final matches = item.queueId != null
+          ? item.queueId == result.id
+          : item.inputPath == result.inputPath;
+      if (matches) {
         item.status = status;
         item.outputPath = result.outputPath;
         item.error = result.errorMessage;
-        item.completedTarget = result.completedTarget?.name ?? item.completedTarget;
+        item.completedTarget =
+            result.completedTarget?.name ?? item.completedTarget;
         // A pending item may have inherited new defaults since batch start.
         item.appleLivePhotoMode = result.appleLivePhotoMode.name;
         item.motionPhotoMode = result.motionPhotoMode.name;
+        item.admissionIssue = result.admissionIssue;
+        item.redoPending = result.redoPending;
+        item.completedAppleLivePhotoMode =
+            result.completedAppleLivePhotoMode?.name ??
+            item.completedAppleLivePhotoMode;
+        item.completedMotionPhotoMode =
+            result.completedMotionPhotoMode?.name ??
+            item.completedMotionPhotoMode;
+        item.publishedOutputPaths
+          ..clear()
+          ..addAll(result.publishedOutputPaths);
         item.finishedAt = DateTime.now();
         break;
       }

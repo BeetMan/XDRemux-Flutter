@@ -654,7 +654,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
 
     if (shouldResume == true && mounted) {
-      _restoreFromCheckpoint(checkpoint);
+      await _restoreFromCheckpoint(checkpoint);
     } else {
       // User declined or dismissed — discard old checkpoint and its private
       // picker copies as well.
@@ -664,7 +664,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   /// Restore queue state from a checkpoint.
-  void _restoreFromCheckpoint(Checkpoint checkpoint) {
+  Future<void> _restoreFromCheckpoint(Checkpoint checkpoint) async {
     final existing = _queue.map((item) => item.inputPath).toSet();
     var restored = 0;
     var unavailable = 0;
@@ -681,10 +681,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _config,
         fallbackId: _makeId(),
         fallbackDir: _androidOutputDir,
-      );
-      restoredItem.outputPlanStatus = _computeOutputPlan(
-        restoredItem.inputPath,
-        restoredItem.outputPath,
       );
       // Live Photo pairing provenance: a converted pair is only complete
       // when the sibling MOV still exists and its content identifier
@@ -726,6 +722,16 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _queue.add(restoredItem);
       existing.add(cpItem.inputPath);
       restored++;
+    }
+
+    for (final item in _queue) {
+      if (item.status == QueueItemStatus.pending ||
+          item.status == QueueItemStatus.failed ||
+          item.status == QueueItemStatus.cancelled) {
+        await _assessItemAdmission(item);
+      }
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
     }
 
     _checkpoint = checkpoint;
@@ -984,9 +990,19 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _queueIntakes == 0 &&
       _activeConversions == 0 &&
       !_isProcessing &&
-      _queue.any((item) => item.status == QueueItemStatus.pending);
+      _queue.any(
+        (item) =>
+            item.status == QueueItemStatus.pending ||
+            item.status == QueueItemStatus.failed ||
+            item.status == QueueItemStatus.cancelled,
+      );
 
   int get _totalFiles => _queue.length;
+
+  int get _visibleTotalFiles => _activeRound?.stats.total ?? _totalFiles;
+
+  int get _visibleProcessedCount =>
+      _activeRound?.stats.finished ?? _processedCount;
 
   int get _processedCount =>
       _queue.where((item) => item.status.isTerminal).length;
@@ -1225,18 +1241,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int get _failedCount =>
       _queue.where((item) => item.status == QueueItemStatus.failed).length;
 
-  /// Failed items whose error signature matches an unsupported input format
-  /// (non-OPPO/ProXDR files reaching the OPPO pipeline, unreadable bytes).
-  /// Reported separately in the batch summary so real pipeline failures stay
-  /// visible instead of being drowned by plain photos the user selected.
-  int get _failedUnsupportedCount => _queue
-      .where(
-        (item) =>
-            item.status == QueueItemStatus.failed &&
-            _isFormatUnsupported(item.errorMessage),
-      )
-      .length;
-
   static bool _isFormatUnsupported(String? message) {
     if (message == null || message.isEmpty) return false;
     final lower = message.toLowerCase();
@@ -1245,14 +1249,19 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   double get _progressFraction {
-    if (_totalFiles == 0) return 0.0;
+    final total = _visibleTotalFiles;
+    if (total == 0) return 0.0;
 
-    // Count fully completed files.
-    final completed = _convertedCount + _skippedCount + _failedCount;
+    // Count fully completed files in the active round; outside a round this
+    // falls back to the queue-wide summary shown on the cards.
+    final round = _activeRound;
+    final completed =
+        round?.stats.finished ?? _convertedCount + _skippedCount + _failedCount;
 
-    // Sum partial progress from ALL currently-running items.
+    // Sum partial progress from the running items of this round.
     double partial = 0.0;
     for (final item in _queue) {
+      if (round != null && !round.contains(item.id)) continue;
       final p = item.progress;
       if (p != null && item.status == QueueItemStatus.running) {
         if (p.total > 0) {
@@ -1261,7 +1270,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     }
 
-    return (completed + partial) / _totalFiles;
+    return (completed + partial) / total;
   }
 
   void _updateStatusText() {
@@ -3637,7 +3646,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _updateStatusText();
         setState(() {});
         // Sync progress to the foreground service notification.
-        final done = _convertedCount + _skippedCount;
+        final round = _activeRound;
+        final done = round?.stats.finished ?? _convertedCount + _skippedCount;
+        final total = round?.stats.total ?? _totalFiles;
         final running = _queue
             .where((i) => i.status == QueueItemStatus.running)
             .map((i) => i.fileName)
@@ -3646,46 +3657,107 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final runningText = running.isEmpty
             ? ''
             : ' — ${running.join(', ')}${running.length < _queue.where((i) => i.status == QueueItemStatus.running).length ? '…' : ''}';
-        ForegroundService.updateProgress(t('$done/$_totalFiles 完成$runningText', '$done/$_totalFiles done$runningText'));
+        ForegroundService.updateProgress(
+          t('$done/$total 完成$runningText', '$done/$total done$runningText'),
+        );
         // Keep the Windows tray tooltip in sync so the batch stays
         // observable while the window is hidden.
         if (Platform.isWindows && TrayService.isHidden) {
-          TrayService.setToolTip(t('XDRemux — $done/$_totalFiles 完成', 'XDRemux — $done/$_totalFiles done'));
+          TrayService.setToolTip(
+            t('XDRemux — $done/$total 完成', 'XDRemux — $done/$total done'),
+          );
         }
       } catch (_) {}
     });
   }
 
-  void _cancelConversion() {
-    if (!_isProcessing) return;
-    for (final item in _queue) {
-      if (item.status == QueueItemStatus.running) {
-        XdRemuxService.cancel(item.id);
-      }
+  void _finishActiveRoundIfDone() {
+    final round = _activeRound;
+    final schedule = _activeSchedule;
+    if (!_isProcessing ||
+        round == null ||
+        schedule == null ||
+        !schedule.exhausted ||
+        schedule.runningCount != 0) {
+      return;
     }
+    round.finished = true;
+    _progressTimer?.cancel();
     setState(() {
       _isProcessing = false;
-      _statusText = t('已取消', 'Cancelled');
       _currentConcurrency = 0;
       _currentFileName = '';
     });
+    _lastCompletedRound = round;
+    _activeRound = null;
+    _activeSchedule = null;
+    _updateStatusText();
     ForegroundService.stop();
-    if (Platform.isWindows) TrayService.setToolTip('XDRemux');
-    // Mark running/pending as cancelled
-    for (int i = 0; i < _queue.length; i++) {
-      if (_queue[i].status == QueueItemStatus.running ||
-          _queue[i].status == QueueItemStatus.pending) {
-        _queue[i].status = QueueItemStatus.cancelled;
-        _queue[i].finishedAt ??= DateTime.now();
-      }
+    _onBatchComplete(round);
+  }
+
+  void _cancelConversion() {
+    if (!_isProcessing) return;
+    final round = _activeRound;
+    final schedule = _activeSchedule;
+    if (round == null || schedule == null) return;
+
+    round.cancelRequested = true;
+    final notStarted = schedule.cancelNotStarted();
+    for (final itemId in notStarted) {
+      final item = _queueItemById(itemId);
+      if (item == null) continue;
+      item.status = QueueItemStatus.cancelled;
+      item.errorMessage = t('已取消', 'Cancelled');
+      item.finishedAt = DateTime.now();
+      item.progress = null;
+      round.recordOutcome(itemId, item.status);
+      _updateCheckpointForItem(item);
     }
-    // M6: Save checkpoint on cancel so progress is preserved
+    // Cancellation is scoped to this round and keyed by stable task IDs. A
+    // running conversion is asked to stop, but the round stays active until
+    // its isolate finishes its rollback/cleanup path.
+    for (final itemId in schedule.running) {
+      XdRemuxService.cancel(itemId);
+    }
+    setState(() {
+      _statusText = t('正在取消…', 'Cancelling…');
+    });
     _saveCheckpoint();
+    _finishActiveRoundIfDone();
   }
 
   // ---------------------------------------------------------------------------
   // Checkpoint (M6)
   // ---------------------------------------------------------------------------
+
+  /// Persist per-photo edits into an existing resume record without
+  /// discarding completed items. The checkpoint is intentionally queue-shaped
+  /// rather than round-shaped: a single-item conversion must leave every
+  /// unselected pending/blocked photo resumable after restart.
+  void _syncCheckpointQueueItems({bool persist = true}) {
+    final checkpoint = _checkpoint;
+    if (checkpoint == null) return;
+    final byId = <String, int>{
+      for (var i = 0; i < checkpoint.items.length; i++)
+        if (checkpoint.items[i].queueId != null)
+          checkpoint.items[i].queueId!: i,
+    };
+    final byPath = <String, int>{
+      for (var i = 0; i < checkpoint.items.length; i++)
+        checkpoint.items[i].inputPath: i,
+    };
+    for (final item in _queue) {
+      final current = CheckpointService.createItemsFromQueue([item]).single;
+      final index = byId[item.id] ?? byPath[item.inputPath];
+      if (index == null) {
+        checkpoint.items.add(current);
+      } else {
+        checkpoint.items[index] = current;
+      }
+    }
+    if (persist) _saveCheckpoint();
+  }
 
   /// Initialize checkpoint at the start of a batch conversion.
   /// If resuming, keep existing completed items; otherwise create fresh.
@@ -3693,19 +3765,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final configHash = CheckpointService.computeConfigHash(_config);
 
     if (_checkpoint != null && _checkpoint!.header.configHash == configHash) {
-      // Resuming: update pending items from current queue, preserve completed
-      final cpItems = _checkpoint!.items;
-      final cpByPath = {for (final ci in cpItems) ci.inputPath: ci};
-
-      for (final qItem in _queue) {
-        final current = CheckpointService.createItemsFromQueue([qItem]).single;
-        final previous = cpByPath[qItem.inputPath];
-        if (previous == null) {
-          cpItems.add(current);
-        } else {
-          cpItems[cpItems.indexOf(previous)] = current;
-        }
-      }
+      // Resuming: refresh the queue-shaped record while preserving the
+      // original batch header.
+      _syncCheckpointQueueItems(persist: false);
     } else {
       // Fresh start: create new checkpoint from queue
       _checkpoint = Checkpoint(
@@ -3749,49 +3811,92 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     CheckpointService.save(_checkpoint!);
   }
 
-  /// Called when the entire batch finishes.
-  /// Deletes checkpoint if zero failures; otherwise keeps it for resume.
-  void _onBatchComplete() {
-    if (_checkpoint == null) return;
+  /// Called when one confirmed execution round finishes. Queue-wide cards
+  /// keep their own states; every aggregate below is scoped to this round.
+  void _onBatchComplete(PhotoExecutionRound round) {
+    final stats = round.stats;
 
-    if (_failedCount == 0) {
-      // All success — delete checkpoint record so relaunch starts fresh,
-      // but retain materialized input copies in case user re-converts items
-      // still residing in the active queue.
-      unawaited(CheckpointService.delete());
-      _checkpoint = null;
-    } else {
-      // Has failures — keep checkpoint for potential resume
-      _saveCheckpoint();
+    if (_checkpoint != null) {
+      final hasRecoverableWork = _queue.any(
+        (item) =>
+            item.status == QueueItemStatus.pending ||
+            item.status == QueueItemStatus.failed ||
+            item.status == QueueItemStatus.cancelled,
+      );
+      if (hasRecoverableWork) {
+        // Pending, blocked, cancelled and failed photos must survive a
+        // single-item round or an app restart.
+        _saveCheckpoint();
+      } else {
+        // No recoverable work remains. Retain materialized input copies for
+        // outputs still residing in the active queue, but remove the resume
+        // record itself.
+        unawaited(CheckpointService.delete());
+        _checkpoint = null;
+      }
     }
 
-    // System notification so background batches are observable.
-    final done = _convertedCount + _skippedCount + _failedCount;
-    if (mounted && done > 0) {
+    final roundFailedItems = _queue
+        .where((item) => round.failedIds.contains(item.id))
+        .toList();
+    final unsupported = roundFailedItems
+        .where((item) => _isFormatUnsupported(item.errorMessage))
+        .length;
+    final failedDetail = unsupported > 0 && unsupported < stats.failed
+        ? t(
+            '失败 ${stats.failed}（其中 $unsupported 个格式不支持）',
+            'Failed ${stats.failed} ($unsupported unsupported format)',
+          )
+        : t('失败 ${stats.failed}', 'Failed ${stats.failed}');
+    final outcomeParts = <String>[
+      t('成功 ${stats.converted}', 'succeeded ${stats.converted}'),
+      if (stats.skipped > 0)
+        t('跳过 ${stats.skipped}', 'skipped ${stats.skipped}'),
+      if (stats.failed > 0) failedDetail,
+      if (stats.cancelled > 0)
+        t('取消 ${stats.cancelled}', 'cancelled ${stats.cancelled}'),
+    ];
+    if (mounted && stats.finished > 0) {
       setState(() {
-        final unsupported = _failedUnsupportedCount;
-        final failedDetail = unsupported > 0 && unsupported < _failedCount
-            ? t('失败 $_failedCount（其中 $unsupported 个格式不支持）', 'Failed $_failedCount ($unsupported unsupported format)')
-            : t('失败 $_failedCount', 'Failed $_failedCount');
-        _statusText = _failedCount > 0
-            ? t('完成：成功 $_convertedCount，跳过 $_skippedCount，$failedDetail', 'Done: $_convertedCount succeeded, $_skippedCount skipped, $failedDetail')
-            : _skippedPolicyCount > 0
-            ? t('完成：成功 $_convertedCount，$_skippedPolicyCount 个按策略跳过', 'Done: $_convertedCount succeeded, $_skippedPolicyCount skipped by policy')
-            : t('全部完成：$_convertedCount 个文件', 'All done: $_convertedCount files');
+        _statusText = stats.failed > 0
+            ? t(
+                '完成：${outcomeParts.join('，')}',
+                'Done: ${outcomeParts.join(', ')}',
+              )
+            : stats.cancelled > 0
+            ? t(
+                '已取消：${outcomeParts.join('，')}',
+                'Cancelled: ${outcomeParts.join(', ')}',
+              )
+            : stats.skippedPolicy > 0
+            ? t(
+                '完成：成功 ${stats.converted}，${stats.skippedPolicy} 个按策略跳过',
+                'Done: ${stats.converted} succeeded, ${stats.skippedPolicy} skipped by policy',
+              )
+            : t(
+                '全部完成：${stats.converted} 个文件',
+                'All done: ${stats.converted} files',
+              );
       });
     }
-    if (done > 0) {
+
+    if (stats.converted + stats.skipped + stats.failed > 0) {
       NotificationService.notifyBatchComplete(
-        converted: _convertedCount,
-        skipped: _skippedCount,
-        failed: _failedCount,
-        failedUnsupported: _failedUnsupportedCount,
+        converted: stats.converted,
+        skipped: stats.skipped,
+        failed: stats.failed,
+        cancelled: stats.cancelled,
+        failedUnsupported: unsupported,
       );
       if (mounted) {
-        final outcome = _failedCount > 0 ? t('完成（有失败）', 'Done (with failures)') : t('完成', 'Done');
+        final outcome = stats.failed > 0
+            ? t('完成（有失败）', 'Done (with failures)')
+            : stats.cancelled > 0
+            ? t('已取消', 'Cancelled')
+            : t('完成', 'Done');
         final summary = t(
-          '$outcome，成功 $_convertedCount 个',
-          '$outcome, $_convertedCount succeeded',
+          '$outcome，成功 ${stats.converted} 个',
+          '$outcome, ${stats.converted} succeeded',
         );
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -3799,12 +3904,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     }
 
-    // Mobile: optional auto-save of every converted output to the gallery.
+    // Mobile: auto-save only outputs newly converted in this round. Outputs
+    // skipped because they already existed, or produced by earlier rounds,
+    // are deliberately not saved again.
+    final newlyConverted = newlyConvertedItemsForRound(_queue, round);
     if ((Platform.isAndroid || Platform.isIOS) &&
-        _config.autoSaveToGallery &&
-        _convertedCount > 0) {
-      // Auto-save must surface incomplete pairs just like a manual save.
-      unawaited(_saveAllToGallery());
+        round.tasks.first.config.autoSaveToGallery &&
+        newlyConverted.isNotEmpty) {
+      unawaited(_saveItemsToGallery(newlyConverted));
     }
 
     if (Platform.isWindows) TrayService.setToolTip('XDRemux');
@@ -4349,20 +4456,34 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _saveAllToGallery() async {
     final result = await _saveAllConvertedToGallery();
     if (result == null || !mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(result.message)));
+  }
+
+  Future<void> _saveItemsToGallery(List<QueueItem> items) async {
+    final result = await _saveAllConvertedToGallery(items: items);
+    if (result == null || !mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(result.message)));
   }
 
   /// Every entry uses the bundle-aware save path, including auto-save.
-  Future<GalleryExportBatchResult?> _saveAllConvertedToGallery() async {
+  Future<GalleryExportBatchResult?> _saveAllConvertedToGallery({
+    List<QueueItem>? items,
+  }) async {
     if (_savingGallery) return null;
-    final items = _queue
-        .where((item) => item.status == QueueItemStatus.converted)
-        .toList();
-    if (items.isEmpty) return null;
+    final saveItems =
+        items ??
+        _queue
+            .where((item) => item.status == QueueItemStatus.converted)
+            .toList();
+    if (saveItems.isEmpty) return null;
 
     _savingGallery = true;
     try {
-      return await _outputExports.saveBatch(items, albumFor: _galleryAlbum);
+      return await _outputExports.saveBatch(saveItems, albumFor: _galleryAlbum);
     } finally {
       _savingGallery = false;
     }
@@ -5224,7 +5345,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               ),
               Text(
-                '$_processedCount/$_totalFiles',
+                '$_visibleProcessedCount/$_visibleTotalFiles',
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontFamily: 'monospace',
                 ),
@@ -5411,7 +5532,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _buildQueueSummary(ThemeData theme) {
     final blocking = _preflightIssues.where((issue) => issue.isBlocking).length;
     final warnings = _preflightIssues.length - blocking;
-    final done = _processedCount == _totalFiles && _totalFiles > 0;
+    final done =
+        _visibleProcessedCount == _visibleTotalFiles && _visibleTotalFiles > 0;
     final summary = done
         ? (_failedCount > 0
               ? t('已完成：失败 $_failedCount 项', 'Done: $_failedCount failed')
