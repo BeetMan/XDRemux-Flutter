@@ -655,7 +655,10 @@ jobs:
     needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
     name: Linux preview packages
-    uses: ./.github/workflows/linux.yml
+    # Reuse the read-only builder only. linux.yml's write-capable manual attach
+    # job is intentionally outside the reusable workflow, so Release's default
+    # read-only token remains valid and only publish requests write access.
+    uses: ./.github/workflows/linux-build.yml
     with:
       version: ${{ needs.version.outputs.linux_asset_version }}
       package_version: ${{ needs.version.outputs.package_version }}

@@ -5,6 +5,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 LINUX = (ROOT / ".github/workflows/linux.yml").read_text(encoding="utf-8")
+LINUX_BUILD = (ROOT / ".github/workflows/linux-build.yml").read_text(encoding="utf-8")
 ARM64 = (ROOT / ".github/workflows/windows-arm64.yml").read_text(encoding="utf-8")
 CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 APPLE_CI = (ROOT / ".github/workflows/apple-ci.yml").read_text(encoding="utf-8")
@@ -84,9 +85,9 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
             "linux-x64",
             "Verify Linux asset names, checksums and bundled version data",
             "Upload Linux artifacts",
-            workflow=LINUX,
+            workflow=LINUX_BUILD,
         )
-        linux = job_block(LINUX, "linux-x64")
+        linux = job_block(LINUX_BUILD, "linux-x64")
         self.assertIn("verify_linux_release.py", linux)
         self.assertIn("--asset-version \"${{ steps.version.outputs.asset_version }}\"", linux)
         self.assertIn("--package-version \"${{ steps.version.outputs.package_version }}\"", linux)
@@ -128,11 +129,11 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertIn(command, RELEASE)
-        self.assertIn("flutter build linux --release --no-pub", LINUX)
+        self.assertIn("flutter build linux --release --no-pub", LINUX_BUILD)
         self.assertEqual(RELEASE.count("git diff --exit-code -- apps/flutter/pubspec.lock"), 4)
-        self.assertEqual(LINUX.count("git diff --exit-code -- apps/flutter/pubspec.lock"), 1)
+        self.assertEqual(LINUX_BUILD.count("git diff --exit-code -- apps/flutter/pubspec.lock"), 1)
         self.assertEqual(RELEASE.count("flutter pub get --enforce-lockfile"), 4)
-        self.assertIn("flutter pub get --enforce-lockfile", LINUX)
+        self.assertIn("flutter pub get --enforce-lockfile", LINUX_BUILD)
 
     def test_cbindgen_cache_and_install_are_version_pinned(self):
         self.assertIn("CBINDGEN_VERSION: 0.29.4", CI)
@@ -164,7 +165,7 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
     def test_linux_reuse_receives_package_build_and_asset_versions(self):
         block = job_block(RELEASE, "linux")
         self.assertIn("needs: version", block)
-        self.assertIn("uses: ./.github/workflows/linux.yml", block)
+        self.assertIn("uses: ./.github/workflows/linux-build.yml", block)
         self.assertIn("version: ${{ needs.version.outputs.linux_asset_version }}", block)
         self.assertIn("package_version: ${{ needs.version.outputs.package_version }}", block)
         self.assertIn("build_number: ${{ needs.version.outputs.build_number }}", block)
@@ -283,20 +284,35 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
                 self.assertNotIn("contents: write", job_block(RELEASE, job))
 
     def test_linux_reuse_is_read_only_and_standalone_attach_keeps_write(self):
-        header = LINUX.split("\njobs:\n", 1)[0]
-        self.assertIn("permissions:\n  contents: read\n", header)
-        self.assertNotIn("contents: write", header)
+        wrapper_header = LINUX.split("\njobs:\n", 1)[0]
+        self.assertIn("permissions:\n  contents: read\n", wrapper_header)
+        self.assertNotIn("contents: write", wrapper_header)
         self.assertEqual(LINUX.count("contents: write"), 1)
+        self.assertNotIn("workflow_call:", wrapper_header)
         self.assertNotIn("contents: write", job_block(LINUX, "linux-x64"))
         attach = job_block(LINUX, "attach-release")
         self.assertIn("contents: write", attach)
         self.assertIn("github.workflow == 'Linux'", attach)
         self.assertIn("github.event_name == 'workflow_dispatch'", attach)
         self.assertIn("inputs.attach_release_tag != ''", attach)
-        trigger = LINUX.split("\njobs:\n", 1)[0]
-        self.assertIn("workflow_call:", trigger)
-        self.assertIn("workflow_dispatch:", trigger)
-        self.assertIn("attach_release_tag:", trigger)
+        self.assertIn("workflow_dispatch:", wrapper_header)
+        self.assertIn("attach_release_tag:", wrapper_header)
+        self.assertIn("pull_request:", wrapper_header)
+        wrapper_job = job_block(LINUX, "linux-x64")
+        self.assertIn("uses: ./.github/workflows/linux-build.yml", wrapper_job)
+        self.assertIn("version: ${{ inputs.version }}", wrapper_job)
+
+        # The only workflow reused by Release cannot ask for write access, so a
+        # read-only default Release permissions block is accepted by GitHub.
+        build_header = LINUX_BUILD.split("\njobs:\n", 1)[0]
+        self.assertIn("permissions:\n  contents: read\n", build_header)
+        self.assertNotIn("contents: write", LINUX_BUILD)
+        self.assertIn("workflow_call:", build_header)
+        self.assertNotIn("workflow_dispatch:", build_header)
+        self.assertNotIn("pull_request:", build_header)
+        self.assertIn("outputs:\n      version:", build_header)
+        self.assertIn("value: ${{ jobs.linux-x64.outputs.version }}", build_header)
+        self.assertNotIn("gh release upload", LINUX_BUILD)
         self.assertIn("version: ${{ needs.version.outputs.linux_asset_version }}", job_block(RELEASE, "linux"))
 
     def test_windows_arm64_is_a_manual_experiment_outside_release(self):
@@ -314,10 +330,10 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
     def test_every_flutter_build_uses_the_same_package_version_and_build_number(self):
         self.assertIn('--build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD_NUMBER"', RELEASE)
         self.assertIn('--build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"', RELEASE)
-        self.assertIn('--build-name="${{ steps.version.outputs.package_version }}"', LINUX)
-        self.assertIn('--build-number="${{ steps.version.outputs.build_number }}"', LINUX)
-        self.assertNotIn('"$GITHUB_REF_NAME"', LINUX)
-        self.assertNotIn('"${GITHUB_REF_NAME#v}"', LINUX)
+        self.assertIn('--build-name="${{ steps.version.outputs.package_version }}"', LINUX_BUILD)
+        self.assertIn('--build-number="${{ steps.version.outputs.build_number }}"', LINUX_BUILD)
+        self.assertNotIn('"$GITHUB_REF_NAME"', LINUX_BUILD)
+        self.assertNotIn('"${GITHUB_REF_NAME#v}"', LINUX_BUILD)
 
 
 if __name__ == "__main__":
