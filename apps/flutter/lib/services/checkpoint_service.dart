@@ -376,6 +376,7 @@ class CheckpointService {
         hdrKind: item.hdrKind,
         sourceStyles: item.sourceStyles,
         sourcePortrait: item.sourcePortrait,
+        completedTarget: item.completedTarget?.name,
         family: item.family,
         huaweiHdr: item.huaweiHdr,
         huaweiHasXtstyle: item.huaweiHasXtstyle,
@@ -388,23 +389,100 @@ class CheckpointService {
             ? item.id
             : null,
         appleLivePhotoMode: item.appleLivePhotoMode.name,
+        photoOptions: item.photoOptions,
+        appleLivePhotoModeOverride: item.appleLivePhotoModeOverride,
+        motionPhotoModeOverride: item.motionPhotoModeOverride,
       );
     }).toList();
+  }
+
+  /// Rebuild one queue item from a checkpoint record using the current global
+  /// defaults. Completed items keep the actual output path written by the run;
+  /// pending/failed items are re-planned so inherited settings pick up the
+  /// latest global defaults while explicit per-photo overrides remain frozen.
+  static QueueItem queueItemFromCheckpoint(
+    CheckpointItem cpItem,
+    ConversionConfig config, {
+    required String fallbackId,
+    String? fallbackDir,
+  }) {
+    final status = switch (cpItem.status) {
+      CheckpointItemStatus.converted => QueueItemStatus.converted,
+      CheckpointItemStatus.skippedExisting => QueueItemStatus.skippedExisting,
+      CheckpointItemStatus.skippedPolicy => QueueItemStatus.skippedPolicy,
+      CheckpointItemStatus.failed => QueueItemStatus.failed,
+      CheckpointItemStatus.pending => QueueItemStatus.pending,
+    };
+    final mpJson = cpItem.motionPhoto;
+    final item = QueueItem(
+      id: cpItem.queueId ?? fallbackId,
+      inputPath: cpItem.inputPath,
+      outputPath: cpItem.outputPath,
+      status: status,
+      errorMessage: cpItem.error,
+      policyReason: cpItem.policyReason,
+      finishedAt: cpItem.finishedAt,
+      captureModeKey: cpItem.captureModeKey,
+      captureModeFolderName: cpItem.captureModeFolderName,
+      classificationStatus: cpItem.classificationStatus,
+      hdrKind: cpItem.hdrKind,
+      sourceStyles: cpItem.sourceStyles,
+      sourcePortrait: cpItem.sourcePortrait,
+      completedTarget: OutputTarget.values
+          .where((target) => target.name == cpItem.completedTarget)
+          .firstOrNull,
+      family: cpItem.family,
+      huaweiHdr: cpItem.huaweiHdr,
+      huaweiHasXtstyle: cpItem.huaweiHasXtstyle,
+      huaweiPortrait: cpItem.huaweiPortrait,
+      motionPhoto:
+          mpJson == null ? null : MotionPhotoSummary.fromJson(mpJson),
+      motionPhotoMode: MotionPhotoMode.values.firstWhere(
+        (mode) => mode.name == cpItem.motionPhotoMode,
+        orElse: () => MotionPhotoMode.livePhotoPair,
+      ),
+      motionPhotoModeOverride: cpItem.motionPhotoModeOverride,
+      appleLiveMoviePath: cpItem.appleLiveMoviePath,
+      appleLivePhotoMode: AppleLivePhotoMode.values.firstWhere(
+        (mode) => mode.name == cpItem.appleLivePhotoMode,
+        orElse: () => AppleLivePhotoMode.googleHeic,
+      ),
+      appleLivePhotoModeOverride: cpItem.appleLivePhotoModeOverride,
+      photoOptions: cpItem.photoOptions,
+    );
+
+    if (status == QueueItemStatus.pending || status == QueueItemStatus.failed) {
+      final resolution = resolveAndApplyPhotoSettings(config, item);
+      item.outputPath = resolution.effectiveConfig.outputPathFor(
+        item.inputPath,
+        fallbackDir: fallbackDir,
+        captureModeFolderName: item.captureModeFolderName,
+        appleLivePhotoMode: resolution.appleLivePhotoMode,
+        hasAppleLiveMovie: item.hasAppleLivePair,
+        managedTransferLivePhoto: isTransferLivePhotoInput(
+          item.inputPath,
+          item.appleLiveMoviePath,
+        ),
+      );
+    }
+    return item;
   }
 
   /// Update a checkpoint item's status after conversion.
   static void updateItemStatus(
     Checkpoint checkpoint,
-    String inputPath,
-    CheckpointItemStatus status, {
-    required String outputPath,
-    String? error,
-  }) {
+    QueueItem result,
+    CheckpointItemStatus status,
+  ) {
     for (final item in checkpoint.items) {
-      if (item.inputPath == inputPath) {
+      if (item.inputPath == result.inputPath) {
         item.status = status;
-        item.outputPath = outputPath;
-        item.error = error;
+        item.outputPath = result.outputPath;
+        item.error = result.errorMessage;
+        item.completedTarget = result.completedTarget?.name ?? item.completedTarget;
+        // A pending item may have inherited new defaults since batch start.
+        item.appleLivePhotoMode = result.appleLivePhotoMode.name;
+        item.motionPhotoMode = result.motionPhotoMode.name;
         item.finishedAt = DateTime.now();
         break;
       }

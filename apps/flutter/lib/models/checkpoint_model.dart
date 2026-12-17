@@ -5,6 +5,16 @@ library;
 
 import 'dart:convert';
 
+import 'app_models.dart';
+
+T? _enumByName<T extends Enum>(List<T> values, String? name) {
+  if (name == null) return null;
+  for (final value in values) {
+    if (value.name == name) return value;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // CheckpointHeader
 // ---------------------------------------------------------------------------
@@ -84,6 +94,7 @@ class CheckpointItem {
   final String? hdrKind;
   final int sourceStyles;
   final bool sourcePortrait;
+  String? completedTarget;
   final String? family;
   final bool huaweiHdr;
   final bool huaweiHasXtstyle;
@@ -92,13 +103,26 @@ class CheckpointItem {
   /// Motion Photo detection result (null when not a Motion Photo) and the
   /// per-card handling mode, so restore reproduces the exact queue state.
   final Map<String, dynamic>? motionPhoto;
-  final String motionPhotoMode;
+  String motionPhotoMode;
 
   /// Verified Apple Live Photo companion video and chosen Google Motion Photo
   /// export target, persisted so resuming restores the exact pair & format.
   final String? appleLiveMoviePath;
   final String? queueId;
-  final String appleLivePhotoMode;
+  String appleLivePhotoMode;
+
+  /// Per-photo conversion-options snapshot. Null means the photo inherits the
+  /// current global target/quality/Apple editing defaults.
+  final PhotoOptions? photoOptions;
+
+  /// Explicit Apple Live Photo selection. Null means inheritance; a non-null
+  /// `followOutputTarget` is itself an explicit choice. Records written before
+  /// per-photo settings did not have this key: their legacy concrete mode is
+  /// migrated to a fixed override so the restored queue keeps its old behavior.
+  final AppleLivePhotoModeSelection? appleLivePhotoModeOverride;
+
+  /// Explicit embedded Motion Photo mode override; null means inheritance.
+  final MotionPhotoMode? motionPhotoModeOverride;
 
   CheckpointItem({
     required this.inputPath,
@@ -115,6 +139,7 @@ class CheckpointItem {
     this.hdrKind,
     this.sourceStyles = 0,
     this.sourcePortrait = false,
+    this.completedTarget,
     this.family,
     this.huaweiHdr = false,
     this.huaweiHasXtstyle = false,
@@ -124,6 +149,9 @@ class CheckpointItem {
     this.appleLiveMoviePath,
     this.queueId,
     this.appleLivePhotoMode = 'googleHeic',
+    this.photoOptions,
+    this.appleLivePhotoModeOverride,
+    this.motionPhotoModeOverride,
   });
 
   Map<String, dynamic> toJson() => {
@@ -144,12 +172,19 @@ class CheckpointItem {
         if (hdrKind != null) 'hdrKind': hdrKind,
         if (sourceStyles != 0) 'sourceStyles': sourceStyles,
         if (sourcePortrait) 'sourcePortrait': true,
+        if (completedTarget != null) 'completedTarget': completedTarget,
         if (family != null) 'family': family,
         if (huaweiHdr) 'huaweiHdr': true,
         if (huaweiHasXtstyle) 'huaweiHasXtstyle': true,
         if (huaweiPortrait != null) 'huaweiPortrait': huaweiPortrait,
         if (motionPhoto != null) 'motionPhoto': motionPhoto,
         'motionPhotoMode': motionPhotoMode,
+        // Always emit the per-photo schema keys, even when null. Their
+        // presence marks a new-format record, so null unambiguously means
+        // "inherit" instead of "old record without per-photo settings".
+        'photoOptions': photoOptions?.toJson(),
+        'motionPhotoModeOverride': motionPhotoModeOverride?.name,
+        'appleLivePhotoModeOverride': appleLivePhotoModeOverride?.name,
         if (queueId != null) 'queueId': queueId,
         if (appleLiveMoviePath != null)
           'appleLiveMoviePath': appleLiveMoviePath,
@@ -158,6 +193,43 @@ class CheckpointItem {
       };
 
   factory CheckpointItem.fromJson(Map<String, dynamic> json) {
+    final hasPerPhotoSchema = json.containsKey('photoOptions') ||
+        json.containsKey('appleLivePhotoModeOverride') ||
+        json.containsKey('motionPhotoModeOverride');
+    final AppleLivePhotoModeSelection? appleLiveOverride;
+    final MotionPhotoMode? motionOverride;
+    if (hasPerPhotoSchema) {
+      appleLiveOverride = AppleLivePhotoModeSelection.tryParse(
+        json['appleLivePhotoModeOverride'] as String?,
+      );
+      motionOverride = _enumByName(
+        MotionPhotoMode.values,
+        json['motionPhotoModeOverride'] as String?,
+      );
+    } else {
+      // Legacy records wrote concrete defaults even for ordinary stills. Only
+      // a corresponding source makes one of those modes a real per-item choice.
+      final legacyAppleMode = _enumByName(
+        AppleLivePhotoMode.values,
+        json['appleLivePhotoMode'] as String?,
+      );
+      final appleLiveMoviePath = json['appleLiveMoviePath'] as String?;
+      appleLiveOverride =
+          appleLiveMoviePath != null && appleLiveMoviePath.isNotEmpty
+              ? AppleLivePhotoModeSelection.fromMode(legacyAppleMode)
+              : null;
+      motionOverride = json['motionPhoto'] is Map
+          ? _enumByName(
+              MotionPhotoMode.values,
+              json['motionPhotoMode'] as String?,
+            )
+          : null;
+    }
+    final photoOptionsJson = json['photoOptions'];
+    final photoOptions = photoOptionsJson is Map
+        ? PhotoOptions.fromJson(Map<String, dynamic>.from(photoOptionsJson))
+        : null;
+
     return CheckpointItem(
       inputPath: json['inputPath'] as String? ?? '',
       outputPath: json['outputPath'] as String? ?? '',
@@ -175,6 +247,7 @@ class CheckpointItem {
       hdrKind: json['hdrKind'] as String?,
       sourceStyles: json['sourceStyles'] as int? ?? 0,
       sourcePortrait: json['sourcePortrait'] == true,
+      completedTarget: json['completedTarget'] as String?,
       family: json['family'] as String?,
       huaweiHdr: json['huaweiHdr'] as bool? ?? false,
       huaweiHasXtstyle: json['huaweiHasXtstyle'] as bool? ?? false,
@@ -189,6 +262,9 @@ class CheckpointItem {
       appleLiveMoviePath: json['appleLiveMoviePath'] as String?,
       queueId: json['queueId'] as String?,
       appleLivePhotoMode: json['appleLivePhotoMode'] as String? ?? 'googleHeic',
+      photoOptions: photoOptions,
+      appleLivePhotoModeOverride: appleLiveOverride,
+      motionPhotoModeOverride: motionOverride,
     );
   }
 
