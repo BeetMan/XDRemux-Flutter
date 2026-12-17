@@ -1041,6 +1041,12 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _admissionFingerprintFor(PhotoSettingsResolution resolution) => [
     requestedLayersFingerprintOf(resolution.effectiveConfig),
     'apple-pair:${resolution.hasAppleLivePair}',
+    // The assessment outcome depends on how the pair is exported: the Google
+    // motion exporter bypasses the still pipeline that request-level refusals
+    // describe. Still-only and Google HEIC can share one layers fingerprint
+    // under OPPO-compatible HEIC settings, so the mode must be part of the
+    // key or a mode switch would reuse a stale verdict.
+    'apple-mode:${resolution.appleLivePhotoMode.name}',
     'motion:${resolution.effectiveMotionPhotoMode.name}',
   ].join('|');
 
