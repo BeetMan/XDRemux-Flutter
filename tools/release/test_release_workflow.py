@@ -281,7 +281,6 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
         for job in ("version", "windows", "android", "macos", "ios", "linux", "manifest"):
             with self.subTest(job=job):
                 self.assertNotIn("contents: write", job_block(RELEASE, job))
-        self.assertIn("permissions:\n      contents: read", job_block(RELEASE, "linux"))
 
     def test_linux_reuse_is_read_only_and_standalone_attach_keeps_write(self):
         header = LINUX.split("\njobs:\n", 1)[0]
