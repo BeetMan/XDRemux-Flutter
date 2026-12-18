@@ -506,6 +506,65 @@ void main() {
   }
 
   testWidgets(
+    'in-place skip uses the original and never claims a foreign target',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review1-reuse-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': true,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final input = File('${inputDir.path}/cancel.heic');
+        await tester.runAsync(() => oppoStill.copy(input.path));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
+
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted);
+        final output = File(item.outputPath);
+        expect(output.existsSync(), isTrue);
+
+        expect(item.publishedOutputPaths, isNotEmpty);
+
+        final original = File('${inputDir.path}/already.heic');
+        await tester.runAsync(() => output.copy(original.path));
+        state.conversionConfig.skipExisting = false;
+        await dropFiles(tester, [original.path], 2);
+        final second = state.queueItems.last;
+        state.conversionConfig.skipExisting = true;
+        final foreign = File('${temp.path}/out/already_iso.heic');
+        await tester.runAsync(() => oppoStill.copy(foreign.path));
+        final previous = state.lastCompletedRound;
+        unawaited(state.startBatchConversion());
+        await waitForTerminal(
+          tester,
+          () => state.lastCompletedRound != previous && !state.isProcessing,
+        );
+        expect(second.status, QueueItemStatus.skippedExisting);
+        expect(second.outputPath, second.inputPath);
+        expect(second.actionUsesInput, isTrue);
+        expect(second.publishedOutputPaths, isEmpty);
+        expect(foreign.readAsBytesSync(), oppoStill.readAsBytesSync());
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
     'review1: genuinely reusable output skips without any dialog or rewrite',
     (tester) async {
       if (!oppoStill.existsSync()) return;
@@ -952,6 +1011,27 @@ void main() {
             reason: 'cancel must leave foreign artifacts intact',
           );
         }
+        final primary = File('${outputDir.path}/cancel_iso.primary.mp4');
+        expect(item.motionPhoto!.isDualStream, isTrue);
+        expect(item.motionPhoto!.hasSeparatePrimaryVideo, isFalse);
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(primary.readAsBytesSync(), standardMotionPrimary.readAsBytesSync());
+        expect(item.publishedOutputPaths, unorderedEquals([
+          '${outputDir.path}/cancel_iso.heic',
+          '${outputDir.path}/cancel_iso.motion.mp4',
+        ]));
+        primary.deleteSync();
+        item.status = QueueItemStatus.pending;
+        item.redoPending = false;
+        final previous = state.lastCompletedRound;
+        unawaited(state.startBatchConversion());
+        await waitForTerminal(
+          tester,
+          () => state.lastCompletedRound != previous && !state.isProcessing,
+        );
+        expect(item.status, QueueItemStatus.skippedExisting);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
@@ -979,8 +1059,9 @@ void main() {
         final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
         await tester.runAsync(() => masterMotion.copy('${inputDir.path}/cancel.jpg'));
         final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
-        // A directory squatting on the motion-video target makes the copy
-        // fail with errno 21, exactly the review reproduction.
+        final previousStill = File('${outputDir.path}/cancel_iso.heic');
+        previousStill.writeAsStringSync('KEEP');
+        // An incompatible video target must also roll back the still.
         Directory('${outputDir.path}/cancel_iso.motion.mp4').createSync();
 
         await pumpApp(tester, temp);
@@ -1004,6 +1085,8 @@ void main() {
           reason: 'an incomplete video export must not count as success',
         );
         expect(item.errorMessage, contains('视频'));
+        expect(previousStill.readAsBytesSync(), 'KEEP'.codeUnits);
+        expect(item.publishedOutputPaths, isEmpty);
         final failedRound = state.lastCompletedRound!;
         expect(failedRound.stats.converted, 0);
         expect(failedRound.stats.failed, 1);
@@ -1026,7 +1109,10 @@ void main() {
               .delete(recursive: true),
         );
         unawaited(state.convertQueueItem(item.id));
-        await waitRoundDone(tester, state);
+        await waitForTerminal(
+          tester,
+          () => state.lastCompletedRound != failedRound && !state.isProcessing,
+        );
         expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
         expect(state.lastCompletedRound!.stats.converted, 1);
         final motion = File('${outputDir.path}/cancel_iso.motion.mp4');

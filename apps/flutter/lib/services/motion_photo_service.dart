@@ -165,6 +165,7 @@ class MotionPhotoService {
       stillBytes: stillEnd - stillStart,
       videoBytes: videoEnd - videoStart,
       streamCount: streams,
+      hasSeparatePrimaryVideo: report['hasSeparatePrimaryVideo'] == true,
       videoWidth: (report['videoWidth'] as num?)?.toInt(),
       videoHeight: (report['videoHeight'] as num?)?.toInt(),
       durationMs: (report['durationMs'] as num?)?.toInt(),
@@ -187,79 +188,30 @@ class MotionPhotoService {
     );
   }
 
-  /// Export the video stream(s) of a Motion Photo next to [outputPath].
-  ///
-  /// Writes `<output stem>.motion.mp4` (full video range) and, for OPPO
-  /// dual-stream files, `<output stem>.primary.mp4` (high-quality stream).
-  /// Returns the written file names. Throws on failure; the caller decides
-  /// whether to surface the error or degrade silently.
-  ///
-  /// [overwriteAuthorized] must carry the round's frozen overwrite verdict:
-  /// without it, a target that appears after the preflight check — while
-  /// the still is still converting — is never silently replaced; the export
-  /// fails instead so the user can re-confirm against the new state.
-  static Future<List<String>> exportVideos(
+  /// Split inside the caller's staging directory. Publish only the streams
+  /// that match the frozen plan, together with the converted still.
+  static List<(File, String)> stageVideos(
     String inputPath,
-    String outputPath, {
-    bool overwriteAuthorized = false,
-  }) async {
-    final temp = await getTemporaryDirectory();
-    final splitDir = Directory(
-      '${temp.path}${Platform.pathSeparator}motion_split_'
-      '${DateTime.now().microsecondsSinceEpoch}',
+    Directory stage, {
+    required String motionTarget,
+    required String? primaryTarget,
+  }) {
+    final report = XdRemuxFFI.motionPhotoSplit(
+      inputPath,
+      '${stage.path}${Platform.pathSeparator}split',
     );
-    try {
-      final report = XdRemuxFFI.motionPhotoSplit(inputPath, splitDir.path);
-      if (report['success'] != true) {
-        throw report['errorMessage'] ?? 'split failed';
-      }
-      final outFile = File(outputPath);
-      final stem = outFile.uri.pathSegments.last.replaceAll(
-        RegExp(r'\.[^.]+$'),
-        '',
-      );
-      final written = <String>[];
-      final candidates = <String, String>{
-        'videoPath': '$stem.motion.mp4',
-        'primaryVideoPath': '$stem.primary.mp4',
-      };
-      for (final entry in candidates.entries) {
-        final src = report[entry.key] as String?;
-        if (src == null || src.isEmpty) continue;
-        final srcFile = File(src);
-        // The split offered this stream, so it is part of the requested
-        // product: failing to write it — missing extraction output or a
-        // copy error — is an export failure, not a skippable condition.
-        if (!srcFile.existsSync()) {
-          throw StateError(
-            'split output missing for ${entry.value}',
-          );
-        }
-        final destDir = outFile.parent.path;
-        final desired = entry.value;
-        // The artifact inventory preflight confirms against already accounts
-        // for these exact paths: overwrite authorization covers them, so the
-        // export writes the canonical names instead of multiplying numbered
-        // copies on every retry.
-        final target = '$destDir${Platform.pathSeparator}$desired';
-        if (!overwriteAuthorized &&
-            FileSystemEntity.typeSync(target, followLinks: false) !=
-                FileSystemEntityType.notFound) {
-          throw StateError(
-            'output appeared during conversion and overwrite was not confirmed: $desired',
-          );
-        }
-        await srcFile.copy(target);
-        written.add(target);
-      }
-      return written;
-    } finally {
-      if (splitDir.existsSync()) {
-        try {
-          splitDir.deleteSync(recursive: true);
-        } catch (_) {}
-      }
+    if (report['success'] != true) {
+      throw report['errorMessage'] ?? 'split failed';
     }
+    final video = report['videoPath'] as String?;
+    final primary = report['primaryVideoPath'] as String?;
+    if (video == null || (primary != null) != (primaryTarget != null)) {
+      throw StateError('Split streams differ from the planned outputs');
+    }
+    return [
+      (File(video), motionTarget),
+      if (primary != null) (File(primary), primaryTarget!),
+    ];
   }
 
   /// Extract the still image of a Motion Photo to a temporary file and

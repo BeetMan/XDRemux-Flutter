@@ -156,6 +156,7 @@ void main() {
           stillBytes: 100,
           videoBytes: 200,
           streamCount: 2,
+          hasSeparatePrimaryVideo: true,
         );
 
         final plan = buildPhotoItemPlan(

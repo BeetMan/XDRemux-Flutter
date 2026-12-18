@@ -258,7 +258,10 @@ void main() {
               'admissionBusy=${item.admissionCheckInProgress}',
             );
             state.startBatchConversion();
-            for (var i = 0; i < 900 && !item.status.isTerminal; i++) {
+            // Staged outputs finish cleanup before completion metadata is recorded.
+            for (var i = 0;
+                i < 900 && (!item.status.isTerminal || item.finishedAt == null);
+                i++) {
               await Future<void>.delayed(const Duration(milliseconds: 100));
               await tester.pump(const Duration(milliseconds: 100));
               // An explicit redo is an overwrite request: confirm it in the

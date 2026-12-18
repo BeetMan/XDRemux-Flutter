@@ -98,6 +98,25 @@ void main() {
     },
   );
 
+  test('a late video without overwrite permission blocks the whole split', () async {
+    final root = await Directory.systemTemp.createTemp('xdremux-split-');
+    addTearDown(() => root.delete(recursive: true));
+    final stage = await Directory('${root.path}/stage').create();
+    final still = File('${root.path}/photo.heic');
+    final video = await File('${root.path}/photo.motion.mp4').writeAsString('KEEP');
+    final photo = await File('${stage.path}/photo.heic').writeAsString('new');
+    final clip = await File('${stage.path}/clip.mp4').writeAsString('clip');
+    expect(
+      () => publishLivePhotoOutput(stage, [
+        (photo, still.path),
+        (clip, video.path),
+      ], overwriteAuthorized: false),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(still.existsSync(), isFalse);
+    expect(await video.readAsString(), 'KEEP');
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory temp;
   late QueueItem pair;

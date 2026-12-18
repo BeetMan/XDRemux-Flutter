@@ -283,7 +283,7 @@ List<PhotoOutputArtifact> photoOutputArtifactsFor(
         PhotoOutputArtifactRole.motionVideo,
       ),
     );
-    if (item.motionPhoto!.isDualStream) {
+    if (item.motionPhoto!.hasSeparatePrimaryVideo) {
       artifacts.add(
         PhotoOutputArtifact(
           child('$stem.primary.mp4'),
@@ -317,7 +317,7 @@ String? _firstExistingParentFile(String path) {
 /// Photo look like an Apple pair that requires a MOV.
 List<PhotoOutputArtifact> publishedPhotoOutputArtifactsFor(QueueItem item) {
   final outputPath = item.outputPath;
-  if (outputPath.isEmpty) return const [];
+  if (outputPath.isEmpty || item.actionUsesInput) return const [];
 
   List<PhotoOutputArtifact> livePair(String still) {
     final bundle = livePhotoBundleDir(still);
@@ -378,7 +378,7 @@ List<PhotoOutputArtifact> publishedPhotoOutputArtifactsFor(QueueItem item) {
           child('$stem.motion.mp4'),
           PhotoOutputArtifactRole.motionVideo,
         ),
-        if (item.motionPhoto!.isDualStream)
+        if (item.motionPhoto!.hasSeparatePrimaryVideo)
           PhotoOutputArtifact(
             child('$stem.primary.mp4'),
             PhotoOutputArtifactRole.primaryVideo,

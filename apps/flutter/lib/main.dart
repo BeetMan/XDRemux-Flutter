@@ -3172,6 +3172,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // published video, and a missing bundle member is not published either.
       final artifacts = publishedPhotoOutputArtifactsFor(item);
       for (final artifact in artifacts) {
+        // Only the split result establishes which videos were published.
+        if (artifact.role == PhotoOutputArtifactRole.motionVideo ||
+            artifact.role == PhotoOutputArtifactRole.primaryVideo) {
+          continue;
+        }
         final type = FileSystemEntity.typeSync(
           artifact.path,
           followLinks: false,
@@ -3423,8 +3428,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       if (reuseClass == PhotoReuseClass.inPlaceSatisfied ||
           reuseClass == PhotoReuseClass.reusable) {
-        item.outputPath = livePhotoFlatPath(plan.outputPath);
-        if (runConfig.livePhotoBundle &&
+        final inPlace = reuseClass == PhotoReuseClass.inPlaceSatisfied;
+        item.outputPath = inPlace ? inputPath : destination;
+        if (!inPlace && runConfig.livePhotoBundle &&
             (preservesAppleLivePhoto ||
                 (!isJpegContainer &&
                     item.motionPhoto != null &&
@@ -3479,7 +3485,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           !isJpegContainer &&
           item.motionPhoto != null &&
           effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair;
-      if (preservesAppleLivePhoto || composesEmbeddedLivePair) {
+      final splitsVideo = item.motionPhoto != null &&
+          effectiveMotionPhotoMode == MotionPhotoMode.stillAndVideo;
+      if (preservesAppleLivePhoto || composesEmbeddedLivePair || splitsVideo) {
         outputPath = await stageLiveOutput();
       }
       // The core publishes the still itself: a same-directory partial, the
@@ -3641,26 +3649,26 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         item.status = QueueItemStatus.cancelled;
         item.errorMessage = t('已取消', 'Cancelled');
       } else if (result['success'] == true) {
-        // Motion Photo policy 静帧+视频: after the still converts, export the
-        // video stream(s) next to the output. Failures degrade to a note on
-        // the card; the converted still is kept either way.
-        if (item.motionPhoto != null &&
-            effectiveMotionPhotoMode == MotionPhotoMode.stillAndVideo) {
-          // File export and gallery upload are separate concerns: an export
-          // failure means the requested product is incomplete and the item
-          // stays retryable, while a gallery denial keeps the finished files
-          // and only adds a note.
+        if (splitsVideo) {
           var exportFailed = false;
           try {
-            // exportVideos throws when any stream the split extraction
-            // offered cannot be written, so completing without an error
-            // means every requested video actually landed on disk.
-            final written = await MotionPhotoService.exportVideos(
+            String? target(PhotoOutputArtifactRole role) => plan.artifacts
+                .where((artifact) => artifact.role == role)
+                .firstOrNull
+                ?.path;
+            final videos = MotionPhotoService.stageVideos(
               inputPath,
-              outputPath,
+              liveStage!,
+              motionTarget: target(PhotoOutputArtifactRole.motionVideo)!,
+              primaryTarget: target(PhotoOutputArtifactRole.primaryVideo),
+            );
+            publishLivePhotoOutput(
+              liveStage!,
+              [(File(outputPath), destination), ...videos],
               overwriteAuthorized: task.overwriteAuthorized,
             );
-            writtenMotionVideos.addAll(written);
+            publishedLiveOutput = true;
+            writtenMotionVideos.addAll(videos.map((video) => video.$2));
           } catch (e) {
             exportFailed = true;
             item.errorMessage = t(

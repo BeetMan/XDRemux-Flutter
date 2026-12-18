@@ -240,8 +240,8 @@ fn xdremux_motion_photo_inspect_impl(path: *const c_char) -> *mut c_char {
 
 /// Split a Motion Photo into its still image and video resources.
 ///
-/// Writes `<stem>.still.<ext>`, `<stem>.video.mp4`, and for OPPO dual-stream
-/// files also `<stem>.primary.mp4` (the high-quality stream) into `out_dir`.
+/// Writes `<stem>.still.<ext>`, `<stem>.video.mp4`, and for a distinct
+/// primary stream also `<stem>.primary.mp4` (the high-quality stream) into `out_dir`.
 /// Returns a JSON report with the written paths and asset metadata.
 #[no_mangle]
 pub extern "C" fn xdremux_motion_photo_split(
@@ -290,25 +290,9 @@ fn xdremux_motion_photo_split_impl(path: *const c_char, out_dir: *const c_char) 
                 .map_err(|e| format!("write {name}: {e}"))?;
             Ok(dest)
         };
-        let trim_bmff = |range: motion_photo::ByteRange| -> motion_photo::ByteRange {
-            let start = range.start as usize;
-            let end = range.end as usize;
-            if start < end && end <= data.len() {
-                if let Ok(len) = motion_photo::standalone_bmff_length(&data[start..end]) {
-                    if len > 0 {
-                        return motion_photo::ByteRange {
-                            start: range.start,
-                            end: range.start + len as u64,
-                        };
-                    }
-                }
-            }
-            range
-        };
         let still_path = write_range(asset.still_range, &format!("{stem}.still.{still_ext}"))?;
-        let video_range = trim_bmff(asset.video_range);
+        let (video_range, primary) = motion_photo::split_video_ranges(&data, &asset);
         let video_path = write_range(video_range, &format!("{stem}.video.mp4"))?;
-        let primary = trim_bmff(motion_photo::primary_video_range(&data, &asset));
         let primary_path = if primary != video_range {
             Some(write_range(primary, &format!("{stem}.primary.mp4"))?)
         } else {

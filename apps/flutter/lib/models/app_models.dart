@@ -1146,6 +1146,7 @@ class MotionPhotoSummary {
   final int stillBytes;
   final int videoBytes;
   final int streamCount;
+  final bool hasSeparatePrimaryVideo;
 
   // Rich stream & audio details
   final int? videoWidth;
@@ -1172,6 +1173,7 @@ class MotionPhotoSummary {
     required this.stillBytes,
     required this.videoBytes,
     required this.streamCount,
+    this.hasSeparatePrimaryVideo = false,
     this.videoWidth,
     this.videoHeight,
     this.durationMs,
@@ -1251,6 +1253,7 @@ class MotionPhotoSummary {
     'stillBytes': stillBytes,
     'videoBytes': videoBytes,
     'streamCount': streamCount,
+    'hasSeparatePrimaryVideo': hasSeparatePrimaryVideo,
     'videoWidth': videoWidth,
     'videoHeight': videoHeight,
     'durationMs': durationMs,
@@ -1275,6 +1278,7 @@ class MotionPhotoSummary {
     kind: json['kind'] as String? ?? 'unknown',
     stillBytes: (json['stillBytes'] as num?)?.toInt() ?? 0,
     videoBytes: (json['videoBytes'] as num?)?.toInt() ?? 0,
+    hasSeparatePrimaryVideo: json['hasSeparatePrimaryVideo'] == true,
     streamCount: (json['streamCount'] as num?)?.toInt() ?? 1,
     videoWidth: (json['videoWidth'] as num?)?.toInt(),
     videoHeight: (json['videoHeight'] as num?)?.toInt(),
@@ -1567,6 +1571,7 @@ class QueueItem {
   /// actions must target the original input. A Huawei portrait that was
   /// successfully converted has an output and should use it.
   bool get actionUsesInput =>
+      (status == QueueItemStatus.skippedExisting && outputPath == inputPath) ||
       (huaweiHdr && status == QueueItemStatus.skippedPolicy) ||
       (motionPhoto != null && status == QueueItemStatus.skippedPolicy);
 
