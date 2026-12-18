@@ -2517,7 +2517,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? livePhotoBundledPath(outputPath)
         : outputPath;
 
-    if (!checkDestination &&
+    if (skipOn &&
+        !checkDestination &&
         await XdRemuxService.verifyOutputForBackend(
           runConfig.backend,
           inputPath,
@@ -2886,6 +2887,23 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ? t('以下项目需要你确认：', 'Please confirm the following:')
                       : t('请先处理以下问题后再开始：', 'Fix the following issues first:'),
                 ),
+                // Overwrite warnings carry authorization: accepting this
+                // dialog is what allows execution to replace existing
+                // outputs. They must always be visible — never hidden by
+                // the 12-issue display cap below.
+                if (issues.any((issue) => !issue.isBlocking)) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    t(
+                      '确认后将覆盖 ${issues.where((issue) => !issue.isBlocking).length} 项已有输出。',
+                      'Confirming will overwrite ${issues.where((issue) => !issue.isBlocking).length} existing output(s).',
+                    ),
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.tertiary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 ...issues
                     .take(12)
@@ -3640,6 +3658,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             final written = await MotionPhotoService.exportVideos(
               inputPath,
               outputPath,
+              overwriteAuthorized: task.overwriteAuthorized,
             );
             writtenMotionVideos.addAll(written);
           } catch (e) {

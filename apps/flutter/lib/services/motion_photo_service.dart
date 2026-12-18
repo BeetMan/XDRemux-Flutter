@@ -193,10 +193,16 @@ class MotionPhotoService {
   /// dual-stream files, `<output stem>.primary.mp4` (high-quality stream).
   /// Returns the written file names. Throws on failure; the caller decides
   /// whether to surface the error or degrade silently.
+  ///
+  /// [overwriteAuthorized] must carry the round's frozen overwrite verdict:
+  /// without it, a target that appears after the preflight check — while
+  /// the still is still converting — is never silently replaced; the export
+  /// fails instead so the user can re-confirm against the new state.
   static Future<List<String>> exportVideos(
     String inputPath,
-    String outputPath,
-  ) async {
+    String outputPath, {
+    bool overwriteAuthorized = false,
+  }) async {
     final temp = await getTemporaryDirectory();
     final splitDir = Directory(
       '${temp.path}${Platform.pathSeparator}motion_split_'
@@ -236,6 +242,13 @@ class MotionPhotoService {
         // export writes the canonical names instead of multiplying numbered
         // copies on every retry.
         final target = '$destDir${Platform.pathSeparator}$desired';
+        if (!overwriteAuthorized &&
+            FileSystemEntity.typeSync(target, followLinks: false) !=
+                FileSystemEntityType.notFound) {
+          throw StateError(
+            'output appeared during conversion and overwrite was not confirmed: $desired',
+          );
+        }
         await srcFile.copy(target);
         written.add(target);
       }
