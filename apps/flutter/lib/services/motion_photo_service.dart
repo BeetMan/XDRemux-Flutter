@@ -221,22 +221,21 @@ class MotionPhotoService {
         final src = report[entry.key] as String?;
         if (src == null || src.isEmpty) continue;
         final srcFile = File(src);
-        if (!srcFile.existsSync()) continue;
+        // The split offered this stream, so it is part of the requested
+        // product: failing to write it — missing extraction output or a
+        // copy error — is an export failure, not a skippable condition.
+        if (!srcFile.existsSync()) {
+          throw StateError(
+            'split output missing for ${entry.value}',
+          );
+        }
         final destDir = outFile.parent.path;
         final desired = entry.value;
-        // Collision avoidance: never overwrite a previously exported video.
-        var target = '$destDir${Platform.pathSeparator}$desired';
-        if (File(target).existsSync()) {
-          final dot = desired.lastIndexOf('.');
-          final s = dot > 0 ? desired.substring(0, dot) : desired;
-          final ext = dot > 0 ? desired.substring(dot) : '';
-          var i = 2;
-          while (true) {
-            target = '$destDir${Platform.pathSeparator}$s $i$ext';
-            if (!File(target).existsSync()) break;
-            i++;
-          }
-        }
+        // The artifact inventory preflight confirms against already accounts
+        // for these exact paths: overwrite authorization covers them, so the
+        // export writes the canonical names instead of multiplying numbered
+        // copies on every retry.
+        final target = '$destDir${Platform.pathSeparator}$desired';
         await srcFile.copy(target);
         written.add(target);
       }

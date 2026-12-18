@@ -727,11 +727,52 @@ OutputPlanStatus outputPlanStatusFor(PhotoItemPlan plan) {
   return OutputPlanStatus.ready;
 }
 
+/// How the artifacts already on disk relate to one planned conversion.
+/// Preflight and execution must agree on this classification: a silent
+/// overwrite happens exactly when they diverge.
+enum PhotoReuseClass {
+  /// Nothing needs writing: the input already satisfies the request.
+  inPlaceSatisfied,
+
+  /// Every artifact exists, verifies against the request and is attributed
+  /// to this item by the publication record. Execution may reuse it.
+  reusable,
+
+  /// Artifacts exist but cannot be reused. Conversion may proceed only with
+  /// overwrite authorization captured when the round was confirmed.
+  overwriteRequired,
+
+  /// No artifacts exist; conversion writes freely.
+  clean,
+}
+
 class PhotoExecutionTask {
   final PhotoItemPlan plan;
   final bool explicitRerun;
 
-  const PhotoExecutionTask(this.plan, {this.explicitRerun = false});
+  /// The reuse classification captured when the round was confirmed. Execution
+  /// re-verifies before acting on it, but overwrite authorization derives from
+  /// this frozen verdict: only a task confirmed as [PhotoReuseClass.overwriteRequired]
+  /// may replace existing artifacts.
+  final PhotoReuseClass? confirmedReuseClass;
+
+  const PhotoExecutionTask(
+    this.plan, {
+    this.explicitRerun = false,
+    this.confirmedReuseClass,
+  });
+
+  PhotoExecutionTask withReuseClass(PhotoReuseClass reuseClass) =>
+      PhotoExecutionTask(
+        plan,
+        explicitRerun: explicitRerun,
+        confirmedReuseClass: reuseClass,
+      );
+
+  /// Overwrite was offered to the user at confirmation time and accepted with
+  /// the round. Without this, execution must never replace existing artifacts.
+  bool get overwriteAuthorized =>
+      confirmedReuseClass == PhotoReuseClass.overwriteRequired;
 
   String get itemId => plan.itemId;
   bool get forceRerun => plan.forceRerun || explicitRerun;

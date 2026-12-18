@@ -58,6 +58,38 @@ import 'services/license_notices.dart';
 /// JPEG is accepted for Ultra HDR inputs (OPPO Motion Photo stills carry the
 /// gain map via MPF); plain JPEGs are rejected with a clear message by the
 /// converter.
+/// Save exported motion-photo videos into the system gallery. Permission
+/// denial or a save failure only leaves a note on the item — the exported
+/// files are kept and the conversion still counts as complete. File export
+/// and gallery upload are separate concerns: a gallery problem must never
+/// turn a finished conversion into a failure.
+Future<void> saveExportedMotionVideosToGallery(
+  QueueItem item,
+  List<String> paths,
+) async {
+  try {
+    var granted = await FileActionService.hasGalleryPermission();
+    if (!granted) {
+      granted = await FileActionService.requestGalleryPermission();
+    }
+    if (granted) {
+      for (final path in paths) {
+        await Gal.putVideo(path, album: 'XDRemux');
+      }
+    } else {
+      item.errorMessage = t(
+        '视频已导出到输出目录（未授予相册权限）',
+        'Video exported to output directory (gallery permission not granted)',
+      );
+    }
+  } catch (e) {
+    item.errorMessage = t(
+      '视频已导出到输出目录（相册保存失败: $e）',
+      'Video exported to output directory (gallery save failed: $e)',
+    );
+  }
+}
+
 bool isSupportedInputPath(String path) {
   final lower = path.toLowerCase();
   return lower.endsWith('.heic') ||
@@ -2393,11 +2425,162 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return '$base\n${block.path}';
   }
 
-  _RoundPlanEvaluation _buildRoundEvaluation({
+  /// Verify how the artifacts already on disk relate to one planned
+  /// conversion. Preflight and execution share exactly this logic so a skip
+  /// decision can never diverge between what was confirmed and what runs:
+  ///
+  /// - nothing-to-write inputs classify [PhotoReuseClass.inPlaceSatisfied];
+  /// - reuse requires every artifact to exist, to verify against the request
+  ///   and to be attributed to this item by the publication record. Content
+  ///   validity alone never suffices: a same-named foreign pair is not this
+  ///   task's product even when it is internally consistent;
+  /// - anything else with occupied target paths is [PhotoReuseClass.overwriteRequired]
+  ///   and may only be written with overwrite authorization;
+  /// - unoccupied targets are [PhotoReuseClass.clean].
+  Future<PhotoReuseClass> _assessReuseEligibility(
+    QueueItem item,
+    PhotoItemPlan plan, {
+    required bool forceRerun,
+  }) async {
+    final resolution = plan.resolution;
+    final exportsGoogleMotionPhoto = resolution.exportsGoogleMotionPhoto;
+    final preservesAppleLivePhoto = resolution.preservesAppleLivePhoto;
+    final effectiveMotionPhotoMode = resolution.effectiveMotionPhotoMode;
+    final runConfig = plan.effectiveConfig.copy();
+    if (preservesAppleLivePhoto) {
+      runConfig.outputMode = OutputMode.apple;
+      runConfig.outputContainer = OutputContainer.heic;
+    }
+    final skipOn = runConfig.skipExisting && !forceRerun;
+    runConfig.backend = ConversionBackend.rust;
+    final inputPath = plan.inputPath;
+    final outputPath = livePhotoFlatPath(plan.outputPath);
+    final isJpegContainer =
+        runConfig.outputContainer == OutputContainer.jpeg ||
+        (item.hasAppleLivePair && exportsGoogleMotionPhoto);
+
+    var requested = RequestedLayers.of(runConfig);
+    if (item.hasAppleLivePair &&
+        !exportsGoogleMotionPhoto &&
+        item.hdrKind == 'iso' &&
+        runConfig.outputContainer == OutputContainer.heic) {
+      // Mirrors the execution-time degradation: unchanged original layers are
+      // exported as-is, so verification must not demand them again.
+      if (item.sourceStyles >= (requested.styles3 ? 3 : 2)) {
+        requested = RequestedLayers(
+          styles: false,
+          styles3: false,
+          portrait: requested.portrait && !item.sourcePortrait,
+          outputMode: requested.outputMode,
+          outputContainer: requested.outputContainer,
+          oppoCompat: requested.oppoCompat,
+          oppoCameraTail: requested.oppoCameraTail,
+        );
+      } else if (item.sourcePortrait) {
+        requested = RequestedLayers(
+          styles: requested.styles,
+          styles3: requested.styles3,
+          portrait: false,
+          outputMode: requested.outputMode,
+          outputContainer: requested.outputContainer,
+          oppoCompat: requested.oppoCompat,
+          oppoCameraTail: requested.oppoCameraTail,
+        );
+      }
+    }
+
+    if (exportsGoogleMotionPhoto) {
+      final occupied = File(outputPath).existsSync();
+      if (!occupied) return PhotoReuseClass.clean;
+      if (!skipOn) return PhotoReuseClass.overwriteRequired;
+      final target = plan.appleLivePhotoMode.rustTarget;
+      final valid =
+          target != null &&
+          await _verifyGoogleMotionOutputOnBackground(outputPath, target);
+      final provenance = item.publishedOutputPaths.contains(outputPath);
+      return valid && provenance
+          ? PhotoReuseClass.reusable
+          : PhotoReuseClass.overwriteRequired;
+    }
+
+    final producesLivePair =
+        preservesAppleLivePhoto ||
+        (!isJpegContainer &&
+            item.motionPhoto != null &&
+            effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair);
+    final writesMotionArtifacts =
+        item.motionPhoto != null &&
+        effectiveMotionPhotoMode != MotionPhotoMode.still;
+    final checkDestination =
+        isJpegContainer || item.hasAppleLivePair || writesMotionArtifacts;
+    final candidate = producesLivePair && runConfig.livePhotoBundle
+        ? livePhotoBundledPath(outputPath)
+        : outputPath;
+
+    if (!checkDestination &&
+        await XdRemuxService.verifyOutputForBackend(
+          runConfig.backend,
+          inputPath,
+          outputContainer: runConfig.outputContainer,
+          applePhotographicStyles: requested.styles,
+          applePhotographicStyles3: requested.styles3,
+          applePortrait: requested.portrait,
+        )) {
+      return PhotoReuseClass.inPlaceSatisfied;
+    }
+
+    final existingArtifacts = [
+      for (final artifact in plan.artifacts)
+        if (FileSystemEntity.typeSync(artifact.path, followLinks: false) !=
+            FileSystemEntityType.notFound)
+          artifact.path,
+    ];
+    if (existingArtifacts.isEmpty) return PhotoReuseClass.clean;
+    if (!skipOn) return PhotoReuseClass.overwriteRequired;
+    if (existingArtifacts.length != plan.artifacts.length) {
+      return PhotoReuseClass.overwriteRequired;
+    }
+
+    final stillValid =
+        File(candidate).existsSync() &&
+        await XdRemuxService.verifyOutputForBackend(
+          runConfig.backend,
+          candidate,
+          outputContainer: runConfig.outputContainer,
+          applePhotographicStyles: requested.styles,
+          applePhotographicStyles3: requested.styles3,
+          applePortrait: requested.portrait,
+        );
+    if (!stillValid) return PhotoReuseClass.overwriteRequired;
+    if (producesLivePair &&
+        !await _livePhotoOutputValidOnBackground(
+          candidate,
+          runConfig.livePhotoBundle,
+        )) {
+      return PhotoReuseClass.overwriteRequired;
+    }
+    if (preservesAppleLivePhoto &&
+        !await _livePhotoPairValidOnBackground(
+          inputPath,
+          livePhotoMoviePath(candidate),
+        )) {
+      // The pair is internally consistent but provably belongs to another
+      // source; it can never be this task's reuse candidate.
+      return PhotoReuseClass.overwriteRequired;
+    }
+    final provenance = plan.artifacts.every(
+      (artifact) => item.publishedOutputPaths.contains(artifact.path),
+    );
+    return provenance
+        ? PhotoReuseClass.reusable
+        : PhotoReuseClass.overwriteRequired;
+  }
+
+  Future<_RoundPlanEvaluation> _buildRoundEvaluation({
     String? itemId,
     bool explicitRerun = false,
     Set<String> explicitRerunIds = const <String>{},
-  }) {
+  }) async {
     final batch = itemId == null;
     final forceRerunIds = <String>{
       for (final item in _queue)
@@ -2446,6 +2629,26 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 explicitRerun: explicitRerun,
               ),
           ];
+    // Verify reuse for every selected task before any warning is derived.
+    // The frozen verdict travels with the task: execution re-verifies but
+    // may only overwrite when this confirmation-time class already required it.
+    final verifiedTasks = <PhotoExecutionTask>[];
+    for (final task in tasks) {
+      final item = _queueItemById(task.itemId);
+      if (item == null) {
+        verifiedTasks.add(task);
+        continue;
+      }
+      final reuseClass = await _assessReuseEligibility(
+        item,
+        task.plan,
+        forceRerun: task.forceRerun,
+      );
+      verifiedTasks.add(task.withReuseClass(reuseClass));
+    }
+    tasks
+      ..clear()
+      ..addAll(verifiedTasks);
     final selectedIds = tasks.map((task) => task.itemId).toSet();
     final blockedItems = <(QueueItem, PhotoItemPlan)>[
       for (final item in candidates)
@@ -2507,7 +2710,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     for (final task in tasks) {
       final item = _queueItemById(task.itemId);
-      if (item == null || !task.plan.willOverwriteExisting) continue;
+      if (item == null) continue;
+      if (task.confirmedReuseClass != PhotoReuseClass.overwriteRequired) {
+        continue;
+      }
       final existing = task.plan.existingArtifactPaths;
       issues.add(
         _PreflightIssue(
@@ -2516,8 +2722,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fileName: item.fileName,
           detail:
               t(
-                '输出文件已存在，继续后会覆盖它。',
-                'The output file already exists and will be overwritten.',
+                '输出文件已存在且不能作为本次成品复用，继续后会覆盖它。也可以取消并更换输出目录。',
+                'The output already exists and cannot be reused as this task\'s product; continuing overwrites it. You may cancel and choose another output folder instead.',
               ) +
               (existing.isEmpty
                   ? ''
@@ -2531,7 +2737,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       explicitRerun,
       explicitRerunIds.toList()..sort(),
       snapshot.fingerprint,
-      tasks.map((task) => task.fingerprint).join('\n'),
+      tasks
+          .map((task) => '${task.fingerprint}|${task.confirmedReuseClass?.name}')
+          .join('\n'),
       blockedItems
           .map((entry) => '${entry.$1.id}:${entry.$2.executionFingerprint()}')
           .join('\n'),
@@ -2578,7 +2786,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     while (true) {
       await _waitForAdmissionChecks(itemId: itemId);
       if (!mounted) return null;
-      final evaluation = _buildRoundEvaluation(
+      final evaluation = await _buildRoundEvaluation(
         itemId: itemId,
         explicitRerun: explicitRerun,
         explicitRerunIds: explicitRerunIds,
@@ -2641,7 +2849,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // was open. Never start from a stale plan: rebuild once more and show
       // the updated confirmation when the round changed.
       await _waitForAdmissionChecks(itemId: itemId);
-      final confirmed = _buildRoundEvaluation(
+      final confirmed = await _buildRoundEvaluation(
         itemId: itemId,
         explicitRerun: explicitRerun,
         explicitRerunIds: explicitRerunIds,
@@ -2940,15 +3148,32 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       item.completedMotionPhotoMode = item.motionPhoto != null
           ? task.plan.resolution.effectiveMotionPhotoMode
           : null;
-      final published = <String>[
-        for (final artifact in publishedPhotoOutputArtifactsFor(item))
+      // Record what this task actually produced: the artifacts derived from
+      // the final output path plus every extra path the export steps report.
+      // Type matters — a directory squatting on a video path is not a
+      // published video, and a missing bundle member is not published either.
+      final artifacts = publishedPhotoOutputArtifactsFor(item);
+      for (final artifact in artifacts) {
+        final type = FileSystemEntity.typeSync(
           artifact.path,
-        ...extraOutputPaths,
-      ];
-      for (final path in published) {
+          followLinks: false,
+        );
+        final present = artifact.isDirectory
+            ? type == FileSystemEntityType.directory
+            : type == FileSystemEntityType.file ||
+                type == FileSystemEntityType.link;
+        if (!present) continue;
+        if (!item.publishedOutputPaths.contains(artifact.path)) {
+          item.publishedOutputPaths.add(artifact.path);
+        }
+      }
+      for (final path in extraOutputPaths) {
         if (path.isEmpty) continue;
         final type = FileSystemEntity.typeSync(path, followLinks: false);
-        if (type == FileSystemEntityType.notFound) continue;
+        if (type != FileSystemEntityType.file &&
+            type != FileSystemEntityType.link) {
+          continue;
+        }
         if (!item.publishedOutputPaths.contains(path)) {
           item.publishedOutputPaths.add(path);
         }
@@ -3063,10 +3288,34 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           );
         }
-        if (runConfig.skipExisting &&
-            File(outputPath).existsSync() &&
-            await _verifyGoogleMotionOutputOnBackground(outputPath, target)) {
+        final googleReuse = await _assessReuseEligibility(
+          item,
+          plan,
+          forceRerun: task.forceRerun,
+        );
+        if (googleReuse == PhotoReuseClass.reusable) {
           item.status = QueueItemStatus.skippedExisting;
+          item.finishedAt = DateTime.now();
+          item.progress = null;
+          if (item.progressHandle != 0) {
+            XdRemuxFFI.progressEnd(item.progressHandle);
+            item.progressHandle = 0;
+          }
+          if (mounted) setState(() {});
+          _recordExecutionOutcome(
+            item,
+            task,
+            extraOutputPaths: writtenMotionVideos,
+          );
+          return;
+        }
+        if (googleReuse == PhotoReuseClass.overwriteRequired &&
+            !task.overwriteAuthorized) {
+          item.status = QueueItemStatus.failed;
+          item.errorMessage = t(
+            '输出位置已有文件且未确认覆盖。请重新转换并确认覆盖，或更换输出目录。',
+            'The output paths are occupied and overwrite was not confirmed. Re-convert and confirm the overwrite, or choose another output folder.',
+          );
           item.finishedAt = DateTime.now();
           item.progress = null;
           if (item.progressHandle != 0) {
@@ -3145,59 +3394,47 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       }
-      final producesLivePair =
-          preservesAppleLivePhoto ||
-          (!isJpegContainer &&
-              item.motionPhoto != null &&
-              effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair);
-      final writesMotionArtifacts =
-          item.motionPhoto != null &&
-          effectiveMotionPhotoMode != MotionPhotoMode.still;
-      final checkDestination =
-          isJpegContainer || item.hasAppleLivePair || writesMotionArtifacts;
-      final candidate = producesLivePair && runConfig.livePhotoBundle
-          ? livePhotoBundledPath(outputPath)
-          : (checkDestination ? outputPath : inputPath);
-      // Split-mode skip is complete only when the video sidecars exist too:
-      // a still left over from an interrupted export must not suppress the
-      // retry that rewrites its .motion.mp4 / .primary.mp4 companions.
-      final splitStem = candidate.replaceFirst(RegExp(r'\.[^./\\]+$'), '');
-      final splitSidecarsComplete =
-          item.motionPhoto == null ||
-          effectiveMotionPhotoMode != MotionPhotoMode.stillAndVideo ||
-          (File('$splitStem.motion.mp4').existsSync() &&
-              (!item.motionPhoto!.isDualStream ||
-                  File('$splitStem.primary.mp4').existsSync()));
-      if (runConfig.skipExisting &&
-          splitSidecarsComplete &&
-          (!checkDestination || File(candidate).existsSync()) &&
-          await XdRemuxService.verifyOutputForBackend(
-            runConfig.backend,
-            candidate,
-            outputContainer: runConfig.outputContainer,
-            applePhotographicStyles: requested.styles,
-            applePhotographicStyles3: requested.styles3,
-            applePortrait: requested.portrait,
-          ) &&
-          (!producesLivePair ||
-              await _livePhotoOutputValidOnBackground(
-                candidate,
-                runConfig.livePhotoBundle,
-              ))) {
-        if (preservesAppleLivePhoto &&
-            !await _livePhotoPairValidOnBackground(
-              inputPath,
-              livePhotoMoviePath(candidate),
-            )) {
-          throw StateError(
-            t(
-              '已有实况照片与原片不匹配，请更换输出目录。',
-              'The existing Live Photo belongs to a different source. Choose another output folder.',
-            ),
-          );
+      // Reuse is re-verified at execution time with exactly the logic
+      // preflight used. Overwriting existing artifacts is only allowed when
+      /// the confirmed round already showed this task's overwrite warning;
+      // otherwise the conversion must not touch the existing files at all.
+      final reuseClass = await _assessReuseEligibility(
+        item,
+        plan,
+        forceRerun: task.forceRerun,
+      );
+      if (reuseClass == PhotoReuseClass.inPlaceSatisfied ||
+          reuseClass == PhotoReuseClass.reusable) {
+        item.outputPath = livePhotoFlatPath(plan.outputPath);
+        if (runConfig.livePhotoBundle &&
+            (preservesAppleLivePhoto ||
+                (!isJpegContainer &&
+                    item.motionPhoto != null &&
+                    effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair))) {
+          item.outputPath = livePhotoBundledPath(item.outputPath);
         }
-        if (checkDestination) item.outputPath = candidate;
         item.status = QueueItemStatus.skippedExisting;
+        item.finishedAt = DateTime.now();
+        item.progress = null;
+        if (item.progressHandle != 0) {
+          XdRemuxFFI.progressEnd(item.progressHandle);
+          item.progressHandle = 0;
+        }
+        if (mounted) setState(() {});
+        _recordExecutionOutcome(
+          item,
+          task,
+          extraOutputPaths: writtenMotionVideos,
+        );
+        return;
+      }
+      if (reuseClass == PhotoReuseClass.overwriteRequired &&
+          !task.overwriteAuthorized) {
+        item.status = QueueItemStatus.failed;
+        item.errorMessage = t(
+          '输出位置已有文件且未确认覆盖。请重新转换并确认覆盖，或更换输出目录。',
+          'The output paths are occupied and overwrite was not confirmed. Re-convert and confirm the overwrite, or choose another output folder.',
+        );
         item.finishedAt = DateTime.now();
         item.progress = null;
         if (item.progressHandle != 0) {
@@ -3391,34 +3628,37 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // the card; the converted still is kept either way.
         if (item.motionPhoto != null &&
             effectiveMotionPhotoMode == MotionPhotoMode.stillAndVideo) {
+          // File export and gallery upload are separate concerns: an export
+          // failure means the requested product is incomplete and the item
+          // stays retryable, while a gallery denial keeps the finished files
+          // and only adds a note.
+          var exportFailed = false;
           try {
+            // exportVideos throws when any stream the split extraction
+            // offered cannot be written, so completing without an error
+            // means every requested video actually landed on disk.
             final written = await MotionPhotoService.exportVideos(
               inputPath,
               outputPath,
             );
             writtenMotionVideos.addAll(written);
-            // Mobile: the output directory is app-specific and unreachable
-            // from gallery apps, so put the exported videos in the gallery
-            // as well (that is the point of this mode on a phone).
-            if ((Platform.isAndroid || Platform.isIOS) && written.isNotEmpty) {
-              var granted = await FileActionService.hasGalleryPermission();
-              if (!granted) {
-                granted = await FileActionService.requestGalleryPermission();
-              }
-              if (granted) {
-                for (final path in written) {
-                  await Gal.putVideo(path, album: 'XDRemux');
-                }
-              } else {
-                item.errorMessage = t(
-                  '视频已导出到输出目录（未授予相册权限）',
-                  'Video exported to output directory (gallery permission not granted)',
-                );
-              }
-            }
           } catch (e) {
-            item.errorMessage = t('视频导出失败: $e', 'Video export failed: $e');
+            exportFailed = true;
+            item.errorMessage = t(
+              '视频导出失败: $e。请重试。',
+              'Video export failed: $e. Please retry.',
+            );
             debugPrint('[XDRemux][motion] video export failed: $e');
+          }
+          if (exportFailed) {
+            // The still converted but the requested videos did not all land
+            // on disk. This is not a complete success: keep the item
+            // retryable, exclude it from round success stats and never
+            // auto-save it as a finished product.
+            item.status = QueueItemStatus.failed;
+          } else if ((Platform.isAndroid || Platform.isIOS) &&
+              writtenMotionVideos.isNotEmpty) {
+            await saveExportedMotionVideosToGallery(item, writtenMotionVideos);
           }
         }
         // Motion Photo policy 合成 Live Photo: inject the Apple MakerNote
