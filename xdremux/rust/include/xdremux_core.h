@@ -63,8 +63,7 @@ typedef struct ConversionResult {
  *   5=iso-no-local, 6=iso-graph
  * - `oppo_camera_tail`: 0=off through 9=preserve-no-hdr;
  *   255 selects the compatibility-dependent default.
- * - `strict_tmap`: deprecated/ignored (kept at offset 2 for C ABI layout);
- *   callers should pass 0. Outputs always use normative 62/142-byte payloads.
+ * - `strict_tmap`: 0x80 requests 4:4:4 UHDR gain maps. Legacy 0/1 use 4:2:0.
  * - `apple_photographic_styles`: 1 generates the native Rust Styles 2 graph;
  *   2 generates or upgrades Styles 2 to Photographic Styles 3.
  */

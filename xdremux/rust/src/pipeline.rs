@@ -13,7 +13,7 @@
 //! The JSON config uses the Dart / Swift `ConversionConfig` keys verbatim:
 //! `outputMode` ("oppo" | "apple"), `oppoCompatibility`, `oppoCameraTail`,
 //! `applePhotographicStyles`, `applePhotographicStyles3`, `applePortrait`,
-//! `fileNameSuffix`, `categorizeOutputByMode`. Deprecated `strictTmap` keys in
+//! `gainMap444`, `fileNameSuffix`, `categorizeOutputByMode`. Deprecated `strictTmap` keys in
 //! saved configs are accepted and ignored. Missing keys take the shared
 //! defaults.
 
@@ -58,6 +58,7 @@ pub struct PipelineConfig {
     pub styles: bool,
     pub styles3: bool,
     pub portrait: bool,
+    pub gain_map_444: bool,
     pub file_name_suffix: String,
     pub categorize_output_by_mode: bool,
     /// `hevcEncoder`: which compiled HEVC encoder this conversion uses (a
@@ -77,6 +78,7 @@ impl Default for PipelineConfig {
             styles: false,
             styles3: false,
             portrait: false,
+            gain_map_444: false,
             file_name_suffix: "_iso".to_string(),
             categorize_output_by_mode: false,
             hevc_encoder: None,
@@ -154,6 +156,7 @@ pub fn parse_config(config_json: &str) -> Result<PipelineConfig, String> {
     }
     cfg.styles = b("applePhotographicStyles", false);
     cfg.styles3 = b("applePhotographicStyles3", false);
+    cfg.gain_map_444 = b("gainMap444", false);
     cfg.portrait = b("applePortrait", false);
     if let Some(suffix) = s("fileNameSuffix") {
         cfg.file_name_suffix = suffix.to_string();
@@ -172,7 +175,12 @@ impl PipelineConfig {
             ConvertConfig {
                 oppo_compat: 0,
                 oppo_camera_tail: 0,
-                strict_tmap: 0,
+                strict_tmap: if self.gain_map_444 && self.output_container == OutputContainer::Heic
+                {
+                    crate::GAIN_MAP_444
+                } else {
+                    0
+                },
                 apple_photographic_styles: if self.styles3 {
                     2
                 } else if self.styles {
@@ -1193,6 +1201,23 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gain_map_sampling_is_opt_in_for_apple_heic() {
+        for (mode, format, enabled, expected) in [
+            ("apple", "heic", false, 0),
+            ("apple", "heic", true, crate::GAIN_MAP_444),
+            ("oppo", "heic", true, 0),
+            ("apple", "jpeg", true, 0),
+        ] {
+            let config = parse_config(
+                &json!({"outputMode":mode,"outputContainer":format,"gainMap444":enabled})
+                    .to_string(),
+            )
+            .unwrap();
+            assert_eq!(config.convert_config().strict_tmap, expected);
+        }
+    }
 
     #[test]
     fn config_defaults_and_apple_gating() {

@@ -1,6 +1,54 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "VideoToolbox 使用系统的硬件编码器，速度更快。%@ 是内置的软件编码器。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VideoToolbox uses hardware encoding for speed. %@ is the built-in software encoder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VideoToolbox 使用系统的硬件编码器，速度更快。%@ 是内置的软件编码器。"
+          }
+        }
+      }
+    },
+    "默认使用 4:2:0，兼容更多设备。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The default 4:2:0 works on more devices. Enabling 4:4:4 uses software encoding to preserve full chroma. Some devices may only display SDR."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认使用 4:2:0，兼容更多设备。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。"
+          }
+        }
+      }
+    },
+    "三通道增益图使用 4:4:4": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use 4:4:4 for three-channel gain maps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三通道增益图使用 4:4:4"
+          }
+        }
+      }
+    },
     "%1$lld 个文件 · %2$@": {
       "localizations": {
         "en": {

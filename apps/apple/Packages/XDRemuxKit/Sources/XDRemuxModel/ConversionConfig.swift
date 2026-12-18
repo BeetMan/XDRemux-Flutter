@@ -135,6 +135,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public var oppoCameraTail: OppoCameraTailMode = .automatic
     public var applePhotographicStyles: Bool = false
     public var applePortrait: Bool = false
+    public var gainMap444: Bool = false
     public var applePhotographicStyles3: Bool = false
     public var skipExisting: Bool = true
     public var maxConcurrentJobs: Int = 4
@@ -161,7 +162,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     /// are ignored on decode.
     enum CodingKeys: String, CodingKey {
         case language, family, outputMode, outputDirectory, oppoCompatibility, oppoCameraTail
-        case applePhotographicStyles, applePortrait, applePhotographicStyles3
+        case applePhotographicStyles, applePortrait, applePhotographicStyles3, gainMap444
         case skipExisting, maxConcurrentJobs, fileNameSuffix, categorizeOutputByMode
         case autoSaveToGallery, hardwareEncode, encoderChoiceVersion, motionPhotoDefaultMode
     }
@@ -177,6 +178,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         oppoCameraTail = try c.decodeIfPresent(OppoCameraTailMode.self, forKey: .oppoCameraTail) ?? d.oppoCameraTail
         applePhotographicStyles = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles) ?? d.applePhotographicStyles
         applePortrait = try c.decodeIfPresent(Bool.self, forKey: .applePortrait) ?? d.applePortrait
+        gainMap444 = try c.decodeIfPresent(Bool.self, forKey: .gainMap444) ?? false
         applePhotographicStyles3 = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles3) ?? d.applePhotographicStyles3
         skipExisting = try c.decodeIfPresent(Bool.self, forKey: .skipExisting) ?? d.skipExisting
         maxConcurrentJobs = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentJobs) ?? d.maxConcurrentJobs
@@ -212,7 +214,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
             return RustConvertConfig(
                 oppoCompat: 0,
                 oppoCameraTail: 0,
-                strictTmap: 0,
+                strictTmap: gainMap444 ? 0x80 : 0,
                 applePhotographicStyles: (applePhotographicStyles || applePhotographicStyles3) ? 1 : 0,
                 applePortrait: applePortrait ? 1 : 0)
         }

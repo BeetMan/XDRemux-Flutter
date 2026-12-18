@@ -212,6 +212,8 @@ class CheckpointService {
       'applePhotographicStyles': config.applePhotographicStyles,
       'applePhotographicStyles3': config.applePhotographicStyles3,
       'applePortrait': config.applePortrait,
+      if (config.outputTarget == OutputTarget.appleHeic && config.gainMap444)
+        'gainMap444': true,
       'appleLivePhotoDefaultPolicy': config.appleLivePhotoDefaultPolicy.name,
       'outputDirectory': config.outputDirectory,
       'fileNameSuffix': config.fileNameSuffix,

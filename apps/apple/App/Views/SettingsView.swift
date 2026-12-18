@@ -68,6 +68,13 @@ struct SettingsView: View {
                         }
                     }
                 } else {
+                    if encoders.contains("x265") || encoders.contains("ffmpeg") {
+                        Section {
+                            Toggle("三通道增益图使用 4:4:4", isOn: $model.config.gainMap444)
+                        } footer: {
+                            Text("默认使用 4:2:0，兼容更多设备。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。")
+                        }
+                    }
                     Section {
                         Toggle(isOn: $model.config.applePhotographicStyles) {
                             Text("摄影风格 2")
@@ -100,7 +107,7 @@ struct SettingsView: View {
                     } header: {
                         Text("编码")
                     } footer: {
-                        Text("VideoToolbox 使用系统的硬件编码器，速度更快。\(alternative) 是内置的软件编码器，三通道增益图保留 4:4:4 色度。")
+                        Text("VideoToolbox 使用系统的硬件编码器，速度更快。\(alternative) 是内置的软件编码器。")
                     }
                 }
 

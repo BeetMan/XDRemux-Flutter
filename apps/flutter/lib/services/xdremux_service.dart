@@ -578,6 +578,7 @@ class XdRemuxService {
   static const _keyApplePhotographicStyles = 'applePhotographicStyles';
   static const _keyApplePhotographicStyles3 = 'applePhotographicStyles3';
   static const _keyApplePortrait = 'applePortrait';
+  static const _keyGainMap444 = 'gainMap444';
   static const _keySkipExisting = 'skipExisting';
   static const _keyMaxConcurrentJobs = 'maxConcurrentJobs';
   static const _keyFileNameSuffix = 'fileNameSuffix';
@@ -622,6 +623,7 @@ class XdRemuxService {
       applePhotographicStyles3:
           prefs.getBool(_keyApplePhotographicStyles3) ?? false,
       applePortrait: prefs.getBool(_keyApplePortrait) ?? false,
+      gainMap444: prefs.getBool(_keyGainMap444) ?? false,
       skipExisting: prefs.getBool(_keySkipExisting) ?? true,
       maxConcurrentJobs: prefs.getInt(_keyMaxConcurrentJobs) ?? 4,
       fileNameSuffix: prefs.getString(_keyFileNameSuffix) ?? '_iso',
@@ -664,6 +666,7 @@ class XdRemuxService {
       config.applePhotographicStyles3,
     );
     await prefs.setBool(_keyApplePortrait, config.applePortrait);
+    await prefs.setBool(_keyGainMap444, config.gainMap444);
     await prefs.setBool(_keySkipExisting, config.skipExisting);
     await prefs.setInt(_keyMaxConcurrentJobs, config.maxConcurrentJobs);
     await prefs.setString(_keyFileNameSuffix, config.fileNameSuffix);
