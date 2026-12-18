@@ -68,21 +68,27 @@ class HardwareEncodeService {
     }();
   }
 
-  /// macOS/iOS: set the core's process-wide HEVC encoder from the GPU switch.
-  /// On: VideoToolbox. Off: the core's other encoder (x265), so output stays
-  /// the same as before the switch existed. A core without both leaves its
-  /// only encoder in place. No-op on other platforms.
-  static void selectCoreEncoder({required bool hardware}) {
-    if (!usesCoreEncoder) return;
+  /// Encoder selected by the GPU switch, or null when this platform/build has
+  /// no choice. Conversion pipeline configs carry this value per conversion,
+  /// so concurrent conversions cannot overwrite one another's process-wide choice.
+  static String? coreEncoderName({required bool hardware}) {
+    if (!usesCoreEncoder) return null;
     final encoders = _coreEncoders();
-    if (encoders.length < 2) return;
-    final name = hardware
+    if (encoders.length < 2) return null;
+    return hardware
         ? _coreHardwareEncoder
         : encoders.firstWhere(
             (e) => e != _coreHardwareEncoder,
             orElse: () => encoders.first,
           );
-    XdRemuxFFI.setHevcEncoder(name);
+  }
+
+  /// macOS/iOS: set the core's process-wide HEVC encoder from the GPU switch.
+  /// This legacy process-wide path covers entry points that have no encoder
+  /// field; queue conversions pass [coreEncoderName] in their own config.
+  static void selectCoreEncoder({required bool hardware}) {
+    final name = coreEncoderName(hardware: hardware);
+    if (name != null) XdRemuxFFI.setHevcEncoder(name);
   }
 
   /// Android: encode `tiles` (all `_tileSize`×`_tileSize` I420) to HEVC byte

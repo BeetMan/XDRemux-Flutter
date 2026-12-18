@@ -1,0 +1,1286 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/main.dart';
+import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/models/checkpoint_model.dart';
+import 'package:xdremux/services/checkpoint_service.dart';
+import 'package:xdremux/services/output_export_service.dart';
+
+void main() {
+  setUp(CheckpointService.resetForTesting);
+
+  const sampleDir = '../../../test-media/p0-2-verify';
+  final appleStill = File('$sampleDir/IMG_3715.HEIC').absolute;
+  final appleMovie = File('$sampleDir/IMG_3715.mov').absolute;
+  final oppoStill = File('$sampleDir/IMG20260807144352.heic').absolute;
+
+  Future<void> pumpReal(
+    WidgetTester tester, [
+    Duration duration = const Duration(milliseconds: 100),
+  ]) async {
+    await tester.runAsync(() => Future<void>.delayed(duration));
+    await tester.pump();
+  }
+
+  Future<void> pumpApp(WidgetTester tester, Directory temp) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => temp.path,
+        );
+    await tester.pumpWidget(const XdRemuxApp());
+    await pumpReal(tester, const Duration(milliseconds: 200));
+    await tester.pump();
+  }
+
+  HomePageState homeState(WidgetTester tester) =>
+      tester.state<HomePageState>(find.byType(HomePage));
+
+  Future<void> dropFiles(
+    WidgetTester tester,
+    List<String> paths,
+    int expectedCount,
+  ) async {
+    final drop = tester.widget<DragTarget<List<String>>>(
+      find.byType(DragTarget<List<String>>),
+    );
+    drop.onAcceptWithDetails!(
+      DragTargetDetails(data: paths, offset: Offset.zero),
+    );
+    final state = homeState(tester);
+    for (var i = 0; i < 100; i++) {
+      await pumpReal(tester);
+      if (state.queueItems.length == expectedCount &&
+          state.queueItems.every((item) => !item.admissionCheckInProgress)) {
+        break;
+      }
+    }
+    // A plan-refusal dialog holds the intake open until acknowledged.
+    for (var i = 0; i < 50; i++) {
+      if (tester.any(find.text('知道了'))) {
+        await tester.tap(find.text('知道了'));
+        await tester.pump();
+      }
+      await pumpReal(tester);
+      if (homeState(tester).queueIntakeCount == 0) break;
+    }
+    await tester.pumpAndSettle();
+    expect(state.queueItems, hasLength(expectedCount));
+    for (final item in state.queueItems) {
+      debugPrint(
+        '[test] ${item.fileName}: status=${item.status} '
+        'admission=${item.admissionIssue?.kind} error=${item.errorMessage} '
+        'pair=${item.hasAppleLivePair}',
+      );
+    }
+  }
+
+  Future<void> confirmPreflightIfShown(WidgetTester tester) async {
+    final dialog = find.byType(AlertDialog);
+    if (!tester.any(dialog)) return;
+    final confirm = find.descendant(
+      of: dialog,
+      matching: find.byType(FilledButton),
+    );
+    if (tester.any(confirm)) {
+      await tester.tap(confirm);
+      await tester.pump();
+    }
+  }
+
+  Future<void> waitForTerminal(
+    WidgetTester tester,
+    bool Function() done, {
+    int tenthsOfSecond = 900,
+  }) async {
+    for (var i = 0; i < tenthsOfSecond; i++) {
+      await pumpReal(tester);
+      await confirmPreflightIfShown(tester);
+      if (done()) return;
+    }
+    fail('timed out waiting for conversion');
+  }
+
+  Map<String, QueueItem> byStem(HomePageState state) => {
+    for (final item in state.queueItems) item.fileName: item,
+  };
+
+  testWidgets('preflight cancellation leaves queue state and output bytes untouched', (
+    tester,
+  ) async {
+    if (!oppoStill.existsSync()) return;
+    final temp = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('xdremux-preflight-cancel-'),
+    ))!;
+    SharedPreferences.setMockInitialValues({
+      'outputDirectory': '${temp.path}/out',
+      'outputMode': 'apple',
+      'outputContainer': 'heic',
+      'skipExisting': false,
+      'maxConcurrentJobs': 1,
+    });
+    try {
+      final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+      final input = File('${inputDir.path}/cancel.heic');
+      await tester.runAsync(() => oppoStill.copy(input.path));
+      await pumpApp(tester, temp);
+      await dropFiles(tester, [input.path], 1);
+
+      final state = homeState(tester);
+      final item = state.queueItems.single;
+      final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+      final existing = File('${outputDir.path}/cancel_iso.heic');
+      await tester.runAsync(() => existing.writeAsBytes(const [9, 8, 7]));
+      final beforeStatus = item.status;
+      final beforeOutput = item.outputPath;
+      final beforeOutputPlan = item.outputPlanStatus;
+      final beforeRedo = item.redoPending;
+      final beforeAdmission = item.admissionIssue;
+
+      unawaited(state.startBatchConversion());
+      for (var i = 0; i < 50 && !tester.any(find.byType(AlertDialog)); i++) {
+        await pumpReal(tester);
+      }
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.textContaining('覆盖'), findsWidgets);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      expect(item.status, beforeStatus);
+      expect(item.outputPath, beforeOutput);
+      expect(item.outputPlanStatus, beforeOutputPlan);
+      expect(item.redoPending, beforeRedo);
+      expect(item.admissionIssue, beforeAdmission);
+      expect(item.startedAt, isNull);
+      expect(state.lastCompletedRound, isNull);
+      expect(existing.readAsBytesSync(), const [9, 8, 7]);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => temp.delete(recursive: true));
+    }
+  });
+
+  testWidgets(
+    'production scheduler converts only C, restores A/B, then batch finishes without touching C',
+    (tester) async {
+      if (!appleStill.existsSync() ||
+          !appleMovie.existsSync() ||
+          !oppoStill.existsSync()) {
+        return;
+      }
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-round-restart-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'jpegQuality': 95,
+        'skipExisting': true,
+        'maxConcurrentJobs': 1,
+        'livePhotoBundle': true,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await oppoStill.copy('${inputDir.path}/a.heic');
+          await oppoStill.copy('${inputDir.path}/b.heic');
+          await appleStill.copy('${inputDir.path}/c.heic');
+          await appleMovie.copy('${inputDir.path}/c.mov');
+        });
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [
+          '${inputDir.path}/a.heic',
+          '${inputDir.path}/b.heic',
+          '${inputDir.path}/c.heic',
+          '${inputDir.path}/c.mov',
+        ], 3);
+
+        var state = homeState(tester);
+        var items = byStem(state);
+        final a = items['a.heic']!;
+        final b = items['b.heic']!;
+        final c = items['c.heic']!;
+        expect(c.hasAppleLivePair, isTrue);
+
+        for (var i = 0; i < 50 && !state.canEditQueue; i++) {
+          await pumpReal(tester);
+        }
+        expect(
+          state.canEditQueue,
+          isTrue,
+          reason:
+              'intakes=${state.queueIntakeCount} imports=${state.transferImportCount} '
+              'processing=${state.isProcessing} active=${state.activeConversionCount}',
+        );
+        var bOptionsUpdated = false;
+        for (var i = 0; i < 50 && !bOptionsUpdated; i++) {
+          bOptionsUpdated = state.updatePhotoOptionsForItem(
+            b.id,
+            (options) => options.copyWith(
+              outputTarget: OutputTarget.appleHeic,
+              applePhotographicStyles: true,
+              applePhotographicStyles3: true,
+            ),
+          );
+          if (!bOptionsUpdated) await pumpReal(tester);
+        }
+        expect(bOptionsUpdated, isTrue);
+        expect(
+          state.updatePhotoOptionsForItem(
+            c.id,
+            (options) => options.copyWith(
+              outputTarget: OutputTarget.hdrJpeg,
+              jpegQuality: 90,
+            ),
+          ),
+          isTrue,
+        );
+        expect(
+          state.setAppleLivePhotoModeForItem(
+            c.id,
+            AppleLivePhotoMode.googleJpeg,
+          ),
+          isTrue,
+        );
+        for (var i = 0; i < 50; i++) {
+          await pumpReal(tester);
+          if (!c.admissionCheckInProgress && !b.admissionCheckInProgress) break;
+        }
+
+        unawaited(state.convertQueueItem(c.id));
+        await waitForTerminal(
+          tester,
+          () => c.status.isTerminal && state.lastCompletedRound != null,
+        );
+
+        expect(c.status, QueueItemStatus.converted, reason: c.errorMessage);
+        expect(a.status, QueueItemStatus.pending);
+        expect(b.status, QueueItemStatus.pending);
+        expect(File(c.outputPath).existsSync(), isTrue);
+        expect(c.outputPath, endsWith('_MP.jpg'));
+        expect(File('${temp.path}/out/a_iso.heic').existsSync(), isFalse);
+        expect(File('${temp.path}/out/b_iso.heic').existsSync(), isFalse);
+
+        final singleRound = state.lastCompletedRound;
+        expect(singleRound, isNotNull);
+        expect(singleRound!.itemIds, {c.id});
+        expect(singleRound.stats.converted, 1);
+        final cTask = singleRound.tasksById[c.id]!;
+        expect(cTask.config.outputTarget, OutputTarget.hdrJpeg);
+        expect(cTask.config.jpegQuality, 90);
+        expect(cTask.plan.appleLivePhotoMode, AppleLivePhotoMode.googleJpeg);
+        expect(cTask.plan.outputPath, c.outputPath);
+        final cOutputBytes = await tester.runAsync(
+          () => File(c.outputPath).readAsBytes(),
+        );
+        final checkpointFile = File('${temp.path}/xdremux_checkpoint.jsonl');
+        for (var i = 0; i < 50 && !checkpointFile.existsSync(); i++) {
+          await pumpReal(tester);
+        }
+        expect(checkpointFile.existsSync(), isTrue);
+
+        // Restart the app in-place. The queue-shaped checkpoint must restore
+        // unselected A/B while retaining C as a completed Google single file.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReal(tester, const Duration(milliseconds: 200));
+        await tester.pumpWidget(const XdRemuxApp());
+        for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
+          await pumpReal(tester);
+        }
+        expect(find.text('恢复'), findsOneWidget);
+        await tester.tap(find.text('恢复'));
+        await tester.pump();
+        for (var i = 0; i < 100; i++) {
+          await pumpReal(tester);
+          if (homeState(tester).queueItems.length == 3 &&
+              homeState(
+                tester,
+              ).queueItems.every((item) => !item.admissionCheckInProgress)) {
+            break;
+          }
+        }
+        await tester.pumpAndSettle();
+
+        state = homeState(tester);
+        items = byStem(state);
+        final restoredA = items['a.heic']!;
+        final restoredB = items['b.heic']!;
+        final restoredC = items['c.heic']!;
+        expect(restoredA.status, QueueItemStatus.pending);
+        expect(restoredB.status, QueueItemStatus.pending);
+        expect(restoredC.status, QueueItemStatus.converted);
+        expect(restoredC.completedTarget, OutputTarget.hdrJpeg);
+        expect(
+          restoredC.completedAppleLivePhotoMode,
+          AppleLivePhotoMode.googleJpeg,
+        );
+        expect(restoredB.photoOptions?.outputTarget, OutputTarget.appleHeic);
+        expect(restoredB.photoOptions?.applePhotographicStyles3, isTrue);
+        expect(restoredC.photoOptions?.jpegQuality, 90);
+
+        unawaited(state.startBatchConversion());
+        // Mutating the global default mid-round must not leak into the
+        // confirmed round: A still executes its frozen OPPO-compatible HEIC
+        // plan even though later rounds would now inherit HDR JPEG.
+        for (var i = 0; i < 200 && restoredA.status != QueueItemStatus.running; i++) {
+          await pumpReal(tester);
+        }
+        expect(restoredA.status, QueueItemStatus.running);
+        state.conversionConfig.outputTarget = OutputTarget.hdrJpeg;
+        await waitForTerminal(
+          tester,
+          () =>
+              restoredA.status.isTerminal &&
+              restoredB.status.isTerminal &&
+              state.lastCompletedRound != null &&
+              state.lastCompletedRound!.itemIds.length == 2,
+          tenthsOfSecond: 1200,
+        );
+
+        expect(restoredA.status, QueueItemStatus.converted, reason: restoredA.errorMessage);
+        expect(restoredB.status, QueueItemStatus.converted, reason: restoredB.errorMessage);
+        expect(restoredC.status, QueueItemStatus.converted);
+        final batchRound = state.lastCompletedRound!;
+        expect(batchRound.itemIds, {restoredA.id, restoredB.id});
+        expect(batchRound.stats.converted, 2);
+        expect(
+          batchRound.tasksById[restoredA.id]!.config.outputTarget,
+          OutputTarget.oppoHeic,
+        );
+        expect(File('${temp.path}/out/a_iso.heic').existsSync(), isTrue);
+        expect(File('${temp.path}/out/b_iso.heic').existsSync(), isTrue);
+        final bTask = batchRound.tasksById[restoredB.id]!;
+        expect(bTask.config.outputTarget, OutputTarget.appleHeic);
+        expect(bTask.config.applePhotographicStyles, isTrue);
+        expect(bTask.config.applePhotographicStyles3, isTrue);
+        expect(
+          await tester.runAsync(() => File(restoredC.outputPath).readAsBytes()),
+          cOutputBytes,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+    skip:
+        !appleStill.existsSync() ||
+        !appleMovie.existsSync() ||
+        !oppoStill.existsSync(),
+  );
+
+  testWidgets(
+    'reassessment after a default change keeps a completed Google export single-file',
+    (tester) async {
+      if (!appleStill.existsSync() || !appleMovie.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-phantom-pair-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'jpegQuality': 95,
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+        'appleLivePhotoDefaultPolicy': 'googleJpeg',
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await appleStill.copy('${inputDir.path}/e.heic');
+          await appleMovie.copy('${inputDir.path}/e.mov');
+          await appleStill.copy('${inputDir.path}/f.heic');
+        });
+        await pumpApp(tester, temp);
+        // The pair enters first so it can complete alone; f joins later as
+        // the pending item that makes a second batch round selectable.
+        await dropFiles(tester, [
+          '${inputDir.path}/e.heic',
+          '${inputDir.path}/e.mov',
+        ], 1);
+
+        var state = homeState(tester);
+        final e = state.queueItems.single;
+        expect(e.hasAppleLivePair, isTrue);
+        expect(e.photoOptions, isNull, reason: 'e must inherit the default');
+        unawaited(state.convertQueueItem(e.id));
+        await waitForTerminal(
+          tester,
+          () => e.status.isTerminal && state.lastCompletedRound != null,
+        );
+        expect(e.status, QueueItemStatus.converted, reason: e.errorMessage);
+        expect(e.appleLivePhotoMode, AppleLivePhotoMode.googleJpeg);
+        expect(hasLivePhotoOutput(e), isFalse);
+
+        // Inherit-then-change: the global default flips to Apple Live Photo,
+        // which makes the completed item's probe fingerprint stale. A later
+        // batch preflight re-probes it; the reassessment must not rewrite the
+        // modes that produced its finished Google single-file export.
+        await dropFiles(tester, ['${inputDir.path}/f.heic'], 2);
+        state.conversionConfig.appleLivePhotoDefaultPolicy =
+            AppleLivePhotoDefaultPolicy.appleLivePhoto;
+
+        unawaited(state.startBatchConversion());
+        for (var i = 0; i < 80 && !tester.any(find.byType(AlertDialog)); i++) {
+          await pumpReal(tester);
+        }
+        if (tester.any(find.text('取消'))) {
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
+        } else {
+          // No confirmation needed: the round may already be running. Wait it
+          // out so the reassessment has definitely finished either way.
+          await waitForTerminal(
+            tester,
+            () => !state.isProcessing,
+            tenthsOfSecond: 600,
+          );
+        }
+
+        expect(
+          e.appleLivePhotoMode,
+          AppleLivePhotoMode.googleJpeg,
+          reason: 'completed modes must survive reassessment',
+        );
+        expect(hasLivePhotoOutput(e), isFalse);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+    skip: !appleStill.existsSync() || !appleMovie.existsSync(),
+  );
+
+  // ---------- Maintainer review regression tests (v1.5.0-b2-review-20261218) ----------
+
+  const motionSampleDir = '../../../test-media/sources/oppo-motion-photos';
+  final standardMotion = File('$motionSampleDir/标准 1x.jpg').absolute;
+  final masterMotion = File('$motionSampleDir/大师 1x.jpg').absolute;
+  final standardMotionStill = File('$motionSampleDir/标准 1x.jpg_iso.heic').absolute;
+  final standardMotionVideo = File('$motionSampleDir/标准 1x.jpg_iso.motion.mp4').absolute;
+  final standardMotionPrimary = File('$motionSampleDir/标准 1x.jpg_iso.primary.mp4').absolute;
+
+  testWidgets('restore refreshes legacy dual-stream metadata before planning', (
+    tester,
+  ) async {
+    final temp = Directory.systemTemp.createTempSync('xdremux-legacy-split-');
+    SharedPreferences.setMockInitialValues({});
+    try {
+      final item = QueueItem(
+        id: 'legacy',
+        inputPath: masterMotion.path,
+        outputPath: '${temp.path}/out.heic',
+        motionPhoto: const MotionPhotoSummary(
+          kind: 'oppoLivePhoto',
+          stillBytes: 1,
+          videoBytes: 1,
+          streamCount: 2,
+        ),
+        motionPhotoModeOverride: MotionPhotoMode.stillAndVideo,
+      );
+      final items = CheckpointService.createItemsFromQueue([item]);
+      items.single.motionPhoto!.remove('hasSeparatePrimaryVideo');
+      final checkpoint = Checkpoint(
+        header: CheckpointHeader(
+          configHash: '',
+          totalJobs: 1,
+          startedAt: DateTime.now(),
+          appVersion: '0.4.8',
+        ),
+        items: items,
+      );
+      File('${temp.path}/xdremux_checkpoint.jsonl')
+          .writeAsStringSync(checkpoint.toJsonl());
+      await pumpApp(tester, temp);
+      for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
+        await pumpReal(tester);
+      }
+      await tester.tap(find.text('恢复'));
+      await tester.pump();
+      final state = homeState(tester);
+      await waitForTerminal(tester, () => state.queueItems.isNotEmpty);
+      final restored = state.queueItems.single;
+      expect(restored.motionPhoto!.videoBytes, greaterThan(1));
+      expect(restored.motionPhoto!.hasSeparatePrimaryVideo, isFalse);
+      expect(restored.motionPhotoModeOverride, MotionPhotoMode.stillAndVideo);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      temp.deleteSync(recursive: true);
+    }
+  }, skip: !masterMotion.existsSync());
+
+  Future<bool> waitForDialog(
+    WidgetTester tester, {
+    int tenthsOfSecond = 100,
+  }) async {
+    for (var i = 0; i < tenthsOfSecond; i++) {
+      await pumpReal(tester);
+      if (tester.any(find.byType(AlertDialog))) return true;
+    }
+    return tester.any(find.byType(AlertDialog));
+  }
+
+  Future<void> cancelDialog(WidgetTester tester) async {
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> confirmDialog(WidgetTester tester) async {
+    final dialog = find.byType(AlertDialog);
+    final confirm = find.descendant(
+      of: dialog,
+      matching: find.byType(FilledButton),
+    );
+    await tester.tap(confirm);
+    await tester.pump();
+  }
+
+  Future<void> waitRoundDone(
+    WidgetTester tester,
+    HomePageState state,
+  ) async {
+    await waitForTerminal(
+      tester,
+      () => !state.isProcessing && state.lastCompletedRound != null,
+    );
+  }
+
+  testWidgets(
+    'in-place skip uses the original and never claims a foreign target',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review1-reuse-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': true,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final input = File('${inputDir.path}/cancel.heic');
+        await tester.runAsync(() => oppoStill.copy(input.path));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
+
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted);
+        final output = File(item.outputPath);
+        expect(output.existsSync(), isTrue);
+
+        expect(item.publishedOutputPaths, isNotEmpty);
+
+        final original = File('${inputDir.path}/already.heic');
+        await tester.runAsync(() => output.copy(original.path));
+        state.conversionConfig.skipExisting = false;
+        await dropFiles(tester, [original.path], 2);
+        final second = state.queueItems.last;
+        state.conversionConfig.skipExisting = true;
+        final foreign = File('${temp.path}/out/already_iso.heic');
+        await tester.runAsync(() => oppoStill.copy(foreign.path));
+        final previous = state.lastCompletedRound;
+        unawaited(state.startBatchConversion());
+        await waitForTerminal(
+          tester,
+          () => state.lastCompletedRound != previous && !state.isProcessing,
+        );
+        expect(second.status, QueueItemStatus.skippedExisting);
+        expect(second.outputPath, second.inputPath);
+        expect(second.actionUsesInput, isTrue);
+        expect(second.publishedOutputPaths, isEmpty);
+        expect(foreign.readAsBytesSync(), oppoStill.readAsBytesSync());
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review1: genuinely reusable output skips without any dialog or rewrite',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review1-reuse-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': true,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final input = File('${inputDir.path}/cancel.heic');
+        await tester.runAsync(() => oppoStill.copy(input.path));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
+
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted);
+        final output = File(item.outputPath);
+        expect(output.existsSync(), isTrue);
+        final convertedBytes = await tester.runAsync(() => output.readAsBytes());
+        expect(item.publishedOutputPaths, isNotEmpty);
+
+        // Simulate the legitimate reuse state: the item is pending again (as
+        // after restoring an interrupted round) while its own recorded,
+        // verified output still occupies the target.
+        item.status = QueueItemStatus.pending;
+        item.redoPending = false;
+        item.finishedAt = null;
+
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.skippedExisting);
+        expect(
+          state.lastCompletedRound!.stats.skippedExisting,
+          1,
+          reason: 'a verified own output must reuse, not reconvert',
+        );
+        expect(
+          await tester.runAsync(() => output.readAsBytes()),
+          convertedBytes,
+          reason: 'reuse must never rewrite the output',
+        );
+
+        // Explicit redo means re-convert: the overwrite warning appears and
+        // confirming it runs the conversion again.
+        unawaited(state.reconvertQueueItem(item.id));
+        expect(await waitForDialog(tester), isTrue);
+        expect(find.textContaining('覆盖'), findsWidgets);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted);
+        expect(state.lastCompletedRound!.stats.converted, 1);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review1: invalid stale output requires confirmation and cancel preserves bytes',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review1-stale-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': true,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final input = File('${inputDir.path}/cancel.heic');
+        await tester.runAsync(() => oppoStill.copy(input.path));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
+
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        final stale = File('${outputDir.path}/cancel_iso.heic');
+        await tester.runAsync(() => stale.writeAsBytes(const [1, 2, 3]));
+
+        unawaited(state.startBatchConversion());
+        expect(
+          await waitForDialog(tester),
+          isTrue,
+          reason: 'a stale target must surface the overwrite confirmation',
+        );
+        expect(find.textContaining('覆盖'), findsWidgets);
+        await cancelDialog(tester);
+        expect(item.status, QueueItemStatus.pending);
+        expect(item.startedAt, isNull);
+        expect(state.lastCompletedRound, isNull);
+        expect(stale.readAsBytesSync(), const [1, 2, 3]);
+
+        unawaited(state.startBatchConversion());
+        expect(await waitForDialog(tester), isTrue);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted);
+        expect(stale.lengthSync(), greaterThan(3));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review1: skip-existing disabled never silently reuses an occupied target',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review1-skipoff-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final input = File('${inputDir.path}/cancel.heic');
+        await tester.runAsync(() => oppoStill.copy(input.path));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
+
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        final stale = File('${outputDir.path}/cancel_iso.heic');
+        await tester.runAsync(() => stale.writeAsBytes(const [4, 5, 6]));
+
+        unawaited(state.startBatchConversion());
+        expect(await waitForDialog(tester), isTrue);
+        expect(find.textContaining('覆盖'), findsWidgets);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted);
+        expect(stale.lengthSync(), greaterThan(3));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review2: same-name foreign live pair is never silently reused (flat output)',
+    (tester) async {
+      if (!standardMotion.existsSync() || !masterMotion.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review2-flat-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': true,
+        'livePhotoBundle': false,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        // Queue one: convert 标准 1x.jpg as cancel.jpg into a valid flat
+        // Live Photo pair, exactly the review reproduction.
+        final in1 = Directory('${temp.path}/in1')..createSync(recursive: true);
+        await tester.runAsync(() => standardMotion.copy('${in1.path}/cancel.jpg'));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, ['${in1.path}/cancel.jpg'], 1);
+        var state = homeState(tester);
+        var item = state.queueItems.single;
+        expect(item.motionPhoto, isNotNull);
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          isTrue,
+        );
+        for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
+          await pumpReal(tester);
+        }
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        final foreignStill = File('${temp.path}/out/cancel_iso.heic');
+        final foreignMovie = File('${temp.path}/out/cancel_iso.mov');
+        expect(foreignStill.existsSync(), isTrue);
+        expect(foreignMovie.existsSync(), isTrue);
+        final foreignStillBytes = await tester.runAsync(
+          () => foreignStill.readAsBytes(),
+        );
+        final foreignMovieBytes = await tester.runAsync(
+          () => foreignMovie.readAsBytes(),
+        );
+
+        // A fresh queue (fresh app-data directory, same output folder):
+        // 大师 1x.jpg under the same input name must not inherit the pair.
+        final in2 = Directory('${temp.path}/in2')..createSync(recursive: true);
+        await tester.runAsync(() => masterMotion.copy('${in2.path}/cancel.jpg'));
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('plugins.flutter.io/path_provider'),
+              (_) async => '${temp.path}/appdata2',
+            );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReal(tester, const Duration(milliseconds: 200));
+        await tester.pumpWidget(const XdRemuxApp());
+        await pumpReal(tester, const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        await dropFiles(tester, ['${in2.path}/cancel.jpg'], 1);
+        state = homeState(tester);
+        item = state.queueItems.single;
+        expect(item.motionPhoto, isNotNull);
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          isTrue,
+        );
+        for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
+          await pumpReal(tester);
+        }
+
+        unawaited(state.startBatchConversion());
+        expect(
+          await waitForDialog(tester),
+          isTrue,
+          reason:
+              'a same-name pair of unknown provenance must require '
+              'overwrite confirmation instead of silent reuse',
+        );
+        expect(find.textContaining('覆盖'), findsWidgets);
+        await cancelDialog(tester);
+        expect(item.status, QueueItemStatus.pending);
+        expect(item.publishedOutputPaths, isEmpty);
+        expect(
+          await tester.runAsync(() => foreignStill.readAsBytes()),
+          foreignStillBytes,
+          reason: 'cancelling must leave the old pair intact',
+        );
+        expect(
+          await tester.runAsync(() => foreignMovie.readAsBytes()),
+          foreignMovieBytes,
+        );
+
+        unawaited(state.startBatchConversion());
+        expect(await waitForDialog(tester), isTrue);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          await tester.runAsync(() => foreignStill.readAsBytes()),
+          isNot(foreignStillBytes),
+          reason: 'after confirmation the pair is rebuilt from the new source',
+        );
+        expect(item.publishedOutputPaths, isNotEmpty);
+        expect(hasLivePhotoOutput(item), isTrue);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review2: same-name foreign live pair is never silently reused (.pvt bundle)',
+    (tester) async {
+      if (!standardMotion.existsSync() || !masterMotion.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review2-pvt-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': true,
+        'livePhotoBundle': true,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final in1 = Directory('${temp.path}/in1')..createSync(recursive: true);
+        await tester.runAsync(() => standardMotion.copy('${in1.path}/cancel.jpg'));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, ['${in1.path}/cancel.jpg'], 1);
+        var state = homeState(tester);
+        var item = state.queueItems.single;
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          isTrue,
+        );
+        for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
+          await pumpReal(tester);
+        }
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        final bundle = Directory('${temp.path}/out/cancel_iso.pvt');
+        expect(bundle.existsSync(), isTrue);
+        final foreignStill = File('${bundle.path}/cancel_iso.heic');
+        final foreignMovie = File('${bundle.path}/cancel_iso.mov');
+        expect(foreignStill.existsSync(), isTrue);
+        expect(foreignMovie.existsSync(), isTrue);
+        final foreignStillBytes = await tester.runAsync(
+          () => foreignStill.readAsBytes(),
+        );
+
+        final in2 = Directory('${temp.path}/in2')..createSync(recursive: true);
+        await tester.runAsync(() => masterMotion.copy('${in2.path}/cancel.jpg'));
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('plugins.flutter.io/path_provider'),
+              (_) async => '${temp.path}/appdata2',
+            );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReal(tester, const Duration(milliseconds: 200));
+        await tester.pumpWidget(const XdRemuxApp());
+        await pumpReal(tester, const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        await dropFiles(tester, ['${in2.path}/cancel.jpg'], 1);
+        state = homeState(tester);
+        item = state.queueItems.single;
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          isTrue,
+        );
+        for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
+          await pumpReal(tester);
+        }
+
+        unawaited(state.startBatchConversion());
+        expect(
+          await waitForDialog(tester),
+          isTrue,
+          reason: 'bundled foreign pairs must not silently reuse either',
+        );
+        await cancelDialog(tester);
+        expect(item.status, QueueItemStatus.pending);
+        expect(item.publishedOutputPaths, isEmpty);
+        expect(
+          await tester.runAsync(() => foreignStill.readAsBytes()),
+          foreignStillBytes,
+        );
+
+        unawaited(state.startBatchConversion());
+        expect(await waitForDialog(tester), isTrue);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          await tester.runAsync(() => foreignStill.readAsBytes()),
+          isNot(foreignStillBytes),
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review2: split mode never silently reuses same-name stale videos',
+    (tester) async {
+      if (!masterMotion.existsSync() ||
+          !standardMotionStill.existsSync() ||
+          !standardMotionVideo.existsSync() ||
+          !standardMotionPrimary.existsSync()) {
+        return;
+      }
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review2-split-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': true,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        await tester.runAsync(() => masterMotion.copy('${inputDir.path}/cancel.jpg'));
+        // Foreign artifacts from a different source occupy every target path.
+        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await standardMotionStill.copy('${outputDir.path}/cancel_iso.heic');
+          await standardMotionVideo.copy('${outputDir.path}/cancel_iso.motion.mp4');
+          await standardMotionPrimary.copy('${outputDir.path}/cancel_iso.primary.mp4');
+        });
+        final foreignSizes = {
+          for (final name in [
+            'cancel_iso.heic',
+            'cancel_iso.motion.mp4',
+            'cancel_iso.primary.mp4',
+          ])
+            name: File('${outputDir.path}/$name').lengthSync(),
+        };
+
+        await pumpApp(tester, temp);
+        await dropFiles(tester, ['${inputDir.path}/cancel.jpg'], 1);
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        expect(item.motionPhoto, isNotNull);
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.stillAndVideo),
+          isTrue,
+        );
+        for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
+          await pumpReal(tester);
+        }
+
+        unawaited(state.startBatchConversion());
+        expect(
+          await waitForDialog(tester),
+          isTrue,
+          reason: 'foreign split artifacts must require confirmation',
+        );
+        await cancelDialog(tester);
+        expect(item.status, QueueItemStatus.pending);
+        expect(item.publishedOutputPaths, isEmpty);
+        for (final entry in foreignSizes.entries) {
+          expect(
+            File('${outputDir.path}/${entry.key}').lengthSync(),
+            entry.value,
+            reason: 'cancel must leave foreign artifacts intact',
+          );
+        }
+        final primary = File('${outputDir.path}/cancel_iso.primary.mp4');
+        expect(item.motionPhoto!.isDualStream, isTrue);
+        expect(item.motionPhoto!.hasSeparatePrimaryVideo, isFalse);
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(primary.readAsBytesSync(), standardMotionPrimary.readAsBytesSync());
+        expect(item.publishedOutputPaths, unorderedEquals([
+          '${outputDir.path}/cancel_iso.heic',
+          '${outputDir.path}/cancel_iso.motion.mp4',
+        ]));
+        primary.deleteSync();
+        item.status = QueueItemStatus.pending;
+        item.redoPending = false;
+        final previous = state.lastCompletedRound;
+        unawaited(state.startBatchConversion());
+        await waitForTerminal(
+          tester,
+          () => state.lastCompletedRound != previous && !state.isProcessing,
+        );
+        expect(item.status, QueueItemStatus.skippedExisting);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review3: split export failure stays retryable and retry records written videos',
+    (tester) async {
+      if (!masterMotion.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review3-export-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        await tester.runAsync(() => masterMotion.copy('${inputDir.path}/cancel.jpg'));
+        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        final previousStill = File('${outputDir.path}/cancel_iso.heic');
+        previousStill.writeAsStringSync('KEEP');
+        // An incompatible video target must also roll back the still.
+        Directory('${outputDir.path}/cancel_iso.motion.mp4').createSync();
+
+        await pumpApp(tester, temp);
+        await dropFiles(tester, ['${inputDir.path}/cancel.jpg'], 1);
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        expect(item.motionPhoto, isNotNull);
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.stillAndVideo),
+          isTrue,
+        );
+        for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
+          await pumpReal(tester);
+        }
+
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(
+          item.status,
+          QueueItemStatus.failed,
+          reason: 'an incomplete video export must not count as success',
+        );
+        expect(item.errorMessage, contains('视频'));
+        expect(previousStill.readAsBytesSync(), 'KEEP'.codeUnits);
+        expect(item.publishedOutputPaths, isEmpty);
+        final failedRound = state.lastCompletedRound!;
+        expect(failedRound.stats.converted, 0);
+        expect(failedRound.stats.failed, 1);
+        expect(
+          item.publishedOutputPaths,
+          isNot(contains('${outputDir.path}/cancel_iso.motion.mp4')),
+          reason: 'a directory must never be published as a written video',
+        );
+        expect(
+          item.publishedOutputPaths.where(
+            (path) => path.endsWith('.motion.mp4') || path.endsWith('.primary.mp4'),
+          ),
+          isEmpty,
+        );
+
+        // Retry after clearing the obstruction: the item is still retryable
+        // and the videos land under their canonical names.
+        await tester.runAsync(
+          () => Directory('${outputDir.path}/cancel_iso.motion.mp4')
+              .delete(recursive: true),
+        );
+        unawaited(state.convertQueueItem(item.id));
+        await waitForTerminal(
+          tester,
+          () => state.lastCompletedRound != failedRound && !state.isProcessing,
+        );
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(state.lastCompletedRound!.stats.converted, 1);
+        final motion = File('${outputDir.path}/cancel_iso.motion.mp4');
+        expect(motion.existsSync(), isTrue);
+        // The records must list exactly the videos the extraction wrote —
+        // no more, no less. Whatever the split offers for this input must
+        // appear; phantom paths must not.
+        final publishedVideos = item.publishedOutputPaths
+            .where(
+              (path) =>
+                  path.endsWith('.motion.mp4') || path.endsWith('.primary.mp4'),
+            )
+            .toList();
+        expect(publishedVideos, isNotEmpty);
+        for (final video in publishedVideos) {
+          expect(
+            File(video).existsSync(),
+            isTrue,
+            reason: 'published video $video must exist on disk',
+          );
+          expect(
+            FileSystemEntity.typeSync(video),
+            FileSystemEntityType.file,
+            reason: 'published video $video must be a regular file',
+          );
+        }
+        expect(
+          item.publishedOutputPaths,
+          contains('${outputDir.path}/cancel_iso.motion.mp4'),
+          reason: 'records must list the actually written video paths',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review3: gallery refusal keeps the finished videos and only adds a note',
+    (tester) async {
+      if (!masterMotion.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review3-gallery-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        await tester.runAsync(() => masterMotion.copy('${inputDir.path}/gallery.jpg'));
+        Directory('${temp.path}/out').createSync(recursive: true);
+
+        await pumpApp(tester, temp);
+        await dropFiles(tester, ['${inputDir.path}/gallery.jpg'], 1);
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        expect(item.motionPhoto, isNotNull);
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.stillAndVideo),
+          isTrue,
+        );
+        for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
+          await pumpReal(tester);
+        }
+
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        final writtenVideos = item.publishedOutputPaths
+            .where(
+              (path) =>
+                  path.endsWith('.motion.mp4') || path.endsWith('.primary.mp4'),
+            )
+            .toList();
+        expect(writtenVideos, isNotEmpty);
+        final bytesBefore = {
+          for (final path in writtenVideos) path: File(path).lengthSync(),
+        };
+        final publishedBefore = List<String>.of(item.publishedOutputPaths);
+
+        // Gallery access is unavailable in this environment, so the
+        // permission request denies — exactly the refusal path. The finished
+        // product must survive with only a note attached.
+        await tester.runAsync(
+          () => saveExportedMotionVideosToGallery(item, writtenVideos),
+        );
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: 'a gallery refusal must never fail a finished conversion',
+        );
+        expect(item.errorMessage, contains('相册'));
+        for (final entry in bytesBefore.entries) {
+          expect(
+            File(entry.key).existsSync(),
+            isTrue,
+            reason: 'finished video ${entry.key} must be kept',
+          );
+          expect(File(entry.key).lengthSync(), entry.value);
+        }
+        expect(
+          item.publishedOutputPaths,
+          publishedBefore,
+          reason: 'gallery handling must not rewrite publication records',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+}

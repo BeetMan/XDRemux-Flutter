@@ -22,4 +22,25 @@ void main() {
     expect(jsonDecode(lines.first)['totalJobs'], 2);
     expect(lines.skip(1), hasLength(2));
   });
+
+  test('policy skips are terminal for checkpoint completion', () {
+    final checkpoint = Checkpoint(
+      header: CheckpointHeader(
+        configHash: 'h',
+        totalJobs: 1,
+        startedAt: DateTime.parse('2026-10-28T08:00:00Z'),
+        appVersion: '0.5.0',
+      ),
+      items: [
+        CheckpointItem(
+          inputPath: '/in/a.heic',
+          outputPath: '/out/a.heic',
+          status: CheckpointItemStatus.skippedPolicy,
+        ),
+      ],
+    );
+
+    expect(checkpoint.allSuccess, isTrue);
+    expect(checkpoint.completedCount, 1);
+  });
 }

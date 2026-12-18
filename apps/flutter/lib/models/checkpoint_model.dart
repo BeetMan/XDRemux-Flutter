@@ -124,6 +124,20 @@ class CheckpointItem {
   /// Explicit embedded Motion Photo mode override; null means inheritance.
   final MotionPhotoMode? motionPhotoModeOverride;
 
+  /// Admission assessment persisted separately from execution errors so a
+  /// settings edit can clear exactly the stale refusal it caused.
+  PhotoAdmissionIssue? admissionIssue;
+
+  /// Whether this item carries an explicit re-conversion intent that must
+  /// bypass skip-existing until a new output is published.
+  bool redoPending;
+
+  /// Modes and paths that describe the last real published output. These are
+  /// execution facts, not edits, so inherited items remain inherited.
+  String? completedAppleLivePhotoMode;
+  String? completedMotionPhotoMode;
+  final List<String> publishedOutputPaths;
+
   CheckpointItem({
     required this.inputPath,
     required this.outputPath,
@@ -152,48 +166,61 @@ class CheckpointItem {
     this.photoOptions,
     this.appleLivePhotoModeOverride,
     this.motionPhotoModeOverride,
-  });
+    this.admissionIssue,
+    this.redoPending = false,
+    this.completedAppleLivePhotoMode,
+    this.completedMotionPhotoMode,
+    List<String>? publishedOutputPaths,
+  }) : publishedOutputPaths = List<String>.of(
+         publishedOutputPaths ?? const <String>[],
+       );
 
   Map<String, dynamic> toJson() => {
-        'type': 'item',
-        'inputPath': inputPath,
-        'outputPath': outputPath,
-        'status': status.wire,
-        'inputSize': inputSize,
-        'inputMtimeMs': inputMtimeMs,
-        if (error != null) 'error': error,
-        if (policyReason != null) 'policyReason': policyReason,
-        if (finishedAt != null) 'finishedAt': finishedAt!.toIso8601String(),
-        if (captureModeKey != null) 'captureModeKey': captureModeKey,
-        if (captureModeFolderName != null)
-          'captureModeFolderName': captureModeFolderName,
-        if (classificationStatus != null)
-          'classificationStatus': classificationStatus,
-        if (hdrKind != null) 'hdrKind': hdrKind,
-        if (sourceStyles != 0) 'sourceStyles': sourceStyles,
-        if (sourcePortrait) 'sourcePortrait': true,
-        if (completedTarget != null) 'completedTarget': completedTarget,
-        if (family != null) 'family': family,
-        if (huaweiHdr) 'huaweiHdr': true,
-        if (huaweiHasXtstyle) 'huaweiHasXtstyle': true,
-        if (huaweiPortrait != null) 'huaweiPortrait': huaweiPortrait,
-        if (motionPhoto != null) 'motionPhoto': motionPhoto,
-        'motionPhotoMode': motionPhotoMode,
-        // Always emit the per-photo schema keys, even when null. Their
-        // presence marks a new-format record, so null unambiguously means
-        // "inherit" instead of "old record without per-photo settings".
-        'photoOptions': photoOptions?.toJson(),
-        'motionPhotoModeOverride': motionPhotoModeOverride?.name,
-        'appleLivePhotoModeOverride': appleLivePhotoModeOverride?.name,
-        if (queueId != null) 'queueId': queueId,
-        if (appleLiveMoviePath != null)
-          'appleLiveMoviePath': appleLiveMoviePath,
-        if (appleLiveMoviePath != null)
-          'appleLivePhotoMode': appleLivePhotoMode,
-      };
+    'type': 'item',
+    'inputPath': inputPath,
+    'outputPath': outputPath,
+    'status': status.wire,
+    'inputSize': inputSize,
+    'inputMtimeMs': inputMtimeMs,
+    if (error != null) 'error': error,
+    if (policyReason != null) 'policyReason': policyReason,
+    if (finishedAt != null) 'finishedAt': finishedAt!.toIso8601String(),
+    if (captureModeKey != null) 'captureModeKey': captureModeKey,
+    if (captureModeFolderName != null)
+      'captureModeFolderName': captureModeFolderName,
+    if (classificationStatus != null)
+      'classificationStatus': classificationStatus,
+    if (hdrKind != null) 'hdrKind': hdrKind,
+    if (sourceStyles != 0) 'sourceStyles': sourceStyles,
+    if (sourcePortrait) 'sourcePortrait': true,
+    if (completedTarget != null) 'completedTarget': completedTarget,
+    if (family != null) 'family': family,
+    if (huaweiHdr) 'huaweiHdr': true,
+    if (huaweiHasXtstyle) 'huaweiHasXtstyle': true,
+    if (huaweiPortrait != null) 'huaweiPortrait': huaweiPortrait,
+    if (motionPhoto != null) 'motionPhoto': motionPhoto,
+    'motionPhotoMode': motionPhotoMode,
+    // Always emit the per-photo schema keys, even when null. Their
+    // presence marks a new-format record, so null unambiguously means
+    // "inherit" instead of "old record without per-photo settings".
+    'photoOptions': photoOptions?.toJson(),
+    'motionPhotoModeOverride': motionPhotoModeOverride?.name,
+    'appleLivePhotoModeOverride': appleLivePhotoModeOverride?.name,
+    'admissionIssue': admissionIssue?.toJson(),
+    'redoPending': redoPending,
+    if (completedAppleLivePhotoMode != null)
+      'completedAppleLivePhotoMode': completedAppleLivePhotoMode,
+    if (completedMotionPhotoMode != null)
+      'completedMotionPhotoMode': completedMotionPhotoMode,
+    'publishedOutputPaths': publishedOutputPaths,
+    if (queueId != null) 'queueId': queueId,
+    if (appleLiveMoviePath != null) 'appleLiveMoviePath': appleLiveMoviePath,
+    if (appleLiveMoviePath != null) 'appleLivePhotoMode': appleLivePhotoMode,
+  };
 
   factory CheckpointItem.fromJson(Map<String, dynamic> json) {
-    final hasPerPhotoSchema = json.containsKey('photoOptions') ||
+    final hasPerPhotoSchema =
+        json.containsKey('photoOptions') ||
         json.containsKey('appleLivePhotoModeOverride') ||
         json.containsKey('motionPhotoModeOverride');
     final AppleLivePhotoModeSelection? appleLiveOverride;
@@ -265,13 +292,29 @@ class CheckpointItem {
       photoOptions: photoOptions,
       appleLivePhotoModeOverride: appleLiveOverride,
       motionPhotoModeOverride: motionOverride,
+      admissionIssue: json['admissionIssue'] is Map
+          ? PhotoAdmissionIssue.fromJson(
+              Map<String, dynamic>.from(json['admissionIssue'] as Map),
+            )
+          : null,
+      redoPending: json['redoPending'] == true,
+      completedAppleLivePhotoMode:
+          json['completedAppleLivePhotoMode'] as String?,
+      completedMotionPhotoMode: json['completedMotionPhotoMode'] as String?,
+      publishedOutputPaths: [
+        for (final path in json['publishedOutputPaths'] as List? ?? const [])
+          path.toString(),
+      ],
     );
   }
 
-  /// Whether this item represents a successfully completed conversion.
+  /// Whether this item is terminal and needs no recovery work. A policy skip
+  /// is not a conversion success, but it is intentionally complete for resume
+  /// purposes and must not keep an otherwise finished checkpoint alive.
   bool get isDone =>
       status == CheckpointItemStatus.converted ||
-      status == CheckpointItemStatus.skippedExisting;
+      status == CheckpointItemStatus.skippedExisting ||
+      status == CheckpointItemStatus.skippedPolicy;
 }
 
 // ---------------------------------------------------------------------------

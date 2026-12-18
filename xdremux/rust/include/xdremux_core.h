@@ -136,8 +136,8 @@ char *xdremux_motion_photo_inspect(const char *path);
 /**
  * Split a Motion Photo into its still image and video resources.
  *
- * Writes `<stem>.still.<ext>`, `<stem>.video.mp4`, and for OPPO dual-stream
- * files also `<stem>.primary.mp4` (the high-quality stream) into `out_dir`.
+ * Writes `<stem>.still.<ext>`, `<stem>.video.mp4`, and for a distinct
+ * primary stream also `<stem>.primary.mp4` (the high-quality stream) into `out_dir`.
  * Returns a JSON report with the written paths and asset metadata.
  */
 char *xdremux_motion_photo_split(const char *path,

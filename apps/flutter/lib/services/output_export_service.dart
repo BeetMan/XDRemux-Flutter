@@ -98,14 +98,18 @@ Future<String> zipLivePhotoBundle(String bundleDir) async {
 /// companion, restoring any previous output if a move fails.
 void publishLivePhotoOutput(
   Directory stage,
-  List<(FileSystemEntity, String)> outputs,
-) {
+  List<(FileSystemEntity, String)> outputs, {
+  bool overwriteAuthorized = true,
+}) {
   final backups = <(FileSystemEntity, String)>[];
   final published = <FileSystemEntity>[];
   try {
     for (final (source, target) in outputs) {
       final type = FileSystemEntity.typeSync(target, followLinks: false);
       if (type == FileSystemEntityType.notFound) continue;
+      if (!overwriteAuthorized) {
+        throw FileSystemException('Overwrite was not confirmed', target);
+      }
       final FileSystemEntity old;
       if (source is Directory && type == FileSystemEntityType.directory) {
         old = Directory(target);

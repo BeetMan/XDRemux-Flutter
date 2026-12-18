@@ -22,6 +22,7 @@ class ConversionRequest {
   final bool applePortrait;
   final bool applePhotographicStyles3;
   final AppleWatermarkPolicy appleWatermarkPolicy;
+  final String? hevcEncoder;
   final int progressHandle;
 
   const ConversionRequest({
@@ -38,6 +39,7 @@ class ConversionRequest {
     this.applePortrait = false,
     this.applePhotographicStyles3 = false,
     this.appleWatermarkPolicy = AppleWatermarkPolicy.preserve,
+    this.hevcEncoder,
     this.progressHandle = 0,
   });
 }
@@ -243,6 +245,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               applePhotographicStyles3:
                   isJpeg ? false : request.applePhotographicStyles3,
               applePortrait: isJpeg ? false : request.applePortrait,
+              hevcEncoder: request.hevcEncoder,
               progressHandle: request.progressHandle,
             );
             final cancelled = report['cancelled'] == true;
