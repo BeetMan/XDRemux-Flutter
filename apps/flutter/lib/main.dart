@@ -714,6 +714,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         fallbackId: _makeId(),
         fallbackDir: _androidOutputDir,
       );
+      // Older dual-stream summaries lack the standalone MP4 layout.
+      if (restoredItem.motionPhoto?.isDualStream == true &&
+          cpItem.motionPhoto?['hasSeparatePrimaryVideo'] == null) {
+        final summary = await MotionPhotoService.inspect(cpItem.inputPath);
+        if (!mounted) return;
+        if (summary == null) {
+          unavailable++;
+          continue;
+        }
+        restoredItem.motionPhoto = summary;
+      }
       // Live Photo pairing provenance: a converted pair is only complete
       // when the sibling MOV still exists and its content identifier
       // matches the converted still. A missing/invalid MOV downgrades the

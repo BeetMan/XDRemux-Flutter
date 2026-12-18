@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/models/checkpoint_model.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
 
@@ -468,6 +469,55 @@ void main() {
   final standardMotionStill = File('$motionSampleDir/标准 1x.jpg_iso.heic').absolute;
   final standardMotionVideo = File('$motionSampleDir/标准 1x.jpg_iso.motion.mp4').absolute;
   final standardMotionPrimary = File('$motionSampleDir/标准 1x.jpg_iso.primary.mp4').absolute;
+
+  testWidgets('restore refreshes legacy dual-stream metadata before planning', (
+    tester,
+  ) async {
+    final temp = Directory.systemTemp.createTempSync('xdremux-legacy-split-');
+    SharedPreferences.setMockInitialValues({});
+    try {
+      final item = QueueItem(
+        id: 'legacy',
+        inputPath: masterMotion.path,
+        outputPath: '${temp.path}/out.heic',
+        motionPhoto: const MotionPhotoSummary(
+          kind: 'oppoLivePhoto',
+          stillBytes: 1,
+          videoBytes: 1,
+          streamCount: 2,
+        ),
+        motionPhotoModeOverride: MotionPhotoMode.stillAndVideo,
+      );
+      final items = CheckpointService.createItemsFromQueue([item]);
+      items.single.motionPhoto!.remove('hasSeparatePrimaryVideo');
+      final checkpoint = Checkpoint(
+        header: CheckpointHeader(
+          configHash: '',
+          totalJobs: 1,
+          startedAt: DateTime.now(),
+          appVersion: '0.4.8',
+        ),
+        items: items,
+      );
+      File('${temp.path}/xdremux_checkpoint.jsonl')
+          .writeAsStringSync(checkpoint.toJsonl());
+      await pumpApp(tester, temp);
+      for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
+        await pumpReal(tester);
+      }
+      await tester.tap(find.text('恢复'));
+      await tester.pump();
+      final state = homeState(tester);
+      await waitForTerminal(tester, () => state.queueItems.isNotEmpty);
+      final restored = state.queueItems.single;
+      expect(restored.motionPhoto!.videoBytes, greaterThan(1));
+      expect(restored.motionPhoto!.hasSeparatePrimaryVideo, isFalse);
+      expect(restored.motionPhotoModeOverride, MotionPhotoMode.stillAndVideo);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      temp.deleteSync(recursive: true);
+    }
+  }, skip: !masterMotion.existsSync());
 
   Future<bool> waitForDialog(
     WidgetTester tester, {
