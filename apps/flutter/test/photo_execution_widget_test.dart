@@ -1084,7 +1084,7 @@ void main() {
       try {
         final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
         await tester.runAsync(() => masterMotion.copy('${inputDir.path}/gallery.jpg'));
-        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        Directory('${temp.path}/out').createSync(recursive: true);
 
         await pumpApp(tester, temp);
         await dropFiles(tester, ['${inputDir.path}/gallery.jpg'], 1);
