@@ -1021,6 +1021,7 @@ class PhotoOptions {
   final bool applePhotographicStyles;
   final bool applePhotographicStyles3;
   final bool applePortrait;
+  final bool? gainMap444;
 
   const PhotoOptions({
     this.outputTarget = OutputTarget.oppoHeic,
@@ -1028,6 +1029,7 @@ class PhotoOptions {
     this.applePhotographicStyles = false,
     this.applePhotographicStyles3 = false,
     this.applePortrait = false,
+    this.gainMap444,
   });
 
   factory PhotoOptions.fromConfig(ConversionConfig config) => PhotoOptions(
@@ -1036,6 +1038,7 @@ class PhotoOptions {
     applePhotographicStyles: config.applePhotographicStyles,
     applePhotographicStyles3: config.applePhotographicStyles3,
     applePortrait: config.applePortrait,
+    gainMap444: config.gainMap444,
   );
 
   PhotoOptions copyWith({
@@ -1044,6 +1047,7 @@ class PhotoOptions {
     bool? applePhotographicStyles,
     bool? applePhotographicStyles3,
     bool? applePortrait,
+    bool? gainMap444,
   }) => PhotoOptions(
     outputTarget: outputTarget ?? this.outputTarget,
     jpegQuality: (jpegQuality ?? this.jpegQuality).clamp(50, 100).toInt(),
@@ -1052,6 +1056,7 @@ class PhotoOptions {
     applePhotographicStyles3:
         applePhotographicStyles3 ?? this.applePhotographicStyles3,
     applePortrait: applePortrait ?? this.applePortrait,
+    gainMap444: gainMap444 ?? this.gainMap444,
   );
 
   /// Apply this snapshot to [config] without touching global-only policy such
@@ -1063,6 +1068,8 @@ class PhotoOptions {
     config.applePhotographicStyles = applePhotographicStyles;
     config.applePhotographicStyles3 = applePhotographicStyles3;
     config.applePortrait = applePortrait;
+    final gainMap = gainMap444;
+    if (gainMap != null) config.gainMap444 = gainMap;
   }
 
   Map<String, dynamic> toJson() => {
@@ -1071,6 +1078,7 @@ class PhotoOptions {
     'applePhotographicStyles': applePhotographicStyles,
     'applePhotographicStyles3': applePhotographicStyles3,
     'applePortrait': applePortrait,
+    if (gainMap444 != null) 'gainMap444': gainMap444,
   };
 
   factory PhotoOptions.fromJson(Map<String, dynamic> json) {
@@ -1091,8 +1099,31 @@ class PhotoOptions {
       applePhotographicStyles: json['applePhotographicStyles'] == true,
       applePhotographicStyles3: json['applePhotographicStyles3'] == true,
       applePortrait: json['applePortrait'] == true,
+      gainMap444: json.containsKey('gainMap444')
+          ? json['gainMap444'] == true
+          : null,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PhotoOptions &&
+      other.outputTarget == outputTarget &&
+      other.jpegQuality == jpegQuality &&
+      other.applePhotographicStyles == applePhotographicStyles &&
+      other.applePhotographicStyles3 == applePhotographicStyles3 &&
+      other.applePortrait == applePortrait &&
+      other.gainMap444 == gainMap444;
+
+  @override
+  int get hashCode => Object.hash(
+    outputTarget,
+    jpegQuality,
+    applePhotographicStyles,
+    applePhotographicStyles3,
+    applePortrait,
+    gainMap444,
+  );
 }
 
 String? transferReceiptIdForInput(String inputPath) {
@@ -1528,6 +1559,14 @@ class QueueItem {
     motionPhotoMode = mode;
   }
 
+  void clearAppleLivePhotoModeOverride() {
+    appleLivePhotoModeOverride = null;
+  }
+
+  void clearMotionPhotoModeOverride() {
+    motionPhotoModeOverride = null;
+  }
+
   /// Restore inheritance for all three per-photo override slots in one step.
   void resetPhotoSettings() {
     photoOptions = null;
@@ -1690,6 +1729,7 @@ class PhotoSettingsResolver {
       effectiveConfig.applePhotographicStyles = false;
       effectiveConfig.applePhotographicStyles3 = false;
       effectiveConfig.applePortrait = false;
+      effectiveConfig.gainMap444 = false;
     } else {
       // Styles 3 includes the Styles 2 editing layer for planning and
       // verification. The user's earlier Styles 2 edit remains untouched in

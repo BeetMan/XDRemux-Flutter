@@ -2187,14 +2187,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null) return false;
+    final current = item.photoOptions ?? PhotoOptions.fromConfig(_config);
+    final updated = update(current);
+    if (updated == current) return true;
     setState(() {
-      item.updatePhotoOptions(_config, update);
+      item.photoOptions = updated;
       _markTerminalItemForRedo(item);
       final plan = _buildCurrentPhotoPlan(item);
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item);
     return true;
   }
@@ -2213,7 +2216,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item, force: true);
     return true;
   }
@@ -2222,7 +2225,24 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null || item.motionPhoto == null) return false;
+    if (item.motionPhotoModeOverride == mode) return true;
     _changeMotionMode(item, mode);
+    return true;
+  }
+
+  bool clearMotionPhotoModeOverrideForItem(String itemId) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || item.motionPhotoModeOverride == null) return false;
+    setState(() {
+      item.clearMotionPhotoModeOverride();
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _persistQueueEditCheckpoint();
+    _reassessAndReplanItem(item);
     return true;
   }
 
@@ -2230,7 +2250,27 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null || !item.hasAppleLivePair) return false;
+    if (item.appleLivePhotoModeOverride ==
+        AppleLivePhotoModeSelection.fromMode(mode)) {
+      return true;
+    }
     _changeAppleLiveMode(item, mode);
+    return true;
+  }
+
+  bool clearAppleLivePhotoModeOverrideForItem(String itemId) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || item.appleLivePhotoModeOverride == null) return false;
+    setState(() {
+      item.clearAppleLivePhotoModeOverride();
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _persistQueueEditCheckpoint();
+    _reassessAndReplanItem(item, force: true);
     return true;
   }
 
@@ -2238,6 +2278,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null || !item.hasAppleLivePair) return false;
+    if (item.appleLivePhotoModeOverride ==
+        AppleLivePhotoModeSelection.followOutputTarget) {
+      return true;
+    }
     setState(() {
       item.followOutputTargetForAppleLivePhoto();
       _markTerminalItemForRedo(item);
@@ -2245,7 +2289,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item, force: true);
     return true;
   }
@@ -2259,7 +2303,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item);
   }
 
@@ -2274,7 +2318,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(
       item,
       force: true,
@@ -4041,6 +4085,15 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
   // Checkpoint (M6)
   // ---------------------------------------------------------------------------
+
+  void _persistQueueEditCheckpoint() {
+    final configHash = CheckpointService.computeConfigHash(_config);
+    if (_checkpoint == null || _checkpoint!.header.configHash != configHash) {
+      _initCheckpoint();
+    } else {
+      _syncCheckpointQueueItems();
+    }
+  }
 
   /// Persist per-photo edits into an existing resume record without
   /// discarding completed items. The checkpoint is intentionally queue-shaped

@@ -348,6 +348,86 @@ void main() {
       },
     );
 
+    test('gainMap444 snapshots round-trip and legacy missing values inherit', () {
+      final global = configWithTarget(OutputTarget.appleHeic)
+        ..gainMap444 = true;
+      final item = photoItem('gainmap');
+      item.updatePhotoOptions(
+        global,
+        (options) => options.copyWith(jpegQuality: 90),
+      );
+      expect(item.photoOptions?.gainMap444, isTrue);
+
+      final wire = item.photoOptions!.toJson();
+      expect(wire['gainMap444'], isTrue);
+      final restored = PhotoOptions.fromJson(wire);
+      expect(restored.gainMap444, isTrue);
+
+      final explicitOff = PhotoOptions.fromJson({...wire, 'gainMap444': false});
+      expect(explicitOff.gainMap444, isFalse);
+      final explicitConfig = global.copy()..gainMap444 = true;
+      explicitOff.applyTo(explicitConfig);
+      expect(explicitConfig.gainMap444, isFalse);
+
+      final legacyJson = {...wire}..remove('gainMap444');
+      final legacy = PhotoOptions.fromJson(legacyJson);
+      expect(legacy.gainMap444, isNull);
+      final legacyConfig = global.copy()..gainMap444 = true;
+      legacy.applyTo(legacyConfig);
+      expect(legacyConfig.gainMap444, isTrue);
+    });
+
+    test(
+      'gainMap444 is retained as an edit value but gated out of incompatible output',
+      () {
+        final global = configWithTarget(OutputTarget.appleHeic)
+          ..gainMap444 = true;
+        final item = photoItem('gainmap-gated');
+        item.updatePhotoOptions(
+          global,
+          (options) => options.copyWith(outputTarget: OutputTarget.oppoHeic),
+        );
+
+        final resolution = resolveAndApplyPhotoSettings(global, item);
+        expect(resolution.editConfig.gainMap444, isTrue);
+        expect(resolution.effectiveConfig.gainMap444, isFalse);
+
+        item.updatePhotoOptions(
+          global,
+          (options) => options.copyWith(outputTarget: OutputTarget.appleHeic),
+        );
+        final appleResolution = resolveAndApplyPhotoSettings(global, item);
+        expect(appleResolution.editConfig.gainMap444, isTrue);
+        expect(appleResolution.effectiveConfig.gainMap444, isTrue);
+      },
+    );
+
+    test('clearing one mode override preserves the other override slots', () {
+      final global = configWithTarget(OutputTarget.oppoHeic);
+      final item = photoItem(
+        'clear-mode',
+        appleLivePair: true,
+        motionPhoto: true,
+      );
+      item.updatePhotoOptions(
+        global,
+        (options) => options.copyWith(jpegQuality: 88),
+      );
+      item.overrideAppleLivePhotoMode(AppleLivePhotoMode.googleJpeg);
+      item.overrideMotionPhotoMode(MotionPhotoMode.stillAndVideo);
+
+      item.clearAppleLivePhotoModeOverride();
+      expect(item.appleLivePhotoModeOverride, isNull);
+      expect(item.motionPhotoModeOverride, MotionPhotoMode.stillAndVideo);
+      expect(item.photoOptions?.jpegQuality, 88);
+      expect(item.hasCustomPhotoSettings, isTrue);
+
+      item.clearMotionPhotoModeOverride();
+      expect(item.motionPhotoModeOverride, isNull);
+      expect(item.photoOptions?.jpegQuality, 88);
+      expect(item.hasCustomPhotoSettings, isTrue);
+    });
+
     test('restore-default clears all three independent override slots', () {
       final global = configWithTarget(OutputTarget.oppoHeic);
       final item = photoItem('restore', appleLivePair: true, motionPhoto: true);
