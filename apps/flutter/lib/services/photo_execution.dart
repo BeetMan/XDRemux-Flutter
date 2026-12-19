@@ -422,19 +422,7 @@ PhotoItemPlan buildPhotoItemPlan(
 
   final effectiveItem = item;
   final artifacts = terminalOutput
-      ? item.publishedOutputPaths.isNotEmpty
-            ? [
-                for (final path in item.publishedOutputPaths)
-                  PhotoOutputArtifact(
-                    path,
-                    PhotoOutputArtifactRole.still,
-                    isDirectory:
-                        FileSystemEntity.typeSync(path, followLinks: false) ==
-                            FileSystemEntityType.directory ||
-                        path.toLowerCase().endsWith('.pvt'),
-                  ),
-              ]
-            : publishedPhotoOutputArtifactsFor(item)
+      ? publishedPhotoOutputArtifactsFor(item)
       : photoOutputArtifactsFor(effectiveItem, resolution, outputPath);
 
   final blockers = <PhotoPlanBlock>[];

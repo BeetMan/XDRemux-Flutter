@@ -6326,13 +6326,24 @@ class HomePageState extends State<HomePage>
         return MobileQueueCard(
           outputTarget: _config.outputTarget,
           item: item,
+          plan: photoExecutionPlanForItem(item.id),
           isSelected: itemIndex == _selectedIndex,
           onTap: () {
             setState(() => _selectedIndex = itemIndex);
             _handleItemTap(item);
           },
           onDetails: PlatformX.isMobile ? null : () => _showPhotoDetails(item),
-          onRetry: () => unawaited(reconvertQueueItem(item.id)),
+          onOutputActions: canUseOutputResult(item)
+              ? () => unawaited(_showOutputActions(item))
+              : null,
+          onSendOriginal: TransferBindings.available
+              ? () => unawaited(sendOriginalForItem(item))
+              : null,
+          onRetry: () => unawaited(
+            item.isSuccessful || item.redoPending
+                ? reconvertQueueItem(item.id)
+                : convertQueueItem(item.id),
+          ),
           onRemove: () => _removeItemById(item.id),
           onMotionModeChanged: (mode) {
             if (mode != null) setMotionPhotoModeForItem(item.id, mode);
@@ -6380,6 +6391,7 @@ class HomePageState extends State<HomePage>
             return _PhotoCard(
               outputTarget: _config.outputTarget,
               item: item,
+              plan: photoExecutionPlanForItem(item.id),
               isSelected: index == _selectedIndex,
               onTap: () {
                 setState(() => _selectedIndex = index);
@@ -6393,10 +6405,17 @@ class HomePageState extends State<HomePage>
                     PlatformX.isOhos) {
                   _showOutputActions(item);
                 } else {
-                  _revealInExplorer(item.outputPath);
+                  _revealInExplorer(resultOutputPathFor(item));
                 }
               },
-              onRetry: () => unawaited(reconvertQueueItem(item.id)),
+              onSendOriginal: TransferBindings.available
+                  ? () => unawaited(sendOriginalForItem(item))
+                  : null,
+              onRetry: () => unawaited(
+                item.isSuccessful || item.redoPending
+                    ? reconvertQueueItem(item.id)
+                    : convertQueueItem(item.id),
+              ),
               onRemove: () => _removeItemById(item.id),
               onMotionModeChanged: (mode) {
                 if (mode != null) setMotionPhotoModeForItem(item.id, mode);
@@ -8028,9 +8047,12 @@ class _FeatureChip extends StatelessWidget {
 class MobileQueueCard extends StatelessWidget {
   final OutputTarget outputTarget;
   final QueueItem item;
+  final PhotoItemPlan? plan;
   final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback? onDetails;
+  final VoidCallback? onOutputActions;
+  final VoidCallback? onSendOriginal;
   final VoidCallback onRetry;
   final VoidCallback onRemove;
   final ValueChanged<MotionPhotoMode?> onMotionModeChanged;
@@ -8040,9 +8062,12 @@ class MobileQueueCard extends StatelessWidget {
     super.key,
     this.outputTarget = OutputTarget.oppoHeic,
     required this.item,
+    this.plan,
     required this.isSelected,
     required this.onTap,
     this.onDetails,
+    this.onOutputActions,
+    this.onSendOriginal,
     required this.onRetry,
     required this.onRemove,
     required this.onMotionModeChanged,
@@ -8063,10 +8088,13 @@ class MobileQueueCard extends StatelessWidget {
 
   String get _supportingText {
     if (item.status == QueueItemStatus.running) {
-      return item.progressLabel.isEmpty ? t('正在准备转换…', 'Preparing conversion…') : item.progressLabel;
+      return item.progressLabel.isEmpty
+          ? t('正在准备转换…', 'Preparing conversion…')
+          : item.progressLabel;
     }
     if (item.status == QueueItemStatus.failed) {
-      return item.errorMessage ?? t('转换未完成，轻触查看详情。', 'Conversion incomplete; tap for details.');
+      return item.errorMessage ??
+          t('转换未完成，轻触查看详情。', 'Conversion incomplete; tap for details.');
     }
     if (item.status == QueueItemStatus.skippedExisting ||
         item.status == QueueItemStatus.skippedPolicy) {
@@ -8084,6 +8112,9 @@ class MobileQueueCard extends StatelessWidget {
     final canRetry =
         item.status == QueueItemStatus.failed ||
         item.status == QueueItemStatus.cancelled;
+    final outputDescription = plan == null
+        ? null
+        : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
 
     return Card(
       color: isSelected
@@ -8107,7 +8138,7 @@ class MobileQueueCard extends StatelessWidget {
                 height: 76,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: _ThumbnailWidget(
+                  child: QueuePhotoThumbnail(
                     inputPath: item.inputPath,
                     outputPath: item.outputPath,
                     showToggle: false,
@@ -8143,10 +8174,33 @@ class MobileQueueCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 5),
                       QueueSourceLabels(item: item),
+                      if (outputDescription != null) ...[
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: PhotoOutputSummary(
+                                description: outputDescription,
+                                compact: true,
+                                showStatusIcon: false,
+                              ),
+                            ),
+                            if (item.hasCustomPhotoSettings)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: _MobileStatusPill(
+                                  label: t('自定义', 'Custom'),
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 5),
                       QueueOutputRow(
                         item: item,
                         target: outputTarget,
+                        plan: plan,
                         onMotionModeChanged: onMotionModeChanged,
                         onAppleLiveModeChanged: onAppleLiveModeChanged,
                       ),
@@ -8222,6 +8276,10 @@ class MobileQueueCard extends StatelessWidget {
                       icon: const Icon(Icons.more_vert),
                       onSelected: (action) {
                         switch (action) {
+                          case _MobileQueueAction.output:
+                            onOutputActions?.call();
+                          case _MobileQueueAction.sendOriginal:
+                            onSendOriginal?.call();
                           case _MobileQueueAction.retry:
                             onRetry();
                           case _MobileQueueAction.remove:
@@ -8229,13 +8287,33 @@ class MobileQueueCard extends StatelessWidget {
                         }
                       },
                       itemBuilder: (context) => [
-                        if (canRetry || item.isSuccessful)
+                        if (onSendOriginal != null)
+                          PopupMenuItem(
+                            value: _MobileQueueAction.sendOriginal,
+                            child: ListTile(
+                              leading: const Icon(Icons.send),
+                              title: Text(
+                                t('局域网发送原文件', 'Send original over LAN'),
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        if (canUseOutputResult(item) && onOutputActions != null)
+                          PopupMenuItem(
+                            value: _MobileQueueAction.output,
+                            child: ListTile(
+                              leading: const Icon(Icons.output_outlined),
+                              title: Text(t('成品操作', 'Output actions')),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        if (canRetry || item.isSuccessful || item.redoPending)
                           PopupMenuItem(
                             value: _MobileQueueAction.retry,
                             child: ListTile(
                               leading: const Icon(Icons.refresh),
                               title: Text(
-                                item.isSuccessful
+                                item.isSuccessful || item.redoPending
                                     ? t('重新转换', 'Re-convert')
                                     : t('重新尝试', 'Retry'),
                               ),
@@ -8264,19 +8342,9 @@ class MobileQueueCard extends StatelessWidget {
 
 enum _ImportSource { photos, files }
 
-enum _OutputAction {
-  save,
-  share,
-  reveal,
-  open,
-  details,
-  reconvert,
-  sendOutput,
-}
+enum _OutputAction { save, share, reveal, open, details, reconvert, sendOutput }
 
-enum _PendingItemAction { details, remove, sendOriginal }
-
-enum _MobileQueueAction { retry, remove }
+enum _MobileQueueAction { output, sendOriginal, retry, remove }
 
 class _MobileStatusPill extends StatelessWidget {
   final String label;
@@ -8305,14 +8373,14 @@ class _MobileStatusPill extends StatelessWidget {
 }
 
 class _PhotoCard extends StatelessWidget {
-  static final Map<String, Uint8List?> _thumbCache = {};
-
   final OutputTarget outputTarget;
   final QueueItem item;
+  final PhotoItemPlan? plan;
   final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback onRevealInput;
   final VoidCallback onRevealOutput;
+  final VoidCallback? onSendOriginal;
   final VoidCallback onRetry;
   final VoidCallback onRemove;
   final ValueChanged<MotionPhotoMode?> onMotionModeChanged;
@@ -8322,10 +8390,12 @@ class _PhotoCard extends StatelessWidget {
   const _PhotoCard({
     required this.outputTarget,
     required this.item,
+    this.plan,
     required this.isSelected,
     required this.onTap,
     required this.onRevealInput,
     required this.onRevealOutput,
+    this.onSendOriginal,
     required this.onRetry,
     required this.onRemove,
     required this.onMotionModeChanged,
@@ -8341,6 +8411,9 @@ class _PhotoCard extends StatelessWidget {
     final isDone = status == QueueItemStatus.converted;
     final isFailed = status == QueueItemStatus.failed;
     final isSkipped = status == QueueItemStatus.skippedExisting;
+    final outputDescription = plan == null
+        ? null
+        : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
 
     return GestureDetector(
       onTap: onTap,
@@ -8360,7 +8433,7 @@ class _PhotoCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _ThumbnailWidget(
+                  QueuePhotoThumbnail(
                     inputPath: item.inputPath,
                     outputPath: item.outputPath,
                     isConverted: isDone,
@@ -8394,8 +8467,7 @@ class _PhotoCard extends StatelessWidget {
                             value:
                                 item.progress != null &&
                                     item.progress!.total > 0
-                                ? item.progress!.current /
-                                      item.progress!.total
+                                ? item.progress!.current / item.progress!.total
                                 : null,
                             minHeight: 4,
                             backgroundColor: Colors.white.withAlpha(80),
@@ -8454,6 +8526,17 @@ class _PhotoCard extends StatelessWidget {
                       maxLines: 1,
                     ),
                   ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 2),
+                    child: Text(
+                      item.status.displayName,
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
                   if (item.status == QueueItemStatus.running &&
                       item.progress != null)
                     Text(
@@ -8464,21 +8547,29 @@ class _PhotoCard extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  if (item.isSuccessful)
+                  if (canUseOutputResult(item))
                     _cardAction(
                       theme,
                       Icons.check_circle,
                       onRevealOutput,
                       tooltip: t('查看输出', 'View output'),
                     ),
+                  if (onSendOriginal != null)
+                    _cardAction(
+                      theme,
+                      Icons.send,
+                      onSendOriginal!,
+                      tooltip: t('局域网发送原文件', 'Send original over LAN'),
+                    ),
                   if (isFailed ||
                       status == QueueItemStatus.cancelled ||
-                      item.isSuccessful)
+                      item.isSuccessful ||
+                      item.redoPending)
                     _cardAction(
                       theme,
                       Icons.refresh,
                       onRetry,
-                      tooltip: item.isSuccessful
+                      tooltip: item.isSuccessful || item.redoPending
                           ? t('按当前设置重新转换', 'Re-convert with current settings')
                           : t('重新尝试', 'Retry'),
                     ),
@@ -8497,11 +8588,36 @@ class _PhotoCard extends StatelessWidget {
                 ],
               ),
             ),
+            if (outputDescription != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: PhotoOutputSummary(
+                        description: outputDescription,
+                        compact: true,
+                        showStatusIcon: false,
+                      ),
+                    ),
+                    if (item.hasCustomPhotoSettings)
+                      Text(
+                        t('自定义', 'Custom'),
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: theme.colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
               child: QueueOutputRow(
                 item: item,
                 target: outputTarget,
+                plan: plan,
                 onMotionModeChanged: onMotionModeChanged,
                 onAppleLiveModeChanged: onAppleLiveModeChanged,
               ),
@@ -8527,158 +8643,6 @@ class _PhotoCard extends StatelessWidget {
       ),
     );
     return tooltip != null ? Tooltip(message: tooltip, child: button) : button;
-  }
-}
-
-class _ThumbnailWidget extends StatefulWidget {
-  final String inputPath;
-  final String? outputPath;
-
-  /// Whether to show the "source / converted" toggle chip. Disabled for tiny
-  /// thumbnails (list view) where the chip would be unusable.
-  final bool showToggle;
-
-  /// Whether this item was actually converted in this session. The "converted"
-  /// (HDR) view must only be offered when the item really went through
-  /// conversion — otherwise a pre-existing output file would wrongly show the
-  /// toggle before conversion.
-  final bool isConverted;
-
-  const _ThumbnailWidget({
-    required this.inputPath,
-    this.outputPath,
-    this.showToggle = true,
-    this.isConverted = false,
-  });
-
-  @override
-  State<_ThumbnailWidget> createState() => _ThumbnailWidgetState();
-}
-
-class _ThumbnailWidgetState extends State<_ThumbnailWidget> {
-  /// Whether to show the converted output (HDR) instead of the source.
-  /// Only meaningful on macOS where native ImageIO applies the HDR boost.
-  bool _showOutput = true;
-
-  /// The thumbnail Future is created once per (path) and held here so
-  /// rebuilds of the parent (e.g. conversion progress updates) do not hand
-  /// FutureBuilder a fresh Future every frame — that resets the async state
-  /// and makes the image blink (waiting → done each rebuild).
-  Future<Uint8List?>? _thumbFuture;
-
-  /// Last successfully loaded thumbnail. Used as `initialData` when the path
-  /// changes (e.g. a conversion finishes and _displayPath switches from the
-  /// input to the output), so the image stays visible instead of flashing a
-  /// placeholder while the new thumbnail loads.
-  Uint8List? _lastThumb;
-
-  @override
-  void didUpdateWidget(_ThumbnailWidget oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // Only reset the cached thumbnail when the *input* photo changes. The
-    // converted output is the same photo, so switching _displayPath to it
-    // (isConverted false→true) must not force a reload — that makes the
-    // thumbnail blink for a couple of seconds after conversion completes.
-    if (oldWidget.inputPath != widget.inputPath) {
-      _thumbFuture = null;
-      _lastThumb = null;
-    }
-  }
-
-  /// The path to render: only show the converted output when this item was
-  /// actually converted this session (isConverted). Otherwise a stale output
-  /// file from a previous run would mask the source thumbnail.
-  String get _displayPath {
-    final out = widget.outputPath;
-    if (widget.isConverted &&
-        _showOutput &&
-        out != null &&
-        out.isNotEmpty &&
-        File(out).existsSync()) {
-      return out;
-    }
-    return widget.inputPath;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final path = _displayPath;
-    final hasOutput =
-        widget.isConverted &&
-        widget.outputPath != null &&
-        widget.outputPath!.isNotEmpty &&
-        File(widget.outputPath!).existsSync();
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        FutureBuilder<Uint8List?>(
-          initialData: _lastThumb,
-          future: _thumbFuture ??= _PhotoCard._thumbCache.containsKey(path)
-              ? Future.value(_PhotoCard._thumbCache[path])
-              : XdRemuxService.getThumbnail(path, maxPixelSize: 512).then((t) {
-                  _PhotoCard._thumbCache[path] = t;
-                  return t;
-                }),
-          builder: (context, snapshot) {
-            final data = snapshot.data;
-            if (data != null) {
-              _lastThumb = data;
-              return Image.memory(
-                data,
-                fit: BoxFit.cover,
-                width: double.infinity,
-                height: double.infinity,
-              );
-            }
-            return Container(
-              color: theme.colorScheme.surfaceContainerHighest,
-              child: const Center(
-                child: Icon(Icons.photo, size: 32, color: Colors.grey),
-              ),
-            );
-          },
-        ),
-        // Source / converted toggle — macOS only, and only once a converted
-        // output exists. Lets you A/B the HDR result against the original.
-        // Bottom-right so it does not clash with the status badge (bottom-left).
-        if (Platform.isMacOS && hasOutput && widget.showToggle)
-          Positioned(
-            right: 6,
-            bottom: 6,
-            child: InkWell(
-              onTap: () => setState(() => _showOutput = !_showOutput),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.black.withAlpha(180),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _showOutput ? Icons.hdr_on : Icons.photo_outlined,
-                      size: 12,
-                      color: Colors.white,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _showOutput ? t('转换后', 'After') : t('源', 'Source'),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
   }
 }
 
