@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 
+Text _selectedDropdownLabel(String label) =>
+    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false);
+
 class PhotoOutputTargetField extends StatelessWidget {
   final OutputTarget value;
   final bool enabled;
@@ -27,6 +30,12 @@ class PhotoOutputTargetField extends StatelessWidget {
         if (useDropdown) {
           return DropdownButtonFormField<OutputTarget>(
             initialValue: value,
+            isExpanded: true,
+            isDense: false,
+            selectedItemBuilder: (_) => [
+              for (final target in OutputTarget.values)
+                _selectedDropdownLabel(target.appTitle),
+            ],
             decoration: InputDecoration(
               labelText: t('输出目标', 'Output target'),
               border: const OutlineInputBorder(),
@@ -104,13 +113,16 @@ class _PhotoQualitySliderState extends State<PhotoQualitySlider> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 2,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               t('主图质量', 'Primary image quality'),
               style: theme.textTheme.titleSmall,
             ),
-            const Spacer(),
             Text(
               '$shown',
               style: theme.textTheme.titleSmall?.copyWith(
@@ -425,6 +437,11 @@ class PhotoAppleLiveModeField extends StatelessWidget {
       children: [
         DropdownButtonFormField<String>(
           initialValue: value,
+          isExpanded: true,
+          isDense: false,
+          selectedItemBuilder: (_) => [
+            for (final (_, label, _) in entries) _selectedDropdownLabel(label),
+          ],
           decoration: InputDecoration(
             labelText: t('实况处理', 'Live Photo handling'),
             border: const OutlineInputBorder(),
@@ -514,6 +531,11 @@ class PhotoMotionModeField extends StatelessWidget {
       children: [
         DropdownButtonFormField<String>(
           initialValue: value,
+          isExpanded: true,
+          isDense: false,
+          selectedItemBuilder: (_) => [
+            for (final (_, label, _) in entries) _selectedDropdownLabel(label),
+          ],
           decoration: InputDecoration(
             labelText: t('动态照片处理', 'Motion Photo handling'),
             border: const OutlineInputBorder(),

@@ -792,24 +792,42 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
           if (!showEditor)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      t(
-                        '当前照片已完成。展开编辑后，首次实际修改会把它标记为待重做。',
-                        'This photo is complete. Expanding the editor marks it for redo only after the first actual change.',
-                      ),
+              child: LayoutBuilder(
+                builder: (context, noticeConstraints) {
+                  final notice = Text(
+                    t(
+                      '当前照片已完成。展开编辑后，首次实际修改会把它标记为待重做。',
+                      'This photo is complete. Expanding the editor marks it for redo only after the first actual change.',
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
+                  );
+                  final editButton = FilledButton.tonal(
                     onPressed: widget.host.canEditQueue
                         ? () => setState(() => _editingCompleted = true)
                         : null,
                     child: Text(t('重新设置', 'Edit settings')),
-                  ),
-                ],
+                  );
+                  if (noticeConstraints.maxWidth < 420 ||
+                      scaler.scale(16) > 24) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        notice,
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: editButton,
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: notice),
+                      const SizedBox(width: 8),
+                      editButton,
+                    ],
+                  );
+                },
               ),
             )
           else ...[
@@ -1370,36 +1388,33 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                       ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(20, 10, 8, 10),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  t('照片详情', 'Photo details'),
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  item.fileName,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ],
+                      child: LayoutBuilder(
+                        builder: (context, headerConstraints) {
+                          final compactHeader =
+                              narrow ||
+                              scaler.scale(16) > 24 ||
+                              headerConstraints.maxWidth < 520;
+                          final heading = Text(
+                            t('照片详情', 'Photo details'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            softWrap: false,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          photoDetailChip(
+                          );
+                          final fileName = Text(
+                            item.fileName,
+                            maxLines: compactHeader ? 1 : 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall,
+                          );
+                          final status = photoDetailChip(
                             theme,
                             item.status.displayName,
                             color: photoStatusColor(item.status),
-                          ),
-                          PopupMenuButton<String>(
+                          );
+                          final menu = PopupMenuButton<String>(
                             tooltip: t('更多', 'More'),
                             icon: const Icon(Icons.more_vert),
                             onSelected: (value) {
@@ -1456,13 +1471,56 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                                   ),
                                 ),
                             ],
-                          ),
-                          IconButton(
+                          );
+                          final close = IconButton(
                             tooltip: t('关闭', 'Close'),
                             onPressed: () => Navigator.of(context).pop(),
                             icon: const Icon(Icons.close),
-                          ),
-                        ],
+                          );
+                          if (compactHeader) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(child: heading),
+                                    const SizedBox(width: 8),
+                                    Flexible(fit: FlexFit.loose, child: status),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                fileName,
+                                const SizedBox(height: 4),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [menu, close],
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    heading,
+                                    const SizedBox(height: 2),
+                                    fileName,
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              status,
+                              menu,
+                              close,
+                            ],
+                          );
+                        },
                       ),
                     ),
                     const Divider(height: 1),
