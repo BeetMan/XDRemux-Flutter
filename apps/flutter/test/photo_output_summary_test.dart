@@ -1,7 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/models/checkpoint_model.dart';
+import 'package:xdremux/services/checkpoint_service.dart';
+import 'package:xdremux/services/output_export_service.dart';
 import 'package:xdremux/services/photo_execution.dart';
 import 'package:xdremux/widgets/photo_output_summary.dart';
 
@@ -74,6 +78,14 @@ void main() {
       );
       expect(
         description.artifactPaths.any((path) => path.endsWith('.mov')),
+        isTrue,
+      );
+      expect(description.artifactPaths, contains(description.fullPath));
+      expect(description.fullPath, contains('.pvt${Platform.pathSeparator}'));
+      expect(
+        description.artifactPaths.any(
+          (path) => path.toLowerCase().endsWith('.pvt'),
+        ),
         isTrue,
       );
     },
@@ -189,4 +201,306 @@ void main() {
     expect(description.artifactPaths, [queueItem.inputPath]);
     expect(description.detail, contains('按策略不转换'));
   });
+
+  test('actual Google JPEG result lists only the current generated file', () {
+    final queueItem = item(applePair: true)
+      ..status = QueueItemStatus.converted
+      ..outputPath = '${temp.path}/out/photo_MP.jpg'
+      ..completedAppleLivePhotoMode = AppleLivePhotoMode.googleJpeg
+      ..completedTarget = OutputTarget.hdrJpeg;
+    queueItem.publishedOutputPaths.addAll([
+      '${temp.path}/out/photo_iso.heic',
+      '${temp.path}/out/photo_iso.mov',
+      queueItem.outputPath,
+    ]);
+
+    final description = describePhotoOutput(
+      queueItem,
+      planFor(queueItem, config(OutputTarget.hdrJpeg)),
+      actualResult: true,
+    );
+
+    expect(description.detail, contains('单文件'));
+    expect(description.artifactPaths, currentOutputFilePaths(queueItem));
+    expect(description.artifactPaths, [queueItem.outputPath]);
+    expect(
+      description.artifactPaths.any((path) => path.endsWith('photo_iso.mov')),
+      isFalse,
+    );
+  });
+
+  test(
+    'split motion redone as a still drops historical videos from the result',
+    () {
+      final queueItem =
+          item(embeddedMotion: true, streamCount: 2, separatePrimaryVideo: true)
+            ..status = QueueItemStatus.converted
+            ..outputPath = '${temp.path}/out/photo_iso.heic'
+            ..completedTarget = OutputTarget.appleHeic
+            ..completedMotionPhotoMode = MotionPhotoMode.still;
+      queueItem.publishedOutputPaths.addAll([
+        '${temp.path}/out/photo_iso.heic',
+        '${temp.path}/out/photo_iso.motion.mp4',
+        '${temp.path}/out/photo_iso.primary.mp4',
+      ]);
+
+      final description = describePhotoOutput(
+        queueItem,
+        planFor(queueItem, config(OutputTarget.appleHeic)),
+        actualResult: true,
+      );
+
+      expect(description.artifactPaths, [queueItem.outputPath]);
+      expect(description.detail, contains('单个 HEIC 文件'));
+      expect(description.detail, isNot(contains('拆分视频')));
+    },
+  );
+
+  test('redo-pending split result keeps the captured generation videos', () {
+    final queueItem =
+        item(embeddedMotion: true, streamCount: 2, separatePrimaryVideo: true)
+          ..status = QueueItemStatus.converted
+          ..outputPath = '${temp.path}/out/photo_iso.heic'
+          ..completedTarget = OutputTarget.appleHeic
+          ..completedMotionPhotoMode = MotionPhotoMode.stillAndVideo;
+    final splitStill = queueItem.outputPath;
+    queueItem.publishedOutputPaths.addAll([
+      splitStill,
+      '${temp.path}/out/photo_iso.motion.mp4',
+      '${temp.path}/out/photo_iso.primary.mp4',
+    ]);
+    queueItem.markTerminalForRedo();
+    queueItem.overrideMotionPhotoMode(MotionPhotoMode.still);
+    queueItem.outputPath = '${temp.path}/out/photo_new.jpg';
+
+    final description = describePhotoOutput(
+      queueItem,
+      planFor(queueItem, config(OutputTarget.hdrJpeg)),
+      actualResult: true,
+    );
+
+    expect(description.fullPath, splitStill);
+    expect(description.artifactPaths, currentOutputFilePaths(queueItem));
+    expect(
+      description.artifactPaths.where((path) => path.endsWith('.mp4')),
+      hasLength(2),
+    );
+    expect(description.detail, contains('2 个拆分视频'));
+    expect(description.artifactPaths, isNot(contains(queueItem.outputPath)));
+  });
+
+  test('bundled Live Photo redo uses the captured package path', () {
+    final bundle = '${temp.path}/out/photo_iso.pvt';
+    final bundledStill = '$bundle${Platform.pathSeparator}photo_iso.heic';
+    final bundledMovie = '$bundle${Platform.pathSeparator}photo_iso.mov';
+    final metadata = '$bundle${Platform.pathSeparator}metadata.plist';
+    final queueItem = item(applePair: true)
+      ..status = QueueItemStatus.converted
+      ..outputPath = bundledStill
+      ..completedTarget = OutputTarget.appleHeic
+      ..completedAppleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto
+      ..completedPhotoOptions = const PhotoOptions(
+        outputTarget: OutputTarget.appleHeic,
+      );
+    queueItem.publishedOutputPaths.addAll([
+      bundle,
+      bundledStill,
+      bundledMovie,
+      metadata,
+    ]);
+    queueItem.markTerminalForRedo();
+    queueItem.overrideAppleLivePhotoMode(AppleLivePhotoMode.googleJpeg);
+    queueItem.outputPath = '${temp.path}/out/photo_MP.jpg';
+
+    final description = describePhotoOutput(
+      queueItem,
+      planFor(queueItem, config(OutputTarget.hdrJpeg)),
+      actualResult: true,
+    );
+
+    expect(description.fullPath, bundledStill);
+    expect(description.detail, contains('.pvt 实况照片包'));
+    expect(description.artifactPaths, [
+      bundle,
+      bundledStill,
+      bundledMovie,
+      metadata,
+    ]);
+    expect(description.artifactPaths, isNot(contains(queueItem.outputPath)));
+  });
+
+  test('checkpoint restart preserves bundled redo provenance and display', () {
+    final bundle = '${temp.path}/out/photo_iso.pvt';
+    final bundledStill = '$bundle${Platform.pathSeparator}photo_iso.heic';
+    final bundledMovie = '$bundle${Platform.pathSeparator}photo_iso.mov';
+    final metadata = '$bundle${Platform.pathSeparator}metadata.plist';
+    final queueItem = item(applePair: true)
+      ..status = QueueItemStatus.converted
+      ..outputPath = bundledStill
+      ..completedTarget = OutputTarget.appleHeic
+      ..completedAppleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto
+      ..completedPhotoOptions = const PhotoOptions(
+        outputTarget: OutputTarget.appleHeic,
+      );
+    queueItem.publishedOutputPaths.addAll([
+      bundle,
+      bundledStill,
+      bundledMovie,
+      metadata,
+    ]);
+    queueItem.markTerminalForRedo();
+    queueItem.overrideAppleLivePhotoMode(AppleLivePhotoMode.googleJpeg);
+    queueItem.outputPath = '${temp.path}/out/photo_MP.jpg';
+
+    final wire =
+        jsonDecode(
+              jsonEncode(
+                CheckpointService.createItemsFromQueue([
+                  queueItem,
+                ]).single.toJson(),
+              ),
+            )
+            as Map<String, dynamic>;
+    final restored = CheckpointService.queueItemFromCheckpoint(
+      CheckpointItem.fromJson(wire),
+      config(OutputTarget.hdrJpeg),
+      fallbackId: 'restored-photo',
+      fallbackDir: '${temp.path}/out',
+    );
+
+    expect(restored.redoPending, isTrue);
+    expect(restored.redoResultPath, bundledStill);
+    expect(restored.outputPath, isNot(bundledStill));
+    final description = describePhotoOutput(
+      restored,
+      planFor(restored, config(OutputTarget.hdrJpeg)),
+      actualResult: true,
+    );
+    expect(description.fullPath, bundledStill);
+    expect(description.detail, contains('.pvt 实况照片包'));
+    expect(description.artifactPaths, [
+      bundle,
+      bundledStill,
+      bundledMovie,
+      metadata,
+    ]);
+  });
+
+  test(
+    'planned 4:4:4 wording is limited to newly encoded non-ISO gain maps',
+    () {
+      final nonIso = item()..hdrKind = 'apple';
+      final global = config(OutputTarget.appleHeic)..gainMap444 = true;
+      var description = describePhotoOutput(nonIso, planFor(nonIso, global));
+      expect(description.summary, contains('增益图 4:4:4'));
+
+      global.gainMap444 = false;
+      description = describePhotoOutput(nonIso, planFor(nonIso, global));
+      expect(description.summary, isNot(contains('4:4:4')));
+
+      final iso = item()..hdrKind = 'iso';
+      global.gainMap444 = true;
+      description = describePhotoOutput(iso, planFor(iso, global));
+      expect(description.summary, isNot(contains('4:4:4')));
+    },
+  );
+
+  test(
+    'completed ISO passthrough omits sampling with styles across restart',
+    () {
+      final queueItem = item()
+        ..hdrKind = 'iso'
+        ..status = QueueItemStatus.converted
+        ..completedTarget = OutputTarget.appleHeic
+        ..completedPhotoOptions = const PhotoOptions(
+          outputTarget: OutputTarget.appleHeic,
+          applePhotographicStyles3: true,
+          applePortrait: true,
+          gainMap444: true,
+        );
+      queueItem.publishedOutputPaths.add(queueItem.outputPath);
+
+      for (final enabled in [false, true]) {
+        final global = config(OutputTarget.appleHeic)..gainMap444 = enabled;
+        final description = describePhotoOutput(
+          queueItem,
+          planFor(queueItem, global),
+          actualResult: true,
+        );
+        expect(description.summary, contains('摄影风格 3'));
+        expect(description.summary, contains('人像'));
+        expect(description.summary, isNot(contains('4:4:4')));
+      }
+
+      final wire =
+          jsonDecode(
+                jsonEncode(
+                  CheckpointService.createItemsFromQueue([
+                    queueItem,
+                  ]).single.toJson(),
+                ),
+              )
+              as Map<String, dynamic>;
+      final restored = CheckpointService.queueItemFromCheckpoint(
+        CheckpointItem.fromJson(wire),
+        config(OutputTarget.appleHeic),
+        fallbackId: 'restored-photo',
+        fallbackDir: '${temp.path}/out',
+      );
+      final description = describePhotoOutput(
+        restored,
+        planFor(restored, config(OutputTarget.appleHeic)..gainMap444 = false),
+        actualResult: true,
+      );
+      expect(restored.completedPhotoOptions?.gainMap444, isTrue);
+      expect(description.summary, isNot(contains('4:4:4')));
+    },
+  );
+
+  test('redo-pending ISO previous result does not advertise 4:4:4', () {
+    final queueItem = item()
+      ..hdrKind = 'iso'
+      ..status = QueueItemStatus.converted
+      ..completedTarget = OutputTarget.appleHeic
+      ..completedPhotoOptions = const PhotoOptions(
+        outputTarget: OutputTarget.appleHeic,
+        gainMap444: true,
+      );
+    final previousOutput = queueItem.outputPath;
+    queueItem.publishedOutputPaths.add(previousOutput);
+    queueItem.markTerminalForRedo();
+    queueItem.outputPath = '${temp.path}/out/photo_new.heic';
+
+    final description = describePhotoOutput(
+      queueItem,
+      planFor(queueItem, config(OutputTarget.appleHeic)..gainMap444 = false),
+      actualResult: true,
+    );
+
+    expect(description.fullPath, previousOutput);
+    expect(description.summary, isNot(contains('4:4:4')));
+  });
+
+  test(
+    'completed non-ISO output does not present preference as measured sampling',
+    () {
+      final queueItem = item()
+        ..hdrKind = 'apple'
+        ..status = QueueItemStatus.converted
+        ..completedTarget = OutputTarget.appleHeic
+        ..completedPhotoOptions = const PhotoOptions(
+          outputTarget: OutputTarget.appleHeic,
+          gainMap444: true,
+        );
+      queueItem.publishedOutputPaths.add(queueItem.outputPath);
+
+      final description = describePhotoOutput(
+        queueItem,
+        planFor(queueItem, config(OutputTarget.appleHeic)),
+        actualResult: true,
+      );
+
+      expect(description.summary, isNot(contains('4:4:4')));
+    },
+  );
 }

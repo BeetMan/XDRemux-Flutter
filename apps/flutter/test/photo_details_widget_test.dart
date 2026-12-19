@@ -531,6 +531,52 @@ void main() {
     },
   );
 
+  testWidgets('bundled Live Photo result shows package metadata and members', (
+    tester,
+  ) async {
+    final item = detailsItem(temp, appleLivePair: true);
+    final config = detailsConfig(OutputTarget.appleHeic)
+      ..outputDirectory = '${temp.path}/out';
+    final host = FakePhotoDetailsHost(
+      item,
+      config,
+      fallbackDir: '${temp.path}/out',
+    );
+    final bundle = '${temp.path}/out/photo_iso.pvt';
+    final bundledStill = '$bundle${Platform.pathSeparator}photo_iso.heic';
+    final bundledMovie = '$bundle${Platform.pathSeparator}photo_iso.mov';
+    final metadata = '$bundle${Platform.pathSeparator}metadata.plist';
+    item
+      ..status = QueueItemStatus.converted
+      ..outputPath = bundledStill
+      ..completedTarget = OutputTarget.appleHeic
+      ..completedAppleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto;
+    item.publishedOutputPaths.addAll([
+      bundle,
+      bundledStill,
+      bundledMovie,
+      metadata,
+    ]);
+    host.notify();
+
+    await pumpDetails(tester, host, size: const Size(1024, 1000));
+
+    expect(find.text('实况照片包'), findsOneWidget);
+    expect(find.text('组成文件'), findsNWidgets(3));
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is SelectableText && widget.data == bundle,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is SelectableText && widget.data == metadata,
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets(
     'running and successful states expose the correct independent actions',
     (tester) async {

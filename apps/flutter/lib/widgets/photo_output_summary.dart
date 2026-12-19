@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
+import '../services/output_export_service.dart';
 import '../services/photo_execution.dart';
 
 String photoOutputFileName(String path) {
@@ -99,7 +102,7 @@ String photoOutputSummaryText(
     if (portrait) {
       parts.add(t('人像', 'Portrait'));
     }
-    if (gainMap444) {
+    if (gainMap444 && !actualResult && item.hdrKind != 'iso') {
       parts.add(t('增益图 4:4:4', 'Gain map 4:4:4'));
     }
   }
@@ -135,10 +138,22 @@ PhotoOutputDescription describePhotoOutput(
   bool? actualUsesInput,
   List<String>? actualArtifactPaths,
 }) {
-  final usesInput = actualResult && (actualUsesInput ?? item.actionUsesInput);
+  final usesInput =
+      actualResult && (actualUsesInput ?? resultUsesInputFor(item));
+  String? plannedStillPath;
+  for (final artifact in plan.artifacts) {
+    if (artifact.role == PhotoOutputArtifactRole.still ||
+        artifact.role == PhotoOutputArtifactRole.liveBundleStill) {
+      plannedStillPath = artifact.path;
+      break;
+    }
+  }
   final fullPath = usesInput
       ? item.inputPath
-      : (actualOutputPath ?? item.outputPath);
+      : (actualOutputPath ??
+            (actualResult
+                ? resultOutputPathFor(item)
+                : plannedStillPath ?? plan.publishedOutputPath));
   final summary = photoOutputSummaryText(
     item,
     plan.resolution,
@@ -158,11 +173,37 @@ PhotoOutputDescription describePhotoOutput(
       ? List<String>.of(actualArtifactPaths)
       : usesInput
       ? <String>[item.inputPath]
-      : actualResult && item.publishedOutputPaths.isNotEmpty
-      ? List<String>.of(item.publishedOutputPaths)
+      : actualResult
+      ? currentOutputFilePaths(item)
       : [for (final artifact in plan.artifacts) artifact.path];
   if (!usesInput && artifactPaths.isEmpty && item.outputPath.isNotEmpty) {
     artifactPaths = [item.outputPath];
+  }
+  final describedAppleLiveMode = actualResult
+      ? item.completedAppleLivePhotoMode ?? item.appleLivePhotoMode
+      : plan.appleLivePhotoMode;
+  final describedMotionMode = actualResult
+      ? item.completedMotionPhotoMode ?? item.motionPhotoMode
+      : plan.motionPhotoMode;
+  final isLivePhotoOutput =
+      (item.hasAppleLivePair &&
+          describedAppleLiveMode == AppleLivePhotoMode.appleLivePhoto) ||
+      (item.motionPhoto != null &&
+          describedMotionMode == MotionPhotoMode.livePhotoPair);
+  final liveBundle = !usesInput && isLivePhotoOutput
+      ? livePhotoBundleDir(fullPath)
+      : null;
+  if (liveBundle != null) {
+    artifactPaths = [
+      liveBundle,
+      ...artifactPaths,
+      '$liveBundle${Platform.pathSeparator}metadata.plist',
+    ];
+    final seen = <String>{};
+    artifactPaths = [
+      for (final path in artifactPaths)
+        if (seen.add(path)) path,
+    ];
   }
 
   String detail;
@@ -177,34 +218,20 @@ PhotoOutputDescription describePhotoOutput(
             'Skipped by policy; file actions use the original photo.',
           );
   } else if (item.hasAppleLivePair &&
-      (actualResult
-              ? item.completedAppleLivePhotoMode
-              : plan.appleLivePhotoMode) ==
-          AppleLivePhotoMode.googleJpeg) {
+      describedAppleLiveMode == AppleLivePhotoMode.googleJpeg) {
     detail = t('单文件，内含动态视频。', 'Single file with the motion video embedded.');
   } else if (item.hasAppleLivePair &&
-      (actualResult
-              ? item.completedAppleLivePhotoMode
-              : plan.appleLivePhotoMode) ==
-          AppleLivePhotoMode.googleHeic) {
+      describedAppleLiveMode == AppleLivePhotoMode.googleHeic) {
     detail = t(
       '单文件，内含无损静帧和动态视频。',
       'Single file with a lossless still and the motion video embedded.',
     );
   } else if ((item.hasAppleLivePair &&
-          (actualResult
-                  ? item.completedAppleLivePhotoMode
-                  : plan.appleLivePhotoMode) ==
-              AppleLivePhotoMode.appleLivePhoto) ||
+          describedAppleLiveMode == AppleLivePhotoMode.appleLivePhoto) ||
       (item.motionPhoto != null &&
-          (actualResult
-                  ? item.completedMotionPhotoMode
-                  : plan.motionPhotoMode) ==
-              MotionPhotoMode.livePhotoPair)) {
+          describedMotionMode == MotionPhotoMode.livePhotoPair)) {
     final bundled = actualResult
-        ? RegExp(
-            r'[^/\\]+\.pvt/',
-          ).hasMatch(item.outputPath.replaceAll('\\', '/'))
+        ? livePhotoBundleDir(fullPath) != null
         : plan.effectiveConfig.livePhotoBundle;
     detail = bundled
         ? t(
@@ -216,8 +243,7 @@ PhotoOutputDescription describePhotoOutput(
             'Paired HEIC + MOV files; keep both files together when importing.',
           );
   } else if (item.motionPhoto != null &&
-      (actualResult ? item.completedMotionPhotoMode : plan.motionPhotoMode) ==
-          MotionPhotoMode.stillAndVideo) {
+      describedMotionMode == MotionPhotoMode.stillAndVideo) {
     final videos = artifactPaths
         .where(
           (path) =>

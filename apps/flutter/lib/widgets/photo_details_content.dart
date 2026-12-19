@@ -940,33 +940,49 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       );
     }
 
-    List<Widget> outputRows(PhotoOutputDescription description) => [
-      photoDetailRow(
-        theme,
-        t('文件名', 'File name'),
-        description.fileName,
-        selectable: true,
-      ),
-      photoDetailRow(theme, t('形式', 'Packaging'), description.detail),
-      photoDetailRow(
-        theme,
-        t('完整路径', 'Full path'),
-        description.fullPath,
-        selectable: true,
-      ),
-      ...[
-        for (final artifactPath in description.artifactPaths.where(
-          (path) => !path.toLowerCase().endsWith('.pvt'),
-        ))
-          if (description.artifactPaths.length > 1)
-            photoDetailRow(
-              theme,
-              t('组成文件', 'Output file'),
-              artifactPath,
-              selectable: true,
-            ),
-      ],
-    ];
+    List<Widget> outputRows(PhotoOutputDescription description) {
+      String? bundlePath;
+      for (final artifactPath in description.artifactPaths) {
+        if (artifactPath.toLowerCase().endsWith('.pvt')) {
+          bundlePath = artifactPath;
+          break;
+        }
+      }
+      return [
+        photoDetailRow(
+          theme,
+          t('文件名', 'File name'),
+          description.fileName,
+          selectable: true,
+        ),
+        photoDetailRow(theme, t('形式', 'Packaging'), description.detail),
+        photoDetailRow(
+          theme,
+          t('完整路径', 'Full path'),
+          description.fullPath,
+          selectable: true,
+        ),
+        if (bundlePath != null)
+          photoDetailRow(
+            theme,
+            t('实况照片包', 'Live Photo bundle'),
+            bundlePath,
+            selectable: true,
+          ),
+        ...[
+          for (final artifactPath in description.artifactPaths.where(
+            (path) => path != bundlePath,
+          ))
+            if (description.artifactPaths.length > 1)
+              photoDetailRow(
+                theme,
+                t('组成文件', 'Output file'),
+                artifactPath,
+                selectable: true,
+              ),
+        ],
+      ];
+    }
 
     Widget resultActions() {
       final canUseResult = canUseOutputResult(item);
