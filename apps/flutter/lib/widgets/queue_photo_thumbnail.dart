@@ -1,0 +1,134 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+
+import '../l10n/l10n.dart';
+import '../services/xdremux_service.dart';
+
+class QueuePhotoThumbnail extends StatefulWidget {
+  static final Map<String, Uint8List?> cache = {};
+
+  final String inputPath;
+  final String? outputPath;
+  final bool showToggle;
+  final bool isConverted;
+
+  const QueuePhotoThumbnail({
+    super.key,
+    required this.inputPath,
+    this.outputPath,
+    this.showToggle = true,
+    this.isConverted = false,
+  });
+
+  @override
+  State<QueuePhotoThumbnail> createState() => _QueuePhotoThumbnailState();
+}
+
+class _QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
+  bool _showOutput = true;
+  Future<Uint8List?>? _thumbFuture;
+  Uint8List? _lastThumb;
+
+  @override
+  void didUpdateWidget(QueuePhotoThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.inputPath != widget.inputPath) {
+      _thumbFuture = null;
+      _lastThumb = null;
+    }
+  }
+
+  String get _displayPath {
+    final out = widget.outputPath;
+    if (widget.isConverted &&
+        _showOutput &&
+        out != null &&
+        out.isNotEmpty &&
+        File(out).existsSync()) {
+      return out;
+    }
+    return widget.inputPath;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final path = _displayPath;
+    final hasOutput =
+        widget.isConverted &&
+        widget.outputPath != null &&
+        widget.outputPath!.isNotEmpty &&
+        File(widget.outputPath!).existsSync();
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FutureBuilder<Uint8List?>(
+          initialData: _lastThumb,
+          future: _thumbFuture ??= QueuePhotoThumbnail.cache.containsKey(path)
+              ? Future.value(QueuePhotoThumbnail.cache[path])
+              : XdRemuxService.getThumbnail(path, maxPixelSize: 512).then((
+                  thumb,
+                ) {
+                  QueuePhotoThumbnail.cache[path] = thumb;
+                  return thumb;
+                }),
+          builder: (context, snapshot) {
+            final data = snapshot.data;
+            if (data != null) {
+              _lastThumb = data;
+              return Image.memory(
+                data,
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+              );
+            }
+            return Container(
+              color: theme.colorScheme.surfaceContainerHighest,
+              child: const Center(
+                child: Icon(Icons.photo, size: 32, color: Colors.grey),
+              ),
+            );
+          },
+        ),
+        if (Platform.isMacOS && hasOutput && widget.showToggle)
+          Positioned(
+            right: 6,
+            bottom: 6,
+            child: InkWell(
+              onTap: () => setState(() => _showOutput = !_showOutput),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withAlpha(180),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _showOutput ? Icons.hdr_on : Icons.photo_outlined,
+                      size: 12,
+                      color: Colors.white,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      _showOutput ? t('转换后', 'After') : t('源', 'Source'),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
