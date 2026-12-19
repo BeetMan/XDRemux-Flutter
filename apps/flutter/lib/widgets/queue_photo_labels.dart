@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
+import '../services/photo_execution.dart';
 
 /// The badges describe the input even after the user changes the output.
 class QueueSourceLabels extends StatelessWidget {
@@ -98,21 +99,24 @@ class QueueOutputRow extends StatelessWidget {
     super.key,
     required this.item,
     required this.target,
+    this.plan,
     required this.onMotionModeChanged,
     this.onAppleLiveModeChanged,
   });
 
   final QueueItem item;
   final OutputTarget target;
+  final PhotoItemPlan? plan;
   final ValueChanged<MotionPhotoMode?> onMotionModeChanged;
   final ValueChanged<AppleLivePhotoMode?>? onAppleLiveModeChanged;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final editedTarget = plan?.resolution.outputTarget ?? target;
     final output = item.status == QueueItemStatus.pending
-        ? target
-        : item.completedTarget ?? target;
+        ? editedTarget
+        : item.completedTarget ?? editedTarget;
     final editable =
         item.status == QueueItemStatus.pending ||
         item.status == QueueItemStatus.failed;

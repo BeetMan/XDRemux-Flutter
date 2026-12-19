@@ -33,18 +33,19 @@ class CheckpointHeader {
   });
 
   Map<String, dynamic> toJson() => {
-        'type': 'header',
-        'configHash': configHash,
-        'totalJobs': totalJobs,
-        'startedAt': startedAt.toIso8601String(),
-        'appVersion': appVersion,
-      };
+    'type': 'header',
+    'configHash': configHash,
+    'totalJobs': totalJobs,
+    'startedAt': startedAt.toIso8601String(),
+    'appVersion': appVersion,
+  };
 
   factory CheckpointHeader.fromJson(Map<String, dynamic> json) {
     return CheckpointHeader(
       configHash: json['configHash'] as String? ?? '',
       totalJobs: json['totalJobs'] as int? ?? 0,
-      startedAt: DateTime.tryParse(json['startedAt'] as String? ?? '') ??
+      startedAt:
+          DateTime.tryParse(json['startedAt'] as String? ?? '') ??
           DateTime.now(),
       appVersion: json['appVersion'] as String? ?? '',
     );
@@ -132,10 +133,17 @@ class CheckpointItem {
   /// bypass skip-existing until a new output is published.
   bool redoPending;
 
+  /// Primary file of the successful result retained while a redo is pending.
+  /// Null means there is no addressable previous result (or a legacy record
+  /// whose ownership cannot be reconstructed safely).
+  String? redoResultPath;
+  bool redoResultUsesInput;
+
   /// Modes and paths that describe the last real published output. These are
   /// execution facts, not edits, so inherited items remain inherited.
   String? completedAppleLivePhotoMode;
   String? completedMotionPhotoMode;
+  PhotoOptions? completedPhotoOptions;
   final List<String> publishedOutputPaths;
 
   CheckpointItem({
@@ -168,8 +176,11 @@ class CheckpointItem {
     this.motionPhotoModeOverride,
     this.admissionIssue,
     this.redoPending = false,
+    this.redoResultPath,
+    this.redoResultUsesInput = false,
     this.completedAppleLivePhotoMode,
     this.completedMotionPhotoMode,
+    this.completedPhotoOptions,
     List<String>? publishedOutputPaths,
   }) : publishedOutputPaths = List<String>.of(
          publishedOutputPaths ?? const <String>[],
@@ -208,10 +219,14 @@ class CheckpointItem {
     'appleLivePhotoModeOverride': appleLivePhotoModeOverride?.name,
     'admissionIssue': admissionIssue?.toJson(),
     'redoPending': redoPending,
+    if (redoResultPath != null) 'redoResultPath': redoResultPath,
+    if (redoResultPath != null) 'redoResultUsesInput': redoResultUsesInput,
     if (completedAppleLivePhotoMode != null)
       'completedAppleLivePhotoMode': completedAppleLivePhotoMode,
     if (completedMotionPhotoMode != null)
       'completedMotionPhotoMode': completedMotionPhotoMode,
+    if (completedPhotoOptions != null)
+      'completedPhotoOptions': completedPhotoOptions!.toJson(),
     'publishedOutputPaths': publishedOutputPaths,
     if (queueId != null) 'queueId': queueId,
     if (appleLiveMoviePath != null) 'appleLiveMoviePath': appleLiveMoviePath,
@@ -243,8 +258,8 @@ class CheckpointItem {
       final appleLiveMoviePath = json['appleLiveMoviePath'] as String?;
       appleLiveOverride =
           appleLiveMoviePath != null && appleLiveMoviePath.isNotEmpty
-              ? AppleLivePhotoModeSelection.fromMode(legacyAppleMode)
-              : null;
+          ? AppleLivePhotoModeSelection.fromMode(legacyAppleMode)
+          : null;
       motionOverride = json['motionPhoto'] is Map
           ? _enumByName(
               MotionPhotoMode.values,
@@ -281,10 +296,9 @@ class CheckpointItem {
       huaweiPortrait: json['huaweiPortrait'] != null
           ? Map<String, dynamic>.from(json['huaweiPortrait'] as Map)
           : null,
-      motionPhoto:
-          json['motionPhoto'] != null
-              ? Map<String, dynamic>.from(json['motionPhoto'] as Map)
-              : null,
+      motionPhoto: json['motionPhoto'] != null
+          ? Map<String, dynamic>.from(json['motionPhoto'] as Map)
+          : null,
       motionPhotoMode: json['motionPhotoMode'] as String? ?? 'livePhotoPair',
       appleLiveMoviePath: json['appleLiveMoviePath'] as String?,
       queueId: json['queueId'] as String?,
@@ -298,9 +312,16 @@ class CheckpointItem {
             )
           : null,
       redoPending: json['redoPending'] == true,
+      redoResultPath: json['redoResultPath'] as String?,
+      redoResultUsesInput: json['redoResultUsesInput'] == true,
       completedAppleLivePhotoMode:
           json['completedAppleLivePhotoMode'] as String?,
       completedMotionPhotoMode: json['completedMotionPhotoMode'] as String?,
+      completedPhotoOptions: json['completedPhotoOptions'] is Map
+          ? PhotoOptions.fromJson(
+              Map<String, dynamic>.from(json['completedPhotoOptions'] as Map),
+            )
+          : null,
       publishedOutputPaths: [
         for (final path in json['publishedOutputPaths'] as List? ?? const [])
           path.toString(),
@@ -342,7 +363,10 @@ class Checkpoint {
 
   /// Parse from JSONL string.
   static Checkpoint? fromJsonl(String content) {
-    final lines = content.split('\n').where((l) => l.trim().isNotEmpty).toList();
+    final lines = content
+        .split('\n')
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
     if (lines.isEmpty) return null;
 
     try {
@@ -376,9 +400,7 @@ class Checkpoint {
       items.where((i) => i.status == CheckpointItemStatus.pending).length;
 
   /// Whether all items are done with zero failures.
-  bool get allSuccess =>
-      items.isNotEmpty &&
-      items.every((i) => i.isDone);
+  bool get allSuccess => items.isNotEmpty && items.every((i) => i.isDone);
 
   /// Whether the checkpoint has any failures.
   bool get hasFailures => failedCount > 0;

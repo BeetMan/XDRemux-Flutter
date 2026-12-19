@@ -1,21 +1,21 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'models/app_models.dart';
-import 'models/xiaomi_private_details.dart';
 import 'l10n/l10n.dart';
 import 'models/checkpoint_model.dart';
 import 'apple_oppo_workflow_page.dart';
@@ -48,48 +48,22 @@ import 'platform_x.dart';
 import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
-import 'widgets/photo_details_section.dart';
+import 'widgets/photo_conversion_options.dart';
+import 'widgets/photo_details_content.dart';
+import 'widgets/photo_output_summary.dart';
 import 'widgets/queue_photo_labels.dart';
+import 'widgets/queue_photo_thumbnail.dart';
 import 'widgets/codec_diagnostics_tile.dart';
 import 'services/codec_diagnostics.dart';
 import 'services/license_notices.dart';
+
+export 'widgets/photo_details_content.dart'
+    show PhotoDetailsContent, PhotoDetailsSession;
 
 /// File extensions accepted by both the picker and the desktop drop target.
 /// JPEG is accepted for Ultra HDR inputs (OPPO Motion Photo stills carry the
 /// gain map via MPF); plain JPEGs are rejected with a clear message by the
 /// converter.
-/// Save exported motion-photo videos into the system gallery. Permission
-/// denial or a save failure only leaves a note on the item — the exported
-/// files are kept and the conversion still counts as complete. File export
-/// and gallery upload are separate concerns: a gallery problem must never
-/// turn a finished conversion into a failure.
-Future<void> saveExportedMotionVideosToGallery(
-  QueueItem item,
-  List<String> paths,
-) async {
-  try {
-    var granted = await FileActionService.hasGalleryPermission();
-    if (!granted) {
-      granted = await FileActionService.requestGalleryPermission();
-    }
-    if (granted) {
-      for (final path in paths) {
-        await Gal.putVideo(path, album: 'XDRemux');
-      }
-    } else {
-      item.errorMessage = t(
-        '视频已导出到输出目录（未授予相册权限）',
-        'Video exported to output directory (gallery permission not granted)',
-      );
-    }
-  } catch (e) {
-    item.errorMessage = t(
-      '视频已导出到输出目录（相册保存失败: $e）',
-      'Video exported to output directory (gallery save failed: $e)',
-    );
-  }
-}
-
 bool isSupportedInputPath(String path) {
   final lower = path.toLowerCase();
   return lower.endsWith('.heic') ||
@@ -156,13 +130,12 @@ String? findOriginalDonorForConvertedFile(
 /// Picked file carrier that works across file_picker v12 (PlatformFile is
 /// abstract now) and our own photo-picker bridges.
 /// [readBytes] loads lazily to avoid marshalling multi-MB HEICs eagerly.
-typedef PickedItem =
-    ({
-      String name,
-      String? path,
-      Uri? uri,
-      Future<Uint8List> Function()? readBytes,
-    });
+typedef PickedItem = ({
+  String name,
+  String? path,
+  Uri? uri,
+  Future<Uint8List> Function()? readBytes,
+});
 
 /// An intake input persisted to a local path and probed ahead of being
 /// queued. Errors are held and rethrown where the in-order loop used to hit
@@ -386,7 +359,14 @@ bool _sanitizeConfigForCapabilities(ConversionConfig config) {
 }
 
 class XdRemuxApp extends StatelessWidget {
-  const XdRemuxApp({super.key});
+  final OutputExportService? outputExportService;
+  final bool? mobileGalleryPlatformOverride;
+
+  const XdRemuxApp({
+    super.key,
+    this.outputExportService,
+    this.mobileGalleryPlatformOverride,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -451,7 +431,10 @@ class XdRemuxApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const HomePage(),
+      home: HomePage(
+        outputExportService: outputExportService,
+        mobileGalleryPlatformOverride: mobileGalleryPlatformOverride,
+      ),
     );
   }
 }
@@ -518,13 +501,22 @@ class _RoundPlanEvaluation {
 // ============================================================================
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  final OutputExportService? outputExportService;
+  final bool? mobileGalleryPlatformOverride;
+
+  const HomePage({
+    super.key,
+    this.outputExportService,
+    this.mobileGalleryPlatformOverride,
+  });
 
   @override
   State<HomePage> createState() => HomePageState();
 }
 
-class HomePageState extends State<HomePage> with WidgetsBindingObserver {
+class HomePageState extends State<HomePage>
+    with WidgetsBindingObserver
+    implements PhotoDetailsHost {
   TransferDesktopLifecycle? _transferLifecycle;
   TransferController? _transfer;
 
@@ -543,12 +535,24 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   BackendCapabilities _backendCapabilities =
       BackendCapabilities.forCurrentPlatform();
   Timer? _configSaveTimer;
-  final _outputExports = OutputExportService();
-  bool _savingGallery = false;
+  final OutputExportService _defaultOutputExports = OutputExportService();
+  Future<void> _galleryWrites = Future<void>.value();
+  bool _manualGallerySavePending = false;
+
+  OutputExportService get _outputExports =>
+      widget.outputExportService ?? _defaultOutputExports;
+
+  bool get _isMobileGalleryPlatform =>
+      widget.mobileGalleryPlatformOverride ??
+      (Platform.isAndroid || Platform.isIOS);
   Checkpoint? _checkpoint;
   PhotoExecutionRound? _activeRound;
   PhotoExecutionSchedule? _activeSchedule;
   PhotoExecutionRound? _lastCompletedRound;
+  final ValueNotifier<int> _queueRevision = ValueNotifier<int>(0);
+  bool _queueRevisionPending = false;
+  PhotoQueuePlanSnapshot? _photoPlanSnapshot;
+  String? _photoPlanSnapshotKey;
 
   /// Most recent finished round, retained for diagnostics and scheduler
   /// tests. It is immutable round accounting; new rounds never mutate it.
@@ -609,7 +613,12 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         duration: const Duration(seconds: 10),
-        content: Text(t('发现新版本 ${update.releaseName}', 'New version available: ${update.releaseName}')),
+        content: Text(
+          t(
+            '发现新版本 ${update.releaseName}',
+            'New version available: ${update.releaseName}',
+          ),
+        ),
         action: SnackBarAction(
           label: t('去下载', 'Download'),
           onPressed: () => launchUrl(
@@ -759,7 +768,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         if (!pairOk) {
           restoredItem.status = QueueItemStatus.failed;
-          restoredItem.errorMessage = t('配对 MOV 缺失或与静帧不匹配，请重新转换', 'Paired MOV missing or mismatched with the still; please convert again');
+          restoredItem.errorMessage = t(
+            '配对 MOV 缺失或与静帧不匹配，请重新转换',
+            'Paired MOV missing or mismatched with the still; please convert again',
+          );
         }
       }
       _queue.add(restoredItem);
@@ -788,9 +800,19 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       );
       if (restored == 0 && unavailable > 0) {
-        message.write(t('；临时源文件已失效，请重新选择', '; temporary source files are gone, please re-select'));
+        message.write(
+          t(
+            '；临时源文件已失效，请重新选择',
+            '; temporary source files are gone, please re-select',
+          ),
+        );
       } else if (unavailable > 0) {
-        message.write(t('；$unavailable 个源文件不可用，已跳过', '; $unavailable source files unavailable, skipped'));
+        message.write(
+          t(
+            '；$unavailable 个源文件不可用，已跳过',
+            '; $unavailable source files unavailable, skipped',
+          ),
+        );
       }
       _currentFileName = message.toString();
     });
@@ -826,17 +848,22 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         context: context,
         builder: (ctx) => AlertDialog(
           icon: const Icon(Icons.battery_saver),
-          title: Text(t('后台转换需要关闭电池限制', 'Background conversion needs battery optimization off')),
+          title: Text(
+            t(
+              '后台转换需要关闭电池限制',
+              'Background conversion needs battery optimization off',
+            ),
+          ),
           content: Text(
             t(
               '切换到后台时，系统会冻结应用以省电，导致转换暂停。\n\n'
-              '需要完成两步设置：\n'
-              '1. 允许"忽略电池优化"（系统对话框）\n'
-              '2. 在"耗电行为控制"中设为"允许后台运行"（OPPO/一加/realme）',
+                  '需要完成两步设置：\n'
+                  '1. 允许"忽略电池优化"（系统对话框）\n'
+                  '2. 在"耗电行为控制"中设为"允许后台运行"（OPPO/一加/realme）',
               'When the app goes to the background, the system may freeze it to save power, pausing conversion.\n\n'
-              'Two steps are required:\n'
-              '1. Allow "Ignore battery optimizations" (system dialog)\n'
-              '2. Set "Allow background activity" under "Power consumption behavior" (OPPO/OnePlus/realme)',
+                  'Two steps are required:\n'
+                  '1. Allow "Ignore battery optimizations" (system dialog)\n'
+                  '2. Set "Allow background activity" under "Power consumption behavior" (OPPO/OnePlus/realme)',
             ),
           ),
           actions: [
@@ -908,8 +935,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<String?> _resolveOhosSharedUri(String uri) async {
     if (uri.isEmpty) return null;
     try {
-      return await _ohosShareChannel
-          .invokeMethod<String>('readSharedFile', {'uri': uri});
+      return await _ohosShareChannel.invokeMethod<String>('readSharedFile', {
+        'uri': uri,
+      });
     } catch (e) {
       debugPrint('[XDRemux][share] ohos uri resolve failed: $e ($uri)');
       return null;
@@ -951,7 +979,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         debugPrint('[XDRemux][share] cannot read $filePath: $e');
       }
     }
-    await _enqueuePaths(paths, verb: t('接收', 'Received'), ignored: ignored + unreadable);
+    await _enqueuePaths(
+      paths,
+      verb: t('接收', 'Received'),
+      ignored: ignored + unreadable,
+    );
   }
 
   /// Folding, unfolding and rotation change the window metrics; the vertical
@@ -965,6 +997,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    if (_queueRevisionPending) return;
+    _queueRevisionPending = true;
+    scheduleMicrotask(() {
+      _queueRevisionPending = false;
+      if (mounted) _queueRevision.value++;
+    });
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _transferLifecycle?.dispose();
@@ -974,6 +1017,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _progressTimer?.cancel();
     _shareSubscription?.cancel();
     _captureFocusNode.dispose();
+    _queueRevision.dispose();
     super.dispose();
   }
 
@@ -989,8 +1033,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
 
   bool get _canEditQueue =>
-      !_isProcessing && _activeConversions == 0 &&
-      !TransferQueue.importing && _queueIntakes == 0;
+      !_isProcessing &&
+      _activeConversions == 0 &&
+      !TransferQueue.importing &&
+      _queueIntakes == 0;
 
   /// Picker, share and drop intakes that are queued or still adding files.
   /// Probing runs off the UI isolate, so the queue stays interactive while an
@@ -1005,13 +1051,15 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // Count it at once; rebuild asynchronously (callers may run during
     // initState or a build).
     _queueIntakes++;
-    final result = _queueIntakeTail.then((_) {
-      if (mounted) setState(() {});
-      return intake();
-    }).whenComplete(() {
-      _queueIntakes--;
-      if (mounted) setState(() {});
-    });
+    final result = _queueIntakeTail
+        .then((_) {
+          if (mounted) setState(() {});
+          return intake();
+        })
+        .whenComplete(() {
+          _queueIntakes--;
+          if (mounted) setState(() {});
+        });
     _queueIntakeTail = result.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
@@ -1401,8 +1449,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // file_picker v12: `identifier` retired; the content/file URI is in
       // `uri` (identifier semantics were content:// on Android).
       final uri = file.uri;
-      final identifier = uri != null &&
-              (uri.scheme == 'content' || uri.scheme == 'file')
+      final identifier =
+          uri != null && (uri.scheme == 'content' || uri.scheme == 'file')
           ? uri.toString()
           : null;
       if (identifier != null &&
@@ -1539,13 +1587,23 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ListTile(
                 leading: const Icon(Icons.photo_library_outlined),
                 title: Text(t('从相册选择', 'Choose from Photos')),
-                subtitle: Text(t('保留原始 HEIC、HDR 和深度数据', 'Keep original HEIC, HDR and depth data')),
+                subtitle: Text(
+                  t(
+                    '保留原始 HEIC、HDR 和深度数据',
+                    'Keep original HEIC, HDR and depth data',
+                  ),
+                ),
                 onTap: () => Navigator.pop(ctx, _ImportSource.photos),
               ),
               ListTile(
                 leading: const Icon(Icons.folder_open_outlined),
                 title: Text(t('从文件选择', 'Choose from files')),
-                subtitle: Text(t('打开“文件”App 或 iCloud Drive', 'Open the Files app or iCloud Drive')),
+                subtitle: Text(
+                  t(
+                    '打开“文件”App 或 iCloud Drive',
+                    'Open the Files app or iCloud Drive',
+                  ),
+                ),
                 onTap: () => Navigator.pop(ctx, _ImportSource.files),
               ),
             ],
@@ -1566,12 +1624,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // OHOS: PhotoViewPicker bridge with API-26 HEIC-original declaration
       // (preferredCompatibleMode=CURRENT); iOS uses the photo-picker channel.
       final rawPaths = PlatformX.isOhos
-          ? await _ohosGalleryChannel.invokeMethod<List<dynamic>>(
-              'pickImages',
-            )
-          : await _photoPickerChannel.invokeMethod<List<dynamic>>(
-              'pickPhotos',
-            );
+          ? await _ohosGalleryChannel.invokeMethod<List<dynamic>>('pickImages')
+          : await _photoPickerChannel.invokeMethod<List<dynamic>>('pickPhotos');
       final paths = (rawPaths ?? []).whereType<String>().toList();
       if (paths.isEmpty) return;
       final files = paths
@@ -1588,7 +1642,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } on PlatformException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(t('无法打开相册：${e.message ?? e.code}', 'Cannot open Photos: ${e.message ?? e.code}'))),
+          SnackBar(
+            content: Text(
+              t(
+                '无法打开相册：${e.message ?? e.code}',
+                'Cannot open Photos: ${e.message ?? e.code}',
+              ),
+            ),
+          ),
         );
       }
     }
@@ -1612,7 +1673,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     if (picked.isEmpty) {
       debugPrint('[XDRemux][file_picker] picker returned nothing');
-      if (mounted) setState(() => _currentFileName = t('未选择文件', 'No file selected'));
+      if (mounted)
+        setState(() => _currentFileName = t('未选择文件', 'No file selected'));
       return;
     }
     final files = picked
@@ -1654,7 +1716,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final appleLiveMoviePath = appleLive?['found'] == true
         ? appleLive!['moviePath'] as String?
         : null;
-    final appleLivePairError = appleLive?['found'] != true &&
+    final appleLivePairError =
+        appleLive?['found'] != true &&
             (appleLive?['mismatch'] == true || appleLive?['conflict'] == true)
         ? appleLive!['errorMessage'] as String?
         : null;
@@ -1771,13 +1834,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required String source,
   }) {
     if (TransferQueue.importing) {
-      if (mounted) setState(() => _currentFileName = t('输入文件正在处理，请稍后重新选择', 'Input files are busy; select again after the current operation'));
+      if (mounted)
+        setState(
+          () => _currentFileName = t(
+            '输入文件正在处理，请稍后重新选择',
+            'Input files are busy; select again after the current operation',
+          ),
+        );
       return Future<void>.value();
     }
     return TransferQueue.withAdmission(
-      () => _runQueueIntake(
-        () => _ingestPickedFilesNow(files, source: source),
-      ),
+      () => _runQueueIntake(() => _ingestPickedFilesNow(files, source: source)),
     );
   }
 
@@ -1786,7 +1853,13 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required String source,
   }) async {
     if (files.isEmpty) {
-      if (mounted) setState(() => _currentFileName = t('文件选择器未返回文件', 'File picker returned no files'));
+      if (mounted)
+        setState(
+          () => _currentFileName = t(
+            '文件选择器未返回文件',
+            'File picker returned no files',
+          ),
+        );
       return;
     }
     debugPrint(
@@ -1827,8 +1900,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         skipped++;
         continue;
       }
-      final materialized =
-          await CheckpointService.materializeTemporaryInput(resolved);
+      final materialized = await CheckpointService.materializeTemporaryInput(
+        resolved,
+      );
       final stem = _normalizedFileStem(materialized);
       explicitMoviesByStem.putIfAbsent(stem, () => []).add(materialized);
     }
@@ -1837,15 +1911,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // Copy and probe a few files ahead on background isolates, but apply the
     // results strictly in picker order with the same decisions as before, so
     // queue order and duplicate/donor handling are unchanged.
-    final prepared = List<Future<_PreparedInput>?>.filled(stillFiles.length, null);
+    final prepared = List<Future<_PreparedInput>?>.filled(
+      stillFiles.length,
+      null,
+    );
     Future<_PreparedInput> prepareAt(int i) => prepared[i] ??= () {
       final f = stillFiles[i];
       final stem = _normalizedFileStem(f.path ?? f.name);
       final matchedMovies = explicitMoviesByStem[stem];
-      final explicitMovie =
-          matchedMovies != null && matchedMovies.length == 1
-              ? matchedMovies.first
-              : null;
+      final explicitMovie = matchedMovies != null && matchedMovies.length == 1
+          ? matchedMovies.first
+          : null;
       if (explicitMovie != null) consumedMovieStems.add(stem);
       return _preparePickedInput(
         f,
@@ -1857,9 +1933,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }();
 
     for (var index = 0; index < stillFiles.length; index++) {
-      for (var ahead = index;
-          ahead < stillFiles.length && ahead < index + _importLookahead;
-          ahead++) {
+      for (
+        var ahead = index;
+        ahead < stillFiles.length && ahead < index + _importLookahead;
+        ahead++
+      ) {
         prepareAt(ahead);
       }
       final input = await prepareAt(index);
@@ -1881,7 +1959,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               '[XDRemux][reconvert] Auto-resolved converted file $path to donor $donor',
             );
             effectivePath = donor;
-            probe = await ImportProbe.run(donor, checkConverted: false, layers: layers);
+            probe = await ImportProbe.run(
+              donor,
+              checkConverted: false,
+              layers: layers,
+            );
           } else if (_config.skipExisting && probe.isRequestedOutput) {
             // Already the result the current settings ask for. A file that
             // only lacks a requested layer is queued below, like any other.
@@ -1974,10 +2056,21 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       final parts = <String>[];
       if (added > 0) parts.add(t('已添加 $added 个文件', 'Added $added files'));
-      if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
+      if (skippedExisting > 0)
+        parts.add(
+          t(
+            '跳过 $skippedExisting 个无需转换',
+            'Skipped $skippedExisting needing no conversion',
+          ),
+        );
       if (skipped > 0) parts.add(t('$skipped 个无法读取', '$skipped unreadable'));
       if (planRefusedFiles.isNotEmpty) {
-        parts.add(t('${planRefusedFiles.length} 个无法转换', '${planRefusedFiles.length} cannot be converted'));
+        parts.add(
+          t(
+            '${planRefusedFiles.length} 个无法转换',
+            '${planRefusedFiles.length} cannot be converted',
+          ),
+        );
       }
       if (firstError != null) parts.add(firstError);
       _currentFileName = parts.isEmpty
@@ -2052,12 +2145,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       builder: (ctx) => AlertDialog(
         scrollable: true,
         title: Text(t('以下照片不会转换', 'These photos will not be converted')),
-        content: Text([
-          ...shown,
-          if (more > 0) t('还有 $more 个文件', 'and $more more files'),
-          if (settingsMayHelp)
-            t('它们已保留在队列中，调整设置后可以重试。', 'They stay in the queue; retry after changing the settings.'),
-        ].join('\n\n')),
+        content: Text(
+          [
+            ...shown,
+            if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+            if (settingsMayHelp)
+              t(
+                '它们已保留在队列中，调整设置后可以重试。',
+                'They stay in the queue; retry after changing the settings.',
+              ),
+          ].join('\n\n'),
+        ),
         actions: [
           FilledButton(
             onPressed: () => Navigator.pop(ctx),
@@ -2070,17 +2168,21 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _showPortraitImportRejection(List<QueueItem> items) async {
     if (!mounted) return;
-    final shown = items.take(8).map((item) => '${item.fileName}\n${item.errorMessage}');
+    final shown = items
+        .take(8)
+        .map((item) => '${item.fileName}\n${item.errorMessage}');
     final more = items.length - 8;
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
         title: Text(t('无法启用人像模式', 'Cannot enable Portrait Mode')),
-        content: Text([
-          ...shown,
-          if (more > 0) t('还有 $more 个文件', 'and $more more files'),
-        ].join('\n\n')),
+        content: Text(
+          [
+            ...shown,
+            if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+          ].join('\n\n'),
+        ),
         actions: [
           FilledButton(
             onPressed: () => Navigator.pop(ctx),
@@ -2132,6 +2234,45 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _applyPhotoItemPlan(item, plan);
   }
 
+  String _currentPhotoPlanSnapshotKey() {
+    return jsonEncode({
+      'config': _config.toJson(),
+      'fallbackDir': _androidOutputDir,
+      'items': [
+        for (final item in _queue)
+          {
+            'id': item.id,
+            'inputPath': item.inputPath,
+            'appleLiveMoviePath': item.appleLiveMoviePath,
+            'status': item.status.name,
+            'redoPending': item.redoPending,
+            'completedTarget': item.completedTarget?.name,
+            'completedAppleLivePhotoMode':
+                item.completedAppleLivePhotoMode?.name,
+            'completedMotionPhotoMode': item.completedMotionPhotoMode?.name,
+            'publishedOutputPaths': item.publishedOutputPaths,
+            'photoOptions': item.photoOptions?.toJson(),
+            'appleLivePhotoModeOverride': item.appleLivePhotoModeOverride?.name,
+            'motionPhotoModeOverride': item.motionPhotoModeOverride?.name,
+            'admissionCheckInProgress': item.admissionCheckInProgress,
+            'admissionIssue': item.admissionIssue?.toJson(),
+            'motionPhoto': item.motionPhoto == null
+                ? null
+                : {
+                    'streamCount': item.motionPhoto!.streamCount,
+                    'hasSeparatePrimaryVideo':
+                        item.motionPhoto!.hasSeparatePrimaryVideo,
+                  },
+          },
+      ],
+    });
+  }
+
+  void _cachePhotoPlanSnapshot(PhotoQueuePlanSnapshot snapshot) {
+    _photoPlanSnapshot = snapshot;
+    _photoPlanSnapshotKey = _currentPhotoPlanSnapshotKey();
+  }
+
   /// Refresh every visible output diagnostic from the artifact-aware queue
   /// snapshot. Active-round items are deliberately left untouched so their
   /// confirmed paths and modes cannot be rewritten by later global edits.
@@ -2145,17 +2286,12 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (item.redoPending) item.id,
       },
     );
+    _cachePhotoPlanSnapshot(snapshot);
     _applyPlanSnapshotToQueue(snapshot);
   }
 
   void _markTerminalItemForRedo(QueueItem item) {
-    if (!item.status.isTerminal) return;
-    item.redoPending = true;
-    item.status = QueueItemStatus.pending;
-    item.errorMessage = null;
-    item.startedAt = null;
-    item.finishedAt = null;
-    item.progress = null;
+    item.markTerminalForRedo();
   }
 
   void _reassessAndReplanItem(
@@ -2180,6 +2316,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// B2/B3 production edit entry: mutate the conversion-options group for
   /// exactly [itemId]. The first edit snapshots the current global defaults
   /// inside that item; merely reading a plan never creates this override.
+  @override
   bool updatePhotoOptionsForItem(
     String itemId,
     PhotoOptions Function(PhotoOptions options) update,
@@ -2187,14 +2324,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null) return false;
+    final current = item.photoOptions ?? PhotoOptions.fromConfig(_config);
+    final updated = update(current);
+    if (updated == current) return true;
     setState(() {
-      item.updatePhotoOptions(_config, update);
+      item.photoOptions = updated;
       _markTerminalItemForRedo(item);
       final plan = _buildCurrentPhotoPlan(item);
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item);
     return true;
   }
@@ -2202,6 +2342,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// Restore inheritance for all per-photo settings of exactly [itemId].
   /// A no-op reset leaves the item untouched; resetting a completed custom
   /// output is an explicit redo intent, while its old files stay protected.
+  @override
   bool resetPhotoSettingsForItem(String itemId) {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
@@ -2213,31 +2354,77 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item, force: true);
     return true;
   }
 
+  @override
   bool setMotionPhotoModeForItem(String itemId, MotionPhotoMode mode) {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null || item.motionPhoto == null) return false;
+    if (item.motionPhotoModeOverride == mode) return true;
     _changeMotionMode(item, mode);
     return true;
   }
 
+  @override
+  bool clearMotionPhotoModeOverrideForItem(String itemId) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || item.motionPhotoModeOverride == null) return false;
+    setState(() {
+      item.clearMotionPhotoModeOverride();
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _persistQueueEditCheckpoint();
+    _reassessAndReplanItem(item);
+    return true;
+  }
+
+  @override
   bool setAppleLivePhotoModeForItem(String itemId, AppleLivePhotoMode mode) {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null || !item.hasAppleLivePair) return false;
+    if (item.appleLivePhotoModeOverride ==
+        AppleLivePhotoModeSelection.fromMode(mode)) {
+      return true;
+    }
     _changeAppleLiveMode(item, mode);
     return true;
   }
 
+  @override
+  bool clearAppleLivePhotoModeOverrideForItem(String itemId) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || item.appleLivePhotoModeOverride == null) return false;
+    setState(() {
+      item.clearAppleLivePhotoModeOverride();
+      _markTerminalItemForRedo(item);
+      final plan = _buildCurrentPhotoPlan(item);
+      _applyPhotoItemPlan(item, plan);
+      _validateOutputPlans();
+    });
+    _persistQueueEditCheckpoint();
+    _reassessAndReplanItem(item, force: true);
+    return true;
+  }
+
+  @override
   bool followOutputTargetForAppleLivePhotoItem(String itemId) {
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null || !item.hasAppleLivePair) return false;
+    if (item.appleLivePhotoModeOverride ==
+        AppleLivePhotoModeSelection.followOutputTarget) {
+      return true;
+    }
     setState(() {
       item.followOutputTargetForAppleLivePhoto();
       _markTerminalItemForRedo(item);
@@ -2245,7 +2432,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item, force: true);
     return true;
   }
@@ -2259,7 +2446,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(item);
   }
 
@@ -2274,7 +2461,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _applyPhotoItemPlan(item, plan);
       _validateOutputPlans();
     });
-    _syncCheckpointQueueItems();
+    _persistQueueEditCheckpoint();
     _reassessAndReplanItem(
       item,
       force: true,
@@ -2750,7 +2937,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       explicitRerunIds.toList()..sort(),
       snapshot.fingerprint,
       tasks
-          .map((task) => '${task.fingerprint}|${task.confirmedReuseClass?.name}')
+          .map(
+            (task) => '${task.fingerprint}|${task.confirmedReuseClass?.name}',
+          )
           .join('\n'),
       blockedItems
           .map((entry) => '${entry.$1.id}:${entry.$2.executionFingerprint()}')
@@ -2975,6 +3164,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _startExecutionRound(evaluation, batch: true);
   }
 
+  @override
   Future<void> reconvertQueueItem(String itemId) =>
       convertQueueItem(itemId, explicitRerun: true);
 
@@ -2982,6 +3172,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// PhotoOptions; execution never reads it directly after round confirmation.
   ConversionConfig get conversionConfig => _config;
 
+  @override
+  ValueListenable<int> get queueRevision => _queueRevision;
+
+  @override
   bool get canEditQueue => _canEditQueue;
   int get queueIntakeCount => _queueIntakes;
   int get transferImportCount => TransferQueue.imports;
@@ -2995,25 +3189,39 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// state stay synchronized.
   List<QueueItem> get queueItems => List.unmodifiable(_queue);
 
-  /// Read the latest conflict-aware execution plan for one queue item. This
-  /// is intentionally a fresh build: merely viewing a photo never creates or
-  /// mutates its overrides, while queue mates still participate in artifact
-  /// collision and protection checks.
+  @override
+  QueueItem? queueItemById(String itemId) => _queueItemById(itemId);
+
+  /// Read the latest conflict-aware execution plan for one queue item. The
+  /// snapshot is queue-wide because queue mates participate in collision and
+  /// protection checks; it is cached by queue/settings shape so progress-only
+  /// repaints do not rebuild it once per card.
+  @override
   PhotoItemPlan? photoExecutionPlanForItem(String itemId) {
     if (_queueItemById(itemId) == null) return null;
-    return buildPhotoQueuePlanSnapshot(
-      _queue,
-      _config,
-      fallbackDir: _androidOutputDir,
-      forceRerunIds: {
-        for (final item in _queue)
-          if (item.redoPending) item.id,
-      },
-    ).byItemId[itemId];
+    final activeTask = _activeRound?.tasksById[itemId];
+    if (activeTask != null) return activeTask.plan;
+    final key = _currentPhotoPlanSnapshotKey();
+    var snapshot = _photoPlanSnapshot;
+    if (snapshot == null || _photoPlanSnapshotKey != key) {
+      snapshot = buildPhotoQueuePlanSnapshot(
+        _queue,
+        _config,
+        fallbackDir: _androidOutputDir,
+        forceRerunIds: {
+          for (final item in _queue)
+            if (item.redoPending) item.id,
+        },
+      );
+      _photoPlanSnapshot = snapshot;
+      _photoPlanSnapshotKey = key;
+    }
+    return snapshot.byItemId[itemId];
   }
 
   /// Production single-photo entry used by retry/re-convert actions and by
   /// the scheduler tests. [itemId] is stable across queue reordering/removal.
+  @override
   Future<void> convertQueueItem(
     String itemId, {
     bool explicitRerun = false,
@@ -3030,6 +3238,22 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     if (evaluation == null || !mounted) return;
     await _startExecutionRound(evaluation, batch: false);
+  }
+
+  @override
+  bool canCancelSingleItemRound(String itemId) {
+    final round = _activeRound;
+    return _isProcessing &&
+        round != null &&
+        !round.batch &&
+        round.tasks.length == 1 &&
+        round.contains(itemId) &&
+        !round.cancelRequested;
+  }
+
+  @override
+  void cancelSingleItemRound(String itemId) {
+    if (canCancelSingleItemRound(itemId)) _cancelConversion();
   }
 
   Future<void> _startExecutionRound(
@@ -3169,8 +3393,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }) {
     if (item.status == QueueItemStatus.converted ||
         item.status == QueueItemStatus.skippedExisting) {
-      item.redoPending = false;
+      item.clearRedoResult();
       item.completedTarget = _completedTargetFor(task.plan);
+      item.completedPhotoOptions = PhotoOptions.fromConfig(
+        task.plan.effectiveConfig,
+      ).copyWith(outputTarget: item.completedTarget);
       item.completedAppleLivePhotoMode = item.hasAppleLivePair
           ? task.plan.appleLivePhotoMode
           : null;
@@ -3195,7 +3422,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final present = artifact.isDirectory
             ? type == FileSystemEntityType.directory
             : type == FileSystemEntityType.file ||
-                type == FileSystemEntityType.link;
+                  type == FileSystemEntityType.link;
         if (!present) continue;
         if (!item.publishedOutputPaths.contains(artifact.path)) {
           item.publishedOutputPaths.add(artifact.path);
@@ -3441,11 +3668,13 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           reuseClass == PhotoReuseClass.reusable) {
         final inPlace = reuseClass == PhotoReuseClass.inPlaceSatisfied;
         item.outputPath = inPlace ? inputPath : destination;
-        if (!inPlace && runConfig.livePhotoBundle &&
+        if (!inPlace &&
+            runConfig.livePhotoBundle &&
             (preservesAppleLivePhoto ||
                 (!isJpegContainer &&
                     item.motionPhoto != null &&
-                    effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair))) {
+                    effectiveMotionPhotoMode ==
+                        MotionPhotoMode.livePhotoPair))) {
           item.outputPath = livePhotoBundledPath(item.outputPath);
         }
         item.status = QueueItemStatus.skippedExisting;
@@ -3496,7 +3725,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           !isJpegContainer &&
           item.motionPhoto != null &&
           effectiveMotionPhotoMode == MotionPhotoMode.livePhotoPair;
-      final splitsVideo = item.motionPhoto != null &&
+      final splitsVideo =
+          item.motionPhoto != null &&
           effectiveMotionPhotoMode == MotionPhotoMode.stillAndVideo;
       if (preservesAppleLivePhoto || composesEmbeddedLivePair || splitsVideo) {
         outputPath = await stageLiveOutput();
@@ -3515,8 +3745,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // stay on together.
       final wantStyles = runConfig.applePhotographicStyles;
       final wantStyles3 = runConfig.applePhotographicStyles3;
-      final styleFlags = (wantStyles || wantStyles3 ? XdRemuxFFI.styleLayerStyles : 0) |
-          (wantStyles3 ? XdRemuxFFI.styleLayerTexture | XdRemuxFFI.styleLayerMattes : 0);
+      final styleFlags =
+          (wantStyles || wantStyles3 ? XdRemuxFFI.styleLayerStyles : 0) |
+          (wantStyles3
+              ? XdRemuxFFI.styleLayerTexture | XdRemuxFFI.styleLayerMattes
+              : 0);
       var grainSeed = 0;
       for (final c in inputPath.codeUnits) {
         grainSeed = (grainSeed * 31 + c) & 0x7fffffff;
@@ -3542,10 +3775,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           '华为 HDR 摄影风格写入失败',
           'Huawei HDR styles attach failed',
         ),
-        hdrExtractFailedPrefix: t(
-          '华为静帧提取失败',
-          'Huawei still extraction failed',
-        ),
+        hdrExtractFailedPrefix: t('华为静帧提取失败', 'Huawei still extraction failed'),
       );
       Future<Map<String, dynamic>> runHuaweiStaged(
         Future<Map<String, dynamic>> Function() worker,
@@ -3576,16 +3806,18 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!isJpegContainer &&
           item.huaweiPortrait != null &&
           item.huaweiPortrait!['safeToTransform'] == true) {
-        result = await runHuaweiStaged(() => convertHuaweiPortraitStaged(
-              inputPath: inputPath,
-              outputPath: outputPath,
-              grainSeed: grainSeed,
-              styleFlags: styleFlags,
-              remuxPortrait: XdRemuxFFI.remuxHuaweiPortrait,
-              verifyPortrait: XdRemuxFFI.verifyHuaweiPortraitOutput,
-              attachStyleLayers: XdRemuxFFI.attachStyleLayers,
-              messages: stageMessages,
-            ));
+        result = await runHuaweiStaged(
+          () => convertHuaweiPortraitStaged(
+            inputPath: inputPath,
+            outputPath: outputPath,
+            grainSeed: grainSeed,
+            styleFlags: styleFlags,
+            remuxPortrait: XdRemuxFFI.remuxHuaweiPortrait,
+            verifyPortrait: XdRemuxFFI.verifyHuaweiPortraitOutput,
+            attachStyleLayers: XdRemuxFFI.attachStyleLayers,
+            messages: stageMessages,
+          ),
+        );
       } else if (!isJpegContainer && item.huaweiHdr) {
         // Huawei HDR already displays in Apple Photos. Styles are grafted onto
         // that container in a sibling staging file and only committed after
@@ -3593,15 +3825,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // when Styles 2 layout grafting is inapplicable (stage == 'styles2');
         // Styles 3 native inference/verification errors fail explicitly.
         final stillBytes = item.motionPhoto?.stillBytes ?? 0;
-        final finalized = await runHuaweiStaged(() => convertHuaweiHdrStaged(
-              inputPath: inputPath,
-              outputPath: outputPath,
-              stillBytes: stillBytes,
-              grainSeed: grainSeed,
-              styleFlags: styleFlags,
-              attachStyleLayers: XdRemuxFFI.attachStyleLayers,
-              messages: stageMessages,
-            ));
+        final finalized = await runHuaweiStaged(
+          () => convertHuaweiHdrStaged(
+            inputPath: inputPath,
+            outputPath: outputPath,
+            stillBytes: stillBytes,
+            grainSeed: grainSeed,
+            styleFlags: styleFlags,
+            attachStyleLayers: XdRemuxFFI.attachStyleLayers,
+            messages: stageMessages,
+          ),
+        );
         if (finalized['cancelled'] != true && finalized['fallback'] == true) {
           result = null;
         } else {
@@ -3675,11 +3909,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               motionTarget: target(PhotoOutputArtifactRole.motionVideo)!,
               primaryTarget: target(PhotoOutputArtifactRole.primaryVideo),
             );
-            publishLivePhotoOutput(
-              liveStage!,
-              [(File(outputPath), destination), ...videos],
-              overwriteAuthorized: task.overwriteAuthorized,
-            );
+            publishLivePhotoOutput(liveStage!, [
+              (File(outputPath), destination),
+              ...videos,
+            ], overwriteAuthorized: task.overwriteAuthorized);
             publishedLiveOutput = true;
             writtenMotionVideos.addAll(videos.map((video) => video.$2));
           } catch (e) {
@@ -3696,9 +3929,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             // retryable, exclude it from round success stats and never
             // auto-save it as a finished product.
             item.status = QueueItemStatus.failed;
-          } else if ((Platform.isAndroid || Platform.isIOS) &&
-              writtenMotionVideos.isNotEmpty) {
-            await saveExportedMotionVideosToGallery(item, writtenMotionVideos);
           }
         }
         // Motion Photo policy 合成 Live Photo: inject the Apple MakerNote
@@ -3746,14 +3976,20 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             } else if (runConfig.livePhotoBundle) {
               final target = livePhotoBundledPath(destination);
               publishLivePhotoOutput(liveStage!, [
-                (Directory(paired['bundlePath'] as String), livePhotoBundleDir(target)!),
+                (
+                  Directory(paired['bundlePath'] as String),
+                  livePhotoBundleDir(target)!,
+                ),
               ]);
               publishedLiveOutput = true;
               item.outputPath = target;
             } else {
               publishLivePhotoOutput(liveStage!, [
                 (File(paired['stillPath'] as String), destination),
-                (File(paired['videoPath'] as String), livePhotoMoviePath(destination)),
+                (
+                  File(paired['videoPath'] as String),
+                  livePhotoMoviePath(destination),
+                ),
               ]);
               publishedLiveOutput = true;
             }
@@ -3792,7 +4028,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 .where((part) => part.isNotEmpty)
                 .any(RegExp(r'^backup-[0-9]+$').hasMatch),
           );
-          if (publishedLiveOutput || !recovery) await stage.delete(recursive: true);
+          if (publishedLiveOutput || !recovery)
+            await stage.delete(recursive: true);
         } on FileSystemException {
           debugPrint('[XDRemux][motion] could not remove staged output');
         }
@@ -4042,6 +4279,15 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // Checkpoint (M6)
   // ---------------------------------------------------------------------------
 
+  void _persistQueueEditCheckpoint() {
+    final configHash = CheckpointService.computeConfigHash(_config);
+    if (_checkpoint == null || _checkpoint!.header.configHash != configHash) {
+      _initCheckpoint();
+    } else {
+      _syncCheckpointQueueItems();
+    }
+  }
+
   /// Persist per-photo edits into an existing resume record without
   /// discarding completed items. The checkpoint is intentionally queue-shaped
   /// rather than round-shaped: a single-item conversion must leave every
@@ -4219,10 +4465,12 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // skipped because they already existed, or produced by earlier rounds,
     // are deliberately not saved again.
     final newlyConverted = newlyConvertedItemsForRound(_queue, round);
-    if ((Platform.isAndroid || Platform.isIOS) &&
+    if (_isMobileGalleryPlatform &&
         round.tasks.first.config.autoSaveToGallery &&
         newlyConverted.isNotEmpty) {
-      unawaited(_saveItemsToGallery(newlyConverted));
+      unawaited(
+        _saveItemsToGallery(newlyConverted, config: round.tasks.first.config),
+      );
     }
 
     if (Platform.isWindows) TrayService.setToolTip('XDRemux');
@@ -4230,7 +4478,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   String _backendError(ConversionBackend backend, String message) {
     if (backend == ConversionBackend.rust) {
-      return CodecDiagnostics.describe(message, english: uiLanguage == AppLanguage.english);
+      return CodecDiagnostics.describe(
+        message,
+        english: uiLanguage == AppLanguage.english,
+      );
     }
     if (backend == ConversionBackend.swift &&
         !message.startsWith(t('Swift 后端', 'Swift backend'))) {
@@ -4262,7 +4513,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final removedPaths = <String>{};
     setState(() {
       _queue.removeWhere((item) {
-        final matches = item.status == QueueItemStatus.converted ||
+        final matches =
+            item.status == QueueItemStatus.converted ||
             item.status == QueueItemStatus.skippedExisting ||
             item.status == QueueItemStatus.skippedPolicy;
         if (matches) {
@@ -4324,21 +4576,28 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _releaseQueueInputs(Iterable<String> paths) {
-    unawaited(CheckpointService.releaseQueueInputs(paths, persist: () async {
-      if (_checkpoint == null) return;
-      if (_queue.isEmpty) {
-        await CheckpointService.delete();
-        _checkpoint = null;
-      } else {
-        await _saveTransferQueue();
-      }
-    }).catchError((Object _) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(t('无法保存队列变更', 'Could not save queue changes'))),
-        );
-      }
-    }));
+    unawaited(
+      CheckpointService.releaseQueueInputs(
+        paths,
+        persist: () async {
+          if (_checkpoint == null) return;
+          if (_queue.isEmpty) {
+            await CheckpointService.delete();
+            _checkpoint = null;
+          } else {
+            await _saveTransferQueue();
+          }
+        },
+      ).catchError((Object _) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(t('无法保存队列变更', 'Could not save queue changes')),
+            ),
+          );
+        }
+      }),
+    );
   }
 
   void _openOrganizePage() {
@@ -4365,8 +4624,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 TransferSource(
                   name: item.inputPath.split(Platform.pathSeparator).last,
                   originals: originalTransferPaths(item),
-                  converted: item.isSuccessful &&
-                          File(item.outputPath).existsSync()
+                  converted:
+                      item.isSuccessful && File(item.outputPath).existsSync()
                       ? outputTransferPaths(item)
                       : const [],
                 ),
@@ -4479,7 +4738,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     // Same in-order lookahead as the picker intake: persist and probe a few
     // supported files ahead on background isolates.
-    final prepared = List<Future<_PreparedInput>?>.filled(stillPaths.length, null);
+    final prepared = List<Future<_PreparedInput>?>.filled(
+      stillPaths.length,
+      null,
+    );
     Future<_PreparedInput> prepareAt(int i) => prepared[i] ??= () async {
       try {
         final resolvedPath = stillPaths[i];
@@ -4494,10 +4756,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             : await CheckpointService.materializeTemporaryInput(resolvedPath);
         final stem = _normalizedFileStem(path);
         final matchedMovies = droppedMoviesByStem[stem];
-        final explicitMovie =
-            matchedMovies != null && matchedMovies.length == 1
-                ? matchedMovies.first
-                : null;
+        final explicitMovie = matchedMovies != null && matchedMovies.length == 1
+            ? matchedMovies.first
+            : null;
         if (explicitMovie != null) consumedMovieStems.add(stem);
         return await _PreparedInput.prepare(
           path,
@@ -4516,9 +4777,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ignored++;
         continue;
       }
-      for (var ahead = index;
-          ahead < stillPaths.length && ahead < index + _importLookahead;
-          ahead++) {
+      for (
+        var ahead = index;
+        ahead < stillPaths.length && ahead < index + _importLookahead;
+        ahead++
+      ) {
         prepareAt(ahead);
       }
       final input = await prepareAt(index);
@@ -4537,7 +4800,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               '[XDRemux][reconvert] Auto-resolved converted file $path to donor $donor',
             );
             effectivePath = donor;
-            probe = await ImportProbe.run(donor, checkConverted: false, layers: layers);
+            probe = await ImportProbe.run(
+              donor,
+              checkConverted: false,
+              layers: layers,
+            );
           } else if (_config.skipExisting && probe.isRequestedOutput) {
             skippedExisting++;
             continue;
@@ -4611,18 +4878,28 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _validateOutputPlans();
       _updateStatusText();
     }
-    if (added == 0 &&
-        ignored == 0 &&
-        skippedExisting == 0) {
+    if (added == 0 && ignored == 0 && skippedExisting == 0) {
       return TransferIntakeStatus.failed;
     }
 
     final parts = <String>[];
     if (added > 0) parts.add(t('已$verb $added 个文件', '$verb $added files'));
-    if (skippedExisting > 0) parts.add(t('跳过 $skippedExisting 个无需转换', 'Skipped $skippedExisting needing no conversion'));
-    if (ignored > 0) parts.add(t('忽略 $ignored 个非 HEIC', 'Ignored $ignored non-HEIC'));
+    if (skippedExisting > 0)
+      parts.add(
+        t(
+          '跳过 $skippedExisting 个无需转换',
+          'Skipped $skippedExisting needing no conversion',
+        ),
+      );
+    if (ignored > 0)
+      parts.add(t('忽略 $ignored 个非 HEIC', 'Ignored $ignored non-HEIC'));
     if (planRefusedFiles.isNotEmpty) {
-      parts.add(t('${planRefusedFiles.length} 个无法转换', '${planRefusedFiles.length} cannot be converted'));
+      parts.add(
+        t(
+          '${planRefusedFiles.length} 个无法转换',
+          '${planRefusedFiles.length} cannot be converted',
+        ),
+      );
     }
     final summary = parts.isEmpty
         ? t('未添加新文件', 'No new files added')
@@ -4634,9 +4911,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (planRefusedFiles.isNotEmpty && mounted) {
       await _showPlanRefusal(planRefusedFiles);
     }
-    if (ignored > 0 ||
-        skippedExisting > 0 ||
-        verb == t('接收', 'Received')) {
+    if (ignored > 0 || skippedExisting > 0 || verb == t('接收', 'Received')) {
       if (!mounted) return TransferIntakeStatus.failed;
       final snackText = skippedExisting > 0
           ? t(
@@ -4669,16 +4944,22 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? await TransferQueue.withAdmission(
             () => _runQueueIntake(() => _enqueueTransferLivePhoto(input)),
           )
-        : TransferIntakeAck(await _enqueuePaths(
-            [input.path], verb: t('接收', 'Received'), transferInput: input,
-          ));
+        : TransferIntakeAck(
+            await _enqueuePaths(
+              [input.path],
+              verb: t('接收', 'Received'),
+              transferInput: input,
+            ),
+          );
     final items = _queue.where((q) => q.inputPath == input.path).toList();
     if (items.isEmpty) return ack;
     await _saveTransferQueue();
     return TransferIntakeAck(ack.status, queueId: items.first.id);
   }
 
-  Future<TransferIntakeAck> _enqueueTransferLivePhoto(TransferInput input) async {
+  Future<TransferIntakeAck> _enqueueTransferLivePhoto(
+    TransferInput input,
+  ) async {
     final movie = input.moviePath!;
     final layers = RequestedLayers.of(_config);
     final prepared = await _PreparedInput.prepare(
@@ -4762,59 +5043,162 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  /// Android: batch-save all converted outputs to the gallery.
-  /// Uses per-item albums (capture mode folder) when categorize is on.
+  // Queue only the gallery writes. Conversion can continue while the platform
+  // is importing a video or waiting for the user to grant access.
+  Future<void> _enqueueGalleryWrite(Future<String> Function() write) {
+    return _galleryWrites = _galleryWrites.then((_) async {
+      String message;
+      try {
+        message = await write();
+      } catch (error) {
+        message = t('保存到图库失败：$error', 'Could not save to gallery: $error');
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+      }
+    });
+  }
+
+  // A later edit can replace the queue item's planned path and modes before
+  // the gallery gets to this request. Keep its published result and album.
+  QueueItem _galleryResult(QueueItem item, ConversionConfig config) =>
+      QueueItem(
+        id: item.id,
+        inputPath: item.inputPath,
+        outputPath: item.outputPath,
+        status: item.status,
+        huaweiHdr: item.huaweiHdr,
+        redoPending: item.redoPending,
+        redoResultPath: item.redoResultPath,
+        redoResultUsesInput: item.redoResultUsesInput,
+        motionPhoto: item.motionPhoto,
+        motionPhotoMode: item.motionPhotoMode,
+        completedMotionPhotoMode: item.completedMotionPhotoMode,
+        appleLiveMoviePath: item.appleLiveMoviePath,
+        appleLivePhotoMode: item.appleLivePhotoMode,
+        completedAppleLivePhotoMode: item.completedAppleLivePhotoMode,
+        publishedOutputPaths: List.of(item.publishedOutputPaths),
+        captureModeFolderName: _galleryAlbum(item, config),
+      );
+
   Future<void> _saveAllToGallery() async {
-    final result = await _saveAllConvertedToGallery();
-    if (result == null || !mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(result.message)));
-  }
-
-  Future<void> _saveItemsToGallery(List<QueueItem> items) async {
-    final result = await _saveAllConvertedToGallery(items: items);
-    if (result == null || !mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(result.message)));
-  }
-
-  /// Every entry uses the bundle-aware save path, including auto-save.
-  Future<GalleryExportBatchResult?> _saveAllConvertedToGallery({
-    List<QueueItem>? items,
-  }) async {
-    if (_savingGallery) return null;
-    final saveItems =
-        items ??
-        _queue
-            .where((item) => item.status == QueueItemStatus.converted)
-            .toList();
-    if (saveItems.isEmpty) return null;
-
-    _savingGallery = true;
+    if (_manualGallerySavePending) return;
+    _manualGallerySavePending = true;
     try {
-      return await _outputExports.saveBatch(saveItems, albumFor: _galleryAlbum);
+      await _saveItemsToGallery(
+        _queue.where((item) => item.status == QueueItemStatus.converted),
+        config: _config,
+      );
     } finally {
-      _savingGallery = false;
+      _manualGallerySavePending = false;
     }
+  }
+
+  Future<void> _saveItemsToGallery(
+    Iterable<QueueItem> items, {
+    required ConversionConfig config,
+  }) async {
+    final results = [for (final item in items) _galleryResult(item, config)];
+    if (results.isEmpty) return;
+    final exports = _outputExports;
+    await _enqueueGalleryWrite(() async {
+      final result = await exports.saveBatch(
+        results,
+        albumFor: (item) => item.captureModeFolderName,
+      );
+      return result.message;
+    });
   }
 
   Future<void> _saveOutputToGallery(QueueItem item) async {
-    if (_savingGallery) return;
-    _savingGallery = true;
+    if (_manualGallerySavePending) return;
+    _manualGallerySavePending = true;
     try {
-      final result = await _outputExports.save(item, album: _galleryAlbum(item));
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.message)));
+      final snapshot = _galleryResult(item, _config);
+      final exports = _outputExports;
+      await _enqueueGalleryWrite(() async {
+        final result = await exports.save(
+          snapshot,
+          album: snapshot.captureModeFolderName,
+        );
+        return result.message;
+      });
     } finally {
-      _savingGallery = false;
+      _manualGallerySavePending = false;
     }
   }
 
+  @override
+  Future<void> saveOutputForItem(QueueItem item) => _saveOutputToGallery(item);
+
+  @override
+  Future<void> shareOutputForItem(QueueItem item) async {
+    try {
+      await _outputExports.share(item);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(t('分享失败：$e', 'Share failed: $e'))),
+        );
+      }
+    }
+  }
+
+  String _outputOpenTarget(QueueItem item) {
+    final outputPath = resultOutputPathFor(item);
+    return hasLivePhotoOutput(item)
+        ? (livePhotoBundleDir(outputPath) ?? outputPath)
+        : outputPath;
+  }
+
+  @override
+  void revealOutputForItem(QueueItem item) {
+    _revealInExplorer(_outputOpenTarget(item));
+  }
+
+  @override
+  Future<void> openOutputForItem(QueueItem item) async {
+    final openTarget = _outputOpenTarget(item);
+    final opened = await FileActionService.openFile(openTarget);
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t(
+              '打开失败：文件不存在或无法打开 ($openTarget)',
+              'Failed to open: file missing or unreadable ($openTarget)',
+            ),
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  void showOutputActionsForItem(QueueItem item) {
+    unawaited(_showOutputActions(item));
+  }
+
+  @override
+  bool get canSendOriginal => TransferBindings.available;
+
+  @override
+  Future<void> sendOriginalForItem(QueueItem item) {
+    return _openTransfer(
+      paths: originalTransferPaths(item),
+      source: t('原文件', 'Original file'),
+    );
+  }
+
+  @override
+  void removeQueueItem(String itemId) => _removeItemById(itemId);
+
   /// Gallery album for an output item: capture-mode folder name when
   /// categorize-by-mode is on and the mode was recognized, else 'XDRemux'.
-  String? _galleryAlbum(QueueItem item) {
-    if (_config.categorizeOutputByMode &&
+  String? _galleryAlbum(QueueItem item, ConversionConfig config) {
+    if (config.categorizeOutputByMode &&
         item.captureModeFolderName != null &&
         item.captureModeFolderName!.isNotEmpty) {
       return item.captureModeFolderName;
@@ -4825,10 +5209,16 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _galleryAlbumSubtitle(QueueItem item) {
     if (hasLivePhotoOutput(item)) {
       return Platform.isIOS
-          ? t('作为一个完整 Live Photo 保存到系统照片库', 'Save one complete Live Photo to the system photo library')
-          : t('保存 HEIF + MOV 两个独立文件；传输时请保留配对原件', 'Save separate HEIF + MOV files; transfer both originals');
+          ? t(
+              '作为一个完整 Live Photo 保存到系统照片库',
+              'Save one complete Live Photo to the system photo library',
+            )
+          : t(
+              '保存 HEIF + MOV 两个独立文件；传输时请保留配对原件',
+              'Save separate HEIF + MOV files; transfer both originals',
+            );
     }
-    final album = _galleryAlbum(item) ?? 'XDRemux';
+    final album = _galleryAlbum(item, _config) ?? 'XDRemux';
     if (Platform.isIOS) return t('相册「$album」', 'Album "$album"');
     // gal/MediaStore places image albums under Pictures/, not DCIM/.
     return 'Pictures/$album';
@@ -4838,6 +5228,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// bottom-sheet route has fully returned. Presenting UIKit while this route
   /// is still dismissing is rejected on iOS.
   Future<void> _showOutputActions(QueueItem item) async {
+    final canUseOutput = canUseOutputResult(item);
     final action = await showModalBottomSheet<_OutputAction>(
       context: context,
       useSafeArea: true,
@@ -4848,7 +5239,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (Platform.isAndroid || Platform.isIOS)
+                if (canUseOutput && (Platform.isAndroid || Platform.isIOS))
                   ListTile(
                     leading: const Icon(Icons.photo_library),
                     title: Text(
@@ -4861,40 +5252,43 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     subtitle: Text(_galleryAlbumSubtitle(item)),
                     onTap: () => Navigator.pop(ctx, _OutputAction.save),
                   ),
-                ListTile(
-                  leading: const Icon(Icons.share),
-                  title: Text(
-                    hasLivePhotoOutput(item)
-                        ? (livePhotoBundleDir(item.outputPath) != null
-                              ? t('分享 .pvt 包', 'Share .pvt bundle')
-                              : t('分享配对原文件', 'Share paired originals'))
-                        : t('分享', 'Share'),
-                  ),
-                  subtitle: hasLivePhotoOutput(item)
-                      ? Text(
-                          livePhotoBundleDir(item.outputPath) != null
-                              ? (sharesLivePhotoBundleDirectly(
-                                      Platform.operatingSystem,
-                                    )
-                                    ? t(
-                                        '直接发送 .pvt 包，苹果设备收到即为 Live Photo',
-                                        'Sends the .pvt bundle; Apple devices receive one Live Photo',
+                if (canUseOutput)
+                  ListTile(
+                    leading: const Icon(Icons.share),
+                    title: Text(
+                      hasLivePhotoOutput(item)
+                          ? (livePhotoBundleDir(resultOutputPathFor(item)) !=
+                                    null
+                                ? t('分享 .pvt 包', 'Share .pvt bundle')
+                                : t('分享配对原文件', 'Share paired originals'))
+                          : t('分享', 'Share'),
+                    ),
+                    subtitle: hasLivePhotoOutput(item)
+                        ? Text(
+                            livePhotoBundleDir(resultOutputPathFor(item)) !=
+                                    null
+                                ? (sharesLivePhotoBundleDirectly(
+                                        Platform.operatingSystem,
                                       )
-                                    : t(
-                                        '打包为 zip 发送；在 Mac 上解压后可导入照片',
-                                        'Sent as a zip; unzip on a Mac and import into Photos',
-                                      ))
-                              : t(
-                                  '一起发送 HEIF + MOV，不是仅静图',
-                                  'Send HEIF + MOV together, not just the still',
-                                ),
-                        )
-                      : PlatformX.isOhos
-                      ? Text(t('以文件发送原件', 'Send the original as a file'))
-                      : null,
-                  onTap: () => Navigator.pop(ctx, _OutputAction.share),
-                ),
-                if (TransferBindings.available)
+                                      ? t(
+                                          '直接发送 .pvt 包，苹果设备收到即为 Live Photo',
+                                          'Sends the .pvt bundle; Apple devices receive one Live Photo',
+                                        )
+                                      : t(
+                                          '打包为 zip 发送；在 Mac 上解压后可导入照片',
+                                          'Sent as a zip; unzip on a Mac and import into Photos',
+                                        ))
+                                : t(
+                                    '一起发送 HEIF + MOV，不是仅静图',
+                                    'Send HEIF + MOV together, not just the still',
+                                  ),
+                          )
+                        : PlatformX.isOhos
+                        ? Text(t('以文件发送原件', 'Send the original as a file'))
+                        : null,
+                    onTap: () => Navigator.pop(ctx, _OutputAction.share),
+                  ),
+                if (canUseOutput && TransferBindings.available)
                   ListTile(
                     leading: const Icon(Icons.send),
                     title: Text(t('局域网发送', 'Send over LAN')),
@@ -4906,12 +5300,12 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                     onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
                   ),
-                if (Platform.isMacOS)
+                if (canUseOutput && Platform.isMacOS)
                   ListTile(
                     leading: const Icon(Icons.folder_open),
                     title: Text(t('在访达中显示', 'Reveal in Finder')),
                     subtitle: Text(
-                      livePhotoBundleDir(item.outputPath) != null
+                      livePhotoBundleDir(resultOutputPathFor(item)) != null
                           ? t(
                               '定位生成的 .pvt 实况包',
                               'Show the generated .pvt bundle',
@@ -4920,16 +5314,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                     onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
                   ),
-                ListTile(
-                  leading: const Icon(Icons.open_in_new),
-                  title: Text(t('打开', 'Open')),
-                  subtitle: Text(
-                    Platform.isMacOS
-                        ? t('用系统默认应用打开', 'Open with system default app')
-                        : t('用系统图库打开', 'Open with system gallery'),
+                if (canUseOutput)
+                  ListTile(
+                    leading: const Icon(Icons.open_in_new),
+                    title: Text(t('打开', 'Open')),
+                    subtitle: Text(
+                      Platform.isMacOS
+                          ? t('用系统默认应用打开', 'Open with system default app')
+                          : t('用系统图库打开', 'Open with system gallery'),
+                    ),
+                    onTap: () => Navigator.pop(ctx, _OutputAction.open),
                   ),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.open),
-                ),
                 ListTile(
                   leading: const Icon(Icons.info_outline),
                   title: Text(t('照片详情', 'Photo details')),
@@ -4974,37 +5369,15 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       case _OutputAction.details:
         _showPhotoDetails(item);
       case _OutputAction.save:
-        await _saveOutputToGallery(item);
+        await saveOutputForItem(item);
       case _OutputAction.share:
-        try {
-          await _outputExports.share(item);
-        } catch (e) {
-          if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('分享失败：$e', 'Share failed: $e'))));
-        }
+        await shareOutputForItem(item);
       case _OutputAction.reveal:
-        final revealTarget = hasLivePhotoOutput(item)
-            ? (livePhotoBundleDir(item.outputPath) ?? item.outputPath)
-            : item.outputPath;
-        _revealInExplorer(revealTarget);
+        revealOutputForItem(item);
       case _OutputAction.open:
-        final openTarget = hasLivePhotoOutput(item)
-            ? (livePhotoBundleDir(item.outputPath) ?? item.outputPath)
-            : item.outputPath;
-        final opened = await FileActionService.openFile(openTarget);
-        if (!opened && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                t(
-                  '打开失败：文件不存在或无法打开 ($openTarget)',
-                  'Failed to open: file missing or unreadable ($openTarget)',
-                ),
-              ),
-            ),
-          );
-        }
+        await openOutputForItem(item);
       case _OutputAction.reconvert:
-        unawaited(convertQueueItem(item.id, explicitRerun: true));
+        unawaited(reconvertQueueItem(item.id));
     }
   }
 
@@ -5480,9 +5853,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final label = _isProcessing
         ? t('取消转换', 'Cancel conversion')
         : t('开始转换', 'Start conversion');
-    final icon = _isProcessing
-        ? Icons.stop_rounded
-        : Icons.play_arrow_rounded;
+    final icon = _isProcessing ? Icons.stop_rounded : Icons.play_arrow_rounded;
     final action = _isProcessing
         ? _cancelConversion
         : (_canStart ? _startConversion : null);
@@ -5518,7 +5889,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       heroTag: heroTag,
       tooltip: tooltip,
       onPressed: onPressed,
-      backgroundColor: enabled ? scheme.primary : scheme.onSurface.withAlpha(31),
+      backgroundColor: enabled
+          ? scheme.primary
+          : scheme.onSurface.withAlpha(31),
       foregroundColor: enabled
           ? scheme.onPrimary
           : scheme.onSurface.withAlpha(97),
@@ -5529,7 +5902,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildMobileActionBar(ThemeData theme) {
-    final primaryLabel = _isProcessing ? t('取消转换', 'Cancel conversion') : t('开始转换', 'Start conversion');
+    final primaryLabel = _isProcessing
+        ? t('取消转换', 'Cancel conversion')
+        : t('开始转换', 'Start conversion');
     final primaryIcon = _isProcessing
         ? Icons.stop_circle_outlined
         : Icons.play_arrow;
@@ -5596,11 +5971,18 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final file = File('screenshots/windows_main.png');
       await file.writeAsBytes(byteData.buffer.asUint8List());
       if (mounted) {
-        setState(() => _currentFileName = t('截图已保存: ${file.path}', 'Screenshot saved: ${file.path}'));
+        setState(
+          () => _currentFileName = t(
+            '截图已保存: ${file.path}',
+            'Screenshot saved: ${file.path}',
+          ),
+        );
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _currentFileName = t('截图失败: $e', 'Screenshot failed: $e'));
+        setState(
+          () => _currentFileName = t('截图失败: $e', 'Screenshot failed: $e'),
+        );
       }
     }
   }
@@ -5703,7 +6085,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 const SizedBox(width: 16),
                 const Icon(Icons.schedule, size: 14),
                 const SizedBox(width: 4),
-                Text(t('待处理 $_pendingCount', 'Pending $_pendingCount'), style: theme.textTheme.labelSmall),
+                Text(
+                  t('待处理 $_pendingCount', 'Pending $_pendingCount'),
+                  style: theme.textTheme.labelSmall,
+                ),
                 const SizedBox(width: 16),
                 if (_currentFileName.isNotEmpty) ...[
                   Flexible(
@@ -5770,7 +6155,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   SizedBox(height: compact ? 20 : 24),
                   Text(
-                    t('让 ProXDR HEIC 更容易分享', 'Make ProXDR HEIC easier to share'),
+                    t(
+                      '让 ProXDR HEIC 更容易分享',
+                      'Make ProXDR HEIC easier to share',
+                    ),
                     style: theme.textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -5779,8 +6167,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   const SizedBox(height: 10),
                   Text(
                     isAndroid
-                        ? t('选择 OPPO / OnePlus / realme 的 HEIC，转换为通用 HDR 格式。', 'Choose OPPO / OnePlus / realme HEICs to convert to a universal HDR format.')
-                        : t('拖拽 HEIC 到窗口，或选择文件后转换为通用 HDR 格式。', 'Drop HEICs into the window, or pick files to convert to a universal HDR format.'),
+                        ? t(
+                            '选择 OPPO / OnePlus / realme 的 HEIC，转换为通用 HDR 格式。',
+                            'Choose OPPO / OnePlus / realme HEICs to convert to a universal HDR format.',
+                          )
+                        : t(
+                            '拖拽 HEIC 到窗口，或选择文件后转换为通用 HDR 格式。',
+                            'Drop HEICs into the window, or pick files to convert to a universal HDR format.',
+                          ),
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                       height: 1.45,
@@ -5820,7 +6214,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      _FeatureChip(icon: Icons.shield_outlined, label: t('本地处理', 'On-device')),
+                      _FeatureChip(
+                        icon: Icons.shield_outlined,
+                        label: t('本地处理', 'On-device'),
+                      ),
                       _FeatureChip(
                         icon: Icons.hdr_on_outlined,
                         label: t('保留 HDR', 'Preserve HDR'),
@@ -5952,13 +6349,24 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return MobileQueueCard(
           outputTarget: _config.outputTarget,
           item: item,
+          plan: photoExecutionPlanForItem(item.id),
           isSelected: itemIndex == _selectedIndex,
           onTap: () {
             setState(() => _selectedIndex = itemIndex);
             _handleItemTap(item);
           },
           onDetails: PlatformX.isMobile ? null : () => _showPhotoDetails(item),
-          onRetry: () => unawaited(reconvertQueueItem(item.id)),
+          onOutputActions: canUseOutputResult(item)
+              ? () => unawaited(_showOutputActions(item))
+              : null,
+          onSendOriginal: TransferBindings.available
+              ? () => unawaited(sendOriginalForItem(item))
+              : null,
+          onRetry: () => unawaited(
+            item.isSuccessful || item.redoPending
+                ? reconvertQueueItem(item.id)
+                : convertQueueItem(item.id),
+          ),
           onRemove: () => _removeItemById(item.id),
           onMotionModeChanged: (mode) {
             if (mode != null) setMotionPhotoModeForItem(item.id, mode);
@@ -6006,6 +6414,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             return _PhotoCard(
               outputTarget: _config.outputTarget,
               item: item,
+              plan: photoExecutionPlanForItem(item.id),
               isSelected: index == _selectedIndex,
               onTap: () {
                 setState(() => _selectedIndex = index);
@@ -6019,10 +6428,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     PlatformX.isOhos) {
                   _showOutputActions(item);
                 } else {
-                  _revealInExplorer(item.outputPath);
+                  _revealInExplorer(resultOutputPathFor(item));
                 }
               },
-              onRetry: () => unawaited(reconvertQueueItem(item.id)),
+              onSendOriginal: TransferBindings.available
+                  ? () => unawaited(sendOriginalForItem(item))
+                  : null,
+              onRetry: () => unawaited(
+                item.isSuccessful || item.redoPending
+                    ? reconvertQueueItem(item.id)
+                    : convertQueueItem(item.id),
+              ),
               onRemove: () => _removeItemById(item.id),
               onMotionModeChanged: (mode) {
                 if (mode != null) setMotionPhotoModeForItem(item.id, mode);
@@ -6046,184 +6462,23 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? (file.lengthSync() / (1024 * 1024)).toStringAsFixed(2)
         : '-';
 
-    final isNarrow = MediaQuery.of(context).size.width < 640;
-    if (isNarrow) {
-      showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (ctx) => ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.85,
-          ),
-          child: PhotoDetailsContent(
-            item: item,
-            details: details,
-            fileSizeMb: fileSizeMb,
-            isBottomSheet: true,
-          ),
-        ),
-      );
-    } else {
-      showDialog(
-        context: context,
-        builder: (ctx) => Dialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 580, maxHeight: 720),
-            child: PhotoDetailsContent(
-              item: item,
-              details: details,
-              fileSizeMb: fileSizeMb,
-            ),
-          ),
-        ),
-      );
-    }
-  }
-
-  void _showItemFailure(QueueItem item) {
-    showModalBottomSheet(
+    showDialog<void>(
       context: context,
-      useSafeArea: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.error_outline,
-                  color: Theme.of(ctx).colorScheme.error,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    t('转换失败', 'Conversion failed'),
-                    style: Theme.of(ctx).textTheme.titleMedium,
-                  ),
-                ),
-                IconButton(
-                  tooltip: t('关闭', 'Close'),
-                  onPressed: () => Navigator.pop(ctx),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-            Text(item.fileName, maxLines: 2, overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 12),
-            SelectableText(item.errorMessage ?? t('未提供错误信息', 'No error message provided')),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                icon: const Icon(Icons.refresh),
-                label: Text(t('重新尝试', 'Retry')),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  unawaited(convertQueueItem(item.id));
-                },
-              ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.info_outline),
-                label: Text(t('照片详情', 'Photo details')),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _showPhotoDetails(item);
-                },
-              ),
-            ),
-          ],
-        ),
+      barrierDismissible: false,
+      builder: (ctx) => PhotoDetailsSession(
+        itemId: item.id,
+        host: this,
+        details: details,
+        fileSizeMb: fileSizeMb,
       ),
     );
   }
 
-  Future<void> _showPendingActions(QueueItem item) async {
-    final action = await showModalBottomSheet<_PendingItemAction>(
-      context: context,
-      useSafeArea: true,
-      builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (TransferBindings.available)
-                ListTile(
-                  leading: const Icon(Icons.send),
-                  title: Text(t('局域网发送原文件', 'Send original over LAN')),
-                  onTap: () =>
-                      Navigator.pop(ctx, _PendingItemAction.sendOriginal),
-                ),
-              ListTile(
-                leading: const Icon(Icons.info_outline),
-                title: Text(t('照片详情', 'Photo details')),
-                subtitle: Text(
-                  t('查看 EXIF、HDR 及实况参数', 'View EXIF, HDR, and live photo parameters'),
-                ),
-                onTap: () => Navigator.pop(ctx, _PendingItemAction.details),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: Text(t('移出队列', 'Remove from queue')),
-                onTap: () => Navigator.pop(ctx, _PendingItemAction.remove),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-    if (!mounted || action == null) return;
-
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    if (!mounted) return;
-
-    switch (action) {
-      case _PendingItemAction.sendOriginal:
-        await _openTransfer(
-          paths: originalTransferPaths(item),
-          source: t('原文件', 'Original file'),
-        );
-      case _PendingItemAction.details:
-        _showPhotoDetails(item);
-      case _PendingItemAction.remove:
-        final index = _queue.indexOf(item);
-        if (index >= 0) _removeItem(index);
-    }
-  }
-
-  /// Tap behavior per item status:
-  /// - Completed → output actions (save/share/open/details)
-  /// - Failed/cancelled → error details & photo details; retry is explicit
-  /// - Pending → photo details & remove actions
-  /// - Running → select only
+  /// Tapping the thumbnail, filename or blank card area always opens the
+  /// details surface. Independent output/retry/remove actions stay on their
+  /// own controls so each activation is handled exactly once.
   void _handleItemTap(QueueItem item) {
-    if (item.isSuccessful) {
-      if (Platform.isAndroid ||
-          Platform.isIOS ||
-          Platform.isMacOS ||
-          PlatformX.isOhos) {
-        _showOutputActions(item);
-      } else {
-        _revealInExplorer(item.outputPath);
-      }
-    } else if (item.status == QueueItemStatus.failed ||
-        item.status == QueueItemStatus.cancelled) {
-      _showItemFailure(item);
-    } else if (item.status == QueueItemStatus.pending) {
-      if (Platform.isAndroid || Platform.isIOS) {
-        _showPendingActions(item);
-      }
-    }
+    _showPhotoDetails(item);
   }
 
   Widget _buildFooter(ThemeData theme) {
@@ -6257,13 +6512,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           const Spacer(),
           TextButton.icon(
             icon: const Icon(Icons.refresh, size: 16),
-            label: narrow ? const SizedBox.shrink() : Text(t('重试失败', 'Retry failed')),
+            label: narrow
+                ? const SizedBox.shrink()
+                : Text(t('重试失败', 'Retry failed')),
             onPressed: _canEditQueue && _failedCount > 0 ? _retryFailed : null,
           ),
           const SizedBox(width: 4),
           TextButton.icon(
             icon: const Icon(Icons.checklist, size: 16),
-            label: narrow ? const SizedBox.shrink() : Text(t('清除已完成', 'Clear completed')),
+            label: narrow
+                ? const SizedBox.shrink()
+                : Text(t('清除已完成', 'Clear completed')),
             onPressed: _canEditQueue && (_convertedCount + _skippedCount) > 0
                 ? _clearCompleted
                 : null,
@@ -6271,7 +6530,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           const SizedBox(width: 4),
           TextButton.icon(
             icon: const Icon(Icons.folder_open, size: 16),
-            label: narrow ? const SizedBox.shrink() : Text(t('打开输出目录', 'Open output directory')),
+            label: narrow
+                ? const SizedBox.shrink()
+                : Text(t('打开输出目录', 'Open output directory')),
             onPressed: _queue.any((item) => item.isSuccessful)
                 ? _revealOutputs
                 : null,
@@ -6426,7 +6687,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.autoSaveToGallery = _cfg.autoSaveToGallery;
     widget.config.hardwareEncode = _cfg.hardwareEncode;
     widget.config.motionPhotoDefaultMode = _cfg.motionPhotoDefaultMode;
-    widget.config.appleLivePhotoDefaultPolicy = _cfg.appleLivePhotoDefaultPolicy;
+    widget.config.appleLivePhotoDefaultPolicy =
+        _cfg.appleLivePhotoDefaultPolicy;
     widget.config.livePhotoBundle = _cfg.livePhotoBundle;
     widget.onChanged();
     setState(() {});
@@ -6443,9 +6705,6 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         case OutputTarget.oppoHeic:
           _cfg.outputContainer = OutputContainer.heic;
           _cfg.outputMode = OutputMode.oppo;
-          _cfg.applePhotographicStyles = false;
-          _cfg.applePhotographicStyles3 = false;
-          _cfg.applePortrait = false;
           if (_cfg.oppoCompatibility == OppoCompatMode.off) {
             _cfg.oppoCompatibility = OppoCompatMode.on;
           }
@@ -6459,9 +6718,6 @@ class _SettingsSheetState extends State<_SettingsSheet> {
           _cfg.oppoCameraTail = OppoCameraTailMode.off;
         case OutputTarget.hdrJpeg:
           _cfg.outputContainer = OutputContainer.jpeg;
-          _cfg.applePhotographicStyles = false;
-          _cfg.applePhotographicStyles3 = false;
-          _cfg.applePortrait = false;
           _cfg.oppoCameraTail = OppoCameraTailMode.automatic;
       }
     });
@@ -6549,16 +6805,27 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         SnackBar(
           content: Text(
             success
-                ? t('${_cfg.outputMode.appTitle} 输出已生成：${File(output).uri.pathSegments.last}', '${_cfg.outputMode.appTitle} output generated: ${File(output).uri.pathSegments.last}')
-                : (result['errorMessage']?.toString() ?? t('回传照片输出验证失败', 'Returned-photo output verification failed')),
+                ? t(
+                    '${_cfg.outputMode.appTitle} 输出已生成：${File(output).uri.pathSegments.last}',
+                    '${_cfg.outputMode.appTitle} output generated: ${File(output).uri.pathSegments.last}',
+                  )
+                : (result['errorMessage']?.toString() ??
+                      t(
+                        '回传照片输出验证失败',
+                        'Returned-photo output verification failed',
+                      )),
           ),
         ),
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(t('回传照片回写失败：$error', 'Returned-photo writeback failed: $error'))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t('回传照片回写失败：$error', 'Returned-photo writeback failed: $error'),
+          ),
+        ),
+      );
     } finally {
       if (mounted) setState(() => _writebackRunning = false);
     }
@@ -6581,13 +6848,22 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     };
 
     final content = StringBuffer()
-      ..writeln(t('设备：${result?['manufacturer']} ${result?['model']}', 'Device: ${result?['manufacturer']} ${result?['model']}'))
-      ..writeln(t('系统：SDK ${result?['sdkInt']}', 'System: SDK ${result?['sdkInt']}'))
+      ..writeln(
+        t(
+          '设备：${result?['manufacturer']} ${result?['model']}',
+          'Device: ${result?['manufacturer']} ${result?['model']}',
+        ),
+      )
+      ..writeln(
+        t('系统：SDK ${result?['sdkInt']}', 'System: SDK ${result?['sdkInt']}'),
+      )
       ..writeln(t('芯片：${result?['chipset']}', 'Chipset: ${result?['chipset']}'))
       ..writeln('')
       ..writeln(t('HEVC 编码器：', 'HEVC encoders:'))
       ..writeln(
-        encoders.isEmpty ? t('  (无)', '  (none)') : encoders.map((e) => '  $e').join('\n'),
+        encoders.isEmpty
+            ? t('  (无)', '  (none)')
+            : encoders.map((e) => '  $e').join('\n'),
       )
       ..writeln('')
       ..writeln(t('支持颜色格式：', 'Supported color formats:'))
@@ -6597,8 +6873,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
             : colorFormats.map((f) => '  ${colorNames(f as int)}').join('\n'),
       )
       ..writeln('')
-      ..writeln(t('4:2:0 flexible 配置：$config420', '4:2:0 flexible config: $config420'))
-      ..writeln(t('4:4:4 flexible 配置：$config444', '4:4:4 flexible config: $config444'));
+      ..writeln(
+        t('4:2:0 flexible 配置：$config420', '4:2:0 flexible config: $config420'),
+      )
+      ..writeln(
+        t('4:4:4 flexible 配置：$config444', '4:4:4 flexible config: $config444'),
+      );
 
     showDialog<void>(
       context: context,
@@ -6612,9 +6892,9 @@ class _SettingsSheetState extends State<_SettingsSheet> {
             onPressed: () {
               Clipboard.setData(ClipboardData(text: content.toString()));
               Navigator.pop(ctx);
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(SnackBar(content: Text(t('已复制到剪贴板', 'Copied to clipboard'))));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(t('已复制到剪贴板', 'Copied to clipboard'))),
+              );
             },
             child: Text(t('复制', 'Copy')),
           ),
@@ -6661,7 +6941,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
               ),
             Row(
               children: [
-                Text(_t('转换设置', 'Settings'), style: theme.textTheme.titleLarge),
+                Text(
+                  _t('默认转换设置', 'Default conversion settings'),
+                  style: theme.textTheme.titleLarge,
+                ),
                 const Spacer(),
                 IconButton(
                   icon: const Icon(Icons.close),
@@ -6704,191 +6987,57 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      _t('输出目标', 'Output target'),
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<OutputTarget>(
-                        showSelectedIcon: false,
-                        style: SegmentedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                          textStyle: compact ? theme.textTheme.labelMedium : theme.textTheme.labelLarge,
-                        ),
-                        segments: OutputTarget.values
-                            .map(
-                              (target) => ButtonSegment<OutputTarget>(
-                                value: target,
-                                label: Text(
-                                  target.appTitle,
-                                  textAlign: TextAlign.center,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        selected: {_cfg.outputTarget},
-                        onSelectionChanged: (value) {
-                          _setOutputTarget(value.first);
-                        },
+                      _t(
+                        '未单独设置的选项跟随默认值。',
+                        'Options without per-photo settings follow these defaults.',
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _cfg.outputTarget.appHelp,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    if (_cfg.outputContainer == OutputContainer.jpeg ||
-                        _cfg.effectiveAppleLivePhotoMode ==
-                            AppleLivePhotoMode.googleJpeg) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Text(
-                            _t('JPEG 质量', 'JPEG quality'),
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const Spacer(),
-                          Text(
-                            '${_cfg.jpegQuality}',
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontFeatures: const [
-                                ui.FontFeature.tabularFigures(),
-                              ],
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Slider(
-                        value: _cfg.jpegQuality.toDouble().clamp(50, 100),
-                        min: 50,
-                        max: 100,
-                        divisions: 50,
-                        label: '${_cfg.jpegQuality}',
-                        onChanged: (value) {
-                          setState(() => _cfg.jpegQuality = value.round());
-                          _emit();
-                        },
-                      ),
-                      Text(
-                        _t(
-                          '控制主图 JPEG 压缩质量（默认 95）；增益映射保持高质量以防高光色带。',
-                          'Controls primary JPEG quality (default 95); gain map stays high quality to prevent highlight banding.',
-                        ),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 20),
-                    Text(
-                      _t('高级设置', 'Advanced'),
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
                     const SizedBox(height: 8),
-                    if (_cfg.backend == ConversionBackend.rust) ...[
-                      if (appleEditing && HardwareEncodeService.supportsGainMap444)
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(_t('新建三通道增益图时使用 4:4:4', 'Use 4:4:4 for new three-channel gain maps')),
-                          subtitle: Text(_t(
-                            '默认使用兼容性更好的 4:2:0。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。已有 ISO HEIC 的增益图保持原样。',
-                            'The default 4:2:0 works on more devices. Software encoding preserves full chroma in 4:4:4, but some devices may display only SDR. Existing ISO HEIC gain maps stay unchanged.',
-                          )),
-                          value: _cfg.gainMap444,
-                          onChanged: (value) {
-                            _cfg.gainMap444 = value;
-                            _emit();
-                          },
-                        ),
-                      Text(
-                        _t(
-                          'Apple 照片功能（实验性）',
-                          'Apple Photos features (Experimental)',
-                        ),
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        !appleEditing
-                            ? _t(
-                                '选择「Apple 标准 HEIC」后可启用以下功能。',
-                                'Select Apple Standard HEIC to enable these features.',
-                              )
-                            : _gpuExcludesAppleEditing
-                            ? _t(
-                                '开启任一功能后，可在 Apple“照片”中继续编辑，GPU 硬件编码将自动关闭。',
-                                'Enable any feature to edit in Apple Photos. GPU encoding will turn off.',
-                              )
-                            : _t(
-                                '转换后可在 Apple“照片”中继续调整以下效果。',
-                                'You can adjust these effects in Apple Photos after conversion.',
-                              ),
-                      ),
-                      const SizedBox(height: 4),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(_t('摄影风格 2', 'Photographic Styles 2')),
-                        subtitle: Text(
-                          _cfg.applePhotographicStyles3
-                              ? _t(
-                                  '摄影风格 3 已包含摄影风格 2。如需单独调整，请先关闭摄影风格 3。',
-                                  'Photographic Styles 3 includes Styles 2. Turn off Styles 3 to change this setting.',
-                                )
-                              : _t(
-                                  '可在 Apple“照片”中调整色调、颜色和强度。',
-                                  'Adjust tone, color and intensity in Apple Photos.',
-                                ),
-                        ),
-                        value: _cfg.applePhotographicStyles,
-                        onChanged: !appleEditing || _cfg.applePhotographicStyles3
-                            ? null
-                            : (value) {
-                                _cfg.applePhotographicStyles = value;
-                                _updateAppleEditing(value);
-                              },
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(_t('摄影风格 3', 'Photographic Styles 3')),
-                        subtitle: Text(
-                          _t(
-                            '包含摄影风格 2，还可调整质感（如柔肤、光晕、胶片）和颗粒。需要 iOS 27 或更高版本。',
-                            'Includes Styles 2 and adds texture (Soft Skin, Glow or Film) and grain. Requires iOS 27 or later.',
-                          ),
-                        ),
-                        value: _cfg.applePhotographicStyles3,
-                        onChanged: !appleEditing
-                            ? null
-                            : (value) {
-                                _cfg.applePhotographicStyles3 = value;
-                                if (value) _cfg.applePhotographicStyles = true;
-                                _updateAppleEditing(value);
-                              },
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(_t('人像模式', 'Portrait Mode')),
-                        subtitle: Text(
-                          _t(
-                            '保留原片的景深数据，可在 Apple“照片”中调整背景虚化强度。需要带景深数据的人像原图。',
-                            'Use the original depth data to adjust background blur in Apple Photos. Requires a portrait with depth data.',
-                          ),
-                        ),
-                        value: _cfg.applePortrait,
-                        onChanged: !appleEditing
-                            ? null
-                            : (value) {
-                                _cfg.applePortrait = value;
-                                _updateAppleEditing(value);
-                              },
-                      ),
-                    ],
+                    PhotoConversionOptionsEditor(
+                      outputTarget: _cfg.outputTarget,
+                      jpegQuality: _cfg.jpegQuality,
+                      applePhotographicStyles: _cfg.applePhotographicStyles,
+                      applePhotographicStyles3: _cfg.applePhotographicStyles3,
+                      applePortrait: _cfg.applePortrait,
+                      gainMap444: _cfg.gainMap444,
+                      showQuality:
+                          _cfg.outputContainer == OutputContainer.jpeg ||
+                          _cfg.effectiveAppleLivePhotoMode ==
+                              AppleLivePhotoMode.googleJpeg,
+                      commitQualityContinuously: true,
+                      showAppleEditing:
+                          _cfg.backend == ConversionBackend.rust &&
+                          appleEditing,
+                      appleEditingEnabled: appleEditing,
+                      showGainMap444:
+                          _cfg.backend == ConversionBackend.rust &&
+                          appleEditing &&
+                          HardwareEncodeService.supportsGainMap444,
+                      onOutputTargetChanged: _setOutputTarget,
+                      onQualityChanged: (value) {
+                        setState(() => _cfg.jpegQuality = value);
+                        _emit();
+                      },
+                      onStyles2Changed: (value) {
+                        _cfg.applePhotographicStyles = value;
+                        _updateAppleEditing(value);
+                      },
+                      onStyles3Changed: (value) {
+                        _cfg.applePhotographicStyles3 = value;
+                        _updateAppleEditing(value);
+                      },
+                      onPortraitChanged: (value) {
+                        _cfg.applePortrait = value;
+                        _updateAppleEditing(value);
+                      },
+                      onGainMap444Changed: (value) {
+                        _cfg.gainMap444 = value;
+                        _emit();
+                      },
+                    ),
                     const SizedBox(height: 8),
                     if (Platform.isMacOS) ...[
                       ExpansionTile(
@@ -6994,7 +7143,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                       ),
                                     )
                                   : const Icon(Icons.output),
-                              label: Text(_writebackRunning ? t('处理中…', 'Processing…') : t('生成输出', 'Generate output')),
+                              label: Text(
+                                _writebackRunning
+                                    ? t('处理中…', 'Processing…')
+                                    : t('生成输出', 'Generate output'),
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -7019,7 +7172,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         children: [
                           Expanded(
                             child: Text(
-                              _cfg.outputDirectory ?? t('使用源文件目录', 'Use source directory'),
+                              _cfg.outputDirectory ??
+                                  t('使用源文件目录', 'Use source directory'),
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: _cfg.outputDirectory == null
                                     ? theme.colorScheme.onSurfaceVariant
@@ -7053,12 +7207,21 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       title: Text(
                         (Platform.isAndroid || Platform.isIOS)
                             ? t('按拍摄模式分相册', 'Group into albums by capture mode')
-                            : t('按拍摄模式分目录输出', 'Output into capture-mode subdirectories'),
+                            : t(
+                                '按拍摄模式分目录输出',
+                                'Output into capture-mode subdirectories',
+                              ),
                       ),
                       subtitle: Text(
                         (Platform.isAndroid || Platform.isIOS)
-                            ? t('保存到图库时按“大师模式 / 人像 / 夜景”等分相册。', 'When saving to the gallery, group into albums like “Master mode / Portrait / Night”.')
-                            : t('将已识别的照片写入“大师模式 / 人像 / 夜景”等子目录。', 'Write recognized photos into subdirectories like “Master mode / Portrait / Night”.'),
+                            ? t(
+                                '保存到图库时按“大师模式 / 人像 / 夜景”等分相册。',
+                                'When saving to the gallery, group into albums like “Master mode / Portrait / Night”.',
+                              )
+                            : t(
+                                '将已识别的照片写入“大师模式 / 人像 / 夜景”等子目录。',
+                                'Write recognized photos into subdirectories like “Master mode / Portrait / Night”.',
+                              ),
                       ),
                       value: _cfg.categorizeOutputByMode,
                       onChanged: (value) {
@@ -7082,7 +7245,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           color: theme.colorScheme.error,
                         ),
                       ),
-                      subtitle: Text(t('一般保持默认；只在排查相册兼容性时修改', 'Keep defaults normally; change only when troubleshooting gallery compatibility')),
+                      subtitle: Text(
+                        t(
+                          '一般保持默认；只在排查相册兼容性时修改',
+                          'Keep defaults normally; change only when troubleshooting gallery compatibility',
+                        ),
+                      ),
                       leading: Icon(
                         Icons.tune,
                         size: 20,
@@ -7090,7 +7258,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       ),
                       children: [
                         const SizedBox(height: 8),
-                        Text(t('输入照片类型', 'Input photo type'), style: theme.textTheme.titleSmall),
+                        Text(
+                          t('输入照片类型', 'Input photo type'),
+                          style: theme.textTheme.titleSmall,
+                        ),
                         const SizedBox(height: 4),
                         SizedBox(
                           width: double.infinity,
@@ -7113,7 +7284,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          t('自动检测 X6/X7；不确定时保持“自动”。', 'Auto-detect X6/X7; keep “Auto” when unsure.'),
+                          t(
+                            '自动检测 X6/X7；不确定时保持“自动”。',
+                            'Auto-detect X6/X7; keep “Auto” when unsure.',
+                          ),
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
@@ -7122,7 +7296,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         DropdownButtonFormField<OppoCompatMode>(
                           initialValue: _cfg.oppoCompatibility,
                           decoration: InputDecoration(
-                            labelText: t('OPPO 兼容模式', 'OPPO compatibility mode'),
+                            labelText: t(
+                              'OPPO 兼容模式',
+                              'OPPO compatibility mode',
+                            ),
                             border: const OutlineInputBorder(),
                           ),
                           items: OppoCompatMode.values
@@ -7160,7 +7337,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         DropdownButtonFormField<OppoCameraTailMode>(
                           initialValue: _cfg.oppoCameraTail,
                           decoration: InputDecoration(
-                            labelText: t('保留 OPPO 相机附加信息', 'Keep OPPO camera extras'),
+                            labelText: t(
+                              '保留 OPPO 相机附加信息',
+                              'Keep OPPO camera extras',
+                            ),
                             border: const OutlineInputBorder(),
                           ),
                           items: OppoCameraTailMode.values
@@ -7263,7 +7443,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                t('Apple 实况默认处理', 'Default Apple Live Photo handling'),
+                                t(
+                                  'Apple 实况默认处理',
+                                  'Default Apple Live Photo handling',
+                                ),
                                 style: theme.textTheme.bodyLarge,
                               ),
                               Text(
@@ -7303,7 +7486,9 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     // Live Photo container: loose HEIC + MOV or one .pvt bundle.
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text(t('Live Photo 打包为 .pvt', 'Package Live Photos as .pvt')),
+                      title: Text(
+                        t('Live Photo 打包为 .pvt', 'Package Live Photos as .pvt'),
+                      ),
                       subtitle: Text(
                         t(
                           '输出 <名称>.pvt 文件夹（HEIF + MOV + metadata.plist），Mac 照片可直接导入为一个 Live Photo；iOS/macOS 直接分享该包，其他平台打包为 zip。',
@@ -7322,7 +7507,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     // Concurrency
                     Row(
                       children: [
-                        Text(t('最大并行数', 'Max concurrency'), style: theme.textTheme.bodyLarge),
+                        Text(
+                          t('最大并行数', 'Max concurrency'),
+                          style: theme.textTheme.bodyLarge,
+                        ),
                         const Spacer(),
                         IconButton(
                           icon: const Icon(Icons.remove),
@@ -7372,7 +7560,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     const SizedBox(height: 4),
                     if (!Platform.isAndroid && !Platform.isIOS)
                       Text(
-                        t('设置输出目录后，后缀将被忽略。', 'The suffix is ignored once an output directory is set.'),
+                        t(
+                          '设置输出目录后，后缀将被忽略。',
+                          'The suffix is ignored once an output directory is set.',
+                        ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -7383,9 +7574,17 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     if (Platform.isAndroid || Platform.isIOS) ...[
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(t('转换完成后自动保存到图库', 'Auto-save to gallery after conversion')),
+                        title: Text(
+                          t(
+                            '转换完成后自动保存到图库',
+                            'Auto-save to gallery after conversion',
+                          ),
+                        ),
                         subtitle: Text(
-                          t('批量转换结束后自动存入相册（遵循分相册设置）。', 'Automatically save to the gallery when a batch finishes (respects album grouping).'),
+                          t(
+                            '批量转换结束后自动存入相册（遵循分相册设置）。',
+                            'Automatically save to the gallery when a batch finishes (respects album grouping).',
+                          ),
                           style: theme.textTheme.bodySmall,
                         ),
                         value: _cfg.autoSaveToGallery,
@@ -7412,8 +7611,14 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                             title: Text(t('保留位置信息', 'Preserve location data')),
                             subtitle: Text(
                               granted
-                                  ? t('「所有文件访问」已授予，转换保留 GPS', 'All files access granted; conversion preserves GPS')
-                                  : t('授予后可保留照片 GPS 位置', 'Grant to preserve photo GPS location'),
+                                  ? t(
+                                      '「所有文件访问」已授予，转换保留 GPS',
+                                      'All files access granted; conversion preserves GPS',
+                                    )
+                                  : t(
+                                      '授予后可保留照片 GPS 位置',
+                                      'Grant to preserve photo GPS location',
+                                    ),
                               style: theme.textTheme.bodySmall,
                             ),
                             trailing: granted
@@ -7432,8 +7637,14 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                 SnackBar(
                                   content: Text(
                                     ok
-                                        ? t('已授予「所有文件访问」，转换将保留 GPS', 'All files access granted; conversion will preserve GPS')
-                                        : t('未授予权限，转换将丢失 GPS 位置', 'Permission not granted; conversion will lose GPS location'),
+                                        ? t(
+                                            '已授予「所有文件访问」，转换将保留 GPS',
+                                            'All files access granted; conversion will preserve GPS',
+                                          )
+                                        : t(
+                                            '未授予权限，转换将丢失 GPS 位置',
+                                            'Permission not granted; conversion will lose GPS location',
+                                          ),
                                   ),
                                   duration: const Duration(seconds: 2),
                                 ),
@@ -7452,7 +7663,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         leading: const Icon(Icons.battery_saver),
                         title: Text(t('后台转换', 'Background conversion')),
                         subtitle: Text(
-                          t('设置耗电行为控制以保持后台转换', 'Configure power behavior to keep background conversion running'),
+                          t(
+                            '设置耗电行为控制以保持后台转换',
+                            'Configure power behavior to keep background conversion running',
+                          ),
                           style: theme.textTheme.bodySmall,
                         ),
                         trailing: const Icon(Icons.open_in_new, size: 18),
@@ -7536,7 +7750,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         leading: const Icon(Icons.speed),
                         title: Text(t('硬件编码检测', 'Hardware encoder detection')),
                         subtitle: Text(
-                          t('检测 MediaCodec HEVC 编码器对 4:4:4 的支持（开发用）', 'Detect MediaCodec HEVC encoder 4:4:4 support (dev)'),
+                          t(
+                            '检测 MediaCodec HEVC 编码器对 4:4:4 的支持（开发用）',
+                            'Detect MediaCodec HEVC encoder 4:4:4 support (dev)',
+                          ),
                           style: theme.textTheme.bodySmall,
                         ),
                         trailing: const Icon(Icons.open_in_new, size: 18),
@@ -7554,7 +7771,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                             showDialog<void>(
                               context: context,
                               builder: (ctx) => AlertDialog(
-                                title: Text(t('硬件编码检测失败', 'Hardware encoder detection failed')),
+                                title: Text(
+                                  t(
+                                    '硬件编码检测失败',
+                                    'Hardware encoder detection failed',
+                                  ),
+                                ),
                                 content: Text('$e'),
                                 actions: [
                                   TextButton(
@@ -7580,7 +7802,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         leading: const Icon(Icons.folder_open),
                         title: Text(t('打开输出目录', 'Open output directory')),
                         subtitle: Text(
-                          t('在「文件」App 中查看已转换的照片', 'View converted photos in the Files app'),
+                          t(
+                            '在「文件」App 中查看已转换的照片',
+                            'View converted photos in the Files app',
+                          ),
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         onTap: () => launchUrl(Uri.parse('shareddocuments://')),
@@ -7589,7 +7814,9 @@ class _SettingsSheetState extends State<_SettingsSheet> {
 
                     // Cache management (Android / iOS)
                     const Divider(),
-                    CodecDiagnosticsTile(english: _cfg.language == AppLanguage.english),
+                    CodecDiagnosticsTile(
+                      english: _cfg.language == AppLanguage.english,
+                    ),
 
                     const Divider(),
                     ListTile(
@@ -7597,8 +7824,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       leading: const Icon(Icons.gavel_outlined),
                       title: Text(t('开源许可', 'Open source licenses')),
                       subtitle: Text(
-                        t('GPL-3.0-only；源代码、x265 与第三方组件许可',
-                            'GPL-3.0-only; source code, x265 and third-party licenses'),
+                        t(
+                          'GPL-3.0-only；源代码、x265 与第三方组件许可',
+                          'GPL-3.0-only; source code, x265 and third-party licenses',
+                        ),
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                       onTap: () => showAppLicenses(
@@ -7709,7 +7938,12 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
       builder: (ctx) => AlertDialog(
         icon: const Icon(Icons.warning_amber),
         title: Text(t('清除输出目录？', 'Clear output directory?')),
-        content: Text(t('输出目录中的已转换文件将被删除，此操作不可撤销。', 'Converted files in the output directory will be deleted; this cannot be undone.')),
+        content: Text(
+          t(
+            '输出目录中的已转换文件将被删除，此操作不可撤销。',
+            'Converted files in the output directory will be deleted; this cannot be undone.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -7761,7 +7995,10 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
           title: Text(t('清除文件缓存', 'Clear file cache')),
           subtitle: Text(
             _cacheSize > 0
-                ? t('已缓存 ${_formatSize(_cacheSize)}（文件选择器临时副本）', 'Cached ${_formatSize(_cacheSize)} (file picker temp copies)')
+                ? t(
+                    '已缓存 ${_formatSize(_cacheSize)}（文件选择器临时副本）',
+                    'Cached ${_formatSize(_cacheSize)} (file picker temp copies)',
+                  )
                 : t('无缓存文件', 'No cached files'),
             style: theme.textTheme.bodySmall,
           ),
@@ -7778,7 +8015,10 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
           title: Text(t('清除输出目录', 'Clear output directory')),
           subtitle: Text(
             _outputSize > 0
-                ? t('已转换文件共 ${_formatSize(_outputSize)}', 'Converted files total ${_formatSize(_outputSize)}')
+                ? t(
+                    '已转换文件共 ${_formatSize(_outputSize)}',
+                    'Converted files total ${_formatSize(_outputSize)}',
+                  )
                 : t('输出目录为空', 'Output directory is empty'),
             style: theme.textTheme.bodySmall,
           ),
@@ -7830,9 +8070,12 @@ class _FeatureChip extends StatelessWidget {
 class MobileQueueCard extends StatelessWidget {
   final OutputTarget outputTarget;
   final QueueItem item;
+  final PhotoItemPlan? plan;
   final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback? onDetails;
+  final VoidCallback? onOutputActions;
+  final VoidCallback? onSendOriginal;
   final VoidCallback onRetry;
   final VoidCallback onRemove;
   final ValueChanged<MotionPhotoMode?> onMotionModeChanged;
@@ -7842,9 +8085,12 @@ class MobileQueueCard extends StatelessWidget {
     super.key,
     this.outputTarget = OutputTarget.oppoHeic,
     required this.item,
+    this.plan,
     required this.isSelected,
     required this.onTap,
     this.onDetails,
+    this.onOutputActions,
+    this.onSendOriginal,
     required this.onRetry,
     required this.onRemove,
     required this.onMotionModeChanged,
@@ -7865,10 +8111,13 @@ class MobileQueueCard extends StatelessWidget {
 
   String get _supportingText {
     if (item.status == QueueItemStatus.running) {
-      return item.progressLabel.isEmpty ? t('正在准备转换…', 'Preparing conversion…') : item.progressLabel;
+      return item.progressLabel.isEmpty
+          ? t('正在准备转换…', 'Preparing conversion…')
+          : item.progressLabel;
     }
     if (item.status == QueueItemStatus.failed) {
-      return item.errorMessage ?? t('转换未完成，轻触查看详情。', 'Conversion incomplete; tap for details.');
+      return item.errorMessage ??
+          t('转换未完成，轻触查看详情。', 'Conversion incomplete; tap for details.');
     }
     if (item.status == QueueItemStatus.skippedExisting ||
         item.status == QueueItemStatus.skippedPolicy) {
@@ -7886,6 +8135,9 @@ class MobileQueueCard extends StatelessWidget {
     final canRetry =
         item.status == QueueItemStatus.failed ||
         item.status == QueueItemStatus.cancelled;
+    final outputDescription = plan == null
+        ? null
+        : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
 
     return Card(
       color: isSelected
@@ -7909,7 +8161,7 @@ class MobileQueueCard extends StatelessWidget {
                 height: 76,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: _ThumbnailWidget(
+                  child: QueuePhotoThumbnail(
                     inputPath: item.inputPath,
                     outputPath: item.outputPath,
                     showToggle: false,
@@ -7945,10 +8197,33 @@ class MobileQueueCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 5),
                       QueueSourceLabels(item: item),
+                      if (outputDescription != null) ...[
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: PhotoOutputSummary(
+                                description: outputDescription,
+                                compact: true,
+                                showStatusIcon: false,
+                              ),
+                            ),
+                            if (item.hasCustomPhotoSettings)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: _MobileStatusPill(
+                                  label: t('自定义', 'Custom'),
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 5),
                       QueueOutputRow(
                         item: item,
                         target: outputTarget,
+                        plan: plan,
                         onMotionModeChanged: onMotionModeChanged,
                         onAppleLiveModeChanged: onAppleLiveModeChanged,
                       ),
@@ -8024,6 +8299,10 @@ class MobileQueueCard extends StatelessWidget {
                       icon: const Icon(Icons.more_vert),
                       onSelected: (action) {
                         switch (action) {
+                          case _MobileQueueAction.output:
+                            onOutputActions?.call();
+                          case _MobileQueueAction.sendOriginal:
+                            onSendOriginal?.call();
                           case _MobileQueueAction.retry:
                             onRetry();
                           case _MobileQueueAction.remove:
@@ -8031,13 +8310,33 @@ class MobileQueueCard extends StatelessWidget {
                         }
                       },
                       itemBuilder: (context) => [
-                        if (canRetry || item.isSuccessful)
+                        if (onSendOriginal != null)
+                          PopupMenuItem(
+                            value: _MobileQueueAction.sendOriginal,
+                            child: ListTile(
+                              leading: const Icon(Icons.send),
+                              title: Text(
+                                t('局域网发送原文件', 'Send original over LAN'),
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        if (canUseOutputResult(item) && onOutputActions != null)
+                          PopupMenuItem(
+                            value: _MobileQueueAction.output,
+                            child: ListTile(
+                              leading: const Icon(Icons.output_outlined),
+                              title: Text(t('成品操作', 'Output actions')),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        if (canRetry || item.isSuccessful || item.redoPending)
                           PopupMenuItem(
                             value: _MobileQueueAction.retry,
                             child: ListTile(
                               leading: const Icon(Icons.refresh),
                               title: Text(
-                                item.isSuccessful
+                                item.isSuccessful || item.redoPending
                                     ? t('重新转换', 'Re-convert')
                                     : t('重新尝试', 'Retry'),
                               ),
@@ -8066,19 +8365,9 @@ class MobileQueueCard extends StatelessWidget {
 
 enum _ImportSource { photos, files }
 
-enum _OutputAction {
-  save,
-  share,
-  reveal,
-  open,
-  details,
-  reconvert,
-  sendOutput,
-}
+enum _OutputAction { save, share, reveal, open, details, reconvert, sendOutput }
 
-enum _PendingItemAction { details, remove, sendOriginal }
-
-enum _MobileQueueAction { retry, remove }
+enum _MobileQueueAction { output, sendOriginal, retry, remove }
 
 class _MobileStatusPill extends StatelessWidget {
   final String label;
@@ -8107,14 +8396,14 @@ class _MobileStatusPill extends StatelessWidget {
 }
 
 class _PhotoCard extends StatelessWidget {
-  static final Map<String, Uint8List?> _thumbCache = {};
-
   final OutputTarget outputTarget;
   final QueueItem item;
+  final PhotoItemPlan? plan;
   final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback onRevealInput;
   final VoidCallback onRevealOutput;
+  final VoidCallback? onSendOriginal;
   final VoidCallback onRetry;
   final VoidCallback onRemove;
   final ValueChanged<MotionPhotoMode?> onMotionModeChanged;
@@ -8124,10 +8413,12 @@ class _PhotoCard extends StatelessWidget {
   const _PhotoCard({
     required this.outputTarget,
     required this.item,
+    this.plan,
     required this.isSelected,
     required this.onTap,
     required this.onRevealInput,
     required this.onRevealOutput,
+    this.onSendOriginal,
     required this.onRetry,
     required this.onRemove,
     required this.onMotionModeChanged,
@@ -8143,6 +8434,9 @@ class _PhotoCard extends StatelessWidget {
     final isDone = status == QueueItemStatus.converted;
     final isFailed = status == QueueItemStatus.failed;
     final isSkipped = status == QueueItemStatus.skippedExisting;
+    final outputDescription = plan == null
+        ? null
+        : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
 
     return GestureDetector(
       onTap: onTap,
@@ -8162,7 +8456,7 @@ class _PhotoCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _ThumbnailWidget(
+                  QueuePhotoThumbnail(
                     inputPath: item.inputPath,
                     outputPath: item.outputPath,
                     isConverted: isDone,
@@ -8196,8 +8490,7 @@ class _PhotoCard extends StatelessWidget {
                             value:
                                 item.progress != null &&
                                     item.progress!.total > 0
-                                ? item.progress!.current /
-                                      item.progress!.total
+                                ? item.progress!.current / item.progress!.total
                                 : null,
                             minHeight: 4,
                             backgroundColor: Colors.white.withAlpha(80),
@@ -8256,6 +8549,17 @@ class _PhotoCard extends StatelessWidget {
                       maxLines: 1,
                     ),
                   ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 2),
+                    child: Text(
+                      item.status.displayName,
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
                   if (item.status == QueueItemStatus.running &&
                       item.progress != null)
                     Text(
@@ -8266,21 +8570,29 @@ class _PhotoCard extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  if (item.isSuccessful)
+                  if (canUseOutputResult(item))
                     _cardAction(
                       theme,
                       Icons.check_circle,
                       onRevealOutput,
                       tooltip: t('查看输出', 'View output'),
                     ),
+                  if (onSendOriginal != null)
+                    _cardAction(
+                      theme,
+                      Icons.send,
+                      onSendOriginal!,
+                      tooltip: t('局域网发送原文件', 'Send original over LAN'),
+                    ),
                   if (isFailed ||
                       status == QueueItemStatus.cancelled ||
-                      item.isSuccessful)
+                      item.isSuccessful ||
+                      item.redoPending)
                     _cardAction(
                       theme,
                       Icons.refresh,
                       onRetry,
-                      tooltip: item.isSuccessful
+                      tooltip: item.isSuccessful || item.redoPending
                           ? t('按当前设置重新转换', 'Re-convert with current settings')
                           : t('重新尝试', 'Retry'),
                     ),
@@ -8299,11 +8611,36 @@ class _PhotoCard extends StatelessWidget {
                 ],
               ),
             ),
+            if (outputDescription != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: PhotoOutputSummary(
+                        description: outputDescription,
+                        compact: true,
+                        showStatusIcon: false,
+                      ),
+                    ),
+                    if (item.hasCustomPhotoSettings)
+                      Text(
+                        t('自定义', 'Custom'),
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: theme.colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
               child: QueueOutputRow(
                 item: item,
                 target: outputTarget,
+                plan: plan,
                 onMotionModeChanged: onMotionModeChanged,
                 onAppleLiveModeChanged: onAppleLiveModeChanged,
               ),
@@ -8329,158 +8666,6 @@ class _PhotoCard extends StatelessWidget {
       ),
     );
     return tooltip != null ? Tooltip(message: tooltip, child: button) : button;
-  }
-}
-
-class _ThumbnailWidget extends StatefulWidget {
-  final String inputPath;
-  final String? outputPath;
-
-  /// Whether to show the "source / converted" toggle chip. Disabled for tiny
-  /// thumbnails (list view) where the chip would be unusable.
-  final bool showToggle;
-
-  /// Whether this item was actually converted in this session. The "converted"
-  /// (HDR) view must only be offered when the item really went through
-  /// conversion — otherwise a pre-existing output file would wrongly show the
-  /// toggle before conversion.
-  final bool isConverted;
-
-  const _ThumbnailWidget({
-    required this.inputPath,
-    this.outputPath,
-    this.showToggle = true,
-    this.isConverted = false,
-  });
-
-  @override
-  State<_ThumbnailWidget> createState() => _ThumbnailWidgetState();
-}
-
-class _ThumbnailWidgetState extends State<_ThumbnailWidget> {
-  /// Whether to show the converted output (HDR) instead of the source.
-  /// Only meaningful on macOS where native ImageIO applies the HDR boost.
-  bool _showOutput = true;
-
-  /// The thumbnail Future is created once per (path) and held here so
-  /// rebuilds of the parent (e.g. conversion progress updates) do not hand
-  /// FutureBuilder a fresh Future every frame — that resets the async state
-  /// and makes the image blink (waiting → done each rebuild).
-  Future<Uint8List?>? _thumbFuture;
-
-  /// Last successfully loaded thumbnail. Used as `initialData` when the path
-  /// changes (e.g. a conversion finishes and _displayPath switches from the
-  /// input to the output), so the image stays visible instead of flashing a
-  /// placeholder while the new thumbnail loads.
-  Uint8List? _lastThumb;
-
-  @override
-  void didUpdateWidget(_ThumbnailWidget oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // Only reset the cached thumbnail when the *input* photo changes. The
-    // converted output is the same photo, so switching _displayPath to it
-    // (isConverted false→true) must not force a reload — that makes the
-    // thumbnail blink for a couple of seconds after conversion completes.
-    if (oldWidget.inputPath != widget.inputPath) {
-      _thumbFuture = null;
-      _lastThumb = null;
-    }
-  }
-
-  /// The path to render: only show the converted output when this item was
-  /// actually converted this session (isConverted). Otherwise a stale output
-  /// file from a previous run would mask the source thumbnail.
-  String get _displayPath {
-    final out = widget.outputPath;
-    if (widget.isConverted &&
-        _showOutput &&
-        out != null &&
-        out.isNotEmpty &&
-        File(out).existsSync()) {
-      return out;
-    }
-    return widget.inputPath;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final path = _displayPath;
-    final hasOutput =
-        widget.isConverted &&
-        widget.outputPath != null &&
-        widget.outputPath!.isNotEmpty &&
-        File(widget.outputPath!).existsSync();
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        FutureBuilder<Uint8List?>(
-          initialData: _lastThumb,
-          future: _thumbFuture ??= _PhotoCard._thumbCache.containsKey(path)
-              ? Future.value(_PhotoCard._thumbCache[path])
-              : XdRemuxService.getThumbnail(path, maxPixelSize: 512).then((t) {
-                  _PhotoCard._thumbCache[path] = t;
-                  return t;
-                }),
-          builder: (context, snapshot) {
-            final data = snapshot.data;
-            if (data != null) {
-              _lastThumb = data;
-              return Image.memory(
-                data,
-                fit: BoxFit.cover,
-                width: double.infinity,
-                height: double.infinity,
-              );
-            }
-            return Container(
-              color: theme.colorScheme.surfaceContainerHighest,
-              child: const Center(
-                child: Icon(Icons.photo, size: 32, color: Colors.grey),
-              ),
-            );
-          },
-        ),
-        // Source / converted toggle — macOS only, and only once a converted
-        // output exists. Lets you A/B the HDR result against the original.
-        // Bottom-right so it does not clash with the status badge (bottom-left).
-        if (Platform.isMacOS && hasOutput && widget.showToggle)
-          Positioned(
-            right: 6,
-            bottom: 6,
-            child: InkWell(
-              onTap: () => setState(() => _showOutput = !_showOutput),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.black.withAlpha(180),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _showOutput ? Icons.hdr_on : Icons.photo_outlined,
-                      size: 12,
-                      color: Colors.white,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _showOutput ? t('转换后', 'After') : t('源', 'Source'),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
   }
 }
 
@@ -8549,7 +8734,10 @@ class _ResumeCheckpointDialog extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            t('上次转换开始于 $timeStr，共 $total 个文件：', 'Last conversion started at $timeStr, $total files:'),
+            t(
+              '上次转换开始于 $timeStr，共 $total 个文件：',
+              'Last conversion started at $timeStr, $total files:',
+            ),
             style: theme.textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
@@ -8557,14 +8745,21 @@ class _ResumeCheckpointDialog extends StatelessWidget {
             children: [
               _cpStat(t('已完成', 'Completed'), completed, Colors.green),
               const SizedBox(width: 12),
-              _cpStat(t('失败', 'Failed'), failed, failed > 0 ? Colors.red : Colors.grey),
+              _cpStat(
+                t('失败', 'Failed'),
+                failed,
+                failed > 0 ? Colors.red : Colors.grey,
+              ),
               const SizedBox(width: 12),
               _cpStat(t('待处理', 'Pending'), pending, Colors.orange),
             ],
           ),
           const SizedBox(height: 12),
           Text(
-            t('是否恢复并继续转换未完成的文件？', 'Resume and continue converting unfinished files?'),
+            t(
+              '是否恢复并继续转换未完成的文件？',
+              'Resume and continue converting unfinished files?',
+            ),
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -8599,494 +8794,6 @@ class _ResumeCheckpointDialog extends StatelessWidget {
           color: color,
           fontWeight: FontWeight.w600,
         ),
-      ),
-    );
-  }
-}
-
-class PhotoDetailsContent extends StatelessWidget {
-  final QueueItem item;
-  final PhotoDetailsModel details;
-  final String fileSizeMb;
-  final bool isBottomSheet;
-
-  const PhotoDetailsContent({
-    super.key,
-    required this.item,
-    required this.details,
-    required this.fileSizeMb,
-    this.isBottomSheet = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final appleRows = details.appleRows;
-    final colorScheme = theme.colorScheme;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (isBottomSheet)
-          Center(
-            child: Container(
-              margin: const EdgeInsets.only(top: 8, bottom: 4),
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: colorScheme.onSurfaceVariant.withAlpha(80),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-        // Title Bar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 12, 12),
-          child: Row(
-            children: [
-              Icon(Icons.info_outline, color: colorScheme.primary, size: 22),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  t('照片详情', 'Photo Details'),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.close),
-                tooltip: t('关闭', 'Close'),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        // Scrollable body
-        Flexible(
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            children: [
-              // Error banner if any
-              if (!details.success && details.errorMessage != null)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.red.withAlpha(20),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.red.withAlpha(50)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.error_outline, size: 18, color: Colors.red),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          t('EXIF 解析提示: ${details.errorMessage}', 'EXIF parse note: ${details.errorMessage}'),
-                          style: const TextStyle(color: Colors.red, fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-              // File basic summary
-              _buildFileSummaryCard(theme),
-              const SizedBox(height: 12),
-
-              // EXIF / Shooting parameters
-              _buildSection(
-                theme,
-                icon: Icons.camera_alt_outlined,
-                title: t('拍摄参数 (EXIF)', 'Shooting Parameters (EXIF)'),
-                children: [
-                  _detailRow(theme, t('设备机型', 'Camera Model'), details.model ?? details.make ?? '-'),
-                  _detailRow(theme, t('镜头光圈', 'Aperture'), details.fNumber ?? '-'),
-                  _detailRow(theme, t('快门速度', 'Shutter Speed'), details.exposureTime ?? '-'),
-                  _detailRow(theme, t('感光度 (ISO)', 'ISO'), details.iso ?? '-'),
-                  _detailRow(theme, t('焦距', 'Focal Length'), details.focalLengthSummary.isNotEmpty ? details.focalLengthSummary : '-'),
-                  _detailRow(theme, t('曝光补偿', 'Exposure Bias'), details.exposureBias ?? '-'),
-                  _detailRow(theme, t('拍摄时间', 'Capture Time'), details.dateTime ?? '-'),
-                  _detailRow(theme, t('图像分辨率', 'Resolution'), details.dimensionsSummary.isNotEmpty ? details.dimensionsSummary : '-'),
-                ],
-              ),
-              const SizedBox(height: 12),
-
-              // HDR Info
-              _buildSection(
-                theme,
-                icon: Icons.hdr_on_outlined,
-                title: t('HDR 信息', 'HDR Info'),
-                children: [
-                  _detailRow(
-                    theme,
-                    t('HDR 格式', 'HDR Format'),
-                    details.hdrFormatLabel(),
-                  ),
-                  if (details.hdrParseError != null)
-                    _detailRow(theme, t('解析原因', 'Parse error'), details.hdrParseError!),
-                  _detailRow(
-                    theme,
-                    t('EDR 亮度倍率', 'EDR Headroom'),
-                    details.edrScaleLabel,
-                  ),
-                  _detailRow(
-                    theme,
-                    t('最大增益 (GainMap Max)', 'GainMap Max'),
-                    details.gainMapMaxLabel,
-                  ),
-                ],
-              ),
-
-              if (appleRows.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                _buildSection(
-                  theme,
-                  icon: Icons.inventory_2_outlined,
-                  title: t('苹果私有数据', 'Apple Private Data'),
-                  children: [
-                    for (final row in appleRows)
-                      _detailRow(theme, row.label, row.value, selectable: row.selectable),
-                  ],
-                ),
-              ],
-
-              // OPPO private tail
-              if (details.oppo != null) ...[
-                const SizedBox(height: 12),
-                _buildSection(
-                  theme,
-                  icon: Icons.inventory_2_outlined,
-                  title: t('OPPO 私有数据', 'OPPO Private Data'),
-                  children: [
-                    for (final row in details.oppo!.rows())
-                      _detailRow(theme, row.label, row.value, selectable: row.selectable),
-                  ],
-                ),
-              ],
-
-              if (details.xiaomi != null && details.xiaomi!.rows().isNotEmpty) ...[
-                const SizedBox(height: 12),
-                _buildXiaomiSection(theme, details.xiaomi!),
-              ],
-
-              // Motion Photo
-              if (item.motionPhoto != null) ...[
-                const SizedBox(height: 12),
-                _buildSection(
-                  theme,
-                  icon: Icons.motion_photos_on_outlined,
-                  title: t('实况照片 (Live / Motion Photo)', 'Live / Motion Photo'),
-                  children: [
-                    if (item.motionPhoto!.resolutionLabel.isNotEmpty)
-                      _detailRow(
-                        theme,
-                        t('视频流分辨率', 'Video Resolution'),
-                        item.motionPhoto!.resolutionLabel,
-                      ),
-                    if (item.motionPhoto!.durationLabel.isNotEmpty)
-                      _detailRow(
-                        theme,
-                        t('视频时长', 'Duration'),
-                        '${item.motionPhoto!.durationLabel}${item.motionPhoto!.frameCount != null ? " (${item.motionPhoto!.frameCount} 帧)" : ""}',
-                      ),
-                    if (item.motionPhoto!.fpsLabel.isNotEmpty || item.motionPhoto!.videoCodec != null)
-                      _detailRow(
-                        theme,
-                        t('编码与帧率', 'Codec & Frame Rate'),
-                        [
-                          if (item.motionPhoto!.videoCodec != null)
-                            item.motionPhoto!.videoCodec!.toUpperCase() == 'HVC1' ? 'HEVC (H.265)' : item.motionPhoto!.videoCodec!.toUpperCase(),
-                          if (item.motionPhoto!.fpsLabel.isNotEmpty) item.motionPhoto!.fpsLabel,
-                        ].join(' / '),
-                      ),
-                    _detailRow(
-                      theme,
-                      t('音频轨道', 'Audio Track'),
-                      item.motionPhoto!.audioLabel,
-                    ),
-                    _detailRow(
-                      theme,
-                      t('码流架构', 'Stream Architecture'),
-                      item.motionPhoto!.dualStreamSummary,
-                    ),
-                    _detailRow(
-                      theme,
-                      t('数据大小', 'Video Track Size'),
-                      item.motionPhoto!.videoSizeLabel,
-                    ),
-                    if (item.motionPhoto!.presentationTimestampUs != null)
-                      _detailRow(
-                        theme,
-                        t('封面静帧时间点', 'Still Image Time'),
-                        '${(item.motionPhoto!.presentationTimestampUs! / 1000000.0).toStringAsFixed(3)}s (${item.motionPhoto!.presentationTimestampUs} µs)',
-                      ),
-                    _detailRow(theme, t('封装格式', 'Container Format'), item.motionPhoto!.kind),
-                    _detailRow(
-                      theme,
-                      t('转换处理策略', 'Processing Policy'),
-                      item.motionPhotoMode.displayName,
-                    ),
-                  ],
-                ),
-              ],
-
-              const SizedBox(height: 12),
-              // Path section
-              _buildSection(
-                theme,
-                icon: Icons.folder_outlined,
-                title: t('文件与路径', 'Files & Paths'),
-                children: [
-                  _detailRow(theme, t('输入路径', 'Input Path'), item.inputPath, selectable: true),
-                  _detailRow(theme, t('输出路径', 'Output Path'), item.outputPath, selectable: true),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        // Footer buttons
-        // ModalBottomSheet.useSafeArea deliberately excludes the bottom.
-        SafeArea(
-          top: false,
-          left: false,
-          right: false,
-          bottom: isBottomSheet,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.copy, size: 16),
-                  label: Text(t('复制全部信息', 'Copy Details')),
-                  onPressed: () => _copyDetailsToClipboard(context),
-                ),
-                const SizedBox(width: 10),
-                FilledButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text(t('关闭', 'Close')),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildFileSummaryCard(ThemeData theme) {
-    return Card(
-      elevation: 0,
-      color: theme.colorScheme.surfaceContainerHighest.withAlpha(120),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SelectableText(
-              item.fileName,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                _chip(theme, '$fileSizeMb MB'),
-                if (details.hdrParseError != null || details.hdrKind != null)
-                  _chip(
-                    theme,
-                    details.hdrFormatLabel(),
-                    color: details.hdrParseError != null ? Colors.red : Colors.orange,
-                  ),
-                if (item.motionPhoto != null)
-                  _chip(theme, t('实况照片', 'Live Photo'), color: Colors.blue),
-                _chip(theme, item.status.displayName, color: _statusColor(item.status)),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Color _statusColor(QueueItemStatus status) {
-    return switch (status) {
-      QueueItemStatus.pending => Colors.grey,
-      QueueItemStatus.running => Colors.blue,
-      QueueItemStatus.converted => Colors.green,
-      QueueItemStatus.skippedExisting => Colors.teal,
-      QueueItemStatus.skippedPolicy => Colors.teal,
-      QueueItemStatus.failed => Colors.red,
-      QueueItemStatus.cancelled => Colors.orange,
-    };
-  }
-
-  Widget _chip(ThemeData theme, String label, {Color? color}) {
-    final c = color ?? theme.colorScheme.onSurfaceVariant;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: c.withAlpha(24),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: c.withAlpha(48)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: c,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSection(
-    ThemeData theme, {
-    required IconData icon,
-    required String title,
-    required List<Widget> children,
-  }) {
-    return PhotoDetailsSection(icon: icon, title: title, children: children);
-  }
-
-  Widget _buildXiaomiSection(ThemeData theme, XiaomiPrivateDetails xiaomi) {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: theme.colorScheme.outlineVariant.withAlpha(100)),
-      ),
-      child: Theme(
-        data: theme.copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          initiallyExpanded: true,
-          tilePadding: const EdgeInsets.symmetric(horizontal: 14),
-          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-          title: PhotoDetailsHeading(
-            icon: Icons.inventory_2_outlined,
-            title: t('小米私有数据', 'Xiaomi Private Data'),
-          ),
-          children: [
-            for (final row in xiaomi.rows())
-              _detailRow(theme, row.label, row.value),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _detailRow(ThemeData theme, String label, String value, {bool selectable = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 130,
-            child: Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: selectable
-                ? SelectableText(
-                    value,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w500,
-                    ),
-                  )
-                : Text(
-                    value,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _copyDetailsToClipboard(BuildContext context) {
-    final buffer = StringBuffer();
-    buffer.writeln('【${item.fileName}】');
-    buffer.writeln('文件大小: $fileSizeMb MB');
-    buffer.writeln('--- 拍摄参数 (EXIF) ---');
-    buffer.writeln('设备机型: ${details.model ?? details.make ?? "-"}');
-    buffer.writeln('镜头光圈: ${details.fNumber ?? "-"}');
-    buffer.writeln('快门速度: ${details.exposureTime ?? "-"}');
-    buffer.writeln('感光度 (ISO): ${details.iso ?? "-"}');
-    buffer.writeln('焦距: ${details.focalLengthSummary.isNotEmpty ? details.focalLengthSummary : "-"}');
-    buffer.writeln('曝光补偿: ${details.exposureBias ?? "-"}');
-    buffer.writeln('拍摄时间: ${details.dateTime ?? "-"}');
-    buffer.writeln('图像分辨率: ${details.dimensionsSummary.isNotEmpty ? details.dimensionsSummary : "-"}');
-    buffer.writeln('--- HDR 信息 ---');
-    buffer.writeln('HDR 格式: ${details.hdrFormatLabel()}');
-    if (details.hdrParseError != null) {
-      buffer.writeln('HDR 解析原因: ${details.hdrParseError}');
-    }
-    if (details.edrScale != null) {
-      buffer.writeln('EDR Headroom: ${details.edrScaleLabel}');
-    }
-    if (details.gainMapMax != null) {
-      buffer.writeln('GainMap Max: ${details.gainMapMaxLabel}');
-    }
-    final appleRows = details.appleRows;
-    if (appleRows.isNotEmpty) {
-      buffer.writeln('--- ${t('苹果私有数据', 'Apple Private Data')} ---');
-      for (final row in appleRows) {
-        buffer.writeln('${row.label}: ${row.value}');
-      }
-    }
-    if (details.oppo != null) {
-      buffer.writeln('--- ${t('OPPO 私有数据', 'OPPO Private Data')} ---');
-      buffer.writeln(details.oppo!.toClipboardText());
-    }
-    if (details.xiaomi != null && details.xiaomi!.rows().isNotEmpty) {
-      buffer.writeln('--- ${t('小米私有数据', 'Xiaomi Private Data')} ---');
-      buffer.writeln(details.xiaomi!.toClipboardText());
-    }
-    if (item.motionPhoto != null) {
-      buffer.writeln('--- 实况/动态照片 ---');
-      if (item.motionPhoto!.resolutionLabel.isNotEmpty) {
-        buffer.writeln('视频分辨率: ${item.motionPhoto!.resolutionLabel}');
-      }
-      if (item.motionPhoto!.durationLabel.isNotEmpty) {
-        buffer.writeln('视频时长: ${item.motionPhoto!.durationLabel} (${item.motionPhoto!.fpsLabel})');
-      }
-      buffer.writeln('音频轨道: ${item.motionPhoto!.audioLabel}');
-      buffer.writeln('码流架构: ${item.motionPhoto!.dualStreamSummary}');
-      buffer.writeln('视频流大小: ${item.motionPhoto!.videoSizeLabel}');
-      if (item.motionPhoto!.presentationTimestampUs != null) {
-        buffer.writeln('封面帧时间: ${(item.motionPhoto!.presentationTimestampUs! / 1000000.0).toStringAsFixed(3)}s');
-      }
-      buffer.writeln('封装格式: ${item.motionPhoto!.kind}');
-      buffer.writeln('处理策略: ${item.motionPhotoMode.displayName}');
-    }
-    buffer.writeln('--- 路径 ---');
-    buffer.writeln('输入路径: ${item.inputPath}');
-    buffer.writeln('输出路径: ${item.outputPath}');
-
-    Clipboard.setData(ClipboardData(text: buffer.toString()));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(t('已复制照片详情到剪贴板', 'Copied photo details to clipboard')),
-        duration: const Duration(seconds: 2),
       ),
     );
   }

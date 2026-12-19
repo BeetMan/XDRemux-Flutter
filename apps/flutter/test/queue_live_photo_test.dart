@@ -158,8 +158,8 @@ void main() {
             );
             await tester.tap(detailsButton);
             await tester.pumpAndSettle();
-            final sheet = find.byType(PhotoDetailsContent);
-            expect(tester.widget<PhotoDetailsContent>(sheet).item, same(item));
+            final sheet = find.byType(PhotoDetailsSession);
+            expect(tester.widget<PhotoDetailsSession>(sheet).itemId, item.id);
             Navigator.of(tester.element(sheet)).pop();
             await tester.pumpAndSettle();
             tester.view.reset();
@@ -189,12 +189,6 @@ void main() {
             final state = tester.state<HomePageState>(find.byType(HomePage));
             if (state.queueIntakeCount == 0) break;
           }
-          final probeState = tester.state<HomePageState>(find.byType(HomePage));
-          debugPrint(
-            '[test] after intake: status=${item.status} '
-            'admission=${item.admissionIssue?.kind} error=${item.errorMessage} '
-            'intakes=${probeState.queueIntakeCount}',
-          );
           await tester.pumpAndSettle();
           expect(item.appleLivePhotoMode, AppleLivePhotoMode.appleLivePhoto);
           expect(item.appleLivePhotoModeOverride, isNull);
@@ -214,14 +208,7 @@ void main() {
               await pumpReal(tester);
             }
             final applied = state.setAppleLivePhotoModeForItem(item.id, mode);
-            if (!applied) {
-              debugPrint(
-                '[test] mode $mode refused: canEdit=${state.canEditQueue} '
-                'intakes=${state.queueIntakeCount} imports=${state.transferImportCount} '
-                'processing=${state.isProcessing} active=${state.activeConversionCount} '
-                'pair=${item.hasAppleLivePair} status=${item.status}',
-              );
-            }
+            if (!applied) {}
             expect(
               applied,
               isTrue,
@@ -245,23 +232,13 @@ void main() {
           }
           Future<void> convert() async {
             final state = tester.state<HomePageState>(find.byType(HomePage));
-            final fab = tester
-                .widgetList<FloatingActionButton>(
-                  find.byType(FloatingActionButton),
-                )
-                .singleWhere((b) => b.heroTag == 'duo-primary-action');
-            debugPrint(
-              '[test] convert: fabEnabled=${fab.onPressed != null} '
-              'canEdit=${state.canEditQueue} intakes=${state.queueIntakeCount} '
-              'imports=${state.transferImportCount} processing=${state.isProcessing} '
-              'active=${state.activeConversionCount} status=${item.status} '
-              'admissionBusy=${item.admissionCheckInProgress}',
-            );
             state.startBatchConversion();
             // Staged outputs finish cleanup before completion metadata is recorded.
-            for (var i = 0;
-                i < 900 && (!item.status.isTerminal || item.finishedAt == null);
-                i++) {
+            for (
+              var i = 0;
+              i < 900 && (!item.status.isTerminal || item.finishedAt == null);
+              i++
+            ) {
               await Future<void>.delayed(const Duration(milliseconds: 100));
               await tester.pump(const Duration(milliseconds: 100));
               // An explicit redo is an overwrite request: confirm it in the
@@ -280,13 +257,13 @@ void main() {
           Future<void> awaitRedo(DateTime? previousFinish) async {
             final state = tester.state<HomePageState>(find.byType(HomePage));
             state.reconvertQueueItem(item.id);
-            var iterations = 0;
-            for (var i = 0;
-                i < 900 &&
-                !(item.status.isTerminal &&
-                    item.finishedAt != previousFinish);
-                i++) {
-              iterations = i;
+            for (
+              var i = 0;
+              i < 900 &&
+                  !(item.status.isTerminal &&
+                      item.finishedAt != previousFinish);
+              i++
+            ) {
               await Future<void>.delayed(const Duration(milliseconds: 100));
               await tester.pump(const Duration(milliseconds: 100));
               final confirm = find.text('继续转换');
@@ -295,13 +272,6 @@ void main() {
                 await tester.pump();
               }
             }
-            debugPrint(
-              '[test] awaitRedo exit: iterations=$iterations '
-              'status=${item.status} redoPending=${item.redoPending} '
-              'finished=${item.finishedAt} prev=$previousFinish '
-              'processing=${state.isProcessing} active=${state.activeConversionCount} '
-              'error=${item.errorMessage}',
-            );
           }
 
           await tester.runAsync(() async {
@@ -352,14 +322,24 @@ void main() {
               final movie = File(item.outputPath.replaceFirst('.heic', '.mov'));
               final mov = latin1.decode(await movie.readAsBytes());
               final heic = latin1.decode(await still.readAsBytes());
-              final id = RegExp(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
-                  .allMatches(mov)
-                  .map((m) => m.group(0)!)
-                  .firstWhere(heic.contains);
+              final id =
+                  RegExp(
+                        r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',
+                      )
+                      .allMatches(mov)
+                      .map((m) => m.group(0)!)
+                      .firstWhere(heic.contains);
               const other = '12345678-1234-1234-1234-123456789ABC';
-              await movie.writeAsBytes(latin1.encode(mov.replaceAll(id, other)));
-              await still.writeAsBytes(latin1.encode(heic.replaceAll(id, other)));
-              expect(XdRemuxFFI.livePhotoPairValid(still.path, movie.path), isTrue);
+              await movie.writeAsBytes(
+                latin1.encode(mov.replaceAll(id, other)),
+              );
+              await still.writeAsBytes(
+                latin1.encode(heic.replaceAll(id, other)),
+              );
+              expect(
+                XdRemuxFFI.livePhotoPairValid(still.path, movie.path),
+                isTrue,
+              );
               final secondFinished = item.finishedAt;
               await tester.pump(const Duration(milliseconds: 400));
               await awaitRedo(secondFinished);
@@ -370,7 +350,10 @@ void main() {
                 QueueItemStatus.converted,
                 reason: item.errorMessage,
               );
-              expect(XdRemuxFFI.livePhotoPairValid(still.path, movie.path), isTrue);
+              expect(
+                XdRemuxFFI.livePhotoPairValid(still.path, movie.path),
+                isTrue,
+              );
               // Redo must have re-exported from the source pair: the forged
               // identifier survives only if the corrupted bytes were kept.
               final repaired = latin1.decode(await movie.readAsBytes());
