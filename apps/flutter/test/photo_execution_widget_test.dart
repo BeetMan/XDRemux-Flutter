@@ -32,6 +32,7 @@ class RecordingGalleryDestination implements OutputExportDestination {
   final savedPaths = <String>[];
   final albums = <String?>[];
   bool failWrites = false;
+  Completer<void>? firstVideoWrite;
 
   @override
   Future<bool> galleryPermission() async {
@@ -50,6 +51,11 @@ class RecordingGalleryDestination implements OutputExportDestination {
   @override
   Future<void> saveVideo(String path, String? album) async {
     calls.add('video');
+    final pending = firstVideoWrite;
+    if (pending != null) {
+      firstVideoWrite = null;
+      await pending.future;
+    }
     if (failWrites) throw StateError('gallery write denied');
     savedPaths.add(path);
     albums.add(album);
@@ -1600,82 +1606,110 @@ void main() {
     },
   );
 
+  Future<void> exerciseGalleryRounds(
+    WidgetTester tester, {
+    required Future<void> Function(
+      HomePageState,
+      QueueItem,
+      QueueItem,
+      RecordingGalleryDestination,
+      RecordingOutputExportService,
+      List<String>,
+    )
+    verify,
+  }) async {
+    final temp = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('xdremux-review4-gallery-auto-'),
+    ))!;
+    SharedPreferences.setMockInitialValues({
+      'outputDirectory': '${temp.path}/out',
+      'outputMode': 'apple',
+      'outputContainer': 'heic',
+      'skipExisting': false,
+      'maxConcurrentJobs': 1,
+    });
+    final destination = RecordingGalleryDestination();
+    final exportService = RecordingOutputExportService(destination);
+    final galMethods = <String>[];
+    const galChannel = MethodChannel('gal');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(galChannel, (call) async {
+      galMethods.add(call.method);
+      if (call.method == 'hasAccess' || call.method == 'requestAccess') {
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(galChannel, null));
+    try {
+      final inputDir = Directory('${temp.path}/in')
+        ..createSync(recursive: true);
+      await tester.runAsync(() async {
+        await masterMotion.copy('${inputDir.path}/single.jpg');
+        await masterMotion.copy('${inputDir.path}/batch.jpg');
+      });
+      Directory('${temp.path}/out').createSync(recursive: true);
+
+      await pumpApp(
+        tester,
+        temp,
+        outputExportService: exportService,
+        mobileGalleryPlatformOverride: true,
+      );
+      await dropFiles(tester, [
+        '${inputDir.path}/single.jpg',
+        '${inputDir.path}/batch.jpg',
+      ], 2);
+      final state = homeState(tester);
+      state.conversionConfig.autoSaveToGallery = true;
+      state.conversionConfig.categorizeOutputByMode = true;
+      final first = state.queueItems.firstWhere(
+        (item) => item.fileName == 'single.jpg',
+      );
+      final second = state.queueItems.firstWhere(
+        (item) => item.fileName == 'batch.jpg',
+      );
+      for (final item in [first, second]) {
+        item.captureModeFolderName = 'Portrait';
+        expect(item.motionPhoto, isNotNull);
+        expect(
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.stillAndVideo,
+          ),
+          isTrue,
+        );
+      }
+      for (
+        var i = 0;
+        i < 80 && state.queueItems.any((item) => item.admissionCheckInProgress);
+        i++
+      ) {
+        await pumpReal(tester);
+      }
+
+      await verify(
+        state,
+        first,
+        second,
+        destination,
+        exportService,
+        galMethods,
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(
+        () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+      );
+    }
+  }
+
   testWidgets(
-    'review4: auto-save runs once after single and batch rounds and preserves files on failure',
-    (tester) async {
-      if (!masterMotion.existsSync()) return;
-      final temp = (await tester.runAsync(
-        () => Directory.systemTemp.createTemp('xdremux-review4-gallery-auto-'),
-      ))!;
-      SharedPreferences.setMockInitialValues({
-        'outputDirectory': '${temp.path}/out',
-        'outputMode': 'apple',
-        'outputContainer': 'heic',
-        'skipExisting': false,
-        'maxConcurrentJobs': 1,
-      });
-      final destination = RecordingGalleryDestination();
-      final exportService = RecordingOutputExportService(destination);
-      final galMethods = <String>[];
-      const galChannel = MethodChannel('gal');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(galChannel, (call) async {
-        galMethods.add(call.method);
-        if (call.method == 'hasAccess' || call.method == 'requestAccess') {
-          return true;
-        }
-        return null;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(galChannel, null));
-      try {
-        final inputDir = Directory('${temp.path}/in')
-          ..createSync(recursive: true);
-        await tester.runAsync(() async {
-          await masterMotion.copy('${inputDir.path}/single.jpg');
-          await masterMotion.copy('${inputDir.path}/batch.jpg');
-        });
-        Directory('${temp.path}/out').createSync(recursive: true);
-
-        await pumpApp(
-          tester,
-          temp,
-          outputExportService: exportService,
-          mobileGalleryPlatformOverride: true,
-        );
-        await dropFiles(tester, [
-          '${inputDir.path}/single.jpg',
-          '${inputDir.path}/batch.jpg',
-        ], 2);
-        final state = homeState(tester);
-        state.conversionConfig.autoSaveToGallery = true;
-        state.conversionConfig.categorizeOutputByMode = true;
-        final first = state.queueItems.firstWhere(
-          (item) => item.fileName == 'single.jpg',
-        );
-        final second = state.queueItems.firstWhere(
-          (item) => item.fileName == 'batch.jpg',
-        );
-        for (final item in [first, second]) {
-          item.captureModeFolderName = 'Portrait';
-          expect(item.motionPhoto, isNotNull);
-          expect(
-            state.setMotionPhotoModeForItem(
-              item.id,
-              MotionPhotoMode.stillAndVideo,
-            ),
-            isTrue,
-          );
-        }
-        for (
-          var i = 0;
-          i < 80 &&
-              state.queueItems.any((item) => item.admissionCheckInProgress);
-          i++
-        ) {
-          await pumpReal(tester);
-        }
-
+    'auto-save runs once after single and batch rounds and preserves files on failure',
+    (tester) => exerciseGalleryRounds(
+      tester,
+      verify: (state, first, second, destination, exportService, galMethods) async {
         unawaited(state.convertQueueItem(first.id));
         await waitRoundDone(tester, state, itemId: first.id);
         expect(
@@ -1762,13 +1796,78 @@ void main() {
           expect(File(entry.key).lengthSync(), entry.value);
         }
         expect(find.textContaining('未完整保存'), findsWidgets);
-      } finally {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.runAsync(
-          () =>
-              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
-        );
-      }
-    },
+      },
+    ),
+    skip: !masterMotion.existsSync(),
   );
+
+  for (final failFirst in [false, true]) {
+    testWidgets(
+      'batch auto-save waits for a slow single video (failed: $failFirst)',
+      (tester) => exerciseGalleryRounds(
+        tester,
+        verify:
+            (
+              state,
+              first,
+              second,
+              destination,
+              exportService,
+              galMethods,
+            ) async {
+              final gate = Completer<void>();
+              destination.firstVideoWrite = gate;
+              addTearDown(() {
+                if (!gate.isCompleted) gate.complete();
+              });
+              unawaited(state.convertQueueItem(first.id));
+              await waitRoundDone(tester, state, itemId: first.id);
+              await waitForTerminal(
+                tester,
+                () => destination.calls.contains('video'),
+              );
+              expect(state.canEditQueue, isTrue);
+              final firstPaths = currentOutputFilePaths(first);
+              expect(firstPaths, hasLength(2));
+
+              unawaited(state.startBatchConversion());
+              await waitRoundDone(tester, state, itemId: second.id);
+              expect(second.status, QueueItemStatus.converted);
+              expect(exportService.batches, hasLength(1));
+              final secondPaths = currentOutputFilePaths(second);
+              expect(secondPaths, hasLength(2));
+              // The pending save must keep the original album and published paths.
+              state.conversionConfig.categorizeOutputByMode = false;
+              second.outputPath = '${second.outputPath}.next';
+              second.completedMotionPhotoMode = MotionPhotoMode.still;
+              second.publishedOutputPaths.clear();
+              if (failFirst) {
+                gate.completeError(StateError('first video unavailable'));
+              } else {
+                gate.complete();
+              }
+              await waitForTerminal(
+                tester,
+                () =>
+                    destination.calls.where((call) => call == 'video').length ==
+                    2,
+                tenthsOfSecond: 100,
+              );
+              expect(exportService.batches.map((batch) => batch.itemIds), [
+                [first.id],
+                [second.id],
+              ]);
+              expect(destination.savedPaths, [
+                firstPaths.first,
+                if (!failFirst) firstPaths.last,
+                ...secondPaths,
+              ]);
+              expect(destination.albums, everyElement('Portrait'));
+              expect(first.status, QueueItemStatus.converted);
+              expect(galMethods, isEmpty);
+            },
+      ),
+      skip: !masterMotion.existsSync(),
+    );
+  }
 }

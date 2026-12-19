@@ -536,7 +536,8 @@ class HomePageState extends State<HomePage>
       BackendCapabilities.forCurrentPlatform();
   Timer? _configSaveTimer;
   final OutputExportService _defaultOutputExports = OutputExportService();
-  bool _savingGallery = false;
+  Future<void> _galleryWrites = Future<void>.value();
+  bool _manualGallerySavePending = false;
 
   OutputExportService get _outputExports =>
       widget.outputExportService ?? _defaultOutputExports;
@@ -4467,7 +4468,9 @@ class HomePageState extends State<HomePage>
     if (_isMobileGalleryPlatform &&
         round.tasks.first.config.autoSaveToGallery &&
         newlyConverted.isNotEmpty) {
-      unawaited(_saveItemsToGallery(newlyConverted));
+      unawaited(
+        _saveItemsToGallery(newlyConverted, config: round.tasks.first.config),
+      );
     }
 
     if (Platform.isWindows) TrayService.setToolTip('XDRemux');
@@ -5040,58 +5043,90 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  /// Android: batch-save all converted outputs to the gallery.
-  /// Uses per-item albums (capture mode folder) when categorize is on.
+  // Queue only the gallery writes. Conversion can continue while the platform
+  // is importing a video or waiting for the user to grant access.
+  Future<void> _enqueueGalleryWrite(Future<String> Function() write) {
+    return _galleryWrites = _galleryWrites.then((_) async {
+      String message;
+      try {
+        message = await write();
+      } catch (error) {
+        message = t('保存到图库失败：$error', 'Could not save to gallery: $error');
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+      }
+    });
+  }
+
+  // A later edit can replace the queue item's planned path and modes before
+  // the gallery gets to this request. Keep its published result and album.
+  QueueItem _galleryResult(QueueItem item, ConversionConfig config) =>
+      QueueItem(
+        id: item.id,
+        inputPath: item.inputPath,
+        outputPath: item.outputPath,
+        status: item.status,
+        huaweiHdr: item.huaweiHdr,
+        redoPending: item.redoPending,
+        redoResultPath: item.redoResultPath,
+        redoResultUsesInput: item.redoResultUsesInput,
+        motionPhoto: item.motionPhoto,
+        motionPhotoMode: item.motionPhotoMode,
+        completedMotionPhotoMode: item.completedMotionPhotoMode,
+        appleLiveMoviePath: item.appleLiveMoviePath,
+        appleLivePhotoMode: item.appleLivePhotoMode,
+        completedAppleLivePhotoMode: item.completedAppleLivePhotoMode,
+        publishedOutputPaths: List.of(item.publishedOutputPaths),
+        captureModeFolderName: _galleryAlbum(item, config),
+      );
+
   Future<void> _saveAllToGallery() async {
-    final result = await _saveAllConvertedToGallery();
-    if (result == null || !mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(result.message)));
-  }
-
-  Future<void> _saveItemsToGallery(List<QueueItem> items) async {
-    final result = await _saveAllConvertedToGallery(items: items);
-    if (result == null || !mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(result.message)));
-  }
-
-  /// Every entry uses the bundle-aware save path, including auto-save.
-  Future<GalleryExportBatchResult?> _saveAllConvertedToGallery({
-    List<QueueItem>? items,
-  }) async {
-    if (_savingGallery) return null;
-    final saveItems =
-        items ??
-        _queue
-            .where((item) => item.status == QueueItemStatus.converted)
-            .toList();
-    if (saveItems.isEmpty) return null;
-
-    _savingGallery = true;
+    if (_manualGallerySavePending) return;
+    _manualGallerySavePending = true;
     try {
-      return await _outputExports.saveBatch(saveItems, albumFor: _galleryAlbum);
+      await _saveItemsToGallery(
+        _queue.where((item) => item.status == QueueItemStatus.converted),
+        config: _config,
+      );
     } finally {
-      _savingGallery = false;
+      _manualGallerySavePending = false;
     }
   }
 
-  Future<void> _saveOutputToGallery(QueueItem item) async {
-    if (_savingGallery) return;
-    _savingGallery = true;
-    try {
-      final result = await _outputExports.save(
-        item,
-        album: _galleryAlbum(item),
+  Future<void> _saveItemsToGallery(
+    Iterable<QueueItem> items, {
+    required ConversionConfig config,
+  }) async {
+    final results = [for (final item in items) _galleryResult(item, config)];
+    if (results.isEmpty) return;
+    final exports = _outputExports;
+    await _enqueueGalleryWrite(() async {
+      final result = await exports.saveBatch(
+        results,
+        albumFor: (item) => item.captureModeFolderName,
       );
-      if (mounted)
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(result.message)));
+      return result.message;
+    });
+  }
+
+  Future<void> _saveOutputToGallery(QueueItem item) async {
+    if (_manualGallerySavePending) return;
+    _manualGallerySavePending = true;
+    try {
+      final snapshot = _galleryResult(item, _config);
+      final exports = _outputExports;
+      await _enqueueGalleryWrite(() async {
+        final result = await exports.save(
+          snapshot,
+          album: snapshot.captureModeFolderName,
+        );
+        return result.message;
+      });
     } finally {
-      _savingGallery = false;
+      _manualGallerySavePending = false;
     }
   }
 
@@ -5162,8 +5197,8 @@ class HomePageState extends State<HomePage>
 
   /// Gallery album for an output item: capture-mode folder name when
   /// categorize-by-mode is on and the mode was recognized, else 'XDRemux'.
-  String? _galleryAlbum(QueueItem item) {
-    if (_config.categorizeOutputByMode &&
+  String? _galleryAlbum(QueueItem item, ConversionConfig config) {
+    if (config.categorizeOutputByMode &&
         item.captureModeFolderName != null &&
         item.captureModeFolderName!.isNotEmpty) {
       return item.captureModeFolderName;
@@ -5183,7 +5218,7 @@ class HomePageState extends State<HomePage>
               'Save separate HEIF + MOV files; transfer both originals',
             );
     }
-    final album = _galleryAlbum(item) ?? 'XDRemux';
+    final album = _galleryAlbum(item, _config) ?? 'XDRemux';
     if (Platform.isIOS) return t('相册「$album」', 'Album "$album"');
     // gal/MediaStore places image albums under Pictures/, not DCIM/.
     return 'Pictures/$album';
