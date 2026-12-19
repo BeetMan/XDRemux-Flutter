@@ -10,7 +10,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -65,38 +64,6 @@ export 'widgets/photo_details_content.dart'
 /// JPEG is accepted for Ultra HDR inputs (OPPO Motion Photo stills carry the
 /// gain map via MPF); plain JPEGs are rejected with a clear message by the
 /// converter.
-/// Save exported motion-photo videos into the system gallery. Permission
-/// denial or a save failure only leaves a note on the item — the exported
-/// files are kept and the conversion still counts as complete. File export
-/// and gallery upload are separate concerns: a gallery problem must never
-/// turn a finished conversion into a failure.
-Future<void> saveExportedMotionVideosToGallery(
-  QueueItem item,
-  List<String> paths,
-) async {
-  try {
-    var granted = await FileActionService.hasGalleryPermission();
-    if (!granted) {
-      granted = await FileActionService.requestGalleryPermission();
-    }
-    if (granted) {
-      for (final path in paths) {
-        await Gal.putVideo(path, album: 'XDRemux');
-      }
-    } else {
-      item.errorMessage = t(
-        '视频已导出到输出目录（未授予相册权限）',
-        'Video exported to output directory (gallery permission not granted)',
-      );
-    }
-  } catch (e) {
-    item.errorMessage = t(
-      '视频已导出到输出目录（相册保存失败: $e）',
-      'Video exported to output directory (gallery save failed: $e)',
-    );
-  }
-}
-
 bool isSupportedInputPath(String path) {
   final lower = path.toLowerCase();
   return lower.endsWith('.heic') ||
@@ -392,7 +359,14 @@ bool _sanitizeConfigForCapabilities(ConversionConfig config) {
 }
 
 class XdRemuxApp extends StatelessWidget {
-  const XdRemuxApp({super.key});
+  final OutputExportService? outputExportService;
+  final bool? mobileGalleryPlatformOverride;
+
+  const XdRemuxApp({
+    super.key,
+    this.outputExportService,
+    this.mobileGalleryPlatformOverride,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -457,7 +431,10 @@ class XdRemuxApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const HomePage(),
+      home: HomePage(
+        outputExportService: outputExportService,
+        mobileGalleryPlatformOverride: mobileGalleryPlatformOverride,
+      ),
     );
   }
 }
@@ -524,7 +501,14 @@ class _RoundPlanEvaluation {
 // ============================================================================
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  final OutputExportService? outputExportService;
+  final bool? mobileGalleryPlatformOverride;
+
+  const HomePage({
+    super.key,
+    this.outputExportService,
+    this.mobileGalleryPlatformOverride,
+  });
 
   @override
   State<HomePage> createState() => HomePageState();
@@ -551,8 +535,15 @@ class HomePageState extends State<HomePage>
   BackendCapabilities _backendCapabilities =
       BackendCapabilities.forCurrentPlatform();
   Timer? _configSaveTimer;
-  final _outputExports = OutputExportService();
+  final OutputExportService _defaultOutputExports = OutputExportService();
   bool _savingGallery = false;
+
+  OutputExportService get _outputExports =>
+      widget.outputExportService ?? _defaultOutputExports;
+
+  bool get _isMobileGalleryPlatform =>
+      widget.mobileGalleryPlatformOverride ??
+      (Platform.isAndroid || Platform.isIOS);
   Checkpoint? _checkpoint;
   PhotoExecutionRound? _activeRound;
   PhotoExecutionSchedule? _activeSchedule;
@@ -3937,9 +3928,6 @@ class HomePageState extends State<HomePage>
             // retryable, exclude it from round success stats and never
             // auto-save it as a finished product.
             item.status = QueueItemStatus.failed;
-          } else if ((Platform.isAndroid || Platform.isIOS) &&
-              writtenMotionVideos.isNotEmpty) {
-            await saveExportedMotionVideosToGallery(item, writtenMotionVideos);
           }
         }
         // Motion Photo policy 合成 Live Photo: inject the Apple MakerNote
@@ -4476,7 +4464,7 @@ class HomePageState extends State<HomePage>
     // skipped because they already existed, or produced by earlier rounds,
     // are deliberately not saved again.
     final newlyConverted = newlyConvertedItemsForRound(_queue, round);
-    if ((Platform.isAndroid || Platform.isIOS) &&
+    if (_isMobileGalleryPlatform &&
         round.tasks.first.config.autoSaveToGallery &&
         newlyConverted.isNotEmpty) {
       unawaited(_saveItemsToGallery(newlyConverted));

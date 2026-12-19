@@ -11,6 +11,92 @@ import 'package:xdremux/models/checkpoint_model.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
 
+class RecordedGalleryBatchSave {
+  final List<String> itemIds;
+  final List<String?> albums;
+
+  RecordedGalleryBatchSave(this.itemIds, this.albums);
+}
+
+class RecordedGallerySingleSave {
+  final String itemId;
+  final String? album;
+
+  RecordedGallerySingleSave(this.itemId, this.album);
+}
+
+class RecordingGalleryDestination implements OutputExportDestination {
+  @override
+  final String operatingSystem = 'android';
+  final calls = <String>[];
+  final savedPaths = <String>[];
+  final albums = <String?>[];
+  bool failWrites = false;
+
+  @override
+  Future<bool> galleryPermission() async {
+    calls.add('permission');
+    return true;
+  }
+
+  @override
+  Future<void> saveImage(String path, String? album) async {
+    calls.add('image');
+    if (failWrites) throw StateError('gallery write denied');
+    savedPaths.add(path);
+    albums.add(album);
+  }
+
+  @override
+  Future<void> saveVideo(String path, String? album) async {
+    calls.add('video');
+    if (failWrites) throw StateError('gallery write denied');
+    savedPaths.add(path);
+    albums.add(album);
+  }
+
+  @override
+  Future<void> saveLivePhoto(String still, String movie) async {
+    calls.add('live');
+    if (failWrites) throw StateError('gallery write denied');
+    savedPaths.addAll([still, movie]);
+  }
+
+  @override
+  Future<void> share(List<String> paths, {required bool originals}) async {
+    calls.add('share');
+  }
+}
+
+class RecordingOutputExportService extends OutputExportService {
+  RecordingOutputExportService(RecordingGalleryDestination destination)
+    : super(destination: destination);
+
+  final batches = <RecordedGalleryBatchSave>[];
+  final singles = <RecordedGallerySingleSave>[];
+
+  @override
+  Future<GalleryExportBatchResult> saveBatch(
+    Iterable<QueueItem> items, {
+    String? Function(QueueItem)? albumFor,
+  }) {
+    final list = items.toList();
+    batches.add(
+      RecordedGalleryBatchSave(
+        [for (final item in list) item.id],
+        [for (final item in list) albumFor?.call(item)],
+      ),
+    );
+    return super.saveBatch(list, albumFor: albumFor);
+  }
+
+  @override
+  Future<GalleryExportResult> save(QueueItem item, {String? album}) {
+    singles.add(RecordedGallerySingleSave(item.id, album));
+    return super.save(item, album: album);
+  }
+}
+
 void main() {
   setUp(CheckpointService.resetForTesting);
 
@@ -27,13 +113,23 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> pumpApp(WidgetTester tester, Directory temp) async {
+  Future<void> pumpApp(
+    WidgetTester tester,
+    Directory temp, {
+    OutputExportService? outputExportService,
+    bool? mobileGalleryPlatformOverride,
+  }) async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('plugins.flutter.io/path_provider'),
           (_) async => temp.path,
         );
-    await tester.pumpWidget(const XdRemuxApp());
+    await tester.pumpWidget(
+      XdRemuxApp(
+        outputExportService: outputExportService,
+        mobileGalleryPlatformOverride: mobileGalleryPlatformOverride,
+      ),
+    );
     await pumpReal(tester, const Duration(milliseconds: 200));
     await tester.pump();
   }
@@ -626,10 +722,17 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> waitRoundDone(WidgetTester tester, HomePageState state) async {
+  Future<void> waitRoundDone(
+    WidgetTester tester,
+    HomePageState state, {
+    String? itemId,
+  }) async {
     await waitForTerminal(
       tester,
-      () => !state.isProcessing && state.lastCompletedRound != null,
+      () =>
+          !state.isProcessing &&
+          state.lastCompletedRound != null &&
+          (itemId == null || state.lastCompletedRound!.contains(itemId)),
     );
   }
 
@@ -1368,11 +1471,11 @@ void main() {
   );
 
   testWidgets(
-    'review3: gallery refusal keeps the finished videos and only adds a note',
+    'review4: conversion publishes split videos without gallery access when auto-save is off',
     (tester) async {
       if (!masterMotion.existsSync()) return;
       final temp = (await tester.runAsync(
-        () => Directory.systemTemp.createTemp('xdremux-review3-gallery-'),
+        () => Directory.systemTemp.createTemp('xdremux-review4-gallery-off-'),
       ))!;
       SharedPreferences.setMockInitialValues({
         'outputDirectory': '${temp.path}/out',
@@ -1381,6 +1484,20 @@ void main() {
         'skipExisting': false,
         'maxConcurrentJobs': 1,
       });
+      final destination = RecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      final galMethods = <String>[];
+      const galChannel = MethodChannel('gal');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(galChannel, (call) async {
+        galMethods.add(call.method);
+        if (call.method == 'hasAccess' || call.method == 'requestAccess') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(galChannel, null));
       try {
         final inputDir = Directory('${temp.path}/in')
           ..createSync(recursive: true);
@@ -1389,7 +1506,12 @@ void main() {
         );
         Directory('${temp.path}/out').createSync(recursive: true);
 
-        await pumpApp(tester, temp);
+        await pumpApp(
+          tester,
+          temp,
+          outputExportService: exportService,
+          mobileGalleryPlatformOverride: true,
+        );
         await dropFiles(tester, ['${inputDir.path}/gallery.jpg'], 1);
         final state = homeState(tester);
         final item = state.queueItems.single;
@@ -1424,18 +1546,37 @@ void main() {
         };
         final publishedBefore = List<String>.of(item.publishedOutputPaths);
 
-        // Gallery access is unavailable in this environment, so the
-        // permission request denies — exactly the refusal path. The finished
-        // product must survive with only a note attached.
-        await tester.runAsync(
-          () => saveExportedMotionVideosToGallery(item, writtenVideos),
+        expect(
+          galMethods,
+          isEmpty,
+          reason:
+              'conversion must only publish disk files; gallery access belongs to export',
+        );
+        expect(exportService.batches, isEmpty);
+        expect(exportService.singles, isEmpty);
+        expect(item.errorMessage, isNull);
+
+        await tester.runAsync(() => state.saveOutputForItem(item));
+        await pumpReal(tester);
+        expect(exportService.singles, hasLength(1));
+        expect(exportService.singles.single.itemId, item.id);
+        expect(exportService.batches, isEmpty);
+        expect(galMethods, isEmpty);
+        expect(
+          destination.savedPaths,
+          currentOutputFilePaths(item),
+          reason:
+              'manual export must submit the still and each actual split video exactly once',
+        );
+        expect(
+          destination.calls.where((call) => call == 'permission'),
+          hasLength(1),
         );
         expect(
           item.status,
           QueueItemStatus.converted,
-          reason: 'a gallery refusal must never fail a finished conversion',
+          reason: 'gallery export must never fail a finished conversion',
         );
-        expect(item.errorMessage, contains('相册'));
         for (final entry in bytesBefore.entries) {
           expect(
             File(entry.key).existsSync(),
@@ -1449,6 +1590,178 @@ void main() {
           publishedBefore,
           reason: 'gallery handling must not rewrite publication records',
         );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'review4: auto-save runs once after single and batch rounds and preserves files on failure',
+    (tester) async {
+      if (!masterMotion.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-review4-gallery-auto-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      final destination = RecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      final galMethods = <String>[];
+      const galChannel = MethodChannel('gal');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(galChannel, (call) async {
+        galMethods.add(call.method);
+        if (call.method == 'hasAccess' || call.method == 'requestAccess') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(galChannel, null));
+      try {
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await masterMotion.copy('${inputDir.path}/single.jpg');
+          await masterMotion.copy('${inputDir.path}/batch.jpg');
+        });
+        Directory('${temp.path}/out').createSync(recursive: true);
+
+        await pumpApp(
+          tester,
+          temp,
+          outputExportService: exportService,
+          mobileGalleryPlatformOverride: true,
+        );
+        await dropFiles(tester, [
+          '${inputDir.path}/single.jpg',
+          '${inputDir.path}/batch.jpg',
+        ], 2);
+        final state = homeState(tester);
+        state.conversionConfig.autoSaveToGallery = true;
+        state.conversionConfig.categorizeOutputByMode = true;
+        final first = state.queueItems.firstWhere(
+          (item) => item.fileName == 'single.jpg',
+        );
+        final second = state.queueItems.firstWhere(
+          (item) => item.fileName == 'batch.jpg',
+        );
+        for (final item in [first, second]) {
+          item.captureModeFolderName = 'Portrait';
+          expect(item.motionPhoto, isNotNull);
+          expect(
+            state.setMotionPhotoModeForItem(
+              item.id,
+              MotionPhotoMode.stillAndVideo,
+            ),
+            isTrue,
+          );
+        }
+        for (
+          var i = 0;
+          i < 80 &&
+              state.queueItems.any((item) => item.admissionCheckInProgress);
+          i++
+        ) {
+          await pumpReal(tester);
+        }
+
+        unawaited(state.convertQueueItem(first.id));
+        await waitRoundDone(tester, state, itemId: first.id);
+        expect(
+          first.status,
+          QueueItemStatus.converted,
+          reason: first.errorMessage,
+        );
+        final firstExpectedPaths = currentOutputFilePaths(first);
+        await waitForTerminal(
+          tester,
+          () =>
+              exportService.batches.isNotEmpty &&
+              destination.savedPaths.length >= firstExpectedPaths.length,
+          tenthsOfSecond: 100,
+        );
+        expect(exportService.batches, hasLength(1));
+        expect(exportService.batches[0].itemIds, [first.id]);
+        expect(exportService.batches[0].albums, ['Portrait']);
+        expect(
+          destination.savedPaths,
+          firstExpectedPaths,
+          reason:
+              'single-round auto-save must submit the still and each actual split video exactly once',
+        );
+        expect(
+          destination.albums,
+          List<String?>.filled(firstExpectedPaths.length, 'Portrait'),
+        );
+        final savedAfterFirst = List<String>.of(destination.savedPaths);
+
+        destination.failWrites = true;
+        final secondVideosBefore = <String, int>{};
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state, itemId: second.id);
+        expect(
+          second.status,
+          QueueItemStatus.converted,
+          reason: second.errorMessage,
+        );
+        await waitForTerminal(
+          tester,
+          () =>
+              exportService.batches.length >= 2 &&
+              destination.calls.where((call) => call == 'permission').length >=
+                  2,
+          tenthsOfSecond: 100,
+        );
+        final publishedBefore = List<String>.of(second.publishedOutputPaths);
+        for (final path in second.publishedOutputPaths.where(
+          (path) => path.endsWith('.mp4'),
+        )) {
+          secondVideosBefore[path] = File(path).lengthSync();
+        }
+        await pumpReal(tester);
+
+        expect(exportService.batches, hasLength(2));
+        expect(exportService.batches[1].itemIds, [second.id]);
+        expect(exportService.batches[1].albums, ['Portrait']);
+        expect(
+          destination.savedPaths,
+          savedAfterFirst,
+          reason:
+              'the injected gallery failure must not duplicate or remove media writes',
+        );
+        expect(
+          galMethods,
+          isEmpty,
+          reason:
+              'both automatic saves must use the unified export service, never Gal directly',
+        );
+        expect(second.errorMessage, isNull);
+        expect(
+          second.status,
+          QueueItemStatus.converted,
+          reason: 'a gallery write failure must not rewrite conversion state',
+        );
+        expect(
+          second.publishedOutputPaths,
+          containsAll(publishedBefore),
+          reason: 'gallery failure must not rewrite publication records',
+        );
+        for (final entry in secondVideosBefore.entries) {
+          expect(File(entry.key).existsSync(), isTrue);
+          expect(File(entry.key).lengthSync(), entry.value);
+        }
+        expect(find.textContaining('未完整保存'), findsWidgets);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
