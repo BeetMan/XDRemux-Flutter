@@ -1171,6 +1171,11 @@ fn a_batch_of_runs_agrees_with_a_single_run() {
     let specs = [
         Spec::default(),
         Spec {
+            gain_channels: 3,
+            gain_chroma: 1,
+            ..Spec::default()
+        },
+        Spec {
             primary_tiles: 2,
             gain_grid: (1, 3),
             ..Spec::default()
@@ -1192,6 +1197,8 @@ fn a_batch_of_runs_agrees_with_a_single_run() {
         .collect();
     for config_json in [
         r#"{"outputMode":"apple"}"#,
+        // Sampling applies only to newly encoded gain maps.
+        r#"{"outputMode":"apple","gainMap444":true}"#,
         r#"{"outputMode":"oppo","oppoCompatibility":"off"}"#,
     ] {
         for (index, (source, bytes)) in sources.iter().enumerate() {

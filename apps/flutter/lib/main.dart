@@ -6795,10 +6795,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       if (appleEditing && HardwareEncodeService.supportsGainMap444)
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: Text(_t('三通道增益图使用 4:4:4', 'Use 4:4:4 for three-channel gain maps')),
+                          title: Text(_t('新建三通道增益图时使用 4:4:4', 'Use 4:4:4 for new three-channel gain maps')),
                           subtitle: Text(_t(
-                            '默认使用 4:2:0，兼容更多设备。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。',
-                            'The default 4:2:0 works on more devices. Enabling 4:4:4 uses software encoding to preserve full chroma. Some devices may only display SDR.',
+                            '默认使用兼容性更好的 4:2:0。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。已有 ISO HEIC 的增益图保持原样。',
+                            'The default 4:2:0 works on more devices. Software encoding preserves full chroma in 4:4:4, but some devices may display only SDR. Existing ISO HEIC gain maps stay unchanged.',
                           )),
                           value: _cfg.gainMap444,
                           onChanged: (value) {

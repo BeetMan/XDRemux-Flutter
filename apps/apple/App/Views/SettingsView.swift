@@ -70,9 +70,9 @@ struct SettingsView: View {
                 } else {
                     if encoders.contains("x265") || encoders.contains("ffmpeg") {
                         Section {
-                            Toggle("三通道增益图使用 4:4:4", isOn: $model.config.gainMap444)
+                            Toggle("新建三通道增益图时使用 4:4:4", isOn: $model.config.gainMap444)
                         } footer: {
-                            Text("默认使用 4:2:0，兼容更多设备。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。")
+                            Text("默认使用兼容性更好的 4:2:0。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。已有 ISO HEIC 的增益图保持原样。")
                         }
                     }
                     Section {
