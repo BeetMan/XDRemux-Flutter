@@ -55,6 +55,9 @@ class HardwareEncodeService {
   /// Fixed for the life of the process, so read once.
   static List<String>? _encoders;
 
+  static bool get supportsGainMap444 =>
+      _coreEncoders().any((name) => name == 'x265' || name == 'ffmpeg');
+
   static List<String> _coreEncoders() {
     return _encoders ??= () {
       try {

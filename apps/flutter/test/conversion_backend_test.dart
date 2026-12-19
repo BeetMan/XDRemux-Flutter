@@ -6,6 +6,13 @@ import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/services/conversion_backend.dart';
 
 void main() {
+  test('full chroma is opt-in and survives a settings copy', () {
+    expect(ConversionConfig().gainMap444, isFalse);
+    expect(ConversionConfig.fromJson({}).gainMap444, isFalse);
+    final config = ConversionConfig(gainMap444: true);
+    expect(ConversionConfig.fromJson(config.copy().toJson()).gainMap444, isTrue);
+  });
+
   test('language selection survives config round-trip', () {
     final config = ConversionConfig(language: AppLanguage.english);
     final restored = ConversionConfig.fromJson(config.toJson());

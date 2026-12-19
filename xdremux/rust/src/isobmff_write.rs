@@ -147,7 +147,7 @@ pub fn write_lhdr_iso_output(
         pixel_bytes,
         gain_width as usize * pixel_bytes,
         &parsed,
-        oppo_compat,
+        oppo_compat.wants_oppo_compat() || cfg!(target_env = "ohos"),
     )?;
 
     // ISO metadata
@@ -236,6 +236,7 @@ pub fn write_uhdr_iso_output(
         gainmap_jpeg,
         meta_floats,
         true,
+        false,
         oppo_compat,
         tail_policy,
         output_path,
@@ -247,6 +248,7 @@ pub fn write_uhdr_iso_output_with_color_space(
     gainmap_jpeg: &[u8],
     meta_floats: &[f32],
     use_base_color_space: bool,
+    gain_map_444: bool,
     oppo_compat: OppoCompat,
     tail_policy: OppoCameraTail,
     output_path: &str,
@@ -296,7 +298,7 @@ pub fn write_uhdr_iso_output_with_color_space(
         pixel_bytes,
         gain_width as usize * pixel_bytes,
         &parsed,
-        oppo_compat,
+        !gain_map_444,
     )?;
 
     // ISO metadata from UHDR 20-float info
@@ -1020,22 +1022,9 @@ fn build_padded_gain_tile(
     Ok(tile)
 }
 
-/// Whether gain-map tiles are coded 4:2:0 (rather than 4:4:4 / 4:0:0) when
-/// `oppo_compat` and the target platform are as given.
-///
-/// OPPO Gallery reads 4:2:0 only. HarmonyOS decoders (both the hardware and the
-/// software `IHW265D` path of the system HEIF codec) reject the 4:4:4 RExt
-/// `main444-8` stream with `DoHeifDecode_ -3` / `IHW265D_DecodeAU failed`, so
-/// the gain map is lost while the `tmap` item still reports the image as HDR.
-/// Everywhere else, 4:4:4 is kept when OPPO compat is off for the best chroma
-/// precision — this is also what Windows/Android originally produced.
-const fn gain_map_wants_420(oppo_compat: OppoCompat, harmonyos: bool) -> bool {
-    oppo_compat.wants_oppo_compat() || harmonyos
-}
-
-/// [`gain_map_wants_420`] for the platform this library is built for.
-pub(crate) const fn gain_map_use_420(oppo_compat: OppoCompat) -> bool {
-    gain_map_wants_420(oppo_compat, cfg!(target_env = "ohos"))
+/// Pixel decoders can reject 4:4:4 gain maps. OPPO and HarmonyOS require 4:2:0.
+pub(crate) const fn allow_gain_map_444(mode: OppoCompat, requested: bool) -> bool {
+    requested && !mode.wants_oppo_compat() && !cfg!(target_env = "ohos")
 }
 
 fn tile_and_encode(
@@ -1045,7 +1034,7 @@ fn tile_and_encode(
     pixel_bytes: usize,
     stride: usize, // bytes per row of the input pixel buffer
     parsed: &ParsedSource,
-    oppo_compat: OppoCompat,
+    use_420: bool,
 ) -> Result<(Vec<Vec<u8>>, Vec<u32>, u32, u32, Vec<u8>), String> {
     let tile_size = GAIN_TILE_SIZE;
     let cols = ((width + tile_size - 1) / tile_size).max(1);
@@ -1082,15 +1071,26 @@ fn tile_and_encode(
     }
 
     let tile_refs: Vec<&[u8]> = padded.iter().map(|t| t.as_slice()).collect();
-    let use_420 = gain_map_use_420(oppo_compat);
-    let batch = crate::hevc::encode_tiles(
-        &tile_refs,
-        tile_size,
-        tile_size,
-        pixel_bytes,
-        use_420,
-        crate::hevc::HevcContent::GainMap,
-    )
+    // VideoToolbox subsamples RGB. Use software only for the full-chroma batch.
+    let software = if pixel_bytes == 3 && !use_420 {
+        Some(
+            crate::hevc::HevcBackend::from_name("x265")
+                .or_else(|| crate::hevc::HevcBackend::from_name("ffmpeg"))
+                .ok_or("4:4:4 gain maps require a software HEVC encoder")?,
+        )
+    } else {
+        None
+    };
+    let batch = crate::hevc::HevcBackend::scoped(software, || {
+        crate::hevc::encode_tiles(
+            &tile_refs,
+            tile_size,
+            tile_size,
+            pixel_bytes,
+            use_420,
+            crate::hevc::HevcContent::GainMap,
+        )
+    })
     .map_err(|e| {
         if e.to_string().contains(crate::progress::CANCELLED_MESSAGE) {
             crate::progress::CANCELLED_MESSAGE.to_string()
@@ -1098,8 +1098,8 @@ fn tile_and_encode(
             format!("HEVC batch encode: {e}")
         }
     })?;
-    // Monochrome (gray) gain maps encode as chroma_format_idc=0, 4:2:0 (OPPO
-    // output) as 1, 4:4:4 RGB as 3. The encoder reports what it actually
+    // Monochrome (gray) gain maps encode as chroma_format_idc=0, 4:2:0
+    // as 1, 4:4:4 RGB as 3. The encoder reports what it actually
     // produced, which is what hvcC has to say.
     let hvc_chroma = batch.chroma_format_idc();
     let batch_streams = batch.streams;
@@ -2833,14 +2833,14 @@ mod tests {
     }
 
     #[test]
-    fn gain_map_chroma_is_420_for_oppo_compat_and_always_on_harmonyos() {
-        assert!(!gain_map_wants_420(OppoCompat::Off, false));
-        assert!(gain_map_wants_420(OppoCompat::On, false));
-        assert!(gain_map_wants_420(OppoCompat::Auto, false));
-        // HarmonyOS cannot decode 4:4:4 gain maps even in Apple-standard mode.
-        assert!(gain_map_wants_420(OppoCompat::Off, true));
-        assert!(gain_map_wants_420(OppoCompat::On, true));
-        assert_eq!(gain_map_use_420(OppoCompat::Off), cfg!(target_env = "ohos"));
+    fn full_chroma_requires_explicit_apple_output() {
+        assert!(!allow_gain_map_444(OppoCompat::Off, false));
+        assert_eq!(
+            allow_gain_map_444(OppoCompat::Off, true),
+            !cfg!(target_env = "ohos")
+        );
+        assert!(!allow_gain_map_444(OppoCompat::On, true));
+        assert!(!allow_gain_map_444(OppoCompat::Auto, true));
     }
 
     #[test]
@@ -3819,6 +3819,40 @@ mod tests {
                 .expect("system clock is after the Unix epoch")
                 .as_nanos(),
         ))
+    }
+
+    #[test]
+    #[cfg(all(xdremux_hevc_x265, not(target_env = "ohos")))]
+    fn uhdr_gain_map_sampling_in_written_heic() {
+        let source = transform_source(None, &[]);
+        let jpeg = crate::uhdr_jpeg::IDENTITY_GAINMAP_JPEG;
+        let default = write_uhdr_fixture(&source, jpeg, "default420");
+        assert!(isobmff::has_lossy_iso_gainmap_420(&default));
+
+        let tmp = unique_temp("full444");
+        write_uhdr_iso_output_with_color_space(
+            &source,
+            jpeg,
+            &crate::uhdr_jpeg::neutral_meta_floats(),
+            true,
+            true,
+            OppoCompat::Off,
+            tail_for(OppoCompat::Off),
+            tmp.to_str().unwrap(),
+        )
+        .unwrap();
+        let full = std::fs::read(&tmp).unwrap();
+        std::fs::remove_file(tmp).unwrap();
+        let meta = isobmff::parse_source_meta(&full).unwrap();
+        let (_, gain) = isobmff::primary_tone_map(&meta).unwrap();
+        let tile = meta
+            .refs
+            .iter()
+            .find(|r| r.from == gain && r.rtype == "dimg")
+            .unwrap()
+            .to[0];
+        let hvcc = associated_property(&meta, tile, "hvcC");
+        assert_eq!(hvcc.raw[8 + 16] & 3, 3);
     }
 
     fn write_uhdr_fixture(source: &[u8], gainmap_jpeg: &[u8], name: &str) -> Vec<u8> {

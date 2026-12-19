@@ -135,8 +135,7 @@ pub struct ClassificationResult {
 ///   5=iso-no-local, 6=iso-graph
 /// - `oppo_camera_tail`: 0=off through 9=preserve-no-hdr;
 ///   255 selects the compatibility-dependent default.
-/// - `strict_tmap`: deprecated/ignored (kept at offset 2 for C ABI layout);
-///   callers should pass 0. Outputs always use normative 62/142-byte payloads.
+/// - `strict_tmap`: 0x80 requests 4:4:4 UHDR gain maps. Legacy 0/1 use 4:2:0.
 /// - `apple_photographic_styles`: 1 generates the native Rust Styles 2 graph;
 ///   2 generates or upgrades Styles 2 to Photographic Styles 3.
 #[repr(C)]
@@ -148,6 +147,8 @@ pub struct ConvertConfig {
     /// 1 generates the native Rust Apple Portrait graph.
     pub apple_portrait: u8,
 }
+
+const GAIN_MAP_444: u8 = 0x80;
 
 // ---------------------------------------------------------------------------
 // FFI: version
@@ -2224,7 +2225,12 @@ fn xdremux_convert_impl(
         }
     }
 
-    if let Err(error) = reject_lossy_gainmap_promotion(&source, oppo_compat) {
+    let gain_map_444 = isobmff_write::allow_gain_map_444(
+        oppo_compat,
+        !config.is_null() && unsafe { (*config).strict_tmap == GAIN_MAP_444 },
+    );
+    if gain_map_444 && isobmff::has_lossy_iso_gainmap_420(&source) {
+        let error = "cannot promote an existing 4:2:0 gain map to high-spec 4:4:4 because chroma information has already been discarded";
         return ConversionResult {
             success: false,
             mode: ptr::null_mut(),
@@ -2455,6 +2461,7 @@ fn xdremux_convert_impl(
             &standard_output,
             oppo_compat,
             oppo_camera_tail,
+            gain_map_444,
         )
     } else {
         convert_lhdr(
@@ -2907,25 +2914,6 @@ fn add_styles_to_iso_source(
     }
 }
 
-fn reject_lossy_gainmap_promotion(source: &[u8], oppo_compat: OppoCompat) -> Result<(), String> {
-    if should_reject_lossy_gainmap_promotion(
-        isobmff::has_lossy_iso_gainmap_420(source),
-        oppo_compat,
-    ) {
-        return Err(
-            "cannot promote an existing 4:2:0 gain map to high-spec 4:4:4 because chroma information has already been discarded".into(),
-        );
-    }
-    Ok(())
-}
-
-const fn should_reject_lossy_gainmap_promotion(
-    has_lossy_gainmap: bool,
-    oppo_compat: OppoCompat,
-) -> bool {
-    has_lossy_gainmap && !isobmff_write::gain_map_use_420(oppo_compat)
-}
-
 fn convert_lhdr(
     extracted: &container::ExtractedLhdr,
     source: &[u8],
@@ -2970,6 +2958,7 @@ fn convert_uhdr(
     output: &str,
     oppo_compat: OppoCompat,
     oppo_camera_tail: OppoCameraTail,
+    gain_map_444: bool,
 ) -> Result<(f32, f32), String> {
     progress::set_progress(1, 0, 0); // extract
 
@@ -2986,6 +2975,7 @@ fn convert_uhdr(
         gainmap_jpeg,
         &extracted.meta_floats,
         extracted.gainmap_use_base_color_space,
+        gain_map_444,
         oppo_compat,
         oppo_camera_tail,
         output,
@@ -4050,36 +4040,9 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn lossy_gainmap_promotion_is_rejected_only_when_output_requires_full_chroma() {
-        assert_eq!(
-            should_reject_lossy_gainmap_promotion(true, OppoCompat::Off),
-            !cfg!(target_env = "ohos")
-        );
-        assert!(!should_reject_lossy_gainmap_promotion(
-            false,
-            OppoCompat::Off
-        ));
-        assert!(!should_reject_lossy_gainmap_promotion(
-            true,
-            OppoCompat::Auto
-        ));
-        assert!(!should_reject_lossy_gainmap_promotion(true, OppoCompat::On));
-        assert!(!should_reject_lossy_gainmap_promotion(
-            true,
-            OppoCompat::Iso
-        ));
-    }
-
     /// Build a finished ISO HDR HEIC with non-neutral gain metadata.
     ///
-    /// The gain map goes through the LHDR mask path on purpose: it codes
-    /// monochrome (4:0:0) tiles, which the thumbnail's gain decoder can
-    /// actually decode. The UHDR RGB path codes 4:4:4 under `Off`, which no
-    /// decoder in this build can read back — a Styles addition to such a
-    /// file now fails at the gain-decode stage instead of silently
-    /// publishing an SDR thumbnail (plan 0.5.0-C2), so it cannot serve as
-    /// the positive fixture anymore.
+    /// The LHDR mask uses monochrome tiles supported by the thumbnail decoder.
     fn iso_hdr_fixture(tag: &str) -> (Vec<u8>, std::path::PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("xdremux_iso_styles_{tag}_{}", std::process::id()));

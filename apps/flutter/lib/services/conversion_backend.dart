@@ -20,6 +20,7 @@ class ConversionRequest {
   final int oppoCameraTail;
   final bool applePhotographicStyles;
   final bool applePortrait;
+  final bool gainMap444;
   final bool applePhotographicStyles3;
   final AppleWatermarkPolicy appleWatermarkPolicy;
   final String? hevcEncoder;
@@ -37,6 +38,7 @@ class ConversionRequest {
     required this.oppoCameraTail,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
+    this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
     this.appleWatermarkPolicy = AppleWatermarkPolicy.preserve,
     this.hevcEncoder,
@@ -209,6 +211,9 @@ class RustConversionBackend implements ConversionBackendAdapter {
       );
     }
 
+    final gainMap444 = request.outputMode == OutputMode.apple &&
+        request.outputContainer == OutputContainer.heic &&
+        request.gainMap444;
     final effectiveOppoCompat = request.outputMode == OutputMode.apple
         ? 0
         : request.oppoCompat;
@@ -242,6 +247,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
                 isJpeg ? 255 : effectiveOppoCameraTail,
               ),
               applePhotographicStyles: isJpeg ? false : effectiveStyles,
+              gainMap444: gainMap444,
               applePhotographicStyles3:
                   isJpeg ? false : request.applePhotographicStyles3,
               applePortrait: isJpeg ? false : request.applePortrait,
@@ -291,6 +297,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               oppoCompat: effectiveOppoCompat,
               oppoCameraTail: effectiveOppoCameraTail,
               applePhotographicStyles: effectiveStyles,
+              gainMap444: gainMap444,
               applePhotographicStyles3: request.applePhotographicStyles3,
               applePortrait: request.applePortrait,
             )
@@ -300,6 +307,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               oppoCompat: effectiveOppoCompat,
               oppoCameraTail: effectiveOppoCameraTail,
               applePhotographicStyles: effectiveStyles,
+              gainMap444: gainMap444,
               applePhotographicStyles3: request.applePhotographicStyles3,
               applePortrait: request.applePortrait,
             );

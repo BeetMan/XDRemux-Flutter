@@ -22,11 +22,6 @@ use std::os::windows::process::CommandExt;
 /// the production x265 loop deliberately avoids); acceptable for a smoke
 /// build.
 ///
-/// As before the split, the requested layout only changes the encode for ICC
-/// primaries (`yuv420p` + Main Still Picture); everything else is coded
-/// `yuv444p`, and the OPPO convention is encoded like plain BT.709 because
-/// this path has no range control. The returned layout is nevertheless the
-/// requested one, because that is what callers have always written to hvcC.
 pub(super) fn encode(
     request: &EncodeRequest,
     pictures: SourcePictures<'_>,
@@ -76,7 +71,7 @@ fn encode_raw_tile_inner(
     icc_rgb: bool,
     use_420: bool,
 ) -> std::io::Result<Vec<u8>> {
-    let pix_fmt_out = if icc_rgb && use_420 {
+    let pix_fmt_out = if use_420 {
         "yuv420p"
     } else {
         match pix_fmt_in {
@@ -135,7 +130,7 @@ fn encode_raw_tile_inner(
     }
     cmd.args([
         "-profile:v",
-        if icc_rgb && use_420 {
+        if use_420 {
             "mainstillpicture"
         } else {
             "main444-8"

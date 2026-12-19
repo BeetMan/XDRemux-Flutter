@@ -3618,6 +3618,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           !runConfig.applePhotographicStyles &&
           !runConfig.applePhotographicStyles3 &&
           Platform.isAndroid &&
+          !(runConfig.outputMode == OutputMode.apple && runConfig.gainMap444) &&
           runConfig.hardwareEncode &&
           await HardwareEncodeService.isAvailable()) {
         result = await _convertOneHardware(item, runConfig, outputPath);
@@ -3634,6 +3635,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           jpegQuality: runConfig.jpegQuality,
           inputPath: inputPath,
           outputPath: outputPath,
+          gainMap444: runConfig.gainMap444,
           oppoCompat: effectiveOppoCompatibility.rustValue,
           oppoCameraTail: isJpegContainer
               ? OppoCameraTailMode.automatic.rustValue
@@ -6416,6 +6418,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.applePhotographicStyles = _cfg.applePhotographicStyles;
     widget.config.applePhotographicStyles3 = _cfg.applePhotographicStyles3;
     widget.config.applePortrait = _cfg.applePortrait;
+    widget.config.gainMap444 = _cfg.gainMap444;
     widget.config.skipExisting = _cfg.skipExisting;
     widget.config.maxConcurrentJobs = _cfg.maxConcurrentJobs;
     widget.config.fileNameSuffix = _cfg.fileNameSuffix;
@@ -6789,6 +6792,20 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     ),
                     const SizedBox(height: 8),
                     if (_cfg.backend == ConversionBackend.rust) ...[
+                      if (appleEditing && HardwareEncodeService.supportsGainMap444)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(_t('新建三通道增益图时使用 4:4:4', 'Use 4:4:4 for new three-channel gain maps')),
+                          subtitle: Text(_t(
+                            '默认使用兼容性更好的 4:2:0。开启后使用软件编码保留完整色度，部分设备可能只能显示 SDR。已有 ISO HEIC 的增益图保持原样。',
+                            'The default 4:2:0 works on more devices. Software encoding preserves full chroma in 4:4:4, but some devices may display only SDR. Existing ISO HEIC gain maps stay unchanged.',
+                          )),
+                          value: _cfg.gainMap444,
+                          onChanged: (value) {
+                            _cfg.gainMap444 = value;
+                            _emit();
+                          },
+                        ),
                       Text(
                         _t(
                           'Apple 照片功能（实验性）',

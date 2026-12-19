@@ -748,6 +748,7 @@ class ConversionConfig {
   OppoCameraTailMode oppoCameraTail;
   bool applePhotographicStyles;
   bool applePortrait;
+  bool gainMap444;
 
   /// Photographic Styles 3 (texture + grain): when enabled, Apple output
   /// carries a Standard `texture_styles` item so Photos offers the
@@ -828,6 +829,7 @@ class ConversionConfig {
     this.oppoCameraTail = OppoCameraTailMode.automatic,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
+    this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
     this.skipExisting = true,
     this.maxConcurrentJobs = 4,
@@ -853,6 +855,7 @@ class ConversionConfig {
     'oppoCameraTail': oppoCameraTail.name,
     'applePhotographicStyles': applePhotographicStyles,
     'applePortrait': applePortrait,
+    'gainMap444': gainMap444,
     'applePhotographicStyles3': applePhotographicStyles3,
     'skipExisting': skipExisting,
     'maxConcurrentJobs': maxConcurrentJobs,
@@ -901,6 +904,7 @@ class ConversionConfig {
       applePhotographicStyles:
           json['applePhotographicStyles'] as bool? ?? false,
       applePortrait: json['applePortrait'] as bool? ?? false,
+      gainMap444: json['gainMap444'] as bool? ?? false,
       applePhotographicStyles3:
           json['applePhotographicStyles3'] as bool? ?? false,
       skipExisting: json['skipExisting'] as bool? ?? true,
@@ -933,6 +937,7 @@ class ConversionConfig {
     oppoCameraTail: oppoCameraTail,
     applePhotographicStyles: applePhotographicStyles,
     applePortrait: applePortrait,
+    gainMap444: gainMap444,
     applePhotographicStyles3: applePhotographicStyles3,
     skipExisting: skipExisting,
     maxConcurrentJobs: maxConcurrentJobs,

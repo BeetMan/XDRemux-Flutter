@@ -17,8 +17,7 @@ extension ToDartStringOrNull on ffi.Pointer<Utf8> {
 /// - `oppoCompat`: 0=off, 1=auto, 2=on, 3=tail, 4=iso,
 ///   5=iso-no-local, 6=iso-graph
 /// - `oppoCameraTail`: 0=off through 9=preserve-no-hdr; 255=automatic
-/// - `strictTmap`: deprecated/ignored (kept at offset 2 for C ABI layout);
-///   callers write 0. Outputs always use normative 62/142-byte payloads.
+/// - `strictTmap`: 0x80 requests 4:4:4 UHDR gain maps. Legacy 0/1 use 4:2:0.
 /// - `applePhotographicStyles`: 1 generates the native Rust Styles 2 graph;
 ///   2 generates or upgrades Styles 2 to Photographic Styles 3.
 /// - `applePortrait`: generate the native Rust Apple Portrait graph
@@ -665,6 +664,7 @@ class XdRemuxFFI {
     int oppoCameraTail = 255,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
+    bool gainMap444 = false,
     bool applePortrait = false,
   }) {
     final input = inputPath.toNativeUtf8();
@@ -672,7 +672,7 @@ class XdRemuxFFI {
     final cfg = calloc<ConvertConfig>();
     cfg.ref.oppoCompat = oppoCompat.clamp(0, 6);
     cfg.ref.oppoCameraTail = oppoCameraTail.clamp(0, 255);
-    cfg.ref.strictTmap = 0;
+    cfg.ref.strictTmap = gainMap444 ? 0x80 : 0;
     cfg.ref.applePhotographicStyles = applePhotographicStyles3
         ? 2
         : (applePhotographicStyles ? 1 : 0);
@@ -698,6 +698,7 @@ class XdRemuxFFI {
     int oppoCameraTail = 255,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
+    bool gainMap444 = false,
     bool applePortrait = false,
   }) {
     final input = inputPath.toNativeUtf8();
@@ -705,7 +706,7 @@ class XdRemuxFFI {
     final cfg = calloc<ConvertConfig>();
     cfg.ref.oppoCompat = oppoCompat.clamp(0, 6);
     cfg.ref.oppoCameraTail = oppoCameraTail.clamp(0, 255);
-    cfg.ref.strictTmap = 0;
+    cfg.ref.strictTmap = gainMap444 ? 0x80 : 0;
     cfg.ref.applePhotographicStyles = applePhotographicStyles3
         ? 2
         : (applePhotographicStyles ? 1 : 0);
@@ -1100,6 +1101,7 @@ class XdRemuxFFI {
     bool applePhotographicStyles3 = false,
     bool applePortrait = false,
     String? hevcEncoder,
+    bool gainMap444 = false,
     int progressHandle = 0,
   }) {
     final inPtr = inputPath.toNativeUtf8();
@@ -1114,6 +1116,7 @@ class XdRemuxFFI {
       'applePhotographicStyles3': applePhotographicStyles3,
       'applePortrait': applePortrait,
       if (hevcEncoder != null) 'hevcEncoder': hevcEncoder,
+      'gainMap444': gainMap444,
     }).toNativeUtf8();
     ffi.Pointer<Utf8> report = ffi.nullptr;
     try {

@@ -167,8 +167,9 @@ public struct FlutterCheckpoint: Equatable, Sendable {
     /// this FNV-1a of the same payload gives the native side the same
     /// change-detection property.
     public static func configHash(_ config: ConversionConfig) -> String {
+        let chroma = config.outputMode == .apple && config.gainMap444 ? "\"gainMap444\":true," : ""
         let payload = "{\"family\":\"\(config.family.rawValue)\",\"backend\":\"rust\",\"outputMode\":\"\(config.outputMode.rawValue)\"," +
-            "\"oppoCompatibility\":\"\(config.oppoCompatibility.rawValue)\",\"outputDirectory\":null,\"fileNameSuffix\":\"\(config.fileNameSuffix)\"}"
+            chroma + "\"oppoCompatibility\":\"\(config.oppoCompatibility.rawValue)\",\"outputDirectory\":null,\"fileNameSuffix\":\"\(config.fileNameSuffix)\"}"
         var h: UInt32 = 2_166_136_261
         for byte in payload.utf8 { h ^= UInt32(byte); h = h &* 16_777_619 }
         return String(format: "%08x", h)
