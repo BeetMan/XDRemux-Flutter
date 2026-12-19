@@ -3,8 +3,157 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/photo_execution.dart';
 
 void main() {
+  testWidgets(
+    'narrow desktop card exposes details and one output action entry',
+    (tester) async {
+      tester.view.physicalSize = const Size(480, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final config = ConversionConfig()..outputTarget = OutputTarget.appleHeic;
+      final item =
+          QueueItem(
+              id: 'details-entry',
+              inputPath: '/missing/details-entry.heic',
+              outputPath: '/out/details-entry.heic',
+              status: QueueItemStatus.converted,
+              completedTarget: OutputTarget.appleHeic,
+              completedMotionPhotoMode: MotionPhotoMode.livePhotoPair,
+              motionPhoto: const MotionPhotoSummary(
+                kind: 'oppoLivePhoto',
+                stillBytes: 100,
+                videoBytes: 100,
+                streamCount: 2,
+              ),
+            )
+            ..publishedOutputPaths.addAll([
+              '/out/details-entry.heic',
+              '/out/details-entry.mov',
+            ]);
+      item.updatePhotoOptions(
+        config,
+        (options) => options.copyWith(outputTarget: OutputTarget.appleHeic),
+      );
+      final plan = buildPhotoQueuePlanSnapshot([
+        item,
+      ], config).byItemId[item.id];
+      var detailsTaps = 0;
+      var outputActionTaps = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 480,
+              child: MobileQueueCard(
+                item: item,
+                plan: plan,
+                isSelected: false,
+                onTap: () {},
+                onDetails: () => detailsTaps++,
+                onOutputActions: () => outputActionTaps++,
+                onRetry: () {},
+                onRemove: () {},
+                onMotionModeChanged: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('Apple 实况'), findsWidgets);
+      expect(find.text('自定义'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.info_outline));
+      await tester.pumpAndSettle();
+      expect(detailsTaps, 1);
+
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.pumpAndSettle();
+      expect(find.text('成品操作'), findsOneWidget);
+      await tester.tap(find.text('成品操作'));
+      await tester.pumpAndSettle();
+      expect(outputActionTaps, 1);
+    },
+  );
+
+  testWidgets('redo-pending card keeps output and re-convert actions', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(480, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final item = QueueItem(
+      id: 'redo-card',
+      inputPath: '/missing/redo-card.heic',
+      outputPath: '/out/redo-card-new.heic',
+      status: QueueItemStatus.pending,
+      redoPending: true,
+      redoResultPath: '/out/redo-card-old.heic',
+      completedTarget: OutputTarget.appleHeic,
+      completedMotionPhotoMode: MotionPhotoMode.still,
+      motionPhoto: const MotionPhotoSummary(
+        kind: 'oppoLivePhoto',
+        stillBytes: 100,
+        videoBytes: 100,
+        streamCount: 2,
+      ),
+    )..publishedOutputPaths.add('/out/redo-card-old.heic');
+    var outputActionTaps = 0;
+    var retryTaps = 0;
+    var sendOriginalTaps = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 480,
+            child: MobileQueueCard(
+              item: item,
+              isSelected: false,
+              onTap: () {},
+              onDetails: () {},
+              onOutputActions: () => outputActionTaps++,
+              onSendOriginal: () => sendOriginalTaps++,
+              onRetry: () => retryTaps++,
+              onRemove: () {},
+              onMotionModeChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    expect(find.text('成品操作'), findsOneWidget);
+    expect(find.text('重新转换'), findsOneWidget);
+    expect(find.text('局域网发送原文件'), findsOneWidget);
+    await tester.tap(find.text('局域网发送原文件'));
+    await tester.pumpAndSettle();
+    expect(sendOriginalTaps, 1);
+
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新转换'));
+    await tester.pumpAndSettle();
+    expect(retryTaps, 1);
+
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('成品操作'));
+    await tester.pumpAndSettle();
+    expect(outputActionTaps, 1);
+  });
+
   for (final language in AppLanguage.values) {
     for (final width in [320.0, 360.0, 384.0, 600.0]) {
       for (final scale in [1.0, 2.0]) {

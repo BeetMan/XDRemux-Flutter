@@ -98,24 +98,29 @@ void main() {
     },
   );
 
-  test('a late video without overwrite permission blocks the whole split', () async {
-    final root = await Directory.systemTemp.createTemp('xdremux-split-');
-    addTearDown(() => root.delete(recursive: true));
-    final stage = await Directory('${root.path}/stage').create();
-    final still = File('${root.path}/photo.heic');
-    final video = await File('${root.path}/photo.motion.mp4').writeAsString('KEEP');
-    final photo = await File('${stage.path}/photo.heic').writeAsString('new');
-    final clip = await File('${stage.path}/clip.mp4').writeAsString('clip');
-    expect(
-      () => publishLivePhotoOutput(stage, [
-        (photo, still.path),
-        (clip, video.path),
-      ], overwriteAuthorized: false),
-      throwsA(isA<FileSystemException>()),
-    );
-    expect(still.existsSync(), isFalse);
-    expect(await video.readAsString(), 'KEEP');
-  });
+  test(
+    'a late video without overwrite permission blocks the whole split',
+    () async {
+      final root = await Directory.systemTemp.createTemp('xdremux-split-');
+      addTearDown(() => root.delete(recursive: true));
+      final stage = await Directory('${root.path}/stage').create();
+      final still = File('${root.path}/photo.heic');
+      final video = await File(
+        '${root.path}/photo.motion.mp4',
+      ).writeAsString('KEEP');
+      final photo = await File('${stage.path}/photo.heic').writeAsString('new');
+      final clip = await File('${stage.path}/clip.mp4').writeAsString('clip');
+      expect(
+        () => publishLivePhotoOutput(stage, [
+          (photo, still.path),
+          (clip, video.path),
+        ], overwriteAuthorized: false),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(still.existsSync(), isFalse);
+      expect(await video.readAsString(), 'KEEP');
+    },
+  );
 
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory temp;
@@ -268,24 +273,159 @@ void main() {
       await expectLater(service.share(pair), throwsStateError);
     },
   );
+  test('ordinary still mode never attaches a stale sibling MOV', () async {
+    pair.motionPhotoMode = MotionPhotoMode.still;
+    pair.completedMotionPhotoMode = MotionPhotoMode.still;
+    expect((await service.save(pair)).expectedResources, 1);
+    expect(destination.calls, ['permission', 'image']);
+    await service.share(pair);
+    expect(destination.shared, [pair.outputPath]);
+    expect(destination.originals, false);
+    expect(validations, 0);
+  });
   test(
-    'ordinary still and split mode never attach a stale sibling MOV',
+    'an unpublished paired MOV invalidates the whole export inventory',
     () async {
-      for (final mode in [
-        MotionPhotoMode.still,
-        MotionPhotoMode.stillAndVideo,
-      ]) {
-        pair.motionPhotoMode = mode;
-        destination.calls.clear();
-        expect((await service.save(pair)).expectedResources, 1);
-        expect(destination.calls, ['permission', 'image']);
-        await service.share(pair);
-        expect(destination.shared, [pair.outputPath]);
-        expect(destination.originals, false);
-      }
+      pair.publishedOutputPaths.add(pair.outputPath);
+      expect(canUseOutputResult(pair), isFalse);
+      expect((await service.save(pair)).success, isFalse);
+      expect(destination.calls, isEmpty);
+      await expectLater(service.share(pair), throwsStateError);
+      expect(destination.calls, isEmpty);
+    },
+  );
+
+  test(
+    'redo pending export uses the captured previous result, not the new plan',
+    () async {
+      final previousOutput = pair.outputPath;
+      pair.status = QueueItemStatus.converted;
+      pair.completedTarget = OutputTarget.appleHeic;
+      pair.completedMotionPhotoMode = MotionPhotoMode.still;
+      pair.publishedOutputPaths.add(previousOutput);
+      pair.markTerminalForRedo();
+      pair.outputPath = '${temp.path}/out-new.jpg';
+
+      expect(pair.redoPending, isTrue);
+      expect(pair.hasRedoResult, isTrue);
+      expect((await service.save(pair)).expectedResources, 1);
+      expect(destination.calls, ['permission', 'image']);
+      await service.share(pair);
+      expect(destination.shared, [previousOutput]);
+      expect(destination.originals, false);
+    },
+  );
+
+  test(
+    'redo pending policy skip still shares the captured input original',
+    () async {
+      await File(pair.inputPath).writeAsBytes(const [9]);
+      pair.status = QueueItemStatus.skippedPolicy;
+      pair.completedMotionPhotoMode = MotionPhotoMode.still;
+      pair.markTerminalForRedo();
+      pair.outputPath = '${temp.path}/not-yet-converted.heic';
+
+      expect(pair.redoResultUsesInput, isTrue);
+      await service.share(pair);
+      expect(destination.shared, [pair.inputPath]);
+      expect(destination.originals, false);
+    },
+  );
+
+  test(
+    'split results share and save only videos published by this conversion',
+    () async {
+      pair.motionPhoto = const MotionPhotoSummary(
+        kind: 'oppoLivePhoto',
+        stillBytes: 1,
+        videoBytes: 1,
+        streamCount: 2,
+        hasSeparatePrimaryVideo: true,
+      );
+      pair.motionPhotoMode = MotionPhotoMode.stillAndVideo;
+      pair.completedMotionPhotoMode = MotionPhotoMode.stillAndVideo;
+      final splitA = '${temp.path}/out.motion.mp4';
+      final splitB = '${temp.path}/out.primary.mp4';
+      await File(splitA).writeAsBytes(const [2]);
+      await File(splitB).writeAsBytes(const [3]);
+      pair.publishedOutputPaths.addAll([pair.outputPath, splitA, splitB]);
+      // A same-stem foreign MOV exists but was not part of the publication.
+      await File(livePhotoMoviePath(pair.outputPath)).writeAsBytes(const [9]);
+
+      expect(await service.filesFor(pair), [pair.outputPath, splitA, splitB]);
+      await service.share(pair);
+      expect(destination.shared, [pair.outputPath, splitA, splitB]);
+      expect(destination.originals, false);
+
+      destination.calls.clear();
+      final result = await service.save(pair);
+      expect(result.success, isTrue);
+      expect(result.expectedResources, 3);
+      expect(result.savedResources, 3);
+      expect(destination.calls, ['permission', 'image', 'video', 'video']);
       expect(validations, 0);
     },
   );
+
+  test(
+    'a Google single-file redo does not attach a prior Apple Live MOV',
+    () async {
+      final oldStill = '${temp.path}/old_iso.heic';
+      final oldMovie = '${temp.path}/old_iso.mov';
+      final googleJpeg = '${temp.path}/source_MP.jpg';
+      for (final path in [oldStill, oldMovie, googleJpeg]) {
+        await File(path).writeAsBytes(const [1]);
+      }
+      final redone = QueueItem(
+        id: 'redone',
+        inputPath: '${temp.path}/source.heic',
+        outputPath: googleJpeg,
+        status: QueueItemStatus.converted,
+        appleLiveMoviePath: '${temp.path}/source.mov',
+        completedAppleLivePhotoMode: AppleLivePhotoMode.googleJpeg,
+        publishedOutputPaths: [oldStill, oldMovie, googleJpeg],
+      );
+
+      expect(await service.filesFor(redone), [googleJpeg]);
+      await service.share(redone);
+      expect(destination.shared, [googleJpeg]);
+      expect(destination.originals, false);
+    },
+  );
+
+  test(
+    'split export inventory ignores artifacts left by an earlier generation',
+    () async {
+      pair.motionPhotoMode = MotionPhotoMode.stillAndVideo;
+      pair.completedMotionPhotoMode = MotionPhotoMode.stillAndVideo;
+      final currentVideo = '${temp.path}/out.motion.mp4';
+      final staleVideo = '${temp.path}/previous-generation.mp4';
+      await File(currentVideo).writeAsBytes(const [2]);
+      await File(staleVideo).writeAsBytes(const [3]);
+      pair.publishedOutputPaths.addAll([
+        pair.outputPath,
+        staleVideo,
+        currentVideo,
+      ]);
+
+      expect(await service.filesFor(pair), [pair.outputPath, currentVideo]);
+    },
+  );
+
+  test(
+    'a missing published split video invalidates the whole export inventory',
+    () async {
+      pair.motionPhotoMode = MotionPhotoMode.stillAndVideo;
+      pair.completedMotionPhotoMode = MotionPhotoMode.stillAndVideo;
+      final missing = '${temp.path}/missing.motion.mp4';
+      pair.publishedOutputPaths.addAll([pair.outputPath, missing]);
+      expect((await service.save(pair)).success, isFalse);
+      expect(destination.calls, isEmpty);
+      await expectLater(service.share(pair), throwsA(anything));
+      expect(destination.calls, isEmpty);
+    },
+  );
+
   test(
     'skipped native motion photo shares its input, not a nonexistent conversion',
     () async {

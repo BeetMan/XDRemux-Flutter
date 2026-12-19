@@ -1,0 +1,580 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/photo_execution.dart';
+import 'package:xdremux/widgets/photo_details_content.dart';
+import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
+
+class FakePhotoDetailsHost implements PhotoDetailsHost {
+  FakePhotoDetailsHost(this.item, this.config, {required this.fallbackDir}) {
+    rebuildPlan();
+  }
+
+  @override
+  final ValueNotifier<int> queueRevision = ValueNotifier<int>(0);
+
+  final QueueItem item;
+  final ConversionConfig config;
+  final String fallbackDir;
+  PhotoItemPlan? plan;
+  bool editable = true;
+  final convertedIds = <String>[];
+  final reconvertedIds = <String>[];
+  final cancelledIds = <String>[];
+  final sharedIds = <String>[];
+  final savedIds = <String>[];
+  final outputActionIds = <String>[];
+  final sentOriginalIds = <String>[];
+  final removedIds = <String>[];
+
+  void rebuildPlan() {
+    plan = buildPhotoQueuePlanSnapshot(
+      [item],
+      config,
+      fallbackDir: fallbackDir,
+    ).byItemId[item.id];
+  }
+
+  void notify() {
+    rebuildPlan();
+    queueRevision.value++;
+  }
+
+  @override
+  QueueItem? queueItemById(String itemId) => itemId == item.id ? item : null;
+
+  @override
+  PhotoItemPlan? photoExecutionPlanForItem(String itemId) =>
+      itemId == item.id ? plan : null;
+
+  @override
+  bool get canEditQueue => editable;
+
+  @override
+  bool updatePhotoOptionsForItem(
+    String itemId,
+    PhotoOptions Function(PhotoOptions options) update,
+  ) {
+    if (!editable || itemId != item.id) return false;
+    item.updatePhotoOptions(config, update);
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  bool resetPhotoSettingsForItem(String itemId) {
+    if (!editable || itemId != item.id || !item.hasCustomPhotoSettings) {
+      return false;
+    }
+    item.resetPhotoSettings();
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  bool setAppleLivePhotoModeForItem(String itemId, AppleLivePhotoMode mode) {
+    if (!editable || itemId != item.id) return false;
+    item.overrideAppleLivePhotoMode(mode);
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  bool clearAppleLivePhotoModeOverrideForItem(String itemId) {
+    if (!editable || itemId != item.id) return false;
+    item.clearAppleLivePhotoModeOverride();
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  bool followOutputTargetForAppleLivePhotoItem(String itemId) {
+    if (!editable || itemId != item.id) return false;
+    item.followOutputTargetForAppleLivePhoto();
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  bool setMotionPhotoModeForItem(String itemId, MotionPhotoMode mode) {
+    if (!editable || itemId != item.id) return false;
+    item.overrideMotionPhotoMode(mode);
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  bool clearMotionPhotoModeOverrideForItem(String itemId) {
+    if (!editable || itemId != item.id) return false;
+    item.clearMotionPhotoModeOverride();
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  Future<void> convertQueueItem(String itemId) async {
+    convertedIds.add(itemId);
+  }
+
+  @override
+  Future<void> reconvertQueueItem(String itemId) async {
+    reconvertedIds.add(itemId);
+  }
+
+  @override
+  bool canCancelSingleItemRound(String itemId) => itemId == item.id;
+
+  @override
+  void cancelSingleItemRound(String itemId) => cancelledIds.add(itemId);
+
+  @override
+  void showOutputActionsForItem(QueueItem item) => outputActionIds.add(item.id);
+
+  @override
+  bool get canSendOriginal => true;
+
+  @override
+  Future<void> sendOriginalForItem(QueueItem item) async {
+    sentOriginalIds.add(item.id);
+  }
+
+  @override
+  void removeQueueItem(String itemId) => removedIds.add(itemId);
+
+  @override
+  Future<void> saveOutputForItem(QueueItem item) async => savedIds.add(item.id);
+
+  @override
+  Future<void> shareOutputForItem(QueueItem item) async {
+    sharedIds.add(item.id);
+  }
+
+  @override
+  void revealOutputForItem(QueueItem item) {}
+
+  @override
+  Future<void> openOutputForItem(QueueItem item) async {}
+}
+
+ConversionConfig detailsConfig(OutputTarget target) {
+  final config = ConversionConfig(
+    jpegQuality: 95,
+    outputDirectory: 'out',
+    appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy.auto,
+  );
+  config.outputTarget = target;
+  return config;
+}
+
+QueueItem detailsItem(
+  Directory temp, {
+  String id = 'photo',
+  bool appleLivePair = false,
+  bool embeddedMotion = false,
+}) {
+  final input = File('${temp.path}/$id.heic')
+    ..writeAsBytesSync(const [1, 2, 3]);
+  return QueueItem(
+    id: id,
+    inputPath: input.path,
+    outputPath: '${temp.path}/out/$id.heic',
+    appleLiveMoviePath: appleLivePair ? '${temp.path}/$id.mov' : null,
+    motionPhoto: embeddedMotion
+        ? const MotionPhotoSummary(
+            kind: 'androidMotionPhotoV1',
+            stillBytes: 100,
+            videoBytes: 200,
+            streamCount: 1,
+          )
+        : null,
+  );
+}
+
+const detailsMetadata = PhotoDetailsModel(success: true);
+
+Future<void> pumpDetails(
+  WidgetTester tester,
+  FakePhotoDetailsHost host, {
+  Size size = const Size(1024, 800),
+  double textScale = 1,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: PhotoDetailsSession(
+            itemId: host.item.id,
+            host: host,
+            details: detailsMetadata,
+            fileSizeMb: '1.00',
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  if (host.item.status == QueueItemStatus.running) {
+    await tester.pump(const Duration(milliseconds: 100));
+  } else {
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> chooseDropdownItem(
+  WidgetTester tester,
+  Finder dropdown,
+  String label,
+) async {
+  await tester.ensureVisible(dropdown);
+  await tester.pumpAndSettle();
+  await tester.tap(dropdown);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(label).last);
+  await tester.pumpAndSettle();
+}
+
+Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
+  final segmented = find.byType(SegmentedButton<OutputTarget>);
+  if (tester.any(segmented)) {
+    await tester.ensureVisible(segmented);
+    await tester.pumpAndSettle();
+    final widget = tester.widget<SegmentedButton<OutputTarget>>(segmented);
+    expect(widget.onSelectionChanged, isNotNull);
+    final index = widget.segments.indexWhere(
+      (segment) => segment.value == target,
+    );
+    expect(index, isNonNegative);
+    final topLeft = tester.getTopLeft(segmented);
+    final size = tester.getSize(segmented);
+    await tester.tapAt(
+      topLeft +
+          Offset(
+            size.width * (index + 0.5) / widget.segments.length,
+            size.height / 2,
+          ),
+    );
+    await tester.pumpAndSettle();
+    return;
+  }
+  final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+  final label = switch (target) {
+    OutputTarget.oppoHeic => 'OPPO 兼容 HEIC',
+    OutputTarget.appleHeic => 'Apple 标准 HEIC',
+    OutputTarget.hdrJpeg => 'ISO HDR JPEG',
+  };
+  await chooseDropdownItem(tester, dropdown, label);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory temp;
+  setUp(() async {
+    temp = await Directory.systemTemp.createTemp('xdremux-details-widget-');
+  });
+  tearDown(() async {
+    if (temp.existsSync()) await temp.delete(recursive: true);
+  });
+
+  testWidgets('details switch between side-by-side and vertical arrangements', (
+    tester,
+  ) async {
+    final item = detailsItem(temp);
+    final config = detailsConfig(OutputTarget.oppoHeic)
+      ..outputDirectory = '${temp.path}/out';
+    final host = FakePhotoDetailsHost(
+      item,
+      config,
+      fallbackDir: '${temp.path}/out',
+    );
+    await pumpDetails(tester, host, size: const Size(1024, 800));
+    final widePreview = tester.getTopLeft(find.byType(QueuePhotoThumbnail));
+    final wideControls = tester.getTopLeft(find.text('本次输出'));
+    expect(wideControls.dx, greaterThan(widePreview.dx + 180));
+
+    tester.view.physicalSize = const Size(480, 800);
+    await tester.pumpAndSettle();
+    final narrowPreview = tester.getTopLeft(find.byType(QueuePhotoThumbnail));
+    final narrowControls = tester.getTopLeft(find.text('本次输出'));
+    expect(narrowControls.dx, lessThan(narrowPreview.dx + 80));
+    expect(narrowControls.dy, greaterThan(narrowPreview.dy + 180));
+
+    tester.view.physicalSize = const Size(1024, 800);
+    await tester.pumpAndSettle();
+    final restoredControls = tester.getTopLeft(find.text('本次输出'));
+    expect(restoredControls.dx, greaterThan(widePreview.dx + 180));
+  });
+
+  testWidgets('narrow details expand to fullscreen and drag back down', (
+    tester,
+  ) async {
+    final item = detailsItem(temp);
+    final config = detailsConfig(OutputTarget.oppoHeic)
+      ..outputDirectory = '${temp.path}/out';
+    final host = FakePhotoDetailsHost(
+      item,
+      config,
+      fallbackDir: '${temp.path}/out',
+    );
+    await pumpDetails(tester, host, size: const Size(390, 844));
+    final surface = find.byKey(const Key('photo-details-surface'));
+    final handle = find.byKey(const Key('photo-details-drag-handle'));
+    expect(surface, findsOneWidget);
+    expect(handle, findsOneWidget);
+    expect(tester.getSize(surface).height, closeTo(844 * 0.92, 1));
+
+    await tester.tap(handle);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(handle);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(surface).height, closeTo(844, 1));
+
+    await tester.drag(handle, const Offset(0, 100));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(surface).height, lessThan(844));
+    expect(tester.getSize(surface).height, greaterThan(844 * 0.68));
+  });
+
+  testWidgets('200 percent text keeps the wide window vertically scrollable', (
+    tester,
+  ) async {
+    final item = detailsItem(temp);
+    final config = detailsConfig(OutputTarget.oppoHeic)
+      ..outputDirectory = '${temp.path}/out';
+    final host = FakePhotoDetailsHost(
+      item,
+      config,
+      fallbackDir: '${temp.path}/out',
+    );
+    await pumpDetails(tester, host, size: const Size(1024, 900), textScale: 2);
+    final preview = tester.getTopLeft(find.byType(QueuePhotoThumbnail));
+    await tester.scrollUntilVisible(find.text('本次输出'), 160);
+    final controls = tester.getTopLeft(find.text('本次输出'));
+    expect(controls.dx, lessThan(preview.dx + 80));
+    expect(controls.dy, greaterThan(preview.dy));
+  });
+
+  testWidgets(
+    'custom edits are independent, hidden Apple preferences survive, and reset restores inheritance',
+    (tester) async {
+      final item = detailsItem(temp, appleLivePair: true);
+      final config = detailsConfig(OutputTarget.appleHeic)
+        ..outputDirectory = '${temp.path}/out';
+      final host = FakePhotoDetailsHost(
+        item,
+        config,
+        fallbackDir: '${temp.path}/out',
+      );
+      await pumpDetails(tester, host);
+
+      expect(find.text('自定义'), findsNothing);
+      await tapOutputTarget(tester, OutputTarget.hdrJpeg);
+      expect(item.photoOptions?.outputTarget, OutputTarget.hdrJpeg);
+      expect(find.text('自定义'), findsOneWidget);
+      expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
+
+      await tapOutputTarget(tester, OutputTarget.appleHeic);
+      final styles3 = find.widgetWithText(SwitchListTile, '摄影风格 3');
+      await tester.ensureVisible(styles3);
+      await tester.tap(styles3);
+      await tester.pumpAndSettle();
+      expect(item.photoOptions?.applePhotographicStyles3, isTrue);
+      final styles2 = tester.widget<SwitchListTile>(
+        find.widgetWithText(SwitchListTile, '摄影风格 2'),
+      );
+      expect(styles2.onChanged, isNull);
+
+      final liveDropdown = find.byType(DropdownButtonFormField<String>);
+      await chooseDropdownItem(tester, liveDropdown.first, '跟随输出目标');
+      expect(
+        item.appleLivePhotoModeOverride,
+        AppleLivePhotoModeSelection.followOutputTarget,
+      );
+
+      final reset = find.text('恢复默认');
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(item.photoOptions, isNull);
+      expect(item.appleLivePhotoModeOverride, isNull);
+      expect(item.hasCustomPhotoSettings, isFalse);
+      expect(find.text('自定义'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'split Motion Photo mode is preserved across JPEG degradation and restored on HEIC',
+    (tester) async {
+      final item = detailsItem(temp, embeddedMotion: true);
+      final config = detailsConfig(OutputTarget.oppoHeic)
+        ..outputDirectory = '${temp.path}/out';
+      final host = FakePhotoDetailsHost(
+        item,
+        config,
+        fallbackDir: '${temp.path}/out',
+      );
+      await pumpDetails(tester, host);
+
+      final motionDropdown = find.byType(DropdownButtonFormField<String>);
+      await chooseDropdownItem(tester, motionDropdown.first, '合成 Apple 实况');
+      expect(item.motionPhotoModeOverride, MotionPhotoMode.livePhotoPair);
+
+      await tapOutputTarget(tester, OutputTarget.hdrJpeg);
+      expect(item.motionPhotoModeOverride, MotionPhotoMode.livePhotoPair);
+      expect(
+        host.plan?.resolution.effectiveMotionPhotoMode,
+        MotionPhotoMode.still,
+      );
+      expect(find.textContaining('编辑选择：合成 Apple 实况'), findsOneWidget);
+
+      await chooseDropdownItem(tester, motionDropdown.first, '拆分静帧和视频');
+      expect(item.motionPhotoModeOverride, MotionPhotoMode.stillAndVideo);
+      expect(
+        host.plan?.resolution.effectiveMotionPhotoMode,
+        MotionPhotoMode.stillAndVideo,
+      );
+      expect(find.textContaining('JPEG + 视频'), findsWidgets);
+
+      await tapOutputTarget(tester, OutputTarget.oppoHeic);
+      expect(
+        host.plan?.resolution.effectiveMotionPhotoMode,
+        MotionPhotoMode.stillAndVideo,
+      );
+      expect(find.textContaining('HEIC + 视频'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'primary quality commits once and is only offered for JPEG output',
+    (tester) async {
+      final item = detailsItem(temp);
+      final config = detailsConfig(OutputTarget.oppoHeic)
+        ..outputDirectory = '${temp.path}/out';
+      final host = FakePhotoDetailsHost(
+        item,
+        config,
+        fallbackDir: '${temp.path}/out',
+      );
+      await pumpDetails(tester, host);
+      expect(find.byType(Slider), findsNothing);
+
+      await tapOutputTarget(tester, OutputTarget.hdrJpeg);
+      final slider = find.byType(Slider);
+      expect(slider, findsOneWidget);
+      await tester.ensureVisible(slider);
+      await tester.tap(slider);
+      await tester.pumpAndSettle();
+      expect(item.photoOptions?.jpegQuality, isNotNull);
+      expect(item.photoOptions?.jpegQuality, isNot(95));
+    },
+  );
+
+  testWidgets(
+    'editing a completed photo shows a clear redo state and keeps previous result actions',
+    (tester) async {
+      final item = detailsItem(temp);
+      final config = detailsConfig(OutputTarget.appleHeic)
+        ..outputDirectory = '${temp.path}/out';
+      final host = FakePhotoDetailsHost(
+        item,
+        config,
+        fallbackDir: '${temp.path}/out',
+      );
+      final previousOutput = item.outputPath;
+      File(previousOutput)
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(const [1]);
+      item.status = QueueItemStatus.converted;
+      item.completedTarget = OutputTarget.appleHeic;
+      item.publishedOutputPaths.add(previousOutput);
+      host.notify();
+      await pumpDetails(tester, host, size: const Size(1024, 1000));
+
+      await tester.ensureVisible(find.text('重新设置'));
+      await tester.tap(find.text('重新设置'));
+      await tester.pumpAndSettle();
+      expect(item.redoPending, isFalse);
+      expect(item.status, QueueItemStatus.converted);
+
+      await tapOutputTarget(tester, OutputTarget.hdrJpeg);
+      expect(item.status, QueueItemStatus.pending);
+      expect(item.redoPending, isTrue);
+      expect(item.redoResultPath, previousOutput);
+
+      expect(find.text('待重做'), findsOneWidget);
+      expect(find.text('上次成品'), findsOneWidget);
+      expect(find.text('打开'), findsOneWidget);
+      expect(find.text('分享'), findsOneWidget);
+      expect(find.text('重新转换'), findsOneWidget);
+      expect(find.text('转换这张'), findsNothing);
+
+      await tester.ensureVisible(find.text('分享'));
+      await tester.tap(find.text('分享'));
+      await tester.pumpAndSettle();
+      expect(host.sharedIds, [item.id]);
+    },
+  );
+
+  testWidgets(
+    'running and successful states expose the correct independent actions',
+    (tester) async {
+      final item = detailsItem(temp, appleLivePair: true);
+      final config = detailsConfig(OutputTarget.appleHeic)
+        ..outputDirectory = '${temp.path}/out';
+      final host = FakePhotoDetailsHost(
+        item,
+        config,
+        fallbackDir: '${temp.path}/out',
+      );
+      item.status = QueueItemStatus.running;
+      host.notify();
+      await pumpDetails(tester, host);
+      expect(find.text('取消转换'), findsOneWidget);
+      await tester.tap(find.text('取消转换'));
+      expect(host.cancelledIds, [item.id]);
+      expect(find.text('打开'), findsNothing);
+      expect(find.text('分享'), findsNothing);
+
+      item.status = QueueItemStatus.converted;
+      item.completedTarget = OutputTarget.appleHeic;
+      item.completedAppleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto;
+      final completedMovie = item.outputPath.replaceFirst(
+        RegExp(r'\.[^.]+$'),
+        '.mov',
+      );
+      item.publishedOutputPaths.addAll([item.outputPath, completedMovie]);
+      File(item.outputPath)
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(const [1]);
+      File(completedMovie).writeAsBytesSync(const [1]);
+      host.notify();
+      await tester.pumpAndSettle();
+      expect(find.text('重新转换'), findsOneWidget);
+      expect(find.text('打开'), findsOneWidget);
+      expect(find.text('分享'), findsOneWidget);
+      await tester.tap(find.text('分享'));
+      await tester.pumpAndSettle();
+      expect(host.sharedIds, [item.id]);
+      await tester.tap(find.text('重新转换'));
+      await tester.pumpAndSettle();
+      expect(host.reconvertedIds, [item.id]);
+      expect(host.convertedIds, isEmpty);
+    },
+  );
+}

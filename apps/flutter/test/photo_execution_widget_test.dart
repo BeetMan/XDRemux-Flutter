@@ -71,13 +71,6 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(state.queueItems, hasLength(expectedCount));
-    for (final item in state.queueItems) {
-      debugPrint(
-        '[test] ${item.fileName}: status=${item.status} '
-        'admission=${item.admissionIssue?.kind} error=${item.errorMessage} '
-        'pair=${item.hasAppleLivePair}',
-      );
-    }
   }
 
   Future<void> confirmPreflightIfShown(WidgetTester tester) async {
@@ -110,60 +103,125 @@ void main() {
     for (final item in state.queueItems) item.fileName: item,
   };
 
-  testWidgets('preflight cancellation leaves queue state and output bytes untouched', (
-    tester,
-  ) async {
-    if (!oppoStill.existsSync()) return;
-    final temp = (await tester.runAsync(
-      () => Directory.systemTemp.createTemp('xdremux-preflight-cancel-'),
-    ))!;
-    SharedPreferences.setMockInitialValues({
-      'outputDirectory': '${temp.path}/out',
-      'outputMode': 'apple',
-      'outputContainer': 'heic',
-      'skipExisting': false,
-      'maxConcurrentJobs': 1,
-    });
-    try {
-      final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
-      final input = File('${inputDir.path}/cancel.heic');
-      await tester.runAsync(() => oppoStill.copy(input.path));
-      await pumpApp(tester, temp);
-      await dropFiles(tester, [input.path], 1);
+  testWidgets(
+    'preflight cancellation leaves queue state and output bytes untouched',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-preflight-cancel-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        final input = File('${inputDir.path}/cancel.heic');
+        await tester.runAsync(() => oppoStill.copy(input.path));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
 
-      final state = homeState(tester);
-      final item = state.queueItems.single;
-      final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
-      final existing = File('${outputDir.path}/cancel_iso.heic');
-      await tester.runAsync(() => existing.writeAsBytes(const [9, 8, 7]));
-      final beforeStatus = item.status;
-      final beforeOutput = item.outputPath;
-      final beforeOutputPlan = item.outputPlanStatus;
-      final beforeRedo = item.redoPending;
-      final beforeAdmission = item.admissionIssue;
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        final outputDir = Directory('${temp.path}/out')
+          ..createSync(recursive: true);
+        final existing = File('${outputDir.path}/cancel_iso.heic');
+        await tester.runAsync(() => existing.writeAsBytes(const [9, 8, 7]));
+        final beforeStatus = item.status;
+        final beforeOutput = item.outputPath;
+        final beforeOutputPlan = item.outputPlanStatus;
+        final beforeRedo = item.redoPending;
+        final beforeAdmission = item.admissionIssue;
 
-      unawaited(state.startBatchConversion());
-      for (var i = 0; i < 50 && !tester.any(find.byType(AlertDialog)); i++) {
-        await pumpReal(tester);
+        unawaited(state.startBatchConversion());
+        for (var i = 0; i < 50 && !tester.any(find.byType(AlertDialog)); i++) {
+          await pumpReal(tester);
+        }
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.textContaining('覆盖'), findsWidgets);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+
+        expect(item.status, beforeStatus);
+        expect(item.outputPath, beforeOutput);
+        expect(item.outputPlanStatus, beforeOutputPlan);
+        expect(item.redoPending, beforeRedo);
+        expect(item.admissionIssue, beforeAdmission);
+        expect(item.startedAt, isNull);
+        expect(state.lastCompletedRound, isNull);
+        expect(existing.readAsBytesSync(), const [9, 8, 7]);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() => temp.delete(recursive: true));
       }
-      expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.textContaining('覆盖'), findsWidgets);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
+    },
+  );
 
-      expect(item.status, beforeStatus);
-      expect(item.outputPath, beforeOutput);
-      expect(item.outputPlanStatus, beforeOutputPlan);
-      expect(item.redoPending, beforeRedo);
-      expect(item.admissionIssue, beforeAdmission);
-      expect(item.startedAt, isNull);
-      expect(state.lastCompletedRound, isNull);
-      expect(existing.readAsBytesSync(), const [9, 8, 7]);
-    } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.runAsync(() => temp.delete(recursive: true));
-    }
-  });
+  testWidgets(
+    'production edit of a converted item snapshots the previous result for redo',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-redo-snapshot-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        final input = File('${inputDir.path}/redo.heic');
+        await tester.runAsync(() => oppoStill.copy(input.path));
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
+
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        unawaited(state.startBatchConversion());
+        await waitForTerminal(
+          tester,
+          () => !state.isProcessing && state.lastCompletedRound != null,
+        );
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
+        final previousOutput = item.outputPath;
+        expect(item.publishedOutputPaths, contains(previousOutput));
+
+        expect(
+          state.updatePhotoOptionsForItem(
+            item.id,
+            (options) => options.copyWith(outputTarget: OutputTarget.hdrJpeg),
+          ),
+          isTrue,
+        );
+        expect(item.status, QueueItemStatus.pending);
+        expect(item.redoPending, isTrue);
+        expect(item.hasRedoResult, isTrue);
+        expect(item.redoResultPath, previousOutput);
+        expect(resultOutputPathFor(item), previousOutput);
+        expect(currentOutputFilePaths(item), [previousOutput]);
+        expect(canUseOutputResult(item), isTrue);
+        expect(item.outputPath, isNot(previousOutput));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
 
   testWidgets(
     'production scheduler converts only C, restores A/B, then batch finishes without touching C',
@@ -186,7 +244,8 @@ void main() {
         'livePhotoBundle': true,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
         await tester.runAsync(() async {
           await oppoStill.copy('${inputDir.path}/a.heic');
           await oppoStill.copy('${inputDir.path}/b.heic');
@@ -328,7 +387,11 @@ void main() {
         // Mutating the global default mid-round must not leak into the
         // confirmed round: A still executes its frozen OPPO-compatible HEIC
         // plan even though later rounds would now inherit HDR JPEG.
-        for (var i = 0; i < 200 && restoredA.status != QueueItemStatus.running; i++) {
+        for (
+          var i = 0;
+          i < 200 && restoredA.status != QueueItemStatus.running;
+          i++
+        ) {
           await pumpReal(tester);
         }
         expect(restoredA.status, QueueItemStatus.running);
@@ -343,8 +406,16 @@ void main() {
           tenthsOfSecond: 1200,
         );
 
-        expect(restoredA.status, QueueItemStatus.converted, reason: restoredA.errorMessage);
-        expect(restoredB.status, QueueItemStatus.converted, reason: restoredB.errorMessage);
+        expect(
+          restoredA.status,
+          QueueItemStatus.converted,
+          reason: restoredA.errorMessage,
+        );
+        expect(
+          restoredB.status,
+          QueueItemStatus.converted,
+          reason: restoredB.errorMessage,
+        );
         expect(restoredC.status, QueueItemStatus.converted);
         final batchRound = state.lastCompletedRound!;
         expect(batchRound.itemIds, {restoredA.id, restoredB.id});
@@ -366,7 +437,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -393,7 +465,8 @@ void main() {
         'appleLivePhotoDefaultPolicy': 'googleJpeg',
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
         await tester.runAsync(() async {
           await appleStill.copy('${inputDir.path}/e.heic');
           await appleMovie.copy('${inputDir.path}/e.mov');
@@ -454,7 +527,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -466,9 +540,15 @@ void main() {
   const motionSampleDir = '../../../test-media/sources/oppo-motion-photos';
   final standardMotion = File('$motionSampleDir/标准 1x.jpg').absolute;
   final masterMotion = File('$motionSampleDir/大师 1x.jpg').absolute;
-  final standardMotionStill = File('$motionSampleDir/标准 1x.jpg_iso.heic').absolute;
-  final standardMotionVideo = File('$motionSampleDir/标准 1x.jpg_iso.motion.mp4').absolute;
-  final standardMotionPrimary = File('$motionSampleDir/标准 1x.jpg_iso.primary.mp4').absolute;
+  final standardMotionStill = File(
+    '$motionSampleDir/标准 1x.jpg_iso.heic',
+  ).absolute;
+  final standardMotionVideo = File(
+    '$motionSampleDir/标准 1x.jpg_iso.motion.mp4',
+  ).absolute;
+  final standardMotionPrimary = File(
+    '$motionSampleDir/标准 1x.jpg_iso.primary.mp4',
+  ).absolute;
 
   testWidgets('restore refreshes legacy dual-stream metadata before planning', (
     tester,
@@ -499,8 +579,9 @@ void main() {
         ),
         items: items,
       );
-      File('${temp.path}/xdremux_checkpoint.jsonl')
-          .writeAsStringSync(checkpoint.toJsonl());
+      File(
+        '${temp.path}/xdremux_checkpoint.jsonl',
+      ).writeAsStringSync(checkpoint.toJsonl());
       await pumpApp(tester, temp);
       for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
         await pumpReal(tester);
@@ -545,10 +626,7 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> waitRoundDone(
-    WidgetTester tester,
-    HomePageState state,
-  ) async {
+  Future<void> waitRoundDone(WidgetTester tester, HomePageState state) async {
     await waitForTerminal(
       tester,
       () => !state.isProcessing && state.lastCompletedRound != null,
@@ -570,7 +648,8 @@ void main() {
         'maxConcurrentJobs': 1,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
         final input = File('${inputDir.path}/cancel.heic');
         await tester.runAsync(() => oppoStill.copy(input.path));
         await pumpApp(tester, temp);
@@ -608,7 +687,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -629,7 +709,8 @@ void main() {
         'maxConcurrentJobs': 1,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
         final input = File('${inputDir.path}/cancel.heic');
         await tester.runAsync(() => oppoStill.copy(input.path));
         await pumpApp(tester, temp);
@@ -642,7 +723,9 @@ void main() {
         expect(item.status, QueueItemStatus.converted);
         final output = File(item.outputPath);
         expect(output.existsSync(), isTrue);
-        final convertedBytes = await tester.runAsync(() => output.readAsBytes());
+        final convertedBytes = await tester.runAsync(
+          () => output.readAsBytes(),
+        );
         expect(item.publishedOutputPaths, isNotEmpty);
 
         // Simulate the legitimate reuse state: the item is pending again (as
@@ -678,7 +761,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -699,7 +783,8 @@ void main() {
         'maxConcurrentJobs': 1,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
         final input = File('${inputDir.path}/cancel.heic');
         await tester.runAsync(() => oppoStill.copy(input.path));
         await pumpApp(tester, temp);
@@ -707,7 +792,8 @@ void main() {
 
         final state = homeState(tester);
         final item = state.queueItems.single;
-        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        final outputDir = Directory('${temp.path}/out')
+          ..createSync(recursive: true);
         final stale = File('${outputDir.path}/cancel_iso.heic');
         await tester.runAsync(() => stale.writeAsBytes(const [1, 2, 3]));
 
@@ -733,7 +819,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -754,7 +841,8 @@ void main() {
         'maxConcurrentJobs': 1,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
         final input = File('${inputDir.path}/cancel.heic');
         await tester.runAsync(() => oppoStill.copy(input.path));
         await pumpApp(tester, temp);
@@ -762,7 +850,8 @@ void main() {
 
         final state = homeState(tester);
         final item = state.queueItems.single;
-        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        final outputDir = Directory('${temp.path}/out')
+          ..createSync(recursive: true);
         final stale = File('${outputDir.path}/cancel_iso.heic');
         await tester.runAsync(() => stale.writeAsBytes(const [4, 5, 6]));
 
@@ -776,7 +865,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -801,14 +891,19 @@ void main() {
         // Queue one: convert 标准 1x.jpg as cancel.jpg into a valid flat
         // Live Photo pair, exactly the review reproduction.
         final in1 = Directory('${temp.path}/in1')..createSync(recursive: true);
-        await tester.runAsync(() => standardMotion.copy('${in1.path}/cancel.jpg'));
+        await tester.runAsync(
+          () => standardMotion.copy('${in1.path}/cancel.jpg'),
+        );
         await pumpApp(tester, temp);
         await dropFiles(tester, ['${in1.path}/cancel.jpg'], 1);
         var state = homeState(tester);
         var item = state.queueItems.single;
         expect(item.motionPhoto, isNotNull);
         expect(
-          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.livePhotoPair,
+          ),
           isTrue,
         );
         for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
@@ -816,7 +911,11 @@ void main() {
         }
         unawaited(state.startBatchConversion());
         await waitRoundDone(tester, state);
-        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
         final foreignStill = File('${temp.path}/out/cancel_iso.heic');
         final foreignMovie = File('${temp.path}/out/cancel_iso.mov');
         expect(foreignStill.existsSync(), isTrue);
@@ -831,7 +930,9 @@ void main() {
         // A fresh queue (fresh app-data directory, same output folder):
         // 大师 1x.jpg under the same input name must not inherit the pair.
         final in2 = Directory('${temp.path}/in2')..createSync(recursive: true);
-        await tester.runAsync(() => masterMotion.copy('${in2.path}/cancel.jpg'));
+        await tester.runAsync(
+          () => masterMotion.copy('${in2.path}/cancel.jpg'),
+        );
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
               const MethodChannel('plugins.flutter.io/path_provider'),
@@ -847,7 +948,10 @@ void main() {
         item = state.queueItems.single;
         expect(item.motionPhoto, isNotNull);
         expect(
-          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.livePhotoPair,
+          ),
           isTrue,
         );
         for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
@@ -880,7 +984,11 @@ void main() {
         expect(await waitForDialog(tester), isTrue);
         await confirmDialog(tester);
         await waitRoundDone(tester, state);
-        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
         expect(
           await tester.runAsync(() => foreignStill.readAsBytes()),
           isNot(foreignStillBytes),
@@ -891,7 +999,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -914,13 +1023,18 @@ void main() {
       });
       try {
         final in1 = Directory('${temp.path}/in1')..createSync(recursive: true);
-        await tester.runAsync(() => standardMotion.copy('${in1.path}/cancel.jpg'));
+        await tester.runAsync(
+          () => standardMotion.copy('${in1.path}/cancel.jpg'),
+        );
         await pumpApp(tester, temp);
         await dropFiles(tester, ['${in1.path}/cancel.jpg'], 1);
         var state = homeState(tester);
         var item = state.queueItems.single;
         expect(
-          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.livePhotoPair,
+          ),
           isTrue,
         );
         for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
@@ -928,7 +1042,11 @@ void main() {
         }
         unawaited(state.startBatchConversion());
         await waitRoundDone(tester, state);
-        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
         final bundle = Directory('${temp.path}/out/cancel_iso.pvt');
         expect(bundle.existsSync(), isTrue);
         final foreignStill = File('${bundle.path}/cancel_iso.heic');
@@ -940,7 +1058,9 @@ void main() {
         );
 
         final in2 = Directory('${temp.path}/in2')..createSync(recursive: true);
-        await tester.runAsync(() => masterMotion.copy('${in2.path}/cancel.jpg'));
+        await tester.runAsync(
+          () => masterMotion.copy('${in2.path}/cancel.jpg'),
+        );
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
               const MethodChannel('plugins.flutter.io/path_provider'),
@@ -955,7 +1075,10 @@ void main() {
         state = homeState(tester);
         item = state.queueItems.single;
         expect(
-          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.livePhotoPair),
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.livePhotoPair,
+          ),
           isTrue,
         );
         for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
@@ -980,7 +1103,11 @@ void main() {
         expect(await waitForDialog(tester), isTrue);
         await confirmDialog(tester);
         await waitRoundDone(tester, state);
-        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
         expect(
           await tester.runAsync(() => foreignStill.readAsBytes()),
           isNot(foreignStillBytes),
@@ -988,7 +1115,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -1014,14 +1142,22 @@ void main() {
         'maxConcurrentJobs': 1,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
-        await tester.runAsync(() => masterMotion.copy('${inputDir.path}/cancel.jpg'));
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(
+          () => masterMotion.copy('${inputDir.path}/cancel.jpg'),
+        );
         // Foreign artifacts from a different source occupy every target path.
-        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        final outputDir = Directory('${temp.path}/out')
+          ..createSync(recursive: true);
         await tester.runAsync(() async {
           await standardMotionStill.copy('${outputDir.path}/cancel_iso.heic');
-          await standardMotionVideo.copy('${outputDir.path}/cancel_iso.motion.mp4');
-          await standardMotionPrimary.copy('${outputDir.path}/cancel_iso.primary.mp4');
+          await standardMotionVideo.copy(
+            '${outputDir.path}/cancel_iso.motion.mp4',
+          );
+          await standardMotionPrimary.copy(
+            '${outputDir.path}/cancel_iso.primary.mp4',
+          );
         });
         final foreignSizes = {
           for (final name in [
@@ -1038,7 +1174,10 @@ void main() {
         final item = state.queueItems.single;
         expect(item.motionPhoto, isNotNull);
         expect(
-          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.stillAndVideo),
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.stillAndVideo,
+          ),
           isTrue,
         );
         for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
@@ -1066,12 +1205,22 @@ void main() {
         expect(item.motionPhoto!.hasSeparatePrimaryVideo, isFalse);
         unawaited(state.startBatchConversion());
         await waitRoundDone(tester, state);
-        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
-        expect(primary.readAsBytesSync(), standardMotionPrimary.readAsBytesSync());
-        expect(item.publishedOutputPaths, unorderedEquals([
-          '${outputDir.path}/cancel_iso.heic',
-          '${outputDir.path}/cancel_iso.motion.mp4',
-        ]));
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
+        expect(
+          primary.readAsBytesSync(),
+          standardMotionPrimary.readAsBytesSync(),
+        );
+        expect(
+          item.publishedOutputPaths,
+          unorderedEquals([
+            '${outputDir.path}/cancel_iso.heic',
+            '${outputDir.path}/cancel_iso.motion.mp4',
+          ]),
+        );
         primary.deleteSync();
         item.status = QueueItemStatus.pending;
         item.redoPending = false;
@@ -1085,7 +1234,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -1106,9 +1256,13 @@ void main() {
         'maxConcurrentJobs': 1,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
-        await tester.runAsync(() => masterMotion.copy('${inputDir.path}/cancel.jpg'));
-        final outputDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(
+          () => masterMotion.copy('${inputDir.path}/cancel.jpg'),
+        );
+        final outputDir = Directory('${temp.path}/out')
+          ..createSync(recursive: true);
         final previousStill = File('${outputDir.path}/cancel_iso.heic');
         previousStill.writeAsStringSync('KEEP');
         // An incompatible video target must also roll back the still.
@@ -1120,7 +1274,10 @@ void main() {
         final item = state.queueItems.single;
         expect(item.motionPhoto, isNotNull);
         expect(
-          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.stillAndVideo),
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.stillAndVideo,
+          ),
           isTrue,
         );
         for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
@@ -1147,7 +1304,8 @@ void main() {
         );
         expect(
           item.publishedOutputPaths.where(
-            (path) => path.endsWith('.motion.mp4') || path.endsWith('.primary.mp4'),
+            (path) =>
+                path.endsWith('.motion.mp4') || path.endsWith('.primary.mp4'),
           ),
           isEmpty,
         );
@@ -1155,15 +1313,20 @@ void main() {
         // Retry after clearing the obstruction: the item is still retryable
         // and the videos land under their canonical names.
         await tester.runAsync(
-          () => Directory('${outputDir.path}/cancel_iso.motion.mp4')
-              .delete(recursive: true),
+          () => Directory(
+            '${outputDir.path}/cancel_iso.motion.mp4',
+          ).delete(recursive: true),
         );
         unawaited(state.convertQueueItem(item.id));
         await waitForTerminal(
           tester,
           () => state.lastCompletedRound != failedRound && !state.isProcessing,
         );
-        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
         expect(state.lastCompletedRound!.stats.converted, 1);
         final motion = File('${outputDir.path}/cancel_iso.motion.mp4');
         expect(motion.existsSync(), isTrue);
@@ -1197,7 +1360,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
@@ -1218,8 +1382,11 @@ void main() {
         'maxConcurrentJobs': 1,
       });
       try {
-        final inputDir = Directory('${temp.path}/in')..createSync(recursive: true);
-        await tester.runAsync(() => masterMotion.copy('${inputDir.path}/gallery.jpg'));
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(
+          () => masterMotion.copy('${inputDir.path}/gallery.jpg'),
+        );
         Directory('${temp.path}/out').createSync(recursive: true);
 
         await pumpApp(tester, temp);
@@ -1228,7 +1395,10 @@ void main() {
         final item = state.queueItems.single;
         expect(item.motionPhoto, isNotNull);
         expect(
-          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.stillAndVideo),
+          state.setMotionPhotoModeForItem(
+            item.id,
+            MotionPhotoMode.stillAndVideo,
+          ),
           isTrue,
         );
         for (var i = 0; i < 50 && item.admissionCheckInProgress; i++) {
@@ -1237,7 +1407,11 @@ void main() {
 
         unawaited(state.startBatchConversion());
         await waitRoundDone(tester, state);
-        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
         final writtenVideos = item.publishedOutputPaths
             .where(
               (path) =>
@@ -1278,7 +1452,8 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
-          () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
         );
       }
     },
