@@ -462,4 +462,56 @@ void main() {
         !appleMovie.existsSync() ||
         !oppoStill.existsSync(),
   );
+
+  testWidgets('details reopen re-reads a repaired output directory', (
+    tester,
+  ) async {
+    if (!oppoStill.existsSync()) return;
+    final temp = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('xdremux-details-repair-'),
+    ))!;
+    final target = File('${temp.path}/out')..writeAsStringSync('obstacle');
+    SharedPreferences.setMockInitialValues({
+      'outputDirectory': target.path,
+      'outputMode': 'apple',
+      'outputContainer': 'heic',
+      'skipExisting': false,
+    });
+    try {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 900);
+      addTearDown(tester.view.reset);
+      final input = await tester.runAsync(
+        () => oppoStill.copy('${temp.path}/photo.heic'),
+      );
+      await pumpApp(tester, temp);
+      await dropFiles(tester, [input!.path], 1);
+      final state = homeState(tester);
+      final id = state.queueItems.single.id;
+
+      await openDetails(tester, 'photo.heic');
+      expect(
+        state.photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
+        contains('outputParentIsFile'),
+      );
+      await closeDetails(tester);
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+
+      await tester.runAsync(() async {
+        await target.delete();
+        await Directory(target.path).create();
+      });
+      await openDetails(tester, 'photo.heic');
+      expect(
+        state.photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
+        isNot(contains('outputParentIsFile')),
+      );
+      await closeDetails(tester);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(
+        () => temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+      );
+    }
+  }, skip: !oppoStill.existsSync());
 }

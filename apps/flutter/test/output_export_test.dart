@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -434,6 +435,68 @@ void main() {
       await service.share(pair);
       expect(destination.shared, [pair.inputPath]);
       expect(validations, 0);
+    },
+  );
+
+  test(
+    'policy skip keeps input as the result target when the plan is empty or occupied',
+    () async {
+      pair.status = QueueItemStatus.skippedPolicy;
+      pair.outputPath = '';
+      expect(resultUsesInputFor(pair), isTrue);
+      expect(resultOutputPathFor(pair), pair.inputPath);
+
+      final foreign = '${temp.path}/foreign-result.heic';
+      await File(foreign).writeAsBytes(const [7, 7, 7]);
+      pair.outputPath = foreign;
+      expect(resultOutputPathFor(pair), pair.inputPath);
+      expect(currentOutputFilePaths(pair), [pair.inputPath]);
+    },
+  );
+
+  test(
+    'OHOS share packages a split result as one zip and keeps single files direct',
+    () async {
+      destination = FakeDestination('ohos');
+      service = OutputExportService(
+        destination: destination,
+        validatePair: (s, m) async => true,
+      );
+      pair.motionPhoto = const MotionPhotoSummary(
+        kind: 'oppoLivePhoto',
+        stillBytes: 1,
+        videoBytes: 1,
+        streamCount: 2,
+        hasSeparatePrimaryVideo: true,
+      );
+      pair.motionPhotoMode = MotionPhotoMode.stillAndVideo;
+      pair.completedMotionPhotoMode = MotionPhotoMode.stillAndVideo;
+      final splitA = '${temp.path}/out.motion.mp4';
+      final splitB = '${temp.path}/out.primary.mp4';
+      await File(splitA).writeAsBytes(const [2]);
+      await File(splitB).writeAsBytes(const [3]);
+      pair.publishedOutputPaths.addAll([pair.outputPath, splitA, splitB]);
+
+      await service.share(pair);
+      expect(destination.shared, hasLength(1));
+      final zipPath = destination.shared!.single;
+      expect(zipPath, endsWith('.zip'));
+      final archive = ZipDecoder().decodeBytes(
+        await File(zipPath).readAsBytes(),
+      );
+      expect(
+        archive.files.map((file) => file.name),
+        containsAll(['out.heic', 'out.motion.mp4', 'out.primary.mp4']),
+      );
+      expect(destination.originals, isFalse);
+
+      pair.motionPhotoMode = MotionPhotoMode.still;
+      pair.completedMotionPhotoMode = MotionPhotoMode.still;
+      pair.publishedOutputPaths
+        ..clear()
+        ..add(pair.outputPath);
+      await service.share(pair);
+      expect(destination.shared, [pair.outputPath]);
     },
   );
   test('batch counts items only after the complete bundle saves', () async {

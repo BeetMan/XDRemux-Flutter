@@ -537,6 +537,7 @@ class HomePageState extends State<HomePage>
   Timer? _configSaveTimer;
   final OutputExportService _defaultOutputExports = OutputExportService();
   Future<void> _galleryWrites = Future<void>.value();
+  final Map<String, List<Future<void>>> _pendingGallerySnapshots = {};
   bool _manualGallerySavePending = false;
 
   OutputExportService get _outputExports =>
@@ -3288,6 +3289,7 @@ class HomePageState extends State<HomePage>
       final item = _queueItemById(task.itemId);
       if (item == null) continue;
       XdRemuxService.takeCancellation(item.id);
+      if (task.forceRerun) item.captureSuccessfulResultForRedo();
       item.status = QueueItemStatus.pending;
       item.errorMessage = null;
       item.startedAt = null;
@@ -3591,6 +3593,9 @@ class HomePageState extends State<HomePage>
           );
           return;
         }
+        await _waitForGallerySnapshots(
+          plan.artifacts.map((artifact) => artifact.path),
+        );
         outputPath = await stageLiveOutput();
         final mpReport = await _exportGoogleMotionPhotoOnBackground(
           inputPath,
@@ -3714,6 +3719,9 @@ class HomePageState extends State<HomePage>
         return;
       }
 
+      await _waitForGallerySnapshots(
+        plan.artifacts.map((artifact) => artifact.path),
+      );
       // The existing output is deleted next. Never when it is the original
       // under another name (letter case, symlink, linked output folder).
       if (outputWouldOverwriteInput(inputPath, outputPath)) {
@@ -5045,18 +5053,35 @@ class HomePageState extends State<HomePage>
 
   // Queue only the gallery writes. Conversion can continue while the platform
   // is importing a video or waiting for the user to grant access.
-  Future<void> _enqueueGalleryWrite(Future<String> Function() write) {
+  Future<void> _enqueueGalleryWrite(
+    Future<String> Function() write, {
+    Future<void> Function()? cleanup,
+  }) {
     return _galleryWrites = _galleryWrites.then((_) async {
       String message;
       try {
         message = await write();
       } catch (error) {
         message = t('保存到图库失败：$error', 'Could not save to gallery: $error');
+      } finally {
+        if (cleanup != null) {
+          try {
+            await cleanup();
+          } catch (error) {
+            debugPrint('[XDRemux][gallery] snapshot cleanup failed: $error');
+          }
+        }
       }
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
+        try {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(message)));
+        } catch (error) {
+          debugPrint(
+            '[XDRemux][gallery] save result presentation failed: $error',
+          );
+        }
       }
     });
   }
@@ -5083,6 +5108,164 @@ class HomePageState extends State<HomePage>
         captureModeFolderName: _galleryAlbum(item, config),
       );
 
+  String _gallerySnapshotKey(String path) {
+    final absolute = File(path).absolute.path;
+    return Platform.isMacOS || Platform.isIOS || Platform.isWindows
+        ? absolute.toLowerCase()
+        : absolute;
+  }
+
+  Future<void> _waitForGallerySnapshots(Iterable<String> paths) async {
+    final keys = paths.map(_gallerySnapshotKey).toSet();
+    if (keys.isEmpty) return;
+    while (true) {
+      final pending = <Future<void>>[];
+      for (final key in keys) {
+        final waits = _pendingGallerySnapshots[key];
+        if (waits != null) pending.addAll(waits);
+      }
+      if (pending.isEmpty) return;
+      await Future.wait(pending);
+    }
+  }
+
+  /// Freeze the bytes a queued gallery write will import. A later conversion
+  /// may atomically replace—or in some backend paths rewrite—the published
+  /// file before a slow gallery importer reads it, so the queued item must own
+  /// a real copy. The transient item rewrites only the export inventory—the
+  /// queue item and its protection records keep the user-visible output paths.
+  Future<(QueueItem, Directory?)> _snapshotGalleryResult(
+    QueueItem item,
+    ConversionConfig config,
+  ) async {
+    final snapshot = _galleryResult(item, config);
+    if (resultUsesInputFor(snapshot)) return (snapshot, null);
+    final primary = resultOutputPathFor(snapshot);
+    if (primary.isEmpty) return (snapshot, null);
+    final sourcePaths = currentOutputFilePaths(snapshot);
+    if (snapshot.publishedOutputPaths.isNotEmpty) {
+      final published = Set<String>.of(snapshot.publishedOutputPaths);
+      if (sourcePaths.any((path) => !published.contains(path))) {
+        return (snapshot, null);
+      }
+    }
+    final keys = sourcePaths.map(_gallerySnapshotKey).toSet();
+    final copyComplete = Completer<void>();
+    for (final key in keys) {
+      _pendingGallerySnapshots
+          .putIfAbsent(key, () => <Future<void>>[])
+          .add(copyComplete.future);
+    }
+
+    void finishCopy() {
+      for (final key in keys) {
+        final waits = _pendingGallerySnapshots[key];
+        waits?.remove(copyComplete.future);
+        if (waits != null && waits.isEmpty) {
+          _pendingGallerySnapshots.remove(key);
+        }
+      }
+      if (!copyComplete.isCompleted) copyComplete.complete();
+    }
+
+    try {
+      if (!await File(primary).exists()) return (snapshot, null);
+
+      final bundle = livePhotoBundleDir(primary);
+      final scratchParent = bundle == null
+          ? File(primary).parent
+          : Directory(bundle).parent;
+      Directory? scratch;
+      try {
+        scratch = await scratchParent.createTemp('.xdremux-gallery-');
+      } catch (_) {
+        try {
+          scratch = await Directory.systemTemp.createTemp('xdremux-gallery-');
+        } catch (_) {
+          return (snapshot, null);
+        }
+      }
+
+      final scratchDir = scratch;
+
+      final expectedTargets = <String, String>{};
+      final usedNames = <String>{};
+      String? bundleCopyPath;
+      if (bundle != null) {
+        final bundleSegments = Directory(
+          bundle,
+        ).uri.pathSegments.where((part) => part.isNotEmpty);
+        if (bundleSegments.isNotEmpty) {
+          bundleCopyPath =
+              '${scratchDir.path}${Platform.pathSeparator}${bundleSegments.last}';
+          try {
+            await Directory(bundleCopyPath).create();
+          } catch (_) {}
+        }
+      }
+
+      String? targetPathFor(String sourcePath) {
+        final source = File(sourcePath);
+        final segments = source.uri.pathSegments.where(
+          (part) => part.isNotEmpty,
+        );
+        if (segments.isEmpty || !usedNames.add(segments.last)) return null;
+        final insideBundle =
+            bundle != null &&
+            bundleCopyPath != null &&
+            sourcePath.startsWith('$bundle${Platform.pathSeparator}');
+        final parent = insideBundle ? bundleCopyPath : scratchDir.path;
+        return '$parent${Platform.pathSeparator}${segments.last}';
+      }
+
+      for (final sourcePath in sourcePaths) {
+        final targetPath = targetPathFor(sourcePath);
+        if (targetPath == null) continue;
+        expectedTargets[sourcePath] = targetPath;
+        final source = File(sourcePath);
+        if (!await source.exists()) continue;
+        try {
+          await source.copy(targetPath);
+        } catch (_) {
+          try {
+            await File(targetPath).delete();
+          } catch (_) {}
+        }
+      }
+      if (bundle != null && bundleCopyPath != null) {
+        final metadata = '$bundle${Platform.pathSeparator}metadata.plist';
+        final metadataTarget =
+            '$bundleCopyPath${Platform.pathSeparator}metadata.plist';
+        try {
+          if (await File(metadata).exists()) {
+            await File(metadata).copy(metadataTarget);
+          }
+        } catch (_) {
+          try {
+            await File(metadataTarget).delete();
+          } catch (_) {}
+        }
+      }
+
+      final expectedPrimary = expectedTargets[primary];
+      if (expectedPrimary == null) {
+        try {
+          await scratchDir.delete(recursive: true);
+        } catch (_) {}
+        return (snapshot, null);
+      }
+      if (snapshot.hasRedoResult) {
+        snapshot.redoResultPath = expectedPrimary;
+      } else {
+        snapshot.outputPath = expectedPrimary;
+      }
+      snapshot.publishedOutputPaths.addAll(expectedTargets.values);
+      return (snapshot, scratchDir);
+    } finally {
+      finishCopy();
+    }
+  }
+
   Future<void> _saveAllToGallery() async {
     if (_manualGallerySavePending) return;
     _manualGallerySavePending = true;
@@ -5100,31 +5283,58 @@ class HomePageState extends State<HomePage>
     Iterable<QueueItem> items, {
     required ConversionConfig config,
   }) async {
-    final results = [for (final item in items) _galleryResult(item, config)];
-    if (results.isEmpty) return;
+    final sourceItems = items.toList();
+    if (sourceItems.isEmpty) return;
+    final results = <QueueItem>[];
+    final scratchDirs = <Directory>[];
+    for (final item in sourceItems) {
+      final (snapshot, scratch) = await _snapshotGalleryResult(item, config);
+      results.add(snapshot);
+      if (scratch != null) scratchDirs.add(scratch);
+    }
     final exports = _outputExports;
-    await _enqueueGalleryWrite(() async {
-      final result = await exports.saveBatch(
-        results,
-        albumFor: (item) => item.captureModeFolderName,
-      );
-      return result.message;
-    });
+    await _enqueueGalleryWrite(
+      () async {
+        final result = await exports.saveBatch(
+          results,
+          albumFor: (item) => item.captureModeFolderName,
+        );
+        return result.message;
+      },
+      cleanup: scratchDirs.isEmpty
+          ? null
+          : () async {
+              for (final dir in scratchDirs) {
+                try {
+                  await dir.delete(recursive: true);
+                } catch (_) {}
+              }
+            },
+    );
   }
 
   Future<void> _saveOutputToGallery(QueueItem item) async {
     if (_manualGallerySavePending) return;
     _manualGallerySavePending = true;
     try {
-      final snapshot = _galleryResult(item, _config);
+      final (snapshot, scratch) = await _snapshotGalleryResult(item, _config);
       final exports = _outputExports;
-      await _enqueueGalleryWrite(() async {
-        final result = await exports.save(
-          snapshot,
-          album: snapshot.captureModeFolderName,
-        );
-        return result.message;
-      });
+      await _enqueueGalleryWrite(
+        () async {
+          final result = await exports.save(
+            snapshot,
+            album: snapshot.captureModeFolderName,
+          );
+          return result.message;
+        },
+        cleanup: scratch == null
+            ? null
+            : () async {
+                try {
+                  await scratch.delete(recursive: true);
+                } catch (_) {}
+              },
+      );
     } finally {
       _manualGallerySavePending = false;
     }
@@ -6455,6 +6665,11 @@ class HomePageState extends State<HomePage>
   }
 
   void _showPhotoDetails(QueueItem item) {
+    // Disk repairs do not alter the queue/config fingerprint used by the
+    // cached plan snapshot. Re-entering details is the deliberate point to
+    // re-read those artifact/parent facts once; active-round tasks still use
+    // their confirmed frozen plan.
+    if (_activeRound?.contains(item.id) != true) _validateOutputPlans();
     final details = PhotoDetailsService.inspect(item.inputPath);
     final file = File(item.inputPath);
     final exists = file.existsSync();

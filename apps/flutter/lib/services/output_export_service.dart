@@ -12,9 +12,12 @@ import 'file_action_service.dart';
 
 /// Primary path of the result the user may act on now. While a redo is
 /// pending this is the captured previous artifact; [QueueItem.outputPath] may
-/// already describe the future re-planned output instead.
-String resultOutputPathFor(QueueItem item) =>
-    item.hasRedoResult ? item.redoResultPath! : item.outputPath;
+/// already describe the future re-planned output instead. Policy and in-place
+/// skips have no separate product, so their actionable result is the input.
+String resultOutputPathFor(QueueItem item) {
+  if (item.hasRedoResult) return item.redoResultPath!;
+  return item.actionUsesInput ? item.inputPath : item.outputPath;
+}
 
 /// Whether result actions target the original input rather than a converted
 /// output, including a policy/in-place skip captured for a pending redo.
@@ -165,6 +168,40 @@ Future<String> zipLivePhotoBundle(String bundleDir) async {
           ? ZipFileOperation.skip
           : ZipFileOperation.include,
     );
+    await encoder.close();
+  });
+  return zipPath;
+}
+
+/// Zip one multi-file converted result for platforms whose share contract only
+/// accepts a single path. Entries use their plain file names; a numeric suffix
+/// disambiguates same-name files from different directories.
+Future<String> zipOutputFilesForShare(List<String> paths) async {
+  final firstSegments = File(
+    paths.first,
+  ).uri.pathSegments.where((part) => part.isNotEmpty);
+  final firstName = firstSegments.isEmpty ? 'output' : firstSegments.last;
+  final stem = firstName.replaceFirst(RegExp(r'\.[^.]+$'), '');
+  final out = await Directory.systemTemp.createTemp('xdremux-files-share-');
+  final zipPath = '${out.path}${Platform.pathSeparator}$stem-files.zip';
+  final sourcePaths = List<String>.of(paths);
+  await Isolate.run(() async {
+    final encoder = ZipFileEncoder()
+      ..create(zipPath, level: ZipFileEncoder.store);
+    final used = <String>{};
+    for (final path in sourcePaths) {
+      final file = File(path);
+      final segments = file.uri.pathSegments.where((part) => part.isNotEmpty);
+      final originalName = segments.isEmpty ? 'output' : segments.last;
+      var name = originalName;
+      final dot = originalName.lastIndexOf('.');
+      final base = dot > 0 ? originalName.substring(0, dot) : originalName;
+      final extension = dot > 0 ? originalName.substring(dot) : '';
+      for (var index = 2; !used.add(name); index++) {
+        name = '$base-$index$extension';
+      }
+      await encoder.addFile(file, name);
+    }
     await encoder.close();
   });
   return zipPath;
@@ -477,9 +514,15 @@ class OutputExportService {
       await destination.share([shared], originals: true);
       return;
     }
+    // OpenHarmony's share channel accepts exactly one file. Package split
+    // results instead of surfacing a platform error after the sheet action.
+    final sharedPaths =
+        destination.operatingSystem == 'ohos' && paths.length > 1
+        ? [await zipOutputFilesForShare(paths)]
+        : paths;
     // Do not swallow missing MOV / platform / presentation errors, and do not
     // call a displayed share sheet a completed transfer.
-    await destination.share(paths, originals: hasLivePhotoOutput(item));
+    await destination.share(sharedPaths, originals: hasLivePhotoOutput(item));
   }
 
   Future<GalleryExportBatchResult> saveBatch(

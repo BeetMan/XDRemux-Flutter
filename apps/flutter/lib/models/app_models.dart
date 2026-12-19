@@ -1650,15 +1650,21 @@ class QueueItem {
   bool get hasRedoResult =>
       redoPending && redoResultPath != null && redoResultPath!.isNotEmpty;
 
+  /// Capture the currently successful terminal result for a re-conversion.
+  /// Unlike [markTerminalForRedo], this does not consume the terminal status;
+  /// the execution round performs that reset only after user confirmation.
+  void captureSuccessfulResultForRedo() {
+    if (!status.isSuccessful || redoPending) return;
+    redoResultUsesInput = actionUsesInput;
+    redoResultPath = actionUsesInput ? inputPath : outputPath;
+  }
+
   /// Mark a terminal item for re-conversion after an actual settings change.
   /// Successful terminal outcomes snapshot their result before the status is
   /// reset; failed/cancelled redoes keep the snapshot they already have.
   void markTerminalForRedo() {
     if (!status.isTerminal) return;
-    if (status.isSuccessful && !redoPending) {
-      redoResultUsesInput = actionUsesInput;
-      redoResultPath = actionUsesInput ? inputPath : outputPath;
-    }
+    captureSuccessfulResultForRedo();
     redoPending = true;
     status = QueueItemStatus.pending;
     errorMessage = null;
