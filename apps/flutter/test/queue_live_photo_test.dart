@@ -261,6 +261,7 @@ void main() {
               var i = 0;
               i < 900 &&
                   !(item.status.isTerminal &&
+                      item.finishedAt != null &&
                       item.finishedAt != previousFinish);
               i++
             ) {

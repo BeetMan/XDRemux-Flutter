@@ -496,6 +496,31 @@ class _RoundPlanEvaluation {
   bool get hasWarnings => issues.any((issue) => !issue.isBlocking);
 }
 
+class _GallerySnapshotJob {
+  _GallerySnapshotJob({
+    required this.snapshot,
+    required this.primary,
+    required this.sourcePaths,
+    required this.keys,
+    required this.copyRequired,
+  });
+
+  final QueueItem snapshot;
+  final String primary;
+  final List<String> sourcePaths;
+  final Set<String> keys;
+  final bool copyRequired;
+  final Completer<void> copyComplete = Completer<void>();
+}
+
+class _PreparedGallerySave {
+  _PreparedGallerySave(this.item, this.scratch, [this.preparationError]);
+
+  final QueueItem item;
+  final Directory? scratch;
+  final String? preparationError;
+}
+
 // ============================================================================
 // HomePage
 // ============================================================================
@@ -5129,65 +5154,120 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  /// Freeze the bytes a queued gallery write will import. A later conversion
-  /// may atomically replace—or in some backend paths rewrite—the published
-  /// file before a slow gallery importer reads it, so the queued item must own
-  /// a real copy. The transient item rewrites only the export inventory—the
-  /// queue item and its protection records keep the user-visible output paths.
-  Future<(QueueItem, Directory?)> _snapshotGalleryResult(
-    QueueItem item,
-    ConversionConfig config,
-  ) async {
-    final snapshot = _galleryResult(item, config);
-    if (resultUsesInputFor(snapshot)) return (snapshot, null);
-    final primary = resultOutputPathFor(snapshot);
-    if (primary.isEmpty) return (snapshot, null);
-    final sourcePaths = currentOutputFilePaths(snapshot);
-    if (snapshot.publishedOutputPaths.isNotEmpty) {
-      final published = Set<String>.of(snapshot.publishedOutputPaths);
-      if (sourcePaths.any((path) => !published.contains(path))) {
-        return (snapshot, null);
+  /// Capture the facts for one batch before any copy can yield. Registering
+  /// every path up front is what protects later batch members while an earlier
+  /// large video is still being copied.
+  List<_GallerySnapshotJob> _prepareGallerySnapshotJobs(
+    Iterable<QueueItem> items, {
+    required ConversionConfig config,
+  }) {
+    final jobs = <_GallerySnapshotJob>[];
+    for (final item in items) {
+      final snapshot = _galleryResult(item, config);
+      final primary = resultOutputPathFor(snapshot);
+      final sourcePaths = resultUsesInputFor(snapshot) || primary.isEmpty
+          ? const <String>[]
+          : currentOutputFilePaths(snapshot);
+      var publicationValid = true;
+      if (sourcePaths.isNotEmpty && snapshot.publishedOutputPaths.isNotEmpty) {
+        final published = Set<String>.of(snapshot.publishedOutputPaths);
+        publicationValid = sourcePaths.every(published.contains);
       }
-    }
-    final keys = sourcePaths.map(_gallerySnapshotKey).toSet();
-    final copyComplete = Completer<void>();
-    for (final key in keys) {
-      _pendingGallerySnapshots
-          .putIfAbsent(key, () => <Future<void>>[])
-          .add(copyComplete.future);
-    }
-
-    void finishCopy() {
+      final copyRequired = sourcePaths.isNotEmpty && publicationValid;
+      final keys = copyRequired
+          ? sourcePaths.map(_gallerySnapshotKey).toSet()
+          : <String>{};
+      final job = _GallerySnapshotJob(
+        snapshot: snapshot,
+        primary: primary,
+        sourcePaths: sourcePaths,
+        keys: keys,
+        copyRequired: copyRequired,
+      );
       for (final key in keys) {
-        final waits = _pendingGallerySnapshots[key];
-        waits?.remove(copyComplete.future);
-        if (waits != null && waits.isEmpty) {
-          _pendingGallerySnapshots.remove(key);
-        }
+        _pendingGallerySnapshots
+            .putIfAbsent(key, () => <Future<void>>[])
+            .add(job.copyComplete.future);
       }
-      if (!copyComplete.isCompleted) copyComplete.complete();
+      jobs.add(job);
     }
+    return jobs;
+  }
 
+  void _releaseGallerySnapshotJob(_GallerySnapshotJob job) {
+    for (final key in job.keys) {
+      final waits = _pendingGallerySnapshots[key];
+      waits?.remove(job.copyComplete.future);
+      if (waits != null && waits.isEmpty) {
+        _pendingGallerySnapshots.remove(key);
+      }
+    }
+    if (!job.copyComplete.isCompleted) job.copyComplete.complete();
+  }
+
+  String _gallerySnapshotPreparationError() => t(
+    '无法创建图库快照，已取消该项保存。',
+    'Could not freeze the output for gallery saving; this item was not saved.',
+  );
+
+  GalleryExportResult _gallerySnapshotFailureResult(
+    QueueItem item,
+    String errorMessage,
+  ) {
+    final paired = hasLivePhotoOutput(item);
+    final iosPair =
+        paired && _outputExports.destination.operatingSystem == 'ios';
+    final expected = paired ? 2 : currentOutputFilePaths(item).length;
+    return GalleryExportResult(
+      iosPair
+          ? GalleryExportKind.livePhoto
+          : paired
+          ? GalleryExportKind.independentPair
+          : GalleryExportKind.image,
+      0,
+      expected == 0 ? 1 : expected,
+      errorMessage,
+    );
+  }
+
+  /// Copy one frozen result into private scratch. The job's paths stay
+  /// registered until this item finishes, independently of the other batch
+  /// members. Returning a preparation error is deliberate: the asynchronous
+  /// gallery write must never fall back to the mutable original path.
+  Future<_PreparedGallerySave> _copyGallerySnapshotJob(
+    _GallerySnapshotJob job,
+  ) async {
+    final snapshot = job.snapshot;
+    if (!job.copyRequired) return _PreparedGallerySave(snapshot, null);
+    Directory? scratch;
     try {
-      if (!await File(primary).exists()) return (snapshot, null);
+      if (!await File(job.primary).exists()) {
+        return _PreparedGallerySave(
+          snapshot,
+          null,
+          _gallerySnapshotPreparationError(),
+        );
+      }
 
-      final bundle = livePhotoBundleDir(primary);
+      final bundle = livePhotoBundleDir(job.primary);
       final scratchParent = bundle == null
-          ? File(primary).parent
+          ? File(job.primary).parent
           : Directory(bundle).parent;
-      Directory? scratch;
       try {
         scratch = await scratchParent.createTemp('.xdremux-gallery-');
       } catch (_) {
         try {
           scratch = await Directory.systemTemp.createTemp('xdremux-gallery-');
         } catch (_) {
-          return (snapshot, null);
+          return _PreparedGallerySave(
+            snapshot,
+            null,
+            _gallerySnapshotPreparationError(),
+          );
         }
       }
 
       final scratchDir = scratch;
-
       final expectedTargets = <String, String>{};
       final usedNames = <String>{};
       String? bundleCopyPath;
@@ -5218,7 +5298,7 @@ class HomePageState extends State<HomePage>
         return '$parent${Platform.pathSeparator}${segments.last}';
       }
 
-      for (final sourcePath in sourcePaths) {
+      for (final sourcePath in job.sourcePaths) {
         final targetPath = targetPathFor(sourcePath);
         if (targetPath == null) continue;
         expectedTargets[sourcePath] = targetPath;
@@ -5247,12 +5327,16 @@ class HomePageState extends State<HomePage>
         }
       }
 
-      final expectedPrimary = expectedTargets[primary];
+      final expectedPrimary = expectedTargets[job.primary];
       if (expectedPrimary == null) {
         try {
           await scratchDir.delete(recursive: true);
         } catch (_) {}
-        return (snapshot, null);
+        return _PreparedGallerySave(
+          snapshot,
+          null,
+          _gallerySnapshotPreparationError(),
+        );
       }
       if (snapshot.hasRedoResult) {
         snapshot.redoResultPath = expectedPrimary;
@@ -5260,9 +5344,21 @@ class HomePageState extends State<HomePage>
         snapshot.outputPath = expectedPrimary;
       }
       snapshot.publishedOutputPaths.addAll(expectedTargets.values);
-      return (snapshot, scratchDir);
+      return _PreparedGallerySave(snapshot, scratchDir);
+    } catch (_) {
+      final scratchDir = scratch;
+      if (scratchDir != null) {
+        try {
+          await scratchDir.delete(recursive: true);
+        } catch (_) {}
+      }
+      return _PreparedGallerySave(
+        snapshot,
+        null,
+        _gallerySnapshotPreparationError(),
+      );
     } finally {
-      finishCopy();
+      _releaseGallerySnapshotJob(job);
     }
   }
 
@@ -5285,53 +5381,89 @@ class HomePageState extends State<HomePage>
   }) async {
     final sourceItems = items.toList();
     if (sourceItems.isEmpty) return;
-    final results = <QueueItem>[];
+    final jobs = _prepareGallerySnapshotJobs(sourceItems, config: config);
+    final prepared = <_PreparedGallerySave>[];
     final scratchDirs = <Directory>[];
-    for (final item in sourceItems) {
-      final (snapshot, scratch) = await _snapshotGalleryResult(item, config);
-      results.add(snapshot);
-      if (scratch != null) scratchDirs.add(scratch);
-    }
     final exports = _outputExports;
-    await _enqueueGalleryWrite(
+    final preparationDone = Completer<void>();
+    // Reserve this batch's position before the first copy can yield. The copy
+    // itself stays outside the serialized importer, so unrelated conversions
+    // are not held up by a slow gallery write ahead of this batch.
+    final writeEnqueued = _enqueueGalleryWrite(
       () async {
-        final result = await exports.saveBatch(
-          results,
-          albumFor: (item) => item.captureModeFolderName,
-        );
-        return result.message;
+        await preparationDone.future;
+        final exportable = [
+          for (final save in prepared)
+            if (save.preparationError == null) save.item,
+        ];
+        final exportResults = exportable.isEmpty
+            ? const <GalleryExportResult>[]
+            : (await exports.saveBatch(
+                exportable,
+                albumFor: (item) => item.captureModeFolderName,
+              )).results;
+        final combined = <GalleryExportResult>[];
+        var exportIndex = 0;
+        for (final save in prepared) {
+          final preparationError = save.preparationError;
+          if (preparationError != null) {
+            combined.add(
+              _gallerySnapshotFailureResult(save.item, preparationError),
+            );
+          } else {
+            combined.add(exportResults[exportIndex++]);
+          }
+        }
+        return GalleryExportBatchResult(combined).message;
       },
-      cleanup: scratchDirs.isEmpty
-          ? null
-          : () async {
-              for (final dir in scratchDirs) {
-                try {
-                  await dir.delete(recursive: true);
-                } catch (_) {}
-              }
-            },
+      cleanup: () async {
+        for (final dir in scratchDirs) {
+          try {
+            await dir.delete(recursive: true);
+          } catch (_) {}
+        }
+      },
     );
+    try {
+      for (final job in jobs) {
+        final save = await _copyGallerySnapshotJob(job);
+        prepared.add(save);
+        final scratch = save.scratch;
+        if (scratch != null) scratchDirs.add(scratch);
+      }
+    } finally {
+      if (!preparationDone.isCompleted) preparationDone.complete();
+    }
+    await writeEnqueued;
   }
 
   Future<void> _saveOutputToGallery(QueueItem item) async {
     if (_manualGallerySavePending) return;
     _manualGallerySavePending = true;
     try {
-      final (snapshot, scratch) = await _snapshotGalleryResult(item, _config);
+      final job = _prepareGallerySnapshotJobs([item], config: _config).single;
+      final save = await _copyGallerySnapshotJob(job);
       final exports = _outputExports;
       await _enqueueGalleryWrite(
         () async {
+          final preparationError = save.preparationError;
+          if (preparationError != null) {
+            return _gallerySnapshotFailureResult(
+              save.item,
+              preparationError,
+            ).message;
+          }
           final result = await exports.save(
-            snapshot,
-            album: snapshot.captureModeFolderName,
+            save.item,
+            album: save.item.captureModeFolderName,
           );
           return result.message;
         },
-        cleanup: scratch == null
+        cleanup: save.scratch == null
             ? null
             : () async {
                 try {
-                  await scratch.delete(recursive: true);
+                  await save.scratch!.delete(recursive: true);
                 } catch (_) {}
               },
       );

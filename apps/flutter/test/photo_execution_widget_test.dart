@@ -94,6 +94,166 @@ class RecordingGalleryDestination implements OutputExportDestination {
   }
 }
 
+class JpegSizeRecordingGalleryDestination extends RecordingGalleryDestination {
+  final jpegSizes = <int>[];
+
+  @override
+  Future<void> saveImage(String path, String? album) async {
+    if (path.endsWith('.jpg')) jpegSizes.add(File(path).lengthSync());
+    await super.saveImage(path, album);
+  }
+}
+
+final class GalleryTempFailureOverrides extends IOOverrides {
+  GalleryTempFailureOverrides(this.failuresRemaining);
+
+  int failuresRemaining;
+
+  bool shouldFail(String? prefix) {
+    if (failuresRemaining <= 0 ||
+        prefix == null ||
+        !prefix.contains('xdremux-gallery-')) {
+      return false;
+    }
+    failuresRemaining -= 1;
+    return true;
+  }
+
+  @override
+  Directory createDirectory(String path) =>
+      GalleryTempFailureDirectory(super.createDirectory(path), this);
+
+  @override
+  Directory getSystemTempDirectory() =>
+      GalleryTempFailureDirectory(super.getSystemTempDirectory(), this);
+}
+
+class GalleryTempFailureDirectory implements Directory {
+  final Directory inner;
+  final GalleryTempFailureOverrides overrides;
+
+  GalleryTempFailureDirectory(this.inner, this.overrides);
+
+  @override
+  String get path => inner.path;
+  @override
+  Uri get uri => inner.uri;
+  @override
+  bool get isAbsolute => inner.isAbsolute;
+  @override
+  Directory get absolute => inner.absolute;
+  @override
+  Directory get parent => inner.parent;
+  @override
+  Future<bool> exists() => inner.exists();
+  @override
+  bool existsSync() => inner.existsSync();
+  @override
+  Future<FileStat> stat() => inner.stat();
+  @override
+  FileStat statSync() => inner.statSync();
+  @override
+  Future<Directory> create({bool recursive = false}) =>
+      inner.create(recursive: recursive);
+  @override
+  void createSync({bool recursive = false}) =>
+      inner.createSync(recursive: recursive);
+  @override
+  Future<Directory> createTemp([String? prefix]) {
+    if (overrides.shouldFail(prefix)) {
+      return Future.error(
+        FileSystemException('injected gallery temp failure', path),
+      );
+    }
+    return inner.createTemp(prefix);
+  }
+
+  @override
+  Directory createTempSync([String? prefix]) {
+    if (overrides.shouldFail(prefix)) {
+      throw FileSystemException('injected gallery temp failure', path);
+    }
+    return inner.createTempSync(prefix);
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      inner.delete(recursive: recursive);
+  @override
+  void deleteSync({bool recursive = false}) =>
+      inner.deleteSync(recursive: recursive);
+  @override
+  Future<Directory> rename(String newPath) => inner.rename(newPath);
+  @override
+  Directory renameSync(String newPath) => inner.renameSync(newPath);
+  @override
+  Future<String> resolveSymbolicLinks() => inner.resolveSymbolicLinks();
+  @override
+  String resolveSymbolicLinksSync() => inner.resolveSymbolicLinksSync();
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => inner.list(recursive: recursive, followLinks: followLinks);
+  @override
+  List<FileSystemEntity> listSync({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => inner.listSync(recursive: recursive, followLinks: followLinks);
+  @override
+  Stream<FileSystemEvent> watch({
+    int events = FileSystemEvent.all,
+    bool recursive = false,
+  }) => inner.watch(events: events, recursive: recursive);
+}
+
+final class SlowGalleryCopy extends IOOverrides {
+  final arrived = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return path.endsWith('.motion.mp4') ? SlowCopyFile(file, this) : file;
+  }
+}
+
+class SlowCopyFile implements File {
+  final File file;
+  final SlowGalleryCopy gate;
+
+  SlowCopyFile(this.file, this.gate);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  @override
+  String get path => file.path;
+  @override
+  Uri get uri => file.uri;
+  @override
+  File get absolute => file.absolute;
+  @override
+  Directory get parent => file.parent;
+  @override
+  bool existsSync() => file.existsSync();
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  int lengthSync() => file.lengthSync();
+  @override
+  Future<int> length() => file.length();
+  @override
+  String resolveSymbolicLinksSync() => file.resolveSymbolicLinksSync();
+  @override
+  Future<File> copy(String target) async {
+    if (target.contains('.xdremux-gallery-')) {
+      if (!gate.arrived.isCompleted) gate.arrived.complete();
+      await gate.release.future;
+    }
+    return file.copy(target);
+  }
+}
+
 class RecordingOutputExportService extends OutputExportService {
   RecordingOutputExportService(RecordingGalleryDestination destination)
     : super(destination: destination);
@@ -2161,6 +2321,281 @@ void main() {
       );
     }
   }, skip: !oppoStill.existsSync());
+
+  testWidgets(
+    'batch gallery registration freezes later JPEGs while the first video copies',
+    (tester) async {
+      if (!masterMotion.existsSync() ||
+          !appleStill.existsSync() ||
+          !appleMovie.existsSync()) {
+        return;
+      }
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-gallery-batch-freeze-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      final destination = JpegSizeRecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      final importGate = Completer<void>();
+      destination.firstVideoWrite = importGate;
+      addTearDown(() {
+        if (!importGate.isCompleted) importGate.complete();
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await masterMotion.copy('${inputDir.path}/single.jpg');
+          await appleStill.copy('${inputDir.path}/batch.heic');
+          await appleMovie.copy('${inputDir.path}/batch.mov');
+        });
+        Directory('${temp.path}/out').createSync(recursive: true);
+        await pumpApp(
+          tester,
+          temp,
+          outputExportService: exportService,
+          mobileGalleryPlatformOverride: true,
+        );
+        await dropFiles(tester, [
+          '${inputDir.path}/single.jpg',
+          '${inputDir.path}/batch.heic',
+          '${inputDir.path}/batch.mov',
+        ], 2);
+        final state = homeState(tester);
+        state.conversionConfig.autoSaveToGallery = true;
+        final first = state.queueItems.firstWhere(
+          (item) => item.fileName == 'single.jpg',
+        );
+        final second = state.queueItems.firstWhere(
+          (item) => item.fileName == 'batch.heic',
+        );
+        expect(
+          state.setMotionPhotoModeForItem(
+            first.id,
+            MotionPhotoMode.stillAndVideo,
+          ),
+          isTrue,
+        );
+        expect(
+          state.setAppleLivePhotoModeForItem(
+            second.id,
+            AppleLivePhotoMode.googleJpeg,
+          ),
+          isTrue,
+        );
+        expect(
+          state.updatePhotoOptionsForItem(
+            second.id,
+            (o) =>
+                o.copyWith(outputTarget: OutputTarget.hdrJpeg, jpegQuality: 95),
+          ),
+          isTrue,
+        );
+        for (
+          var i = 0;
+          i < 80 &&
+              state.queueItems.any((item) => item.admissionCheckInProgress);
+          i++
+        ) {
+          await pumpReal(tester);
+        }
+
+        final slowCopy = SlowGalleryCopy();
+        IOOverrides.global = slowCopy;
+        addTearDown(() {
+          IOOverrides.global = null;
+          if (!slowCopy.release.isCompleted) slowCopy.release.complete();
+        });
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state, itemId: second.id);
+        expect(
+          second.status,
+          QueueItemStatus.converted,
+          reason: second.errorMessage,
+        );
+        await waitForTerminal(tester, () => slowCopy.arrived.isCompleted);
+
+        final oldPath = second.outputPath;
+        final oldSize = File(oldPath).lengthSync();
+        final previousRound = state.lastCompletedRound;
+        expect(
+          state.updatePhotoOptionsForItem(
+            second.id,
+            (o) => o.copyWith(jpegQuality: 55),
+          ),
+          isTrue,
+        );
+        await waitForTerminal(tester, () => !second.admissionCheckInProgress);
+        unawaited(state.reconvertQueueItem(second.id));
+        for (
+          var i = 0;
+          i < 80 && state.lastCompletedRound == previousRound;
+          i++
+        ) {
+          await pumpReal(tester);
+          await confirmPreflightIfShown(tester);
+        }
+        expect(
+          state.lastCompletedRound,
+          previousRound,
+          reason: 'the conflicting redo must wait for the registered copy',
+        );
+        slowCopy.release.complete();
+        await waitForTerminal(
+          tester,
+          () =>
+              !state.isProcessing && state.lastCompletedRound != previousRound,
+        );
+        expect(
+          second.status,
+          QueueItemStatus.converted,
+          reason: second.errorMessage,
+        );
+        expect(second.outputPath, oldPath);
+        final newSize = File(oldPath).lengthSync();
+        expect(oldSize, isNot(newSize));
+        importGate.complete();
+        await waitForTerminal(
+          tester,
+          () => destination.jpegSizes.length == 2,
+          tenthsOfSecond: 100,
+        );
+        expect(destination.jpegSizes, [oldSize, newSize]);
+        bool galleryScratchRemoved() => Directory('${temp.path}/out')
+            .listSync(recursive: true)
+            .whereType<Directory>()
+            .where(
+              (dir) => dir.uri.pathSegments.any(
+                (part) => part.startsWith('.xdremux-gallery-'),
+              ),
+            )
+            .isEmpty;
+        await waitForTerminal(
+          tester,
+          galleryScratchRemoved,
+          tenthsOfSecond: 100,
+        );
+        expect(galleryScratchRemoved(), isTrue);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+    skip:
+        !masterMotion.existsSync() ||
+        !appleStill.existsSync() ||
+        !appleMovie.existsSync(),
+  );
+
+  testWidgets(
+    'batch gallery save reports a snapshot temp failure and continues',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-gallery-temp-failure-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      final destination = RecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      try {
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await oppoStill.copy('${inputDir.path}/fail.heic');
+          await oppoStill.copy('${inputDir.path}/ok.heic');
+        });
+        await pumpApp(
+          tester,
+          temp,
+          outputExportService: exportService,
+          mobileGalleryPlatformOverride: true,
+        );
+        await dropFiles(tester, [
+          '${inputDir.path}/fail.heic',
+          '${inputDir.path}/ok.heic',
+        ], 2);
+        final state = homeState(tester);
+        state.conversionConfig.autoSaveToGallery = true;
+        final first = state.queueItems.firstWhere(
+          (item) => item.fileName == 'fail.heic',
+        );
+        final second = state.queueItems.firstWhere(
+          (item) => item.fileName == 'ok.heic',
+        );
+
+        final overrides = GalleryTempFailureOverrides(2);
+        IOOverrides.global = overrides;
+        addTearDown(() => IOOverrides.global = null);
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state, itemId: second.id);
+        expect(
+          first.status,
+          QueueItemStatus.converted,
+          reason: first.errorMessage,
+        );
+        expect(
+          second.status,
+          QueueItemStatus.converted,
+          reason: second.errorMessage,
+        );
+        await waitForTerminal(
+          tester,
+          () =>
+              exportService.batches.isNotEmpty &&
+              destination.savedPaths.isNotEmpty,
+          tenthsOfSecond: 100,
+        );
+        var snapshotErrorShown = false;
+        for (var i = 0; i < 100 && !snapshotErrorShown; i++) {
+          await pumpReal(tester);
+          await tester.pump(const Duration(seconds: 1));
+          snapshotErrorShown = tester.any(find.textContaining('无法创建图库快照'));
+        }
+        expect(snapshotErrorShown, isTrue);
+
+        expect(exportService.batches, hasLength(1));
+        expect(exportService.batches.single.itemIds, [second.id]);
+        expect(destination.savedPaths, [second.outputPath]);
+        expect(overrides.failuresRemaining, 0);
+        expect(find.textContaining('1 项完整保存'), findsWidgets);
+        expect(find.textContaining('1 项未完整保存'), findsWidgets);
+        expect(find.textContaining('无法创建图库快照'), findsWidgets);
+        final leftovers = Directory('${temp.path}/out')
+            .listSync(recursive: true)
+            .whereType<Directory>()
+            .where(
+              (dir) => dir.uri.pathSegments.any(
+                (part) => part.startsWith('.xdremux-gallery-'),
+              ),
+            );
+        expect(leftovers, isEmpty);
+        expect(first.errorMessage, isNull);
+        expect(second.errorMessage, isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+    skip: !oppoStill.existsSync(),
+  );
 
   testWidgets(
     'queued gallery writes keep both versions when a redo replaces the same JPEG',
