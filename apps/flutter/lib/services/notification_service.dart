@@ -83,6 +83,7 @@ class NotificationService {
     required int converted,
     required int skipped,
     required int failed,
+    int cancelled = 0,
     int failedUnsupported = 0,
   }) async {
     if (!_initialized) return;
@@ -98,18 +99,24 @@ class NotificationService {
             : t('，失败 $failed 个', ', failed $failed'),
       );
     }
+    if (cancelled > 0) {
+      body.write(t('，取消 $cancelled 个', ', cancelled $cancelled'));
+    }
+    final title = cancelled > 0 && converted == 0 && failed == 0
+        ? t('XDRemux 转换已取消', 'XDRemux conversion cancelled')
+        : t('XDRemux 转换完成', 'XDRemux conversion complete');
     try {
       if (PlatformX.isOhos) {
         await _ohosChannel.invokeMethod<void>('show', {
           'id': 0,
-          'title': t('XDRemux 转换完成', 'XDRemux conversion complete'),
+          'title': title,
           'body': body.toString(),
         });
         return;
       }
       await _plugin.show(
         0,
-        t('XDRemux 转换完成', 'XDRemux conversion complete'),
+        title,
         body.toString(),
         NotificationDetails(
           android: AndroidNotificationDetails(

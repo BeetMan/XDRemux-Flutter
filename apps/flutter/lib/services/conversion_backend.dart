@@ -12,28 +12,36 @@ class ConversionRequest {
   final String id;
   final ConversionBackend backend;
   final OutputMode outputMode;
+  final OutputContainer outputContainer;
+  final int jpegQuality;
   final String inputPath;
   final String outputPath;
   final int oppoCompat;
   final int oppoCameraTail;
   final bool applePhotographicStyles;
   final bool applePortrait;
+  final bool gainMap444;
   final bool applePhotographicStyles3;
   final AppleWatermarkPolicy appleWatermarkPolicy;
+  final String? hevcEncoder;
   final int progressHandle;
 
   const ConversionRequest({
     required this.id,
     required this.backend,
     this.outputMode = OutputMode.oppo,
+    this.outputContainer = OutputContainer.heic,
+    this.jpegQuality = 95,
     required this.inputPath,
     required this.outputPath,
     required this.oppoCompat,
     required this.oppoCameraTail,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
+    this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
     this.appleWatermarkPolicy = AppleWatermarkPolicy.preserve,
+    this.hevcEncoder,
     this.progressHandle = 0,
   });
 }
@@ -57,6 +65,8 @@ class BackendConversionResult {
   final String? family;
   final double edrScale;
   final double gainMapMax;
+  final String? styles3Inference;
+  final int? styles3PeopleCount;
   final String? errorMessage;
 
   const BackendConversionResult({
@@ -68,6 +78,8 @@ class BackendConversionResult {
     this.family,
     this.edrScale = 0,
     this.gainMapMax = 0,
+    this.styles3Inference,
+    this.styles3PeopleCount,
     this.errorMessage,
   });
 
@@ -88,6 +100,8 @@ class BackendConversionResult {
     bool? success,
     bool? cancelled,
     bool? outputValid,
+    String? styles3Inference,
+    int? styles3PeopleCount,
     String? errorMessage,
   }) {
     return BackendConversionResult(
@@ -99,6 +113,8 @@ class BackendConversionResult {
       family: family,
       edrScale: edrScale,
       gainMapMax: gainMapMax,
+      styles3Inference: styles3Inference ?? this.styles3Inference,
+      styles3PeopleCount: styles3PeopleCount ?? this.styles3PeopleCount,
       errorMessage: errorMessage ?? this.errorMessage,
     );
   }
@@ -111,6 +127,8 @@ class BackendConversionResult {
     'family': family,
     'edrScale': edrScale,
     'gainMapMax': gainMapMax,
+    if (styles3Inference != null) 'styles3Inference': styles3Inference,
+    if (styles3PeopleCount != null) 'styles3PeopleCount': styles3PeopleCount,
     'errorMessage': errorMessage,
     'backend': backend.name,
   };
@@ -125,9 +143,15 @@ abstract class ConversionBackendAdapter {
 
   BackendProgress readProgress(ConversionRequest request);
 
+  /// Whether the file already is the result of a request for these layers.
+  ///
+  /// A queue asks before it skips a photo, and again before it accepts what
+  /// a run wrote.
   Future<bool> verifyOutput(
     String path, {
+    OutputContainer outputContainer = OutputContainer.heic,
     bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
     bool applePortrait = false,
   });
 
@@ -141,6 +165,38 @@ abstract class ConversionBackendAdapter {
 /// progress handles are intentionally unchanged from the v0.2.x path.
 class RustConversionBackend implements ConversionBackendAdapter {
   final Set<String> _cancelledRequests = <String>{};
+  final Map<String, int> _activeHandles = <String, int>{};
+
+  /// The option names the core's pipeline and plan share.
+  static String oppoCompatName(int value) => _oppoCompatName(value);
+
+  static String oppoCameraTailName(int value) => _oppoCameraTailName(value);
+
+  static String _oppoCompatName(int value) => switch (value.clamp(0, 6)) {
+    0 => 'off',
+    1 => 'auto',
+    2 => 'on',
+    3 => 'tail',
+    4 => 'iso',
+    5 => 'isoNoLocal',
+    6 => 'isoGraph',
+    _ => 'off',
+  };
+
+  static String _oppoCameraTailName(int value) => switch (value) {
+    255 => 'automatic',
+    0 => 'off',
+    1 => 'watermark',
+    2 => 'compact',
+    3 => 'preserve',
+    4 => 'preserveWithoutPortrait',
+    5 => 'preserveWithoutPortraitOrPrivateHdr',
+    6 => 'preserveWithoutPrivateUhdr',
+    7 => 'preserveWithoutPrivateHdr',
+    8 => 'preserveNoUhdr',
+    9 => 'preserveNoHdr',
+    _ => 'automatic',
+  };
 
   @override
   ConversionBackend get backend => ConversionBackend.rust;
@@ -155,6 +211,9 @@ class RustConversionBackend implements ConversionBackendAdapter {
       );
     }
 
+    final gainMap444 = request.outputMode == OutputMode.apple &&
+        request.outputContainer == OutputContainer.heic &&
+        request.gainMap444;
     final effectiveOppoCompat = request.outputMode == OutputMode.apple
         ? 0
         : request.oppoCompat;
@@ -165,6 +224,70 @@ class RustConversionBackend implements ConversionBackendAdapter {
     // style-editing UI driver), so emit it whenever PS3 output is requested.
     final effectiveStyles =
         request.applePhotographicStyles || request.applePhotographicStyles3;
+    // Photographic Styles 3 and dual-layer HDR JPEG both use the unified Rust
+    // pipeline so conversion, readback verification, and atomic publication
+    // happen in one transactional pass.
+    if (request.applePhotographicStyles3 ||
+        request.outputContainer == OutputContainer.jpeg) {
+      if (request.progressHandle != 0) {
+        _activeHandles[request.id] = request.progressHandle;
+      }
+      final isJpeg = request.outputContainer == OutputContainer.jpeg;
+      final result = await (() async {
+        try {
+          return await Isolate.run(() {
+            final report = XdRemuxFFI.convertPipeline(
+              request.inputPath,
+              request.outputPath,
+              outputMode: request.outputMode == OutputMode.apple ? 'apple' : 'oppo',
+              outputContainer: request.outputContainer.wire,
+              jpegQuality: request.jpegQuality,
+              oppoCompatibility: _oppoCompatName(effectiveOppoCompat),
+              oppoCameraTail: _oppoCameraTailName(
+                isJpeg ? 255 : effectiveOppoCameraTail,
+              ),
+              applePhotographicStyles: isJpeg ? false : effectiveStyles,
+              gainMap444: gainMap444,
+              applePhotographicStyles3:
+                  isJpeg ? false : request.applePhotographicStyles3,
+              applePortrait: isJpeg ? false : request.applePortrait,
+              hevcEncoder: request.hevcEncoder,
+              progressHandle: request.progressHandle,
+            );
+            final cancelled = report['cancelled'] == true;
+            final success = report['success'] == true;
+            return BackendConversionResult(
+              backend: ConversionBackend.rust,
+              success: success,
+              cancelled: cancelled,
+              outputValid: report['outputValid'] as bool?,
+              mode: report['mode'] as String?,
+              family: report['family'] as String?,
+              edrScale: (report['edrScale'] as num?)?.toDouble() ?? 0,
+              gainMapMax: (report['gainMapMax'] as num?)?.toDouble() ?? 0,
+              styles3Inference: report['styles3Inference'] as String?,
+              styles3PeopleCount: (report['styles3PeopleCount'] as num?)?.toInt(),
+              errorMessage: cancelled
+                  ? t('转换已取消', 'Conversion cancelled')
+                  : report['errorMessage'] as String?,
+            );
+          });
+        } finally {
+          _activeHandles.remove(request.id);
+        }
+      })();
+      if (_cancelledRequests.remove(request.id) || result.cancelled) {
+        return result.copyWith(
+          success: false,
+          cancelled: true,
+          errorMessage: t('转换已取消', 'Conversion cancelled'),
+        );
+      }
+      return result;
+    }
+
+    // Ordinary export and Styles 2 stay on the existing single-layer convert
+    // path and never start Styles 3 texture inference.
     final result = await Isolate.run(() {
       final ffiResult = request.progressHandle != 0
           ? XdRemuxFFI.convertWithProgress(
@@ -174,6 +297,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               oppoCompat: effectiveOppoCompat,
               oppoCameraTail: effectiveOppoCameraTail,
               applePhotographicStyles: effectiveStyles,
+              gainMap444: gainMap444,
               applePhotographicStyles3: request.applePhotographicStyles3,
               applePortrait: request.applePortrait,
             )
@@ -183,6 +307,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               oppoCompat: effectiveOppoCompat,
               oppoCameraTail: effectiveOppoCameraTail,
               applePhotographicStyles: effectiveStyles,
+              gainMap444: gainMap444,
               applePhotographicStyles3: request.applePhotographicStyles3,
               applePortrait: request.applePortrait,
             );
@@ -229,41 +354,8 @@ class RustConversionBackend implements ConversionBackendAdapter {
       );
     }
 
-    // Photographic Styles 3: post-process the output to carry a Standard
-    // texture_styles item plus the 12 semantic part-matte placeholders so
-    // Photos offers texture/grain editing on it.
-    if (request.applePhotographicStyles3) {
-      final injected = XdRemuxFFI.injectTextureStyles(
-        request.outputPath,
-        request.outputPath,
-        _grainSeedFor(request.inputPath),
-      );
-      if (!injected) {
-        return result.copyWith(
-          success: false,
-          errorMessage: t('PS3 texture_styles 注入失败', 'PS3 texture_styles injection failed'),
-        );
-      }
-      final mattes = XdRemuxFFI.injectSemanticMattes(
-        request.outputPath,
-        request.outputPath,
-      );
-      if (!mattes) {
-        return result.copyWith(
-          success: false,
-          errorMessage: t('PS3 语义分区 matte 注入失败', 'PS3 semantic matte injection failed'),
-        );
-      }
-    }
+    // Photographic Styles 3 is now handled inside the single-pass pipeline above.
     return result.copyWith(outputValid: true);
-  }
-
-  int _grainSeedFor(String inputPath) {
-    var h = 0;
-    for (final c in inputPath.codeUnits) {
-      h = (h * 31 + c) & 0x7fffffff;
-    }
-    return h;
   }
 
   @override
@@ -278,22 +370,29 @@ class RustConversionBackend implements ConversionBackendAdapter {
   @override
   Future<bool> verifyOutput(
     String path, {
+    OutputContainer outputContainer = OutputContainer.heic,
     bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
     bool applePortrait = false,
   }) async {
-    var valid = XdRemuxFFI.verifyOutput(path);
-    if (applePhotographicStyles) {
-      valid = valid && XdRemuxFFI.verifyStylesOutput(path);
+    if (outputContainer == OutputContainer.jpeg) {
+      return XdRemuxFFI.verifyHdrJpegOutput(path);
     }
-    if (applePortrait) {
-      valid = valid && XdRemuxFFI.verifyPortraitOutput(path);
-    }
-    return valid;
+    return XdRemuxFFI.carriesRequestedOutput(
+      path,
+      applePhotographicStyles: applePhotographicStyles,
+      applePhotographicStyles3: applePhotographicStyles3,
+      applePortrait: applePortrait,
+    );
   }
 
   @override
   void cancel(String requestId) {
     _cancelledRequests.add(requestId);
+    final handle = _activeHandles[requestId];
+    if (handle != null && handle != 0) {
+      XdRemuxFFI.progressCancel(handle);
+    }
   }
 }
 
@@ -403,9 +502,14 @@ class SwiftConversionBackend implements ConversionBackendAdapter {
   @override
   Future<bool> verifyOutput(
     String path, {
+    OutputContainer outputContainer = OutputContainer.heic,
     bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
     bool applePortrait = false,
   }) async {
+    if (outputContainer == OutputContainer.jpeg) return false;
+    // Photographic Styles 3 is written by the Rust engine only, so the
+    // Swift channel is never asked about it.
     try {
       return await _channel.invokeMethod<bool>('verifyOutput', {
             'path': path,

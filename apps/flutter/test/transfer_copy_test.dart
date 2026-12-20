@@ -103,6 +103,14 @@ void main() {
       expect(await File(first['path'] as String).length(), jpeg.length);
       final output = ConversionConfig().outputPathFor(first['path'] as String);
       expect(output, startsWith(first['outputDirectory'] as String));
+      final mobileFallbackOutput = ConversionConfig().outputPathFor(
+        first['path'] as String,
+        fallbackDir: '${temp.path}/mobile-output',
+      );
+      expect(
+        mobileFallbackOutput,
+        startsWith(first['outputDirectory'] as String),
+      );
       expect(
         output,
         isNot(startsWith(File(first['path'] as String).parent.path)),

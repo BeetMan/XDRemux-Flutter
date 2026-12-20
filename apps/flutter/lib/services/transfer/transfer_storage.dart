@@ -20,10 +20,12 @@ class TransferStorageItem {
     required this.signature,
     this.reason,
     this.hash,
+    this.members = const [],
   });
   final String id, name, kind, signature;
   final int bytes;
   final String? reason, hash;
+  final List<String> members;
   bool get canClean => reason == null;
 }
 
@@ -94,6 +96,10 @@ Future<Set<String>?> _protected(String root, Set<String> retained) async {
             return null;
           }
           paths.add(_normalized(row['inputPath'] as String));
+          final moviePath = row['appleLiveMoviePath'];
+          if (moviePath is String && moviePath.isNotEmpty) {
+            paths.add(_normalized(moviePath));
+          }
           observed++;
         }
       }
@@ -144,36 +150,44 @@ Future<TransferStorageItem> _copyItem(
     final text = await marker.readAsString();
     final data = jsonDecode(text) as Map;
     final id = bucket.replaceFirst(trash ? 'transfer-trash-' : 'transfer-', '');
-    final name = data['name'];
     if (data['id'] != id ||
-        name is! String ||
-        !transferSafeName(name) ||
-        !transferImageName(name) ||
-        data['size'] is! int ||
-        data['size'] < 0 ||
         data['sha256'] is! String ||
         !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(data['sha256'] as String)) {
       return blocked();
     }
+    final members = transferCopyMembers(data);
+    final names = members.map((member) => member.name).toList();
     if (children.any(
-          (entry) =>
-              entry is! File ||
-              !['receipt.json', name].contains(entry.uri.pathSegments.last),
-        ) ||
-        children.length > 2) {
+      (entry) =>
+          entry is! File ||
+          ![
+            'receipt.json',
+            'receipt.json.tmp',
+            ...names,
+          ].contains(entry.uri.pathSegments.last),
+    )) {
       return blocked();
     }
-    final payload = File('${directory.path}/$name');
-    final exists = await _plain(payload.path, FileSystemEntityType.file);
-    if (!exists && !trash) return blocked();
-    final bytes = exists ? await payload.length() : 0;
-    final validSize = !exists || bytes == data['size'];
-    // A retained reference may use an older support-directory alias. Retaining
-    // the same immutable receipt bucket/name across roots is conservative.
-    final suffix = '/$bucket/$name';
-    final referenceSuffix = Platform.isWindows ? suffix.toLowerCase() : suffix;
+
+    var bytes = 0;
+    var validSize = true;
+    for (final member in members) {
+      final payload = File('${directory.path}/${member.name}');
+      final exists = await _plain(payload.path, FileSystemEntityType.file);
+      if (!exists && !trash && members.length == 1) return blocked();
+      if (exists) {
+        final length = await payload.length();
+        bytes += length;
+        validSize &= length == member.size;
+      }
+    }
+    final originalBucket = 'transfer-$id';
+    final suffixes = names.map((name) {
+      final suffix = '/$originalBucket/$name';
+      return Platform.isWindows ? suffix.toLowerCase() : suffix;
+    });
     final queued =
-        protected?.any((path) => path.endsWith(referenceSuffix)) == true;
+        protected?.any((path) => suffixes.any(path.endsWith)) == true;
     // An ACK only hands the copy to the queue. Once neither the live queue nor
     // a readable checkpoint references it (batch finished, queue cleared, app
     // restarted), nothing ever will again and it would otherwise leak.
@@ -183,19 +197,22 @@ Future<TransferStorageItem> _copyItem(
     final reason = queued
         ? 'queue'
         : protected == null ||
-              !validSize ||
+              (!validSize && members.length == 1) ||
               !(acknowledged ||
                   (state == 'prepared' && data['queueId'] == null))
         ? 'unknown'
         : null;
     return TransferStorageItem(
       id: 'copy:$bucket',
-      name: name,
+      name: data['name'] as String,
       bytes: bytes,
       kind: 'copy',
       signature: sha256.convert(utf8.encode(text)).toString(),
       reason: reason,
-      hash: (data['sha256'] as String).toLowerCase(),
+      hash: members.length == 1
+          ? (data['sha256'] as String).toLowerCase()
+          : null,
+      members: names,
     );
   } catch (_) {
     return blocked();
@@ -255,40 +272,72 @@ Future<TransferStorageCleanup> cleanTransferCopies(
         throw const TransferException('source_changed');
       }
       var directory = Directory('$root/xdremux_checkpoint_inputs/$bucket');
-      final payload = File('${directory.path}/${fresh.name}');
-      if (fresh.hash != null &&
-          await payload.exists() &&
-          (await sha256.bind(payload.openRead()).first).toString() !=
-              fresh.hash) {
-        throw const TransferException('checksum_mismatch');
-      }
+      await _verifyLegacyCopy(directory, fresh);
       if (!bucket.startsWith('transfer-trash-')) {
-        final trash = bucket.replaceFirst('transfer-', 'transfer-trash-');
-        final target = '${directory.parent.path}/$trash';
-        if (await FileSystemEntity.type(target, followLinks: false) !=
-            FileSystemEntityType.notFound) {
-          throw const TransferException('busy');
-        }
-        directory = await directory.rename(target);
-        key = 'copy:$trash';
+        directory = await _moveToTrash(directory, bucket);
+        key =
+            'copy:${directory.uri.pathSegments.where((part) => part.isNotEmpty).last}';
       }
-      // Every child was validated above. No recursive deletion or traversal.
-      final data = File('${directory.path}/${fresh.name}');
-      if (fresh.hash != null &&
-          await _plain(data.path, FileSystemEntityType.file)) {
-        await data.delete();
-      }
-      final marker = File('${directory.path}/receipt.json');
-      if (await _plain(marker.path, FileSystemEntityType.file)) {
-        await marker.delete();
-      }
-      await directory.delete();
+      await _deleteCopy(directory, fresh);
       result.deleted.add(item.id);
     } catch (error) {
       result.failed[key] = error is TransferException ? error.code : 'io';
     }
   }
   return result;
+}
+
+Future<void> _verifyLegacyCopy(
+  Directory directory,
+  TransferStorageItem item,
+) async {
+  final payload = File('${directory.path}/${item.name}');
+  if (item.hash != null &&
+      await payload.exists() &&
+      (await sha256.bind(payload.openRead()).first).toString() != item.hash) {
+    throw const TransferException('checksum_mismatch');
+  }
+}
+
+Future<Directory> _moveToTrash(Directory directory, String bucket) async {
+  final trash = bucket.replaceFirst('transfer-', 'transfer-trash-');
+  final target = '${directory.parent.path}/$trash';
+  if (await FileSystemEntity.type(target, followLinks: false) !=
+      FileSystemEntityType.notFound) {
+    throw const TransferException('busy');
+  }
+  return directory.rename(target);
+}
+
+Future<void> _deleteCopy(Directory directory, TransferStorageItem item) async {
+  for (final name in [...item.members, 'receipt.json.tmp', 'receipt.json']) {
+    final file = File('${directory.path}/$name');
+    if (await _plain(file.path, FileSystemEntityType.file)) await file.delete();
+  }
+  await directory.delete();
+}
+
+/// Call while holding input access, after removing persisted queue references.
+Future<void> cleanReleasedTransferCopy(
+  String path,
+  Set<String> retained,
+) async {
+  final directory = File(path).parent;
+  final inputs = directory.parent;
+  final bucket = directory.uri.pathSegments.where((p) => p.isNotEmpty).last;
+  if (!_bucket.hasMatch(bucket) ||
+      bucket.startsWith('transfer-trash-') ||
+      inputs.uri.pathSegments.where((p) => p.isNotEmpty).last !=
+          'xdremux_checkpoint_inputs') {
+    return;
+  }
+  final root = inputs.parent.path;
+  final item = await _copyItem(root, bucket, await _protected(root, retained));
+  if (!item.canClean ||
+      !item.members.contains(File(path).uri.pathSegments.last)) {
+    return;
+  }
+  await _deleteCopy(await _moveToTrash(directory, bucket), item);
 }
 
 Future<List<TransferStorageItem>> _scanInWorker(

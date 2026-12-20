@@ -3,6 +3,16 @@ import XCTest
 @testable import XDRemuxModel
 
 final class ConversionConfigTests: XCTestCase {
+    func testGainMap444RequiresAppleHEIC() throws {
+        var config = try JSONDecoder().decode(ConversionConfig.self, from: Data("{}".utf8))
+        XCTAssertFalse(config.gainMap444)
+        config.gainMap444 = true
+        XCTAssertEqual(config.rustConfig.strictTmap, 0)
+        config.outputMode = .apple
+        let restored = try JSONDecoder().decode(ConversionConfig.self, from: JSONEncoder().encode(config))
+        XCTAssertEqual(restored.rustConfig.strictTmap, 0x80)
+    }
+
     func testDefaultsMatchDart() {
         let c = ConversionConfig()
         // The one deliberate difference from the Dart defaults: the Apple

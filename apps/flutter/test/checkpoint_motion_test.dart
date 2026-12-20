@@ -10,6 +10,40 @@ import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 
 void main() {
+  test('managed Live Photo output paths keep same-name receipts separate', () {
+    const ids = [
+      '33333333-3333-4333-8333-333333333333',
+      '44444444-4444-4444-8444-444444444444',
+    ];
+    final root = Directory.systemTemp.path;
+    final config = ConversionConfig();
+    for (final custom in [null, '$root/custom']) {
+      config.outputDirectory = custom;
+      for (final id in ids) {
+        final original =
+            '$root/xdremux_checkpoint_inputs/transfer-$id/IMG_3715.HEIC';
+        final output = config.outputPathFor(
+          original,
+          fallbackDir: '$root/mobile',
+          hasAppleLiveMovie: true,
+          managedTransferLivePhoto: true,
+          appleLivePhotoMode: AppleLivePhotoMode.googleJpeg,
+        );
+        expect(
+          File(output).parent.uri.pathSegments.where((p) => p.isNotEmpty).last,
+          id,
+        );
+        expect(File(output).uri.pathSegments.last, 'IMG_3715_MP.jpg');
+        expect(
+          File(
+            output,
+          ).parent.parent.uri.pathSegments.where((p) => p.isNotEmpty).last,
+          custom == null ? 'xdremux_transfer_outputs' : 'custom',
+        );
+      }
+    }
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('Live composition refuses to overwrite its original source', () async {
     await expectLater(
@@ -18,61 +52,80 @@ void main() {
     );
   });
 
-  test('Huawei Live FFI preserves source and produces a valid pair on retry', () async {
-    const path = r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic';
-    if (!File(path).existsSync()) return;
-    const channel = MethodChannel('plugins.flutter.io/path_provider');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async => Directory.systemTemp.path);
-    final temp = await Directory.systemTemp.createTemp('xdremux-live-test-');
-    try {
-      // Intentionally put source and output in the same directory, matching
-      // desktop's default workflow and exercising the old overwrite bug.
-      final input = '${temp.path}${Platform.pathSeparator}source.heic';
-      final output = '${temp.path}${Platform.pathSeparator}source_iso.heic';
-      final movie = '${temp.path}${Platform.pathSeparator}source_iso.mov';
-      final original = await File(path).readAsBytes();
-      await File(input).writeAsBytes(original);
-      await File(input).copy(output);
-      for (var attempt = 0; attempt < 2; attempt++) {
-        await MotionPhotoService.composeLivePhoto(input, output);
-        expect(XdRemuxFFI.livePhotoPairValid(output, movie), isTrue);
-        expect(await File(input).readAsBytes(), original);
-        expect(File('${temp.path}${Platform.pathSeparator}source_iso 2.mov').existsSync(), isFalse);
-      }
-      final direct = XdRemuxFFI.makeLivePhoto(input, output, temp.path);
-      expect(direct['success'], isFalse);
-      expect(await File(input).readAsBytes(), original);
-    } finally {
-      await temp.delete(recursive: true);
+  test(
+    'Huawei Live FFI preserves source and produces a valid pair on retry',
+    () async {
+      const path =
+          r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic';
+      if (!File(path).existsSync()) return;
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null);
-    }
-  });
+          .setMockMethodCallHandler(
+            channel,
+            (call) async => Directory.systemTemp.path,
+          );
+      final temp = await Directory.systemTemp.createTemp('xdremux-live-test-');
+      try {
+        // Intentionally put source and output in the same directory, matching
+        // desktop's default workflow and exercising the old overwrite bug.
+        final input = '${temp.path}${Platform.pathSeparator}source.heic';
+        final output = '${temp.path}${Platform.pathSeparator}source_iso.heic';
+        final movie = '${temp.path}${Platform.pathSeparator}source_iso.mov';
+        final original = await File(path).readAsBytes();
+        await File(input).writeAsBytes(original);
+        await File(input).copy(output);
+        for (var attempt = 0; attempt < 2; attempt++) {
+          await MotionPhotoService.composeLivePhoto(input, output);
+          expect(XdRemuxFFI.livePhotoPairValid(output, movie), isTrue);
+          expect(await File(input).readAsBytes(), original);
+          expect(
+            File(
+              '${temp.path}${Platform.pathSeparator}source_iso 2.mov',
+            ).existsSync(),
+            isFalse,
+          );
+        }
+        final direct = XdRemuxFFI.makeLivePhoto(input, output, temp.path);
+        expect(direct['success'], isFalse);
+        expect(await File(input).readAsBytes(), original);
+      } finally {
+        await temp.delete(recursive: true);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
 
   group('Checkpoint motion-photo round-trip', () {
-    test('fresh checkpoint preserves all terminal states and Huawei skip reason', () {
-      final queue = [for (final status in QueueItemStatus.values)
-        QueueItem(
-          id: status.name, inputPath: '/${status.name}.heic',
-          outputPath: '/out/${status.name}.heic', status: status,
-          huaweiHdr: true, policyReason: 'Native HDR needs no conversion',
-          motionPhotoMode: MotionPhotoMode.stillAndVideo,
-        ),
-      ];
-      final items = CheckpointService.createItemsFromQueue(queue);
-      for (var i = 0; i < queue.length; i++) {
-        final item = CheckpointItem.fromJson(items[i].toJson());
-        final state = queue[i].status;
-        expect(item.status.name, switch (state) {
-          QueueItemStatus.running || QueueItemStatus.cancelled => 'pending',
-          _ => state.name,
-        });
-        expect(item.policyReason, 'Native HDR needs no conversion');
-        expect(item.huaweiHdr, isTrue);
-        expect(item.motionPhotoMode, 'stillAndVideo');
-      }
-    });
+    test(
+      'fresh checkpoint preserves all terminal states and Huawei skip reason',
+      () {
+        final queue = [
+          for (final status in QueueItemStatus.values)
+            QueueItem(
+              id: status.name,
+              inputPath: '/${status.name}.heic',
+              outputPath: '/out/${status.name}.heic',
+              status: status,
+              huaweiHdr: true,
+              policyReason: 'Native HDR needs no conversion',
+              motionPhotoMode: MotionPhotoMode.stillAndVideo,
+            ),
+        ];
+        final items = CheckpointService.createItemsFromQueue(queue);
+        for (var i = 0; i < queue.length; i++) {
+          final item = CheckpointItem.fromJson(items[i].toJson());
+          final state = queue[i].status;
+          expect(item.status.name, switch (state) {
+            QueueItemStatus.running || QueueItemStatus.cancelled => 'pending',
+            _ => state.name,
+          });
+          expect(item.policyReason, 'Native HDR needs no conversion');
+          expect(item.huaweiHdr, isTrue);
+          expect(item.motionPhotoMode, 'stillAndVideo');
+        }
+      },
+    );
 
     test('CheckpointItem persists motion photo fields', () {
       final item = CheckpointItem(
@@ -85,6 +138,8 @@ void main() {
         captureModeFolderName: '人像',
         classificationStatus: null,
         hdrKind: 'x7',
+        sourcePortrait: true,
+        sourceStyles: 2,
         family: 'x7',
         motionPhoto: const {
           'kind': 'oppoLivePhotoDualStream',
@@ -101,6 +156,8 @@ void main() {
       expect(restored.captureModeKey, 'portrait');
       expect(restored.captureModeFolderName, '人像');
       expect(restored.hdrKind, 'x7');
+      expect(restored.sourcePortrait, isTrue);
+      expect(restored.sourceStyles, 2);
       expect(restored.motionPhoto, isNotNull);
       expect(restored.motionPhoto!['kind'], 'oppoLivePhotoDualStream');
       expect(restored.motionPhoto!['streamCount'], 2);
@@ -109,10 +166,7 @@ void main() {
     });
 
     test('CheckpointItem without motion fields defaults to livePhotoPair', () {
-      final item = CheckpointItem(
-        inputPath: '/a.heic',
-        outputPath: '/b.heic',
-      );
+      final item = CheckpointItem(inputPath: '/a.heic', outputPath: '/b.heic');
       final restored = CheckpointItem.fromJson(item.toJson());
       expect(restored.motionPhoto, isNull);
       expect(restored.motionPhotoMode, 'livePhotoPair');
@@ -157,6 +211,71 @@ void main() {
       );
     });
 
+    test('redo result artifact fields round-trip for split motion outputs', () {
+      final item = CheckpointItem(
+        inputPath: '/in/motion.heic',
+        outputPath: '/out/motion-new.heic',
+        status: CheckpointItemStatus.pending,
+        redoPending: true,
+        redoResultPath: '/out/motion-old.heic',
+        completedPhotoOptions: const PhotoOptions(
+          outputTarget: OutputTarget.hdrJpeg,
+          jpegQuality: 88,
+        ),
+        publishedOutputPaths: const [
+          '/out/motion-old.heic',
+          '/out/motion-old.motion.mp4',
+        ],
+      );
+      final restored = CheckpointItem.fromJson(
+        jsonDecode(jsonEncode(item.toJson())) as Map<String, dynamic>,
+      );
+      expect(restored.redoPending, isTrue);
+      expect(restored.redoResultPath, '/out/motion-old.heic');
+      expect(restored.redoResultUsesInput, isFalse);
+      expect(
+        restored.completedPhotoOptions?.outputTarget,
+        OutputTarget.hdrJpeg,
+      );
+      expect(restored.completedPhotoOptions?.jpegQuality, 88);
+      expect(restored.publishedOutputPaths, [
+        '/out/motion-old.heic',
+        '/out/motion-old.motion.mp4',
+      ]);
+    });
+
+    test('skipped Live Photo retains its published bundle path', () {
+      final checkpoint = Checkpoint(
+        header: CheckpointHeader(
+          configHash: 'abc',
+          totalJobs: 1,
+          startedAt: DateTime.utc(2026),
+          appVersion: '0.5.0',
+        ),
+        items: [
+          CheckpointItem(
+            inputPath: '/in/a.heic',
+            outputPath: '/out/a.heic',
+            status: CheckpointItemStatus.pending,
+          ),
+        ],
+      );
+      CheckpointService.updateItemStatus(
+        checkpoint,
+        QueueItem(
+          id: 'a',
+          inputPath: '/in/a.heic',
+          outputPath: '/out/a.pvt/a.heic',
+          appleLiveMoviePath: '/in/a.mov',
+          appleLivePhotoMode: AppleLivePhotoMode.appleLivePhoto,
+        ),
+        CheckpointItemStatus.skippedExisting,
+      );
+      final restored = Checkpoint.fromJsonl(checkpoint.toJsonl())!.items.single;
+      expect(restored.status, CheckpointItemStatus.skippedExisting);
+      expect(restored.outputPath, '/out/a.pvt/a.heic');
+    });
+
     test('old checkpoint JSONL without new fields still restores', () {
       final legacy = jsonEncode({
         'type': 'item',
@@ -165,6 +284,8 @@ void main() {
         'status': 'converted',
         'inputSize': 1,
         'inputMtimeMs': 2,
+        'motionPhotoMode': 'stillAndVideo',
+        'appleLivePhotoMode': 'appleLivePhoto',
       });
       final restored = Checkpoint.fromJsonl(
         '{"type":"header","configHash":"h","totalJobs":1,'
@@ -173,7 +294,10 @@ void main() {
       );
       expect(restored, isNotNull);
       expect(restored!.items.single.status, CheckpointItemStatus.converted);
-      expect(restored.items.single.motionPhotoMode, 'livePhotoPair');
+      expect(restored.items.single.motionPhotoMode, 'stillAndVideo');
+      expect(restored.items.single.photoOptions, isNull);
+      expect(restored.items.single.motionPhotoModeOverride, isNull);
+      expect(restored.items.single.appleLivePhotoModeOverride, isNull);
     });
 
     test('MotionPhotoSummary round-trips all rich stream and audio fields', () {
@@ -222,29 +346,36 @@ void main() {
       expect(restored.secondaryHeight, 1440);
     });
 
-    test('MotionPhotoService inspects real OPPO Find X10 live photo if present', () async {
-      const sample = r'C:\Users\Beet\Desktop\Find X10\IMG20260910130211.jpg';
-      if (!File(sample).existsSync()) return;
+    test(
+      'MotionPhotoService inspects real OPPO Find X10 live photo if present',
+      () async {
+        const sample = r'C:\Users\Beet\Desktop\Find X10\IMG20260910130211.jpg';
+        if (!File(sample).existsSync()) return;
 
-      final summary = await MotionPhotoService.inspect(sample);
-      expect(summary, isNotNull);
-      expect(summary!.kind, 'oppoLivePhoto');
-      expect(summary.isDualStream, isTrue);
-      expect(summary.videoWidth, 3840);
-      expect(summary.videoHeight, 2880);
-      expect(summary.resolutionLabel, contains('3840×2880'));
-    });
+        final summary = await MotionPhotoService.inspect(sample);
+        expect(summary, isNotNull);
+        expect(summary!.kind, 'oppoLivePhoto');
+        expect(summary.isDualStream, isTrue);
+        expect(summary.videoWidth, 3840);
+        expect(summary.videoHeight, 2880);
+        expect(summary.resolutionLabel, contains('3840×2880'));
+      },
+    );
 
-    test('MotionPhotoService inspects real Huawei Mate 70 motion photo if present', () async {
-      const sample = r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic';
-      if (!File(sample).existsSync()) return;
+    test(
+      'MotionPhotoService inspects real Huawei Mate 70 motion photo if present',
+      () async {
+        const sample =
+            r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic';
+        if (!File(sample).existsSync()) return;
 
-      final summary = await MotionPhotoService.inspect(sample);
-      expect(summary, isNotNull);
-      expect(summary!.kind, 'huaweiOpenHarmonyMotionPhoto');
-      expect(summary.videoBytes, greaterThan(0));
-      expect(summary.stillBytes, greaterThan(0));
-    });
+        final summary = await MotionPhotoService.inspect(sample);
+        expect(summary, isNotNull);
+        expect(summary!.kind, 'huaweiOpenHarmonyMotionPhoto');
+        expect(summary.videoBytes, greaterThan(0));
+        expect(summary.stillBytes, greaterThan(0));
+      },
+    );
 
     test('CheckpointItem persists huawei fields', () {
       final item = CheckpointItem(
@@ -253,7 +384,10 @@ void main() {
         status: CheckpointItemStatus.pending,
         huaweiHdr: true,
         huaweiHasXtstyle: true,
-        huaweiPortrait: const {'classification': 'huawei-portrait', 'safeToTransform': true},
+        huaweiPortrait: const {
+          'classification': 'huawei-portrait',
+          'safeToTransform': true,
+        },
         motionPhoto: const {
           'kind': 'huaweiOpenHarmonyMotionPhoto',
           'stillBytes': 2854016,

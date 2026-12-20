@@ -14,78 +14,127 @@ class LivePhotoParts {
   final String movie;
 }
 
-/// Unpacks a received [name] (`<stem>.pvt.zip`, read from [zipPath]) into
-/// `[directory]/<stem>.pvt`. Only flat entries under that one folder are
-/// accepted, and the bundle must hold exactly one still and one MOV.
+/// Unpacks a received archive as its original .pvt folder.
 Future<LivePhotoParts> extractLivePhotoZip(
   String zipPath,
   String directory,
   String name,
-) async {
-  final bundleName = name.substring(0, name.length - '.zip'.length);
-  final bundle = '$directory${Platform.pathSeparator}$bundleName';
-  if (FileSystemEntity.typeSync(bundle) != FileSystemEntityType.notFound) {
-    throw const TransferException('already_exists');
+) => _extract(zipPath, directory, name, queue: false);
+
+Future<int> livePhotoQueueBytes(String zipPath, String name) => Isolate.run(() {
+  final input = InputFileStream(zipPath);
+  try {
+    final (_, still, movie) = _readBundle(input, name, queue: true);
+    return still.size + movie.size;
+  } finally {
+    input.closeSync();
   }
-  final names = await Isolate.run(() {
-    final input = InputFileStream(zipPath);
-    try {
-      final archive = ZipDecoder().decodeStream(input);
-      final files = <ArchiveFile>[];
-      for (final entry in archive) {
-        final parts = entry.name.split('/');
-        if (!entry.isFile) {
-          if (parts.where((p) => p.isNotEmpty).join('/') != bundleName) {
-            throw const TransferException('invalid_live_photo');
-          }
-          continue;
-        }
-        if (parts.length != 2 ||
-            parts[0] != bundleName ||
-            parts[1].isEmpty ||
-            parts[1].startsWith('.') ||
-            parts[1].contains('\\')) {
+});
+
+/// Writes just the two queue inputs directly into a private staging directory.
+Future<LivePhotoParts> extractLivePhotoQueueInputs(
+  String zipPath,
+  String directory,
+  String name,
+) => _extract(zipPath, directory, name, queue: true);
+
+String _basename(ArchiveFile entry) => entry.name.split('/').last;
+
+(List<ArchiveFile>, ArchiveFile, ArchiveFile) _readBundle(
+  InputFileStream input,
+  String zipName, {
+  required bool queue,
+}) {
+  final bundleName = zipName.substring(0, zipName.length - '.zip'.length);
+  final files = <ArchiveFile>[];
+  ArchiveFile? still, movie;
+  try {
+    final archive = ZipDecoder().decodeStream(input, throwOnError: true);
+    for (final entry in archive) {
+      final parts = entry.name.split('/');
+      if (!entry.isFile) {
+        if (parts.where((p) => p.isNotEmpty).join('/') != bundleName) {
           throw const TransferException('invalid_live_photo');
         }
-        files.add(entry);
+        continue;
       }
-      Directory(bundle).createSync();
-      final written = <String>[];
-      try {
-        for (final entry in files) {
-          final out = OutputFileStream(
-            '$bundle${Platform.pathSeparator}${entry.name.split('/')[1]}',
-          );
-          entry.writeContent(out);
-          out.closeSync();
-          written.add(entry.name.split('/')[1]);
+      if (parts.length != 2 ||
+          parts[0] != bundleName ||
+          parts[1].startsWith('.') ||
+          parts[1].isEmpty ||
+          parts[1].contains('\\') ||
+          (queue && !transferSafeName(parts[1])) ||
+          entry.isSymbolicLink) {
+        throw const TransferException('invalid_live_photo');
+      }
+      if (transferImageName(parts[1])) {
+        if (still != null || entry.size <= 0) {
+          throw const TransferException('invalid_live_photo');
         }
-      } catch (_) {
-        Directory(bundle).deleteSync(recursive: true);
-        rethrow;
+        still = entry;
+      } else if (parts[1].toLowerCase().endsWith('.mov')) {
+        if (movie != null || entry.size <= 0) {
+          throw const TransferException('invalid_live_photo');
+        }
+        movie = entry;
       }
-      return written;
-    } finally {
-      input.closeSync();
+      files.add(entry);
     }
-  });
-  String? pick(List<String> extensions) {
-    final hits = [
-      for (final n in names)
-        if (extensions.any((e) => n.toLowerCase().endsWith(e))) n,
-    ];
-    return hits.length == 1 ? hits.single : null;
-  }
-
-  final still = pick(['.heic', '.heif', '.jpg', '.jpeg']);
-  final movie = pick(['.mov']);
-  if (still == null || movie == null) {
-    await Directory(bundle).delete(recursive: true);
+  } on ArchiveException {
     throw const TransferException('invalid_live_photo');
   }
-  final sep = Platform.pathSeparator;
-  return LivePhotoParts(bundle, '$bundle$sep$still', '$bundle$sep$movie');
+  if (still == null || movie == null) {
+    throw const TransferException('invalid_live_photo');
+  }
+  return (files, still, movie);
 }
+
+Future<LivePhotoParts> _extract(
+  String zipPath,
+  String directory,
+  String name, {
+  required bool queue,
+}) => Isolate.run(() {
+  final sep = Platform.pathSeparator;
+  final bundle = queue
+      ? directory
+      : '$directory$sep${name.substring(0, name.length - 4)}';
+  if (!queue &&
+      FileSystemEntity.typeSync(bundle) != FileSystemEntityType.notFound) {
+    throw const TransferException('already_exists');
+  }
+  final input = InputFileStream(zipPath);
+  try {
+    final (files, still, movie) = _readBundle(input, name, queue: queue);
+    if (!queue) Directory(bundle).createSync();
+    try {
+      for (final entry in queue ? [still, movie] : files) {
+        final path = '$bundle$sep${_basename(entry)}';
+        final out = OutputFileStream(path);
+        try {
+          entry.writeContent(out);
+        } finally {
+          out.closeSync();
+        }
+        if (File(path).lengthSync() != entry.size) {
+          throw const TransferException('invalid_live_photo');
+        }
+      }
+    } catch (_) {
+      if (!queue) Directory(bundle).deleteSync(recursive: true);
+      rethrow;
+    }
+    return LivePhotoParts(
+      bundle,
+      '$bundle$sep${_basename(still)}',
+      '$bundle$sep${_basename(movie)}',
+    );
+  } on ArchiveException {
+    throw const TransferException('invalid_live_photo');
+  } finally {
+    input.closeSync();
+  }
+});
 
 /// Writes only the still of a received `.pvt.zip` into [directory], for a
 /// preview, and returns its path.

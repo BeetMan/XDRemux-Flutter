@@ -6,6 +6,40 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val transferTestApp = System.getenv("XDREMUX_TRANSFER_TEST_APP") == "true"
+
+// `flutter build apk --no-pub` deliberately skips regenerating platform tooling.
+// `flutter pub get --enforce-lockfile` writes the debug plugin registrant,
+// which includes the dev-only integration_test plugin. Production builds do not
+// link that project (see dependencies below), so remove its generated try/catch
+// registration blocks before javac. The isolated XDREMUX_TRANSFER_TEST_APP
+// build keeps them and links the plugin, and builds that do run Flutter's
+// release plugin injection already write a registrant without this block.
+fun removeIntegrationTestRegistrations(source: String): String {
+    val lines = source.lines()
+    val kept = mutableListOf<String>()
+    var index = 0
+    while (index < lines.size) {
+        if (lines[index].trim() == "try {") {
+            var end = index + 1
+            while (end < lines.size && lines[end].trim() != "}") {
+                end++
+            }
+            if (end < lines.size) {
+                val block = lines.subList(index, end + 1)
+                if (block.none { it.contains("dev.flutter.plugins.integration_test.") }) {
+                    kept.addAll(block)
+                }
+                index = end + 1
+                continue
+            }
+        }
+        kept.add(lines[index])
+        index++
+    }
+    return kept.joinToString("\n") + if (source.endsWith("\n")) "\n" else ""
+}
+
 val signingProperties = Properties()
 val signingPropertiesFile = rootProject.file("key.properties")
 if (signingPropertiesFile.isFile) {
@@ -46,10 +80,10 @@ android {
 
     defaultConfig {
         applicationId = "io.github.beetman.xdremux"
-        manifestPlaceholders["transferAppLabel"] = if (System.getenv("XDREMUX_TRANSFER_TEST_APP") == "true")
+        manifestPlaceholders["transferAppLabel"] = if (transferTestApp)
             "XDRemux Transfer Test" else "XDRemux"
         // Isolated device validation alongside the user's installed app.
-        if (System.getenv("XDREMUX_TRANSFER_TEST_APP") == "true") {
+        if (transferTestApp) {
             applicationIdSuffix = ".transferdev"
         }
         minSdk = 24
@@ -95,6 +129,29 @@ android {
     }
 }
 
+if (!transferTestApp) {
+    val filterGeneratedPluginRegistrant = tasks.register("filterGeneratedPluginRegistrant") {
+        val registrant = layout.projectDirectory.file(
+            "src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java",
+        )
+        doLast {
+            val file = registrant.asFile
+            if (!file.isFile) {
+                throw GradleException(
+                    "Flutter plugin registrant not found at ${file.path}. Run flutter pub get first.",
+                )
+            }
+            val original = file.readText()
+            val filtered = removeIntegrationTestRegistrations(original)
+            if (filtered != original) {
+                file.writeText(filtered)
+                logger.lifecycle("Excluded dev-only integration_test plugin from the Android registrant.")
+            }
+        }
+    }
+    tasks.named("preBuild").configure { dependsOn(filterGeneratedPluginRegistrant) }
+}
+
 // Separately built optional native capability; ordinary image builds do not invoke Cargo.
 val transferSoOverride = System.getenv("XDREMUX_ANDROID_TRANSFER_SO")
 val transferSo = if (!transferSoOverride.isNullOrBlank()) file(transferSoOverride) else
@@ -130,7 +187,7 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-    if (System.getenv("XDREMUX_TRANSFER_TEST_APP") == "true") {
+    if (transferTestApp) {
         // Flutter excludes dev plugins from release APKs. This isolated test target
         // needs IntegrationTestPlugin; the production application never links it.
         implementation(project(":integration_test"))

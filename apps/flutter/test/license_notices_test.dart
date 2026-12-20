@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:xdremux/services/license_notices.dart';
 
 void main() {
@@ -43,5 +44,24 @@ void main() {
       expect(text, contains('GPL-3.0-only'));
       expect(text, contains(sourceCodeUrl));
     }
+  });
+
+  test('About version uses the installed package version and build number', () {
+    final info = PackageInfo(
+      appName: 'XDRemux',
+      packageName: 'io.github.beetman.xdremux',
+      version: '0.4.8',
+      buildNumber: '42',
+      buildSignature: '',
+    );
+    expect(formatAppVersion(info), '0.4.8+42');
+    final prerelease = PackageInfo(
+      appName: 'XDRemux',
+      packageName: 'io.github.beetman.xdremux',
+      version: '0.4.8',
+      buildNumber: '43',
+      buildSignature: '',
+    );
+    expect(formatAppVersion(prerelease), '0.4.8+43');
   });
 }

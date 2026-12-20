@@ -786,23 +786,22 @@ fn make_oppo_native_tmap(
         return Err("OPPO tmap extent exceeds source".into());
     }
     let payload = &source[start..end];
-    let value = |index: usize| -> f32 {
-        let at = 6 + index * 4;
-        i32::from_be_bytes(payload[at..at + 4].try_into().unwrap()) as f32 / 100_000.0
+    // Shared ISO 21496-1 tmap parser (the 62-byte Apple form included);
+    // its single-channel values fan out to the three channels below.
+    let mut meta = crate::iso21496::parse_heif_tmap_payload(payload)
+        .map_err(|e| format!("OPPO tmap parse: {e}"))?;
+    let fan_out = |values: &mut Vec<f32>| {
+        if values.len() == 1 {
+            let v = values[0];
+            *values = vec![v; 3];
+        }
     };
-    let meta = crate::iso21496::IsoMeta {
-        gain_map_min: vec![value(4); 3],
-        gain_map_max: vec![value(6); 3],
-        gamma: vec![value(8); 3],
-        offset_sdr: vec![value(10); 3],
-        offset_hdr: vec![value(12); 3],
-        hdr_capacity_min: value(0),
-        hdr_capacity_max: value(2),
-        base_rendition_is_hdr: false,
-        scale: value(2).max(1.0),
-        channel_count: 3,
-        use_base_color_space: payload[5] & 0x40 != 0,
-    };
+    fan_out(&mut meta.gain_map_min);
+    fan_out(&mut meta.gain_map_max);
+    fan_out(&mut meta.gamma);
+    fan_out(&mut meta.offset_sdr);
+    fan_out(&mut meta.offset_hdr);
+    meta.channel_count = 3;
     Ok(Some(crate::iso21496::make_imageio_native_tmap_payload(
         &meta,
     )))

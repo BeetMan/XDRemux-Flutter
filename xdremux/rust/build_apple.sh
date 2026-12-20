@@ -63,6 +63,9 @@ case "$HEVC" in
 esac
 # build.rs reads this; every cargo build below inherits it.
 export XDREMUX_HEVC_BACKEND="$HEVC_BACKEND"
+# Exported so build.rs applies the same switch (0 skips the Main10 link
+# instead of picking up a stale archive from the platform directory).
+export XDREMUX_MAIN10="${XDREMUX_MAIN10:-1}"
 
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
@@ -70,14 +73,37 @@ STAGE="$TARGET_DIR/apple-xcframework"
 rm -rf "$STAGE"; mkdir -p "$STAGE"
 
 # build_x265 <build_dir> <cmake system args...>
+# (Re)configures $dir unless libx265.a exists AND the cached CMakeCache.txt
+# matches the CMAKE_OSX_SYSROOT / CMAKE_OSX_DEPLOYMENT_TARGET this run passes
+# in the cmake args. Cache values are read regardless of the cache-entry type
+# CMake recorded them with (PATH, STRING, UNINITIALIZED); an empty cached
+# sysroot (older macOS configures that passed none) therefore always counts
+# as stale. A stale directory is removed first so objects built against the
+# old SDK or deployment target cannot leak into the new archive; sibling dirs
+# (other archs/bit depths, backups, the sources and Cargo caches) are kept.
 build_x265() {
   local dir="$1"; shift
-  if [ ! -f "$dir/libx265.a" ]; then
+  local want_sysroot="" want_target="" arg
+  for arg in "$@"; do
+    case "$arg" in
+      -DCMAKE_OSX_SYSROOT=*) want_sysroot="${arg#-DCMAKE_OSX_SYSROOT=}" ;;
+      -DCMAKE_OSX_DEPLOYMENT_TARGET=*) want_target="${arg#-DCMAKE_OSX_DEPLOYMENT_TARGET=}" ;;
+    esac
+  done
+  local cache="$dir/CMakeCache.txt" cached_sysroot="" cached_target=""
+  if [ -f "$cache" ]; then
+    cached_sysroot="$(sed -n 's/^CMAKE_OSX_SYSROOT:[^=]*=//p' "$cache" | head -n 1)"
+    cached_target="$(sed -n 's/^CMAKE_OSX_DEPLOYMENT_TARGET:[^=]*=//p' "$cache" | head -n 1)"
+  fi
+  if [ ! -f "$dir/libx265.a" ] || [ "$cached_sysroot" != "$want_sysroot" ] \
+    || [ "$cached_target" != "$want_target" ]; then
+    echo "==> x265: (re)configuring $dir (cached sysroot='$cached_sysroot' target='$cached_target'; expected sysroot='$want_sysroot' target='$want_target')" >&2
+    rm -rf "$dir"
     cmake -S vendor/x265/source -B "$dir" "$@" \
       -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
       -DCMAKE_BUILD_TYPE=Release >/dev/null
-    cmake --build "$dir" --target x265-static -j"$JOBS"
   fi
+  cmake --build "$dir" --target x265-static -j"$JOBS"
 }
 
 # arch_lib <arch> <rust_target> <x265_dir> <x265_10bit_dir> <cmake system args...>
@@ -147,6 +173,7 @@ for s in $SLICES; do
       slice macos-ARCH "$ARCHS" \
         vendor/x265/build_desktop vendor/x265/build_desktop_10bit \
         aarch64-apple-darwin x86_64-apple-darwin \
+        -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" ;;
     ios)
       slice ios-ARCH arm64 \
@@ -187,4 +214,13 @@ echo "==> Build record"
     echo "$(basename "$d")=$(shasum -a 256 "$d/libXDRemuxCore.a" | cut -d' ' -f1)"
   done
 } | tee "$OUT/XDRemuxCore.xcframework/BUILD_RECORD.txt"
+
+if [[ " $SLICES " == *" macos "* ]] && [[ " $ARCHS " == *" arm64 "* ]] \
+  && [ "$(uname -s)" = "Darwin" ] \
+  && [ -f "../apple-texture-adapter/Package.swift" ]; then
+  echo "==> Apple Texture Adapter (macos arm64)"
+  swift build --package-path ../apple-texture-adapter -c release --arch arm64 >&2
+  cp "../apple-texture-adapter/.build/release/xdremux-texture-adapter" "$OUT/xdremux-texture-adapter"
+fi
+
 echo "done: $OUT/XDRemuxCore.xcframework"

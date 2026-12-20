@@ -228,12 +228,17 @@ class _Worker {
       await command({'command': 'acquire_receipt', 'receipt_id': id}) as Map,
     );
     try {
-      await command({
-        'command': 'check_space',
-        'bytes': lease['receipt']['size'],
-        'reserve': 64 * 1024 * 1024,
-      });
-      return await copyTransferInput(args['supportRoot'] as String, lease);
+      return await copyTransferInput(
+        args['supportRoot'] as String,
+        lease,
+        checkSpace: (bytes) async {
+          await command({
+            'command': 'check_space',
+            'bytes': bytes,
+            'reserve': 64 * 1024 * 1024,
+          });
+        },
+      );
     } finally {
       for (var attempt = 0; ; attempt++) {
         try {

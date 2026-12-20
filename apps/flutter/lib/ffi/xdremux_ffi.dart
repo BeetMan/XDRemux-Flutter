@@ -17,8 +17,7 @@ extension ToDartStringOrNull on ffi.Pointer<Utf8> {
 /// - `oppoCompat`: 0=off, 1=auto, 2=on, 3=tail, 4=iso,
 ///   5=iso-no-local, 6=iso-graph
 /// - `oppoCameraTail`: 0=off through 9=preserve-no-hdr; 255=automatic
-/// - `strictTmap`: deprecated/ignored (kept at offset 2 for C ABI layout);
-///   callers write 0. Outputs always use normative 62/142-byte payloads.
+/// - `strictTmap`: 0x80 requests 4:4:4 UHDR gain maps. Legacy 0/1 use 4:2:0.
 /// - `applePhotographicStyles`: 1 generates the native Rust Styles 2 graph;
 ///   2 generates or upgrades Styles 2 to Photographic Styles 3.
 /// - `applePortrait`: generate the native Rust Apple Portrait graph
@@ -167,6 +166,9 @@ class XdRemuxFFI {
       ('${Platform.resolvedExecutable}/../../Frameworks/$name', null),
       // 4. Also try ../../../Frameworks (if resolvedExecutable is inside App.framework)
       ('${Platform.resolvedExecutable}/../../../Frameworks/$name', null),
+      // 5. Cargo output relative to apps/flutter (used by flutter test / flutter run)
+      ('../../target/release/$name', null),
+      ('../../target/debug/$name', null),
     ];
     Object? lastError;
     for (final (path, _) in attempts) {
@@ -322,6 +324,10 @@ class XdRemuxFFI {
       ffi.Void Function(ffi.Uint32),
       void Function(int)>('xdremux_progress_end');
 
+  static final _progressCancel = _lib.lookupFunction<
+      ffi.Void Function(ffi.Uint32),
+      void Function(int)>('xdremux_progress_cancel');
+
   static final _readProgressFor = _lib.lookupFunction<
       ffi.Void Function(ffi.Uint32, ffi.Pointer<ffi.Uint32>),
       void Function(int, ffi.Pointer<ffi.Uint32>)>('xdremux_read_progress_for');
@@ -390,6 +396,37 @@ class XdRemuxFFI {
         'xdremux_inject_semantic_mattes',
       );
 
+  static final _convertPipeline = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Uint32,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        int,
+      )>('xdremux_convert_pipeline');
+
+  static final _planOutput = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
+          'xdremux_plan_output');
+
+  static final _applyStyles3 = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Uint64,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        int,
+      )>('xdremux_apply_styles3');
+
   static final _attachStyles = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Uint64),
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, int)>(
@@ -423,6 +460,10 @@ class XdRemuxFFI {
       ffi.Bool Function(ffi.Pointer<Utf8>),
       bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_styles_output');
 
+  static final _verifyStyles3Output = _lib.lookupFunction<
+      ffi.Bool Function(ffi.Pointer<Utf8>),
+      bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_styles3_output');
+
   static final _verifyPortraitOutput = _lib.lookupFunction<
       ffi.Bool Function(ffi.Pointer<Utf8>),
       bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_portrait_output');
@@ -430,6 +471,56 @@ class XdRemuxFFI {
   static final _verifyHuaweiPortraitOutput = _lib.lookupFunction<
       ffi.Bool Function(ffi.Pointer<Utf8>),
       bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_huawei_portrait_output');
+
+  static final _verifyHdrJpegOutput = _lib.lookupFunction<
+      ffi.Bool Function(ffi.Pointer<Utf8>),
+      bool Function(ffi.Pointer<Utf8>)>('xdremux_verify_hdr_jpeg_output');
+
+  static final _discoverAppleLiveMovie = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>)>(
+    'xdremux_discover_apple_live_movie',
+  );
+
+  static final _verifyAppleLivePair = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
+    'xdremux_verify_apple_live_pair',
+  );
+
+  static final _exportGoogleMotionPhotoWithQuality = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Uint8,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        int,
+      )>('xdremux_export_google_motion_photo_with_quality');
+
+  static final _verifyGoogleMotionPhotoOutput = _lib.lookupFunction<
+      ffi.Bool Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
+      bool Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
+    'xdremux_verify_google_motion_photo_output',
+  );
+
+  static final _pairAppleLiveMovie = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        ffi.Uint8,
+      ),
+      ffi.Pointer<Utf8> Function(
+        ffi.Pointer<Utf8>,
+        ffi.Pointer<Utf8>,
+        int,
+      )>('xdremux_pair_apple_live_movie');
 
   static final _writebackReturnedPhoto = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>,
@@ -573,6 +664,7 @@ class XdRemuxFFI {
     int oppoCameraTail = 255,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
+    bool gainMap444 = false,
     bool applePortrait = false,
   }) {
     final input = inputPath.toNativeUtf8();
@@ -580,7 +672,7 @@ class XdRemuxFFI {
     final cfg = calloc<ConvertConfig>();
     cfg.ref.oppoCompat = oppoCompat.clamp(0, 6);
     cfg.ref.oppoCameraTail = oppoCameraTail.clamp(0, 255);
-    cfg.ref.strictTmap = 0;
+    cfg.ref.strictTmap = gainMap444 ? 0x80 : 0;
     cfg.ref.applePhotographicStyles = applePhotographicStyles3
         ? 2
         : (applePhotographicStyles ? 1 : 0);
@@ -606,6 +698,7 @@ class XdRemuxFFI {
     int oppoCameraTail = 255,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
+    bool gainMap444 = false,
     bool applePortrait = false,
   }) {
     final input = inputPath.toNativeUtf8();
@@ -613,7 +706,7 @@ class XdRemuxFFI {
     final cfg = calloc<ConvertConfig>();
     cfg.ref.oppoCompat = oppoCompat.clamp(0, 6);
     cfg.ref.oppoCameraTail = oppoCameraTail.clamp(0, 255);
-    cfg.ref.strictTmap = 0;
+    cfg.ref.strictTmap = gainMap444 ? 0x80 : 0;
     cfg.ref.applePhotographicStyles = applePhotographicStyles3
         ? 2
         : (applePhotographicStyles ? 1 : 0);
@@ -635,6 +728,11 @@ class XdRemuxFFI {
   /// Release a progress handle allocated by [progressBegin].
   static void progressEnd(int handle) => _progressEnd(handle);
 
+  /// Signal cancellation to an in-flight conversion bound to [handle].
+  static void progressCancel(int handle) {
+    if (handle != 0) _progressCancel(handle);
+  }
+
   static bool verifyOutput(String path) {
     final ptr = path.toNativeUtf8();
     try {
@@ -651,6 +749,44 @@ class XdRemuxFFI {
     } finally {
       calloc.free(ptr);
     }
+  }
+
+  /// `xdremux_verify_styles3_output`: Styles 2, the `texture_styles` item and
+  /// the semantic mattes are all in the file.
+  ///
+  /// An engine that predates the verifier has no such symbol. There the
+  /// Styles 2 check stands in for it, as it did before.
+  static bool verifyStyles3Output(String path) {
+    try {
+      final ptr = path.toNativeUtf8();
+      try {
+        return _verifyStyles3Output(ptr);
+      } finally {
+        calloc.free(ptr);
+      }
+    } catch (_) {
+      return verifyStylesOutput(path);
+    }
+  }
+
+  /// Whether the file at [path] already is the result of a request for
+  /// [applePhotographicStyles], [applePhotographicStyles3] and
+  /// [applePortrait].
+  ///
+  /// Being a complete ISO gain-map file is not enough: an iPhone original is
+  /// one too. The file is the requested result when every layer the request
+  /// asks for is already in it.
+  static bool carriesRequestedOutput(
+    String path, {
+    bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
+    bool applePortrait = false,
+  }) {
+    if (!verifyOutput(path)) return false;
+    if (applePhotographicStyles && !verifyStylesOutput(path)) return false;
+    if (applePhotographicStyles3 && !verifyStyles3Output(path)) return false;
+    if (applePortrait && !verifyPortraitOutput(path)) return false;
+    return true;
   }
 
   static bool verifyHuaweiPortraitOutput(String path) {
@@ -944,6 +1080,320 @@ class XdRemuxFFI {
     } catch (_) {
       return false;
     } finally {
+      calloc.free(a);
+      calloc.free(b);
+    }
+  }
+
+  /// Run the unified Rust pipeline (`xdremux_convert_pipeline`): conversion /
+  /// Styles 2 upgrade, Styles 3 inference + assembly + NeutrinoCore readback
+  /// (native on macOS 27+ Apple Silicon, Standard elsewhere), verification, and
+  /// transactional output publication.
+  static Map<String, dynamic> convertPipeline(
+    String inputPath,
+    String outputPath, {
+    required String outputMode,
+    String outputContainer = 'heic',
+    int jpegQuality = 95,
+    required String oppoCompatibility,
+    required String oppoCameraTail,
+    bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
+    bool applePortrait = false,
+    String? hevcEncoder,
+    bool gainMap444 = false,
+    int progressHandle = 0,
+  }) {
+    final inPtr = inputPath.toNativeUtf8();
+    final outPtr = outputPath.toNativeUtf8();
+    final cfgJson = jsonEncode(<String, dynamic>{
+      'outputMode': outputMode,
+      'outputContainer': outputContainer,
+      'jpegQuality': jpegQuality.clamp(1, 100),
+      'oppoCompatibility': oppoCompatibility,
+      'oppoCameraTail': oppoCameraTail,
+      'applePhotographicStyles': applePhotographicStyles,
+      'applePhotographicStyles3': applePhotographicStyles3,
+      'applePortrait': applePortrait,
+      if (hevcEncoder != null) 'hevcEncoder': hevcEncoder,
+      'gainMap444': gainMap444,
+    }).toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _convertPipeline(inPtr, outPtr, cfgJson, progressHandle);
+      if (report == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'stage': 'convert',
+          'errorMessage': 'Rust pipeline returned null report',
+        };
+      }
+      final decoded = jsonDecode(report.toDartString());
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'convert',
+        'errorMessage': 'Rust pipeline returned malformed JSON report',
+      };
+    } catch (e) {
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'convert',
+        'errorMessage': '$e',
+      };
+    } finally {
+      if (report != ffi.nullptr) _freeString(report);
+      calloc.free(inPtr);
+      calloc.free(outPtr);
+      calloc.free(cfgJson);
+    }
+  }
+
+  /// Read-only plan of the unified Rust pipeline (`xdremux_plan_output`) for
+  /// one input under the given settings: whether a run would convert it and,
+  /// if not, why. Never writes anything.
+  static Map<String, dynamic> planOutput(
+    String inputPath, {
+    required String outputMode,
+    String outputContainer = 'heic',
+    required String oppoCompatibility,
+    required String oppoCameraTail,
+    bool applePhotographicStyles = false,
+    bool applePhotographicStyles3 = false,
+    bool applePortrait = false,
+  }) {
+    final inPtr = inputPath.toNativeUtf8();
+    final cfgJson = jsonEncode(<String, dynamic>{
+      'outputMode': outputMode,
+      'outputContainer': outputContainer,
+      'oppoCompatibility': oppoCompatibility,
+      'oppoCameraTail': oppoCameraTail,
+      'applePhotographicStyles': applePhotographicStyles,
+      'applePhotographicStyles3': applePhotographicStyles3,
+      'applePortrait': applePortrait,
+    }).toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _planOutput(inPtr, cfgJson);
+      if (report == ffi.nullptr) {
+        return <String, dynamic>{'success': false, 'errorMessage': 'Rust plan returned null report'};
+      }
+      final decoded = jsonDecode(report.toDartString());
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+      return <String, dynamic>{'success': false, 'errorMessage': 'Rust plan returned malformed JSON report'};
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'errorMessage': '$e'};
+    } finally {
+      if (report != ffi.nullptr) _freeString(report);
+      calloc.free(inPtr);
+      calloc.free(cfgJson);
+    }
+  }
+
+  /// Verify a dual-layer ISO 21496-1 HDR JPEG output.
+  static bool verifyHdrJpegOutput(String path) {
+    final p = path.toNativeUtf8();
+    try {
+      return _verifyHdrJpegOutput(p);
+    } catch (_) {
+      return false;
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  /// Discover a verified same-stem Apple Live Photo companion video next to
+  /// [stillPath].
+  static Map<String, dynamic> discoverAppleLiveMovie(String stillPath) {
+    final p = stillPath.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _discoverAppleLiveMovie(p);
+      if (ptr == ffi.nullptr) return <String, dynamic>{'found': false};
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{'found': false};
+    } catch (_) {
+      return <String, dynamic>{'found': false};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(p);
+    }
+  }
+
+  /// Verify an explicit Apple Live Photo `(stillPath, moviePath)` pair.
+  static Map<String, dynamic> verifyAppleLivePair(
+    String stillPath,
+    String moviePath,
+  ) {
+    final s = stillPath.toNativeUtf8();
+    final m = moviePath.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _verifyAppleLivePair(s, m);
+      if (ptr == ffi.nullptr) {
+        return <String, dynamic>{
+          'paired': false,
+          'errorMessage': 'Rust verify_apple_live_pair returned null',
+        };
+      }
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{
+        'paired': false,
+        'errorMessage': 'Malformed JSON from verify_apple_live_pair',
+      };
+    } catch (e) {
+      return <String, dynamic>{'paired': false, 'errorMessage': '$e'};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(s);
+      calloc.free(m);
+    }
+  }
+
+  /// Export a verified Apple Live Photo pair as a single Google Motion Photo
+  /// ([target]: `'google-heic'` or `'google-jpeg'`).
+  static Map<String, dynamic> exportGoogleMotionPhoto(
+    String stillPath,
+    String moviePath,
+    String outputPath,
+    String target, {
+    int jpegQuality = 95,
+  }) {
+    final s = stillPath.toNativeUtf8();
+    final m = moviePath.toNativeUtf8();
+    final o = outputPath.toNativeUtf8();
+    final t = target.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _exportGoogleMotionPhotoWithQuality(
+        s,
+        m,
+        o,
+        t,
+        jpegQuality.clamp(1, 100),
+      );
+      if (ptr == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'errorMessage': 'Rust export_google_motion_photo returned null',
+        };
+      }
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'errorMessage': 'Malformed JSON from export_google_motion_photo',
+      };
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'errorMessage': '$e'};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(s);
+      calloc.free(m);
+      calloc.free(o);
+      calloc.free(t);
+    }
+  }
+
+  /// Verify a Google Motion Photo output for [target] (`'google-heic'` or
+  /// `'google-jpeg'`).
+  static bool verifyGoogleMotionPhotoOutput(String path, String target) {
+    final p = path.toNativeUtf8();
+    final t = target.toNativeUtf8();
+    try {
+      return _verifyGoogleMotionPhotoOutput(p, t);
+    } catch (_) {
+      return false;
+    } finally {
+      calloc.free(p);
+      calloc.free(t);
+    }
+  }
+
+  /// Pair an already-converted Apple Live Photo still with its source MOV,
+  /// adding Photographic Styles companion movie tracks when needed, and
+  /// publish as a `.pvt` bundle ([bundle] == true) or sibling `.heic` + `.mov`.
+  static Map<String, dynamic> pairAppleLiveMovie(
+    String stillPath,
+    String sourceMoviePath, {
+    bool bundle = false,
+  }) {
+    final s = stillPath.toNativeUtf8();
+    final m = sourceMoviePath.toNativeUtf8();
+    ffi.Pointer<Utf8> ptr = ffi.nullptr;
+    try {
+      ptr = _pairAppleLiveMovie(s, m, bundle ? 1 : 0);
+      if (ptr == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'errorMessage': 'Rust pair_apple_live_movie returned null',
+        };
+      }
+      final decoded = jsonDecode(ptr.toDartString());
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'errorMessage': 'Malformed JSON from pair_apple_live_movie',
+      };
+    } catch (e) {
+      return <String, dynamic>{'success': false, 'errorMessage': '$e'};
+    } finally {
+      if (ptr != ffi.nullptr) _freeString(ptr);
+      calloc.free(s);
+      calloc.free(m);
+    }
+  }
+
+  /// Unified Photographic Styles 3 upgrade/application entry point
+  /// (`xdremux_apply_styles3`). Fails atomically without overwriting output.
+  static Map<String, dynamic> applyStyles3(
+    String inputPath,
+    String outputPath, {
+    int grainSeed = 0,
+  }) {
+    final a = inputPath.toNativeUtf8();
+    final b = outputPath.toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _applyStyles3(a, b, grainSeed);
+      if (report == ffi.nullptr) {
+        return <String, dynamic>{
+          'success': false,
+          'stage': 'styles3',
+          'errorMessage': 'Rust apply_styles3 returned null report',
+        };
+      }
+      final decoded = jsonDecode(report.toDartString());
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'styles3',
+        'errorMessage': 'Rust apply_styles3 returned malformed JSON report',
+      };
+    } catch (e) {
+      return <String, dynamic>{
+        'success': false,
+        'stage': 'styles3',
+        'errorMessage': '$e',
+      };
+    } finally {
+      if (report != ffi.nullptr) _freeString(report);
       calloc.free(a);
       calloc.free(b);
     }

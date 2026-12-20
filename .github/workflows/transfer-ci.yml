@@ -45,9 +45,9 @@ jobs:
         with:
           toolchain: 1.97.1
           components: rustfmt, clippy
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2.24.0
         with:
-          flutter-version: 3.50.0
+          flutter-version: 3.50.3
           channel: stable
           cache: true
       - uses: actions/cache@v6
@@ -102,9 +102,9 @@ jobs:
           toolchain: 1.97.1
           components: rustfmt, clippy
           targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-ios,aarch64-apple-ios-sim' || '' }}
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2.24.0
         with:
-          flutter-version: 3.50.0
+          flutter-version: 3.50.3
           channel: stable
           cache: true
       - uses: actions/cache@v6

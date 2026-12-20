@@ -95,7 +95,7 @@ extension _SendTab on _TransferPageState {
                               if (converted)
                                 ...sources[i].converted
                               else
-                                sources[i].original,
+                                ...sources[i].originals,
                           ]),
                     child: Text(
                       t('添加 ${picked.length} 项', 'Add ${picked.length}'),

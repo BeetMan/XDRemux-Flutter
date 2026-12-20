@@ -33,6 +33,8 @@
 mod ffmpeg;
 #[cfg(xdremux_hevc_vt)]
 mod vt;
+#[cfg(xdremux_hevc_vt_decode)]
+pub(crate) mod vt_decode;
 #[cfg(xdremux_hevc_x265)]
 mod x265;
 
@@ -322,9 +324,7 @@ pub struct EncodedTiles {
     pub streams: Vec<Vec<u8>>,
     /// Layout of the coded pictures. Equal to the requested layout for the
     /// x265 backend; VideoToolbox codes 4:4:4 requests as 4:2:0 and reports
-    /// that. The ffmpeg smoke backend reports the requested layout
-    /// even though it codes gray and non-ICC RGB as 4:4:4: its `hvcC` has
-    /// always claimed the requested value and that is kept byte-for-byte.
+    /// that.
     pub layout: HevcLayout,
 }
 
@@ -512,7 +512,7 @@ pub(crate) fn encode_icc_primary_tiles(
 /// Feature flag: encode single-tile gain maps as 4:2:0 instead of 4:4:4.
 ///
 /// The batch/production path (`encode_tiles`) decides 4:2:0 vs 4:4:4 from
-/// the OPPO compat mode (OPPO output requires 4:2:0 for Gallery recognition).
+/// the per-conversion setting and output mode.
 /// This flag only drives the standalone single-tile helpers used in tests /
 /// fallbacks, defaulting to 4:4:4 for best chroma precision. Set
 /// `XDREMUX_GM_420=1` to force 4:2:0 here too.

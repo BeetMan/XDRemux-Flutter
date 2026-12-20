@@ -4,8 +4,9 @@ on:
   push:
     tags:
       - 'v*'
-  # Manual runs for CI debugging: asset builds run, the publish job stays
-  # tag-gated so a dispatch can never cut a release.
+  # Manual runs for CI debugging: asset builds run, but publish requires a
+  # push event on a matching version tag, so even a dispatch that selects a
+  # tag ref can never cut a release.
   workflow_dispatch:
     inputs:
       platforms:
@@ -15,7 +16,7 @@ on:
         options: [all, ios, android]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   X265_TAG: 4.2
@@ -23,10 +24,37 @@ env:
   PUB_HOSTED_URL: https://pub.flutter-io.cn
 
 jobs:
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      package_version: ${{ steps.version.outputs.package_version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+      asset_version: ${{ steps.version.outputs.asset_version }}
+      windows_asset_version: ${{ steps.version.outputs.windows_asset_version }}
+      android_asset_version: ${{ steps.version.outputs.android_asset_version }}
+      macos_asset_version: ${{ steps.version.outputs.macos_asset_version }}
+      ios_asset_version: ${{ steps.version.outputs.ios_asset_version }}
+      linux_asset_version: ${{ steps.version.outputs.linux_asset_version }}
+      release_push: ${{ steps.version.outputs.release_push }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Resolve package and asset versions
+        id: version
+        run: python3 tools/release/resolve_version.py --mode release --pubspec apps/flutter/pubspec.yaml
+
   windows:
+    needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
     name: Windows installer
     runs-on: windows-2022
+    env:
+      APP_VERSION: ${{ needs.version.outputs.package_version }}
+      APP_BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      TAG_VERSION: ${{ needs.version.outputs.windows_asset_version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -74,42 +102,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
-          flutter-version: 3.50.0
+          flutter-version: 3.50.3
           cache: true
 
-      - name: Resolve release version
-        shell: pwsh
-        run: |
-          if ("${{ github.ref_name }}" -notmatch '^[vV]') {
-            # workflow_dispatch (CI debugging): no tag, fall back to the
-            # pubspec version so the app reports a real version, not 0.0.0.
-            $pubspecVersion = (Select-String -Path apps/flutter/pubspec.yaml -Pattern '^version:\s*(\S+)' ).Matches.Groups[1].Value
-            "APP_VERSION=$($pubspecVersion.Split('+')[0])" >> $env:GITHUB_ENV
-            "TAG_VERSION=ci-${{ github.run_id }}" >> $env:GITHUB_ENV
-            return
-          }
-          $version = "${{ github.ref_name }}" -replace '^[vV]', ''
-          # Strip a pre-release suffix (-pre.N) for the numeric checks; pubspec
-          # carries the plain semver, the tag marks it pre-release.
-          $baseVersion = ($version -replace '-.*$', '')
-          if ($baseVersion -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Release tag must look like v0.1.1 or v0.1.1-pre.1, got ${{ github.ref_name }}"
-          }
-          $pubspecVersion = (Select-String -Path apps/flutter/pubspec.yaml -Pattern '^version:\s*(\S+)' ).Matches.Groups[1].Value
-          $pubspecName = $pubspecVersion.Split('+')[0]
-          if ($pubspecName -ne $baseVersion) {
-            throw "Release tag $version does not match pubspec version $pubspecName"
-          }
-          "APP_VERSION=$baseVersion" >> $env:GITHUB_ENV
-          # Full tag version (with -pre.N suffix) is used for asset naming,
-          # e.g. XDRemux-Windows-0.3.0-pre.1-Setup.exe.
-          "TAG_VERSION=$version" >> $env:GITHUB_ENV
-
       - name: Build Rust core
-        run: cargo build -p xdremux-core --release
+        run: cargo build --locked -p xdremux-core --release
 
       - name: Build local transfer library
         shell: pwsh
@@ -131,7 +131,11 @@ jobs:
 
       - name: Build Windows app
         working-directory: apps/flutter
-        run: flutter build windows --release --no-pub --build-name="$env:APP_VERSION"
+        run: flutter build windows --release --no-pub --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        shell: bash
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Build Inno Setup installer
         shell: pwsh
@@ -152,6 +156,16 @@ jobs:
           $dst = "apps/flutter/build/installer/XDRemux-Windows-$env:TAG_VERSION-Setup.exe"
           Copy-Item $src $dst
 
+      - name: Verify Runner PE architecture/version and installer product version
+        shell: pwsh
+        run: |
+          ./tools/release/verify_windows.ps1 `
+            -RunnerExe 'apps/flutter/build/windows/x64/runner/Release/xdremux.exe' `
+            -SetupExe "apps/flutter/build/installer/XDRemux-Windows-$($env:TAG_VERSION)-Setup.exe" `
+            -ExpectedVersion "$env:APP_VERSION" `
+            -ExpectedBuildNumber "$env:APP_BUILD_NUMBER" `
+            -ExpectedInstallerName "XDRemux-Windows-$($env:TAG_VERSION)-Setup.exe"
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v7
         with:
@@ -159,185 +173,15 @@ jobs:
           path: apps/flutter/build/installer/XDRemux-Windows-${{ env.TAG_VERSION }}-Setup.exe
           if-no-files-found: error
 
-  windows-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
-    name: Windows ARM64 installer (experimental)
-    # Flutter publishes no Windows ARM64 SDK for the pinned version (verified
-    # 2026-10-21: "Unable to determine Flutter version for channel: stable
-    # version: 3.47.7 architecture: arm64"), so this job fails in setup within
-    # seconds and ships no installer. continue-on-error keeps the release green;
-    # the staging guard below still refuses a mislabeled x64 bundle if an ARM64
-    # SDK appears in a later Flutter release.
-    continue-on-error: true
-    runs-on: windows-11-arm
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Restore x265 build
-        id: x265-cache
-        uses: actions/cache@v6
-        with:
-          path: xdremux/rust/vendor/x265
-          key: x265-windows-arm64-${{ env.X265_TAG }}
-          # See the x64 job: tag runs cannot hit ref-scoped main-branch
-          # caches, so restore-keys falls back to the latest main build.
-          restore-keys: |
-            x265-windows-arm64-${{ env.X265_TAG }}
-
-      - name: Build x265
-        if: steps.x265-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          git clone --depth 1 --branch $env:X265_TAG `
-            https://bitbucket.org/multicoreware/x265_git.git `
-            xdremux/rust/vendor/x265
-          New-Item -ItemType Directory -Force `
-            xdremux/rust/vendor/x265/include | Out-Null
-          Copy-Item xdremux/rust/vendor/x265/source/x265.h `
-            xdremux/rust/vendor/x265/include/x265.h
-          # x265's assembly only covers x86 (NASM) and aarch64-with-GNU-as;
-          # MSVC ARM64 gets the portable C path.
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $vsVersion = & $vswhere -latest -products '*' -property installationVersion
-          $generator = switch ([int]($vsVersion.Split('.')[0])) {
-            18 { 'Visual Studio 18 2026' }
-            17 { 'Visual Studio 17 2022' }
-            default { throw "Unsupported Visual Studio version: $vsVersion" }
-          }
-          cmake -S xdremux/rust/vendor/x265/source `
-            -B xdremux/rust/vendor/x265/build_windows `
-            -G $generator -A ARM64 `
-            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF `
-            -DENABLE_ASSEMBLY=OFF `
-            -DXDREMUX_SKIP_RC=ON
-          cmake --build xdremux/rust/vendor/x265/build_windows `
-            --config Release --target x265-static
-          Copy-Item xdremux/rust/vendor/x265/build_windows/x265_config.h `
-            xdremux/rust/vendor/x265/include/x265_config.h
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.50.0
-          # The windows-11-arm image reports an x64 runner arch, so the default
-          # resolves to the x64 SDK; the preflight proved that the resulting
-          # `flutter build windows` output is x64 too (PE 0x8664), which the
-          # staging guard below refuses. Ask for the arm64 SDK explicitly: if
-          # Flutter publishes no ARM64 build for this version the action fails
-          # here instead of producing a mislabeled installer.
-          architecture: arm64
-          cache: true
-
-      - name: Resolve release version
-        shell: pwsh
-        run: |
-          if ("${{ github.ref_name }}" -notmatch '^[vV]') {
-            $pubspecVersion = (Select-String -Path apps/flutter/pubspec.yaml -Pattern '^version:\s*(\S+)' ).Matches.Groups[1].Value
-            "APP_VERSION=$($pubspecVersion.Split('+')[0])" >> $env:GITHUB_ENV
-            "TAG_VERSION=ci-${{ github.run_id }}" >> $env:GITHUB_ENV
-            return
-          }
-          $version = "${{ github.ref_name }}" -replace '^[vV]', ''
-          $baseVersion = ($version -replace '-.*$', '')
-          if ($baseVersion -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Release tag must look like v0.1.1 or v0.1.1-pre.1, got ${{ github.ref_name }}"
-          }
-          $pubspecVersion = (Select-String -Path apps/flutter/pubspec.yaml -Pattern '^version:\s*(\S+)' ).Matches.Groups[1].Value
-          $pubspecName = $pubspecVersion.Split('+')[0]
-          if ($pubspecName -ne $baseVersion) {
-            throw "Release tag $version does not match pubspec version $pubspecName"
-          }
-          "APP_VERSION=$baseVersion" >> $env:GITHUB_ENV
-          "TAG_VERSION=$version" >> $env:GITHUB_ENV
-
-      - name: Build Rust core
-        run: cargo build -p xdremux-core --release
-
-      # ring needs clang for aarch64-pc-windows-msvc. Without the library the
-      # installer still ships and hides the transfer entry.
-      - name: Build local transfer library
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal
-          ./tools/native/build-transfer.ps1 -Platform windows
-
-      - name: Install Dart dependencies
-        working-directory: apps/flutter
-        run: flutter pub get --enforce-lockfile
-
-      # path_provider_android brings the jni FFI package into Flutter's
-      # generated Windows plugin list, but Windows does not ship a JVM.
-      - name: Exclude Android JNI plugin from Windows build
-        shell: pwsh
-        run: |
-          $plugins = 'apps/flutter/windows/flutter/generated_plugins.cmake'
-          (Get-Content $plugins) | Where-Object { $_ -notmatch '^\s+jni\s*$' } | Set-Content $plugins
-
-      - name: Build Windows app
-        working-directory: apps/flutter
-        run: flutter build windows --release --no-pub --build-name="$env:APP_VERSION"
-
-      # Emulated x64 Dart may build an x64 runner even on an ARM64 host.
-      # A directory rename must never disguise a mixed-architecture bundle.
-      - name: Stage and validate ARM64 output
-        shell: pwsh
-        run: |
-          $src = 'apps/flutter/build/windows/x64'
-          $dst = 'apps/flutter/build/windows/arm64'
-          if ((Test-Path $src) -and -not (Test-Path $dst)) {
-            Copy-Item $src $dst -Recurse
-          }
-          $names = @('xdremux.exe', 'xdremux_core.dll', 'flutter_windows.dll')
-          if (Test-Path (Join-Path $dst 'runner/Release/xdremux_transfer.dll')) {
-            $names += 'xdremux_transfer.dll'
-          }
-          foreach ($name in $names) {
-            $path = Join-Path $dst "runner/Release/$name"
-            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $path))
-            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
-            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
-            if ($machine -ne 0xAA64) {
-              throw ("Refusing mixed ARM64 installer: {0} is PE machine 0x{1:X4}" -f $name, $machine)
-            }
-          }
-
-      - name: Build Inno Setup installer
-        shell: pwsh
-        run: |
-          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          }
-          if (-not (Test-Path $iscc)) {
-            throw 'Inno Setup compiler was not found on the runner'
-          }
-          & $iscc "/DAppVersion=$env:APP_VERSION" "/DBuildArch=arm64" tools/installer/xdremux.iss
-
-      - name: Rename installer for release
-        shell: pwsh
-        run: |
-          $src = "apps/flutter/build/installer/XDRemuxSetup-arm64-$env:APP_VERSION.exe"
-          $dst = "apps/flutter/build/installer/XDRemux-Windows-arm64-$env:TAG_VERSION-Setup.exe"
-          Copy-Item $src $dst
-
-      - name: Upload Windows ARM64 installer
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-arm64-installer
-          path: apps/flutter/build/installer/XDRemux-Windows-arm64-${{ env.TAG_VERSION }}-Setup.exe
-          if-no-files-found: error
-
   android:
+    needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'ios'
     name: Android APK
     runs-on: ubuntu-latest
+    env:
+      APP_VERSION: ${{ needs.version.outputs.package_version }}
+      APP_BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      TAG_VERSION: ${{ needs.version.outputs.android_asset_version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -447,52 +291,15 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
-          flutter-version: 3.50.0
+          flutter-version: 3.50.3
           cache: true
-
-      - name: Resolve release version
-        shell: bash
-        run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^[vV] ]]; then
-            # workflow_dispatch (CI debugging): no tag, fall back to the
-            # pubspec version so the app reports a real version, not 0.0.0.
-            pubspec_version="$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' apps/flutter/pubspec.yaml | head -n1)"
-            echo "APP_VERSION=${pubspec_version%%+*}" >> "$GITHUB_ENV"
-            echo "APP_BUILD_NUMBER=${pubspec_version##*+}" >> "$GITHUB_ENV"
-            echo "TAG_VERSION=ci-${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
-            return 2>/dev/null || exit 0
-          fi
-          version="${GITHUB_REF_NAME#v}"
-          # Strip a pre-release suffix (-pre.N) for the numeric version checks;
-          # pubspec carries the plain semver, the tag marks it pre-release.
-          base_version="${version%%-*}"
-          if [[ ! "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release tag must look like v0.1.1 or v0.1.1-pre.1, got $GITHUB_REF_NAME" >&2
-            exit 1
-          fi
-          pubspec_version="$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' apps/flutter/pubspec.yaml | head -n1)"
-          pubspec_name="${pubspec_version%%+*}"
-          pubspec_code="${pubspec_version##*+}"
-          if [[ "$pubspec_name" != "$base_version" ]]; then
-            echo "Release tag $version does not match pubspec version $pubspec_name" >&2
-            exit 1
-          fi
-          if [[ ! "$pubspec_code" =~ ^[1-9][0-9]*$ ]]; then
-            echo "pubspec build number must be a positive integer, got $pubspec_code" >&2
-            exit 1
-          fi
-          echo "APP_VERSION=$base_version" >> "$GITHUB_ENV"
-          echo "APP_BUILD_NUMBER=$pubspec_code" >> "$GITHUB_ENV"
-          # Full tag version (with -pre.N suffix) is used for asset naming,
-          # e.g. XDRemux-Android-0.3.0-pre.1.apk.
-          echo "TAG_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Build Rust Android library
         working-directory: xdremux/rust
-        run: cargo ndk -t arm64-v8a -o ../../apps/flutter/android/app/src/main/jniLibs build --release
+        run: cargo ndk -t arm64-v8a -o ../../apps/flutter/android/app/src/main/jniLibs build --locked --release
 
       - name: Build local transfer library
         run: |
@@ -535,16 +342,24 @@ jobs:
 
       - name: Build Android APK
         working-directory: apps/flutter
-        run: flutter build apk --release --target-platform android-arm64 --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
+        run: flutter build apk --release --no-pub --target-platform android-arm64 --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
 
-      - name: Verify Android ABI and native payload
-        run: python3 tools/android/verify_apk.py apps/flutter/build/app/outputs/flutter-apk/app-release.apk
+      - name: Verify Dart lockfile was not modified by the build
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Rename APK for release
         shell: bash
         run: |
           cp apps/flutter/build/app/outputs/flutter-apk/app-release.apk \
             "apps/flutter/build/app/outputs/flutter-apk/XDRemux-Android-$TAG_VERSION.apk"
+
+      - name: Verify final APK ABI, native payload and version
+        run: >
+          python3 tools/android/verify_apk.py
+          "apps/flutter/build/app/outputs/flutter-apk/XDRemux-Android-$TAG_VERSION.apk"
+          --expected-version "$APP_VERSION"
+          --expected-build-number "$APP_BUILD_NUMBER"
+          --expected-name "XDRemux-Android-$TAG_VERSION.apk"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v7
@@ -554,9 +369,14 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
     name: macOS DMG
     runs-on: macos-latest
+    env:
+      APP_VERSION: ${{ needs.version.outputs.package_version }}
+      APP_BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      TAG_VERSION: ${{ needs.version.outputs.macos_asset_version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -592,35 +412,25 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
-          flutter-version: 3.50.0
-
-      - name: Resolve release version
-        shell: bash
-        run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^[vV] ]]; then
-            pubspec_version="$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' apps/flutter/pubspec.yaml | head -n1)"
-            echo "APP_VERSION=${pubspec_version%%+*}" >> "$GITHUB_ENV"
-            echo "TAG_VERSION=ci-${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
-          else
-            version="${GITHUB_REF_NAME#v}"
-            echo "APP_VERSION=${version%%-*}" >> "$GITHUB_ENV"
-            echo "TAG_VERSION=$version" >> "$GITHUB_ENV"
-          fi
+          flutter-version: 3.50.3
 
       - name: Build Rust core
         # VideoToolbox and x265 both compiled in; the app picks one at run
         # time (GPU hardware encoding switch, xdremux_set_hevc_encoder).
         env:
           XDREMUX_HEVC_BACKEND: videotoolbox+x265
-        run: cargo build -p xdremux-core --release
+        run: cargo build --locked -p xdremux-core --release
 
       - name: Build local transfer library
         run: |
           rustup toolchain install 1.97.1 --profile minimal
           bash tools/native/build-transfer.sh macos
+
+      - name: Build Apple texture adapter
+        run: swift build --package-path xdremux/apple-texture-adapter -c release --arch arm64
 
       - name: Install Dart dependencies
         working-directory: apps/flutter
@@ -628,7 +438,10 @@ jobs:
 
       - name: Build macOS app
         working-directory: apps/flutter
-        run: flutter build macos --release
+        run: flutter build macos --release --no-pub --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Verify Rust dylib is bundled and the app is sealed
         shell: bash
@@ -643,6 +456,8 @@ jobs:
           test -x "$DY" || { echo "Rust dylib is not executable" >&2; exit 1; }
           test -f "$APP/Contents/Frameworks/libxdremux_transfer.dylib" || {
             echo "Local transfer dylib missing from the bundle" >&2; exit 1; }
+          test -x "$APP/Contents/Helpers/xdremux-texture-adapter" || {
+            echo "xdremux-texture-adapter helper missing or not executable in the bundle" >&2; exit 1; }
           # Both HEVC encoders: VideoToolbox linked, x265 compiled in.
           # (Captured first: grep -q closing a pipe early fails under pipefail.)
           links="$(otool -L "$DY")"
@@ -695,6 +510,13 @@ jobs:
             "apps/flutter/build/dmg/XDRemux-macOS-$TAG_VERSION.dmg" "$STAGE" \
             "$APP/Contents/Resources/AppIcon.icns"
 
+      - name: Verify packaged DMG version and build number
+        run: >
+          bash tools/release/verify_macos_dmg.sh
+          "apps/flutter/build/dmg/XDRemux-macOS-$TAG_VERSION.dmg"
+          "$APP_VERSION" "$APP_BUILD_NUMBER"
+          "XDRemux-macOS-$TAG_VERSION.dmg"
+
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v7
         with:
@@ -703,12 +525,17 @@ jobs:
           if-no-files-found: error
 
   ios:
+    needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'android'
     name: iOS unsigned IPA
-    # macos-latest still selects Xcode 26.x. Duo uses typed iOS 27.1 APIs.
+    # Duo uses typed iOS 27.1 APIs; pin Xcode 27.2 explicitly (the image
+    # default selection is not guaranteed to be 27.2).
     runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      APP_VERSION: ${{ needs.version.outputs.package_version }}
+      APP_BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      TAG_VERSION: ${{ needs.version.outputs.ios_asset_version }}
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -723,7 +550,7 @@ jobs:
           path: xdremux/rust/vendor/x265
           # SDK-specific cache: do not reuse Xcode 26 object files.
           # -main10: the cached tree now also holds build_ios_10bit.
-          key: x265-ios-sdk27.1-main10-${{ env.X265_TAG }}
+          key: x265-ios-sdk27.2-main10-${{ env.X265_TAG }}
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -734,7 +561,6 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          export IPHONEOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           if [ ! -f xdremux/rust/vendor/x265/source/CMakeLists.txt ]; then
             git clone --depth 1 --branch "$X265_TAG" \
               https://bitbucket.org/multicoreware/x265_git.git \
@@ -743,19 +569,12 @@ jobs:
             cp xdremux/rust/vendor/x265/source/x265.h \
               xdremux/rust/vendor/x265/include/x265.h
           fi
-          # build.rs needs include/x265_config.h before compiling the helper;
-          # a configure-only pass generates it without building the library.
-          cmake -S xdremux/rust/vendor/x265/source -B xdremux/rust/vendor/x265/build_ios \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_SYSROOT="$IPHONEOS_SDK" \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_ASSEMBLY=OFF \
-            -DCMAKE_BUILD_TYPE=Release
-          cp xdremux/rust/vendor/x265/build_ios/x265_config.h \
-            xdremux/rust/vendor/x265/include/x265_config.h
-          # build_ios.sh hardcodes an Xcode-beta SDK path; IPHONEOS_SDK points
-          # it at the runner's current iPhoneOS SDK.
+          # build_ios.sh configures build_ios{,_10bit} itself — first
+          # comparing the cached CMakeCache.txt sysroot/deployment target
+          # against this run's, so no configure pass may run here ahead of
+          # that check and rewrite the cache. It also syncs
+          # include/x265_config.h for build.rs before invoking Cargo, and
+          # resolves the SDK via xcrun under the pinned DEVELOPER_DIR.
           bash xdremux/rust/build_ios.sh
           # Both HEVC encoders in the staticlib: the VideoToolbox backend
           # (references VTCompressionSessionCreate) and x265.
@@ -772,23 +591,10 @@ jobs:
           bash tools/native/build-transfer.sh ios
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@v2.24.0
         with:
           channel: stable
-          flutter-version: 3.50.0
-
-      - name: Resolve release version
-        shell: bash
-        run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^[vV] ]]; then
-            pubspec_version="$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' apps/flutter/pubspec.yaml | head -n1)"
-            echo "APP_VERSION=${pubspec_version%%+*}" >> "$GITHUB_ENV"
-            echo "TAG_VERSION=ci-${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
-          else
-            version="${GITHUB_REF_NAME#v}"
-            echo "APP_VERSION=${version%%-*}" >> "$GITHUB_ENV"
-            echo "TAG_VERSION=$version" >> "$GITHUB_ENV"
-          fi
+          flutter-version: 3.50.3
 
       - name: Install Dart dependencies
         working-directory: apps/flutter
@@ -796,7 +602,10 @@ jobs:
 
       - name: Build unsigned archive
         working-directory: apps/flutter
-        run: flutter build ipa --release --no-codesign --no-pub
+        run: flutter build ipa --release --no-codesign --no-pub --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
 
       - name: Package unsigned IPA
         shell: bash
@@ -826,6 +635,15 @@ jobs:
           cd apps/flutter/build/ios/ipa
           zip -qry "XDRemux-iOS-$TAG_VERSION-unsigned.ipa" Payload
 
+      - name: Verify final unsigned IPA versions and bundled frameworks
+        run: >
+          python3 tools/release/verify_ios_ipa.py
+          "apps/flutter/build/ios/ipa/XDRemux-iOS-$TAG_VERSION-unsigned.ipa"
+          --expected-version "$APP_VERSION"
+          --expected-build-number "$APP_BUILD_NUMBER"
+          --expected-deployment-target 15.0
+          --expected-name "XDRemux-iOS-$TAG_VERSION-unsigned.ipa"
+
       - name: Upload iOS IPA
         uses: actions/upload-artifact@v7
         with:
@@ -834,62 +652,141 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: version
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all'
     name: Linux preview packages
-    uses: ./.github/workflows/linux.yml
+    # Reuse the read-only builder only. linux.yml's write-capable manual attach
+    # job is intentionally outside the reusable workflow, so Release's default
+    # read-only token remains valid and only publish requests write access.
+    uses: ./.github/workflows/linux-build.yml
+    with:
+      version: ${{ needs.version.outputs.linux_asset_version }}
+      package_version: ${{ needs.version.outputs.package_version }}
+      build_number: ${{ needs.version.outputs.build_number }}
 
-  publish:
-    name: Publish GitHub Release
-    # Every shipping platform must have built before the release exists: a
-    # missing DMG or IPA used to be invisible because only Windows and Android
-    # gated this job, and v0.4.4 was published without the IPA after the hosted
-    # macOS arm64 queue cancelled the iOS job. windows-arm64 stays out of the
-    # gate: it is experimental and continue-on-error.
-    # windows-arm64 must still be in `needs` (not the gate): its artifact upload
-    # races the download otherwise (pre.2 shipped without it).
-    needs: [windows, windows-arm64, android, macos, ios, linux]
-    # Folded to one line on purpose: the expression parser must see a single
-    # string, not YAML newlines.
+  manifest:
+    name: Verify seven release assets
+    # Runs for both manual all-platform rehearsals and tag pushes, but only
+    # after every shipping build succeeded. Targeted android/ios rehearsals
+    # verify their own packages and deliberately skip this cross-platform gate.
+    needs: [version, windows, android, macos, ios, linux]
     if: >-
-      always() && startsWith(github.ref, 'refs/tags/')
+      always() && needs.version.result == 'success'
       && needs.windows.result == 'success'
       && needs.android.result == 'success'
       && needs.macos.result == 'success'
       && needs.ios.result == 'success'
       && needs.linux.result == 'success'
     runs-on: ubuntu-latest
+    outputs:
+      package_version: ${{ needs.version.outputs.package_version }}
+      build_number: ${{ needs.version.outputs.build_number }}
+      asset_version: ${{ needs.version.outputs.asset_version }}
+      windows_asset_version: ${{ needs.version.outputs.windows_asset_version }}
+      android_asset_version: ${{ needs.version.outputs.android_asset_version }}
+      macos_asset_version: ${{ needs.version.outputs.macos_asset_version }}
+      ios_asset_version: ${{ needs.version.outputs.ios_asset_version }}
+      linux_asset_version: ${{ needs.version.outputs.linux_asset_version }}
+      release_push: ${{ needs.version.outputs.release_push }}
+      prerelease: ${{ needs.version.outputs.prerelease }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Download release assets
+      - name: Download this run's release assets
         uses: actions/download-artifact@v8
         with:
           path: dist
 
-      # The gate above requires the jobs, but an upload can still end up empty;
-      # fail here instead of creating a release that misses a platform.
-      - name: Verify every shipping platform produced an asset
-        shell: bash
+      - name: Verify exactly seven assets match the resolved versions
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          ASSET_VERSION: ${{ needs.version.outputs.asset_version }}
+          WINDOWS_ASSET_VERSION: ${{ needs.version.outputs.windows_asset_version }}
+          ANDROID_ASSET_VERSION: ${{ needs.version.outputs.android_asset_version }}
+          MACOS_ASSET_VERSION: ${{ needs.version.outputs.macos_asset_version }}
+          IOS_ASSET_VERSION: ${{ needs.version.outputs.ios_asset_version }}
+          LINUX_ASSET_VERSION: ${{ needs.version.outputs.linux_asset_version }}
+          RELEASE_PUSH: ${{ needs.version.outputs.release_push }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          set -euo pipefail
-          missing=0
-          for pattern in \
-            "dist/windows-installer/XDRemux-Windows-*-Setup.exe" \
-            "dist/android-apk/XDRemux-Android-*.apk" \
-            "dist/macos-dmg/XDRemux-macOS-*.dmg" \
-            "dist/ios-ipa/XDRemux-iOS-*-unsigned.ipa" \
-            "dist/linux-x64-release/XDRemux-Linux-*.AppImage" \
-            "dist/linux-x64-release/XDRemux-Linux-*.tar.gz" \
-            "dist/linux-x64-release/XDRemux-Linux-*.sha256"; do
-            if compgen -G "$pattern" >/dev/null; then
-              echo "found: $pattern"
-            else
-              echo "::error::missing release asset: $pattern"
-              missing=1
-            fi
-          done
-          test "$missing" -eq 0
+          python3 tools/release/check_release_manifest.py \
+            --dist dist \
+            --package-version "$PACKAGE_VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --asset-version "$ASSET_VERSION" \
+            --windows-asset-version "$WINDOWS_ASSET_VERSION" \
+            --android-asset-version "$ANDROID_ASSET_VERSION" \
+            --macos-asset-version "$MACOS_ASSET_VERSION" \
+            --ios-asset-version "$IOS_ASSET_VERSION" \
+            --linux-asset-version "$LINUX_ASSET_VERSION" \
+            --release-push "$RELEASE_PUSH" \
+            --prerelease "$PRERELEASE"
+
+  publish:
+    name: Publish GitHub Release
+    # Every shipping platform must have built before the release exists: a
+    # missing DMG or IPA used to be invisible because only Windows and Android
+    # gated this job, and v0.4.4 was published without the IPA after the hosted
+    # macOS arm64 queue cancelled the iOS job. Windows ARM64 is a separate
+    # workflow_dispatch experiment and is not part of the release gate.
+    needs: [windows, android, macos, ios, linux, manifest]
+    # Release stays read-only by default; only this tag-gated publishing job
+    # may create the draft. The reusable Linux workflow's write-capable attach
+    # job is disabled whenever it is called from Release.
+    permissions:
+      contents: write
+    # Folded to one line on purpose: the expression parser must see a single
+    # string, not YAML newlines. Checking every result for success also excludes
+    # failed, skipped and cancelled dependencies even though always() is used.
+    if: >-
+      always() && github.event_name == 'push'
+      && startsWith(github.ref, 'refs/tags/v')
+      && needs.windows.result == 'success'
+      && needs.android.result == 'success'
+      && needs.macos.result == 'success'
+      && needs.ios.result == 'success'
+      && needs.linux.result == 'success'
+      && needs.manifest.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      PACKAGE_VERSION: ${{ needs.manifest.outputs.package_version }}
+      BUILD_NUMBER: ${{ needs.manifest.outputs.build_number }}
+      ASSET_VERSION: ${{ needs.manifest.outputs.asset_version }}
+      WINDOWS_ASSET_VERSION: ${{ needs.manifest.outputs.windows_asset_version }}
+      ANDROID_ASSET_VERSION: ${{ needs.manifest.outputs.android_asset_version }}
+      MACOS_ASSET_VERSION: ${{ needs.manifest.outputs.macos_asset_version }}
+      IOS_ASSET_VERSION: ${{ needs.manifest.outputs.ios_asset_version }}
+      LINUX_ASSET_VERSION: ${{ needs.manifest.outputs.linux_asset_version }}
+      RELEASE_PUSH: ${{ needs.manifest.outputs.release_push }}
+      PRERELEASE: ${{ needs.manifest.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download verified run's release assets
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+
+      # The gate above requires both the five platforms and the manifest job.
+      # Re-check the downloaded files in the publishing job itself so the upload
+      # below can only receive the exact seven names that passed here.
+      - name: Re-verify the seven downloaded assets before publishing
+        run: |
+          python3 tools/release/check_release_manifest.py \
+            --dist dist \
+            --package-version "$PACKAGE_VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --asset-version "$ASSET_VERSION" \
+            --windows-asset-version "$WINDOWS_ASSET_VERSION" \
+            --android-asset-version "$ANDROID_ASSET_VERSION" \
+            --macos-asset-version "$MACOS_ASSET_VERSION" \
+            --ios-asset-version "$IOS_ASSET_VERSION" \
+            --linux-asset-version "$LINUX_ASSET_VERSION" \
+            --release-push "$RELEASE_PUSH" \
+            --prerelease "$PRERELEASE"
 
       - name: Publish release
         uses: softprops/action-gh-release@v3
@@ -904,11 +801,10 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: tools/installer/RELEASE_NOTES_${{ github.ref_name }}.md
           files: |
-            dist/windows-installer/XDRemux-Windows-*-Setup.exe
-            dist/windows-arm64-installer/XDRemux-Windows-arm64-*-Setup.exe
-            dist/android-apk/XDRemux-Android-*.apk
-            dist/macos-dmg/XDRemux-macOS-*.dmg
-            dist/ios-ipa/XDRemux-iOS-*-unsigned.ipa
-            dist/linux-x64-release/XDRemux-Linux-*.AppImage
-            dist/linux-x64-release/XDRemux-Linux-*.tar.gz
-            dist/linux-x64-release/XDRemux-Linux-*.sha256
+            dist/windows-installer/XDRemux-Windows-${{ needs.manifest.outputs.windows_asset_version }}-Setup.exe
+            dist/android-apk/XDRemux-Android-${{ needs.manifest.outputs.android_asset_version }}.apk
+            dist/macos-dmg/XDRemux-macOS-${{ needs.manifest.outputs.macos_asset_version }}.dmg
+            dist/ios-ipa/XDRemux-iOS-${{ needs.manifest.outputs.ios_asset_version }}-unsigned.ipa
+            dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.AppImage
+            dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.tar.gz
+            dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.sha256

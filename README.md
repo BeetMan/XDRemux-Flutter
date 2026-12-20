@@ -193,7 +193,7 @@ XDRemux 可识别受支持的 OPPO / Android Motion Photo（Android V1 / legacy 
 
 ## 代码与文档
 
-常规 Flutter 构建固定 **Flutter 3.50.0 / Dart 3.14.0**（见 `apps/flutter/.fvmrc`）；鸿蒙 Flutter 使用独立适配 SDK。Linux 本地开发与打包依赖 clang、cmake、ninja、pkg-config、GTK3、libayatana-appindicator、libnotify 及静态链接 x265 4.2（glibc 2.35 基线，打包工具见 [tools/linux/README.md](tools/linux/README.md)）。
+常规 Flutter 构建固定 **Flutter 3.50.3 / Dart 3.14.3**（见 `apps/flutter/.fvmrc`）；鸿蒙 Flutter 使用独立适配 SDK。Linux 本地开发与打包依赖 clang、cmake、ninja、pkg-config、GTK3、libayatana-appindicator、libnotify 及静态链接 x265 4.2（glibc 2.35 基线，打包工具见 [tools/linux/README.md](tools/linux/README.md)）。
 
 ### 文档索引
 

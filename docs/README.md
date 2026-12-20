@@ -104,6 +104,20 @@
 
 ## 路线图
 
+0.5.0 合并 HDR 无损重封装、静态和实况导出、摄影风格三部分工作。原 0.4.9 的 P0 纳入本轮，保留原计划文件名用于追溯验收记录。
+
+在 macOS 27 及以上的 Apple Silicon 上运行工作区测试前，先构建原生纹理助手。
+
+```sh
+swift build --package-path xdremux/apple-texture-adapter -c release
+cargo test --workspace --locked
+```
+
+- [0.5.0 任务 A · 双层 HDR JPEG 导出](plans/v0.5.0-a-hdr-jpeg.md)
+- [0.5.0 任务 B · Apple 实况照片转 Google Motion Photo](plans/v0.5.0-b-motion-photo.md)
+- [0.5.0 任务 C + D · 摄影风格的 HDR 预览与编辑状态](plans/v0.5.0-cd-photographic-styles.md)
+- [0.5.x 任务 E · Apple 纹理风格原生推理与写入](plans/v0.5.x-e-texture-styles.md)
+- [0.5.0 P0 · HDR 无损重封装与元数据引用](plans/v0.4.9-hdr-remux.md)（验收中）
 - [`docs/plans/apple-native.md`](plans/apple-native.md)：原生 Apple（SwiftUI）前端计划与 P0–P3 执行记录（进行中）
 - [`docs/plans/harmony-native.md`](plans/harmony-native.md)：鸿蒙 ArkUI 原生版开发阶段与验证记录（0.5.5 已发布，工程在 `apps/harmony/`）
 - [`docs/plans/apple-drop-x265.md`](plans/apple-drop-x265.md)：原生 Apple 版去掉 x265、改用 VideoToolbox 的开发计划（2026-11-12 计划稿，11-17 更新；本地默认使用 VideoToolbox，发布包仍含 x265）

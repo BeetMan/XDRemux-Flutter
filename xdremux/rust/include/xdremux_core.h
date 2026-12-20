@@ -16,6 +16,11 @@
 #include <stddef.h>
 
 /**
+ * Per-channel ISO 21496-1 gain parameters (`tmap` metadata), log2 domain.
+ */
+typedef struct GainChannelParams GainChannelParams;
+
+/**
  * Capture-mode result returned to Dart by `xdremux_classify`.
  * All string pointers are owned by Rust and must be released with
  * `xdremux_free_classification_result`.
@@ -58,8 +63,7 @@ typedef struct ConversionResult {
  *   5=iso-no-local, 6=iso-graph
  * - `oppo_camera_tail`: 0=off through 9=preserve-no-hdr;
  *   255 selects the compatibility-dependent default.
- * - `strict_tmap`: deprecated/ignored (kept at offset 2 for C ABI layout);
- *   callers should pass 0. Outputs always use normative 62/142-byte payloads.
+ * - `strict_tmap`: 0x80 requests 4:4:4 UHDR gain maps. Legacy 0/1 use 4:2:0.
  * - `apple_photographic_styles`: 1 generates the native Rust Styles 2 graph;
  *   2 generates or upgrades Styles 2 to Photographic Styles 3.
  */
@@ -131,8 +135,8 @@ char *xdremux_motion_photo_inspect(const char *path);
 /**
  * Split a Motion Photo into its still image and video resources.
  *
- * Writes `<stem>.still.<ext>`, `<stem>.video.mp4`, and for OPPO dual-stream
- * files also `<stem>.primary.mp4` (the high-quality stream) into `out_dir`.
+ * Writes `<stem>.still.<ext>`, `<stem>.video.mp4`, and for a distinct
+ * primary stream also `<stem>.primary.mp4` (the high-quality stream) into `out_dir`.
  * Returns a JSON report with the written paths and asset metadata.
  */
 char *xdremux_motion_photo_split(const char *path,
@@ -254,6 +258,19 @@ char *xdremux_attach_style_layers(const char *input_path,
                                   const char *output_path,
                                   uint64_t grain_seed,
                                   uint32_t flags);
+
+/**
+ * Unified Photographic Styles 3 application / upgrade entry point returning a
+ * heap-allocated JSON report (`success`, `stage`, `inferenceMode`, `peopleCount`,
+ * `instanceKeys`, `errorMessage`). Free with [`xdremux_free_string`].
+ *
+ * On macOS 27+ Apple Silicon, executes full native inference + assembly +
+ * `NeutrinoCore` readback and fails cleanly without overwriting `output_path`
+ * on error. On non-supported hosts, writes Standard 12-matte placeholders.
+ */
+char *xdremux_apply_styles3(const char *input_path,
+                            const char *output_path,
+                            uint64_t grain_seed);
 
 /**
  * Frees a string previously returned by `xdremux_version`.
@@ -384,6 +401,48 @@ char *xdremux_plan_output(const char *input_path,
                           const char *config_json);
 
 /**
+ * Discover a verified same-stem Apple Live Photo companion video next to
+ * `still_path`. Free returned JSON string with [xdremux_free_string].
+ */
+char *xdremux_discover_apple_live_movie(const char *still_path);
+
+/**
+ * Verify an explicit Apple Live Photo `(still_path, movie_path)` pair by
+ * content identifier. Free returned JSON string with [xdremux_free_string].
+ */
+char *xdremux_verify_apple_live_pair(const char *still_path,
+                                     const char *movie_path);
+
+/**
+ * Export a verified Apple Live Photo pair as one Google Motion Photo
+ * (`target`: `"google-heic"` or `"google-jpeg"`). Free returned JSON string
+ * with [xdremux_free_string].
+ */
+char *xdremux_export_google_motion_photo(const char *still_path,
+                                         const char *movie_path,
+                                         const char *output_path,
+                                         const char *target);
+
+/**
+ * Same as [xdremux_export_google_motion_photo], with configurable JPEG
+ * primary quality (`1..=100`, ignored for `"google-heic"`).
+ */
+char *xdremux_export_google_motion_photo_with_quality(const char *still_path,
+                                                      const char *movie_path,
+                                                      const char *output_path,
+                                                      const char *target,
+                                                      uint8_t jpeg_quality);
+
+/**
+ * Pair an already-converted Apple Live Photo still with its source MOV,
+ * adding Photographic Styles companion movie tracks when needed, and publish
+ * as a `.pvt` bundle (`bundle != 0`) or sibling `.heic` + `.mov`.
+ */
+char *xdremux_pair_apple_live_movie(const char *still_path,
+                                    const char *source_movie_path,
+                                    uint8_t bundle);
+
+/**
  * Ask the conversion running under `handle` (from
  * [xdremux_progress_begin]) to stop. Safe from any thread. The worker
  * checks the flag between tiles and returns a failed [ConversionResult]
@@ -448,11 +507,33 @@ void xdremux_progress_report(uint32_t handle,
 bool xdremux_verify_output(const char *path);
 
 /**
+ * Verifies a dual-layer ISO 21496-1 HDR JPEG output (MPF + ISO gain map).
+ */
+bool xdremux_verify_hdr_jpeg_output(const char *path);
+
+/**
+ * Verifies a Google Motion Photo output for `target` (`"google-heic"` or
+ * `"google-jpeg"`).
+ */
+bool xdremux_verify_google_motion_photo_output(const char *path,
+                                               const char *target);
+
+/**
  * Verifies a Rust Photographic Styles output in addition to the ordinary
  * ISO gain-map structure. This remains a structural validator; Photos is the
  * final authority for edit behaviour.
  */
 bool xdremux_verify_styles_output(const char *path);
+
+/**
+ * Verifies a Photographic Styles 3 output: the ISO gain-map structure, the
+ * Styles 2 item of [`xdremux_verify_styles_output`], and the Styles 3 layers
+ * (the `texture_styles` item and the semantic mattes).
+ *
+ * A queue asks this before it skips a file for a Styles 3 request: a file
+ * that carries Styles 2 only still has that request open.
+ */
+bool xdremux_verify_styles3_output(const char *path);
 
 /**
  * Verifies a Rust Apple Portrait output structurally. Photos remains the
@@ -493,6 +574,25 @@ void xdremux_free_thumbnail(struct ThumbnailResult result);
  * Frees a `ConversionResult` previously returned by this library.
  */
 void xdremux_free_result(struct ConversionResult result);
+
+extern int32_t xdremux_vt_decode_hevc_tile(const uint8_t *vps,
+                                           size_t vps_len,
+                                           const uint8_t *sps,
+                                           size_t sps_len,
+                                           const uint8_t *pps,
+                                           size_t pps_len,
+                                           const uint8_t *frame,
+                                           size_t frame_len,
+                                           uint8_t *out_y,
+                                           size_t y_cap,
+                                           uint8_t *out_u,
+                                           size_t u_cap,
+                                           uint8_t *out_v,
+                                           size_t v_cap,
+                                           int32_t *out_w,
+                                           int32_t *out_h,
+                                           int32_t *out_format,
+                                           int32_t *status);
 
 #ifdef __cplusplus
 }  // extern "C"

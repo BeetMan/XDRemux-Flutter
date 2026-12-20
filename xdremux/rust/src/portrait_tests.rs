@@ -757,3 +757,50 @@ fn front_depth_without_a_segment_takes_low_values_as_the_person() {
         Some(&[0u8, 0, 254, 254, 0, 0, 254, 254][..])
     );
 }
+
+#[test]
+fn portrait_auxiliaries_link_to_the_tone_maps_gain_map() {
+    use crate::exif::OppoCompat;
+    use crate::isobmff_write::graph_fixture::{image, write_graph_output};
+
+    // Item 2 is an auxiliary grid listed ahead of the gain-map grid, as a
+    // depth or matte rendition would be. Only the tone map's own input is
+    // the gain map.
+    let base = write_graph_output(
+        &[
+            image("hvc1", 64, false, vec![]),
+            image("grid", 8, true, vec![]),
+        ],
+        OppoCompat::Off,
+    );
+    let out = attach_portrait_graph(
+        &base,
+        BaseOrigin::OppoPrimary,
+        vec![1; 8],
+        vec![0; 23],
+        b"<x:xmpmeta/>".to_vec(),
+        16,
+        16,
+        vec![2; 8],
+        vec![0; 23],
+        vec![3; 8],
+        vec![0; 23],
+        16,
+        16,
+        (0.5, 0.5),
+        (512, 256),
+    )
+    .expect("attach the portrait graph to a converted base");
+    let meta = isobmff::parse_source_meta(&out).expect("parse portrait output");
+    let (_, gain) = isobmff::primary_tone_map(&meta).expect("base carries a gain-map graph");
+    let links: Vec<&IrefEntry> = meta
+        .refs
+        .iter()
+        .filter(|reference| reference.rtype == "auxl")
+        .collect();
+    assert_eq!(links.len(), 6, "disparity map and five mattes");
+    assert!(links
+        .iter()
+        .all(|link| link.to == vec![meta.primary_id, gain]));
+    assert_ne!(gain, 2, "the first auxiliary grid is not the gain map");
+}

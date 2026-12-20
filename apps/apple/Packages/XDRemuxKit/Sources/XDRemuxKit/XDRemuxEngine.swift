@@ -143,13 +143,17 @@ public final class XDRemuxEngine: Sendable {
         try await run { withCPath(path) { xdremux_verify_portrait_output($0) } }
     }
 
-    /// `xdremux_inject_texture_styles` then `xdremux_inject_semantic_mattes`,
-    /// in place (Photographic Styles 3 post-process).
+    /// `xdremux_apply_styles3`: applies Photographic Styles 3 in a single pass
+    /// (native vision/CMImaging inference + assembly + NeutrinoCore readback on
+    /// macOS 27+ Apple Silicon, or Standard placeholders elsewhere). Preserves
+    /// pre-existing files atomically on failure.
     public func injectStyles3(path: String, grainSeed: UInt64) async throws {
-        let textures = try await run { withCPath(path) { xdremux_inject_texture_styles($0, $0, grainSeed) != 0 } }
-        guard textures else { throw XDRemuxError.coreFailure(message: "PS3 texture_styles injection failed") }
-        let mattes = try await run { withCPath(path) { xdremux_inject_semantic_mattes($0, $0) != 0 } }
-        guard mattes else { throw XDRemuxError.coreFailure(message: "PS3 semantic matte injection failed") }
+        let report: JSONReport = try await run {
+            try withCPath(path) {
+                try JSONReport(consuming: RustString(taking: xdremux_apply_styles3($0, $0, grainSeed)))
+            }
+        }
+        try report.checked()
     }
 
     // MARK: - Progress

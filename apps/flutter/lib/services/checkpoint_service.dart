@@ -7,11 +7,14 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/app_models.dart';
 import '../models/checkpoint_model.dart';
 import 'transfer/transfer_queue.dart';
+import 'transfer/transfer_storage.dart';
+import 'transfer/transfer_copy.dart';
 
 class CheckpointService {
   CheckpointService._();
@@ -19,6 +22,14 @@ class CheckpointService {
   static const _fileName = 'xdremux_checkpoint.jsonl';
   static const _materializedInputDirName = 'xdremux_checkpoint_inputs';
   static File? _checkpointFile;
+
+  /// Test-only hook: drop the cached checkpoint location and pending writes
+  /// so a mocked documents directory in the next test is honored.
+  @visibleForTesting
+  static void resetForTesting() {
+    _checkpointFile = null;
+    _saveChain = Future<void>.value();
+  }
 
   // ---------------------------------------------------------------------------
   // File location
@@ -111,64 +122,51 @@ class CheckpointService {
     return hash.toRadixString(16).padLeft(16, '0');
   }
 
-  /// Remove persistent picker copies for checkpoint items, skipping any paths
-  /// currently retained by the active UI queue.
+  /// Persist the queue edit before releasing the files that it owned.
+  static Future<void> releaseQueueInputs(
+    Iterable<String> paths, {
+    Future<void> Function()? persist,
+  }) => TransferQueue.withInputAccess(() async {
+    await persist?.call();
+    for (final path in paths) {
+      await _cleanupSingleMaterializedInput(path);
+    }
+  });
+
   static Future<void> cleanupMaterializedInputs(
     Checkpoint checkpoint, {
     Set<String> retainedPaths = const {},
-  }) => TransferQueue.withInputAccess(
-    () => _cleanupMaterializedInputs(checkpoint, retainedPaths: retainedPaths),
-  );
+  }) => TransferQueue.withInputAccess(() async {
+    for (final item in checkpoint.items) {
+      await _cleanupSingleMaterializedInput(
+        item.inputPath,
+        retainedPaths: retainedPaths,
+      );
+    }
+  });
 
-  static Future<void> _cleanupMaterializedInputs(
-    Checkpoint checkpoint, {
+  static Future<void> cleanupSingleMaterializedInput(String inputPath) =>
+      releaseQueueInputs([inputPath]);
+
+  static Future<void> _cleanupSingleMaterializedInput(
+    String inputPath, {
     Set<String> retainedPaths = const {},
   }) async {
-    final supportDir = await getApplicationSupportDirectory();
-    final dir = Directory(
-      '${supportDir.path}${Platform.pathSeparator}$_materializedInputDirName',
-    );
-    for (final item in checkpoint.items) {
-      if (!_isWithin(item.inputPath, dir.path)) continue;
-      if (retainedPaths.contains(item.inputPath)) continue;
-      try {
-        final file = File(item.inputPath);
-        if (file.existsSync()) await file.delete();
-        final parent = file.parent;
-        await _removeTransferMarker(parent);
-        if (parent.existsSync() && parent.listSync().isEmpty) {
-          await parent.delete();
-        }
-      } catch (_) {}
-    }
-    try {
-      if (dir.existsSync()) {
-        for (final entity in dir.listSync()) {
-          if (entity is Directory && entity.listSync().isEmpty) {
-            await entity.delete();
-          }
-        }
-        if (dir.listSync().isEmpty) await dir.delete();
-      }
-    } catch (_) {}
-  }
-
-  /// Remove a persistent picker copy for a single path when removed from queue.
-  static Future<void> cleanupSingleMaterializedInput(String inputPath) =>
-      TransferQueue.withInputAccess(
-        () => _cleanupSingleMaterializedInput(inputPath),
-      );
-  static Future<void> _cleanupSingleMaterializedInput(String inputPath) async {
     try {
       final supportDir = await getApplicationSupportDirectory();
       final dir = Directory(
         '${supportDir.path}${Platform.pathSeparator}$_materializedInputDirName',
       );
       if (!_isWithin(inputPath, dir.path)) return;
+      final retained = {...retainedPaths, ...TransferQueue.retainedInputPaths};
+      if (retained.contains(inputPath)) return;
+      if (transferReceiptIdForInput(inputPath) != null) {
+        await cleanReleasedTransferCopy(inputPath, retained);
+        return;
+      }
       final file = File(inputPath);
       if (file.existsSync()) await file.delete();
       final parent = file.parent;
-      await _removeTransferMarker(parent);
       if (parent.existsSync() && parent.listSync().isEmpty) {
         await parent.delete();
       }
@@ -197,16 +195,6 @@ class CheckpointService {
     } catch (_) {}
   }
 
-  static Future<void> _removeTransferMarker(Directory bucket) async {
-    final name = bucket.path.split(RegExp(r'[/\\]')).last;
-    if (!RegExp(r'^transfer-[0-9a-f-]{36}$').hasMatch(name)) return;
-    final marker = File('${bucket.path}${Platform.pathSeparator}receipt.json');
-    if (await FileSystemEntity.type(marker.path, followLinks: false) ==
-        FileSystemEntityType.file) {
-      await marker.delete();
-    }
-  }
-
   // ---------------------------------------------------------------------------
   // Config hash (for signature-based resume validation)
   // ---------------------------------------------------------------------------
@@ -218,7 +206,15 @@ class CheckpointService {
       'family': config.family.name,
       'backend': config.backend.name,
       'outputMode': config.outputMode.name,
+      'outputContainer': config.outputContainer.name,
+      'jpegQuality': config.jpegQuality,
       'oppoCompatibility': config.oppoCompatibility.name,
+      'applePhotographicStyles': config.applePhotographicStyles,
+      'applePhotographicStyles3': config.applePhotographicStyles3,
+      'applePortrait': config.applePortrait,
+      if (config.outputTarget == OutputTarget.appleHeic && config.gainMap444)
+        'gainMap444': true,
+      'appleLivePhotoDefaultPolicy': config.appleLivePhotoDefaultPolicy.name,
       'outputDirectory': config.outputDirectory,
       'fileNameSuffix': config.fileNameSuffix,
     });
@@ -258,16 +254,13 @@ class CheckpointService {
     await file.parent.create(recursive: true);
     final tmpPath = '${file.path}.tmp';
     final tmpFile = File(tmpPath);
-    await tmpFile.writeAsString(checkpoint.toJsonl(), flush: true);
     try {
+      await tmpFile.writeAsString(checkpoint.toJsonl(), flush: true);
       await tmpFile.rename(file.path);
     } on FileSystemException {
-      // Extremely defensive: if the rename target vanished mid-flight the
-      // checkpoint is simply skipped (the next save rewrites it).
-      if (await tmpFile.exists()) {
-        await tmpFile.delete();
-      }
       if (requirePersistence) rethrow;
+    } finally {
+      if (await tmpFile.exists()) await tmpFile.delete();
     }
   }
 
@@ -305,12 +298,23 @@ class CheckpointService {
   // Delete
   // ---------------------------------------------------------------------------
 
-  /// Delete the checkpoint file (called when all conversions succeed).
-  static Future<void> delete() async {
-    final file = await _getFile();
-    if (file.existsSync()) {
-      await file.delete();
-    }
+  /// Delete behind any already queued saves.
+  static Future<void> delete() {
+    final task = _saveChain.then((_) async {
+      final file = await _getFile();
+      if (await file.exists()) await file.delete();
+    });
+    _saveChain = task.catchError((_) {});
+    return task;
+  }
+
+  static Future<void> discardUncommittedSave() {
+    final task = _saveChain.then((_) async {
+      final file = File('${(await _getFile()).path}.tmp');
+      if (await file.exists()) await file.delete();
+    });
+    _saveChain = task.catchError((_) {});
+    return task;
   }
 
   // ---------------------------------------------------------------------------
@@ -323,6 +327,21 @@ class CheckpointService {
   static bool isSourceUnchanged(CheckpointItem item) {
     try {
       final file = File(item.inputPath);
+      final movie = item.appleLiveMoviePath;
+      if (isTransferLivePhotoInput(item.inputPath, movie)) {
+        final marker = File(
+          '${file.parent.path}${Platform.pathSeparator}receipt.json',
+        );
+        final data = jsonDecode(marker.readAsStringSync()) as Map;
+        final members = transferCopyMembers(data);
+        final video = File(movie!);
+        return members.length == 2 &&
+            data['id'] == transferReceiptIdForInput(item.inputPath) &&
+            members[0].name == file.uri.pathSegments.last &&
+            members[1].name == video.uri.pathSegments.last &&
+            file.lengthSync() == members[0].size &&
+            video.lengthSync() == members[1].size;
+      }
       if (!file.existsSync()) return false;
       final stat = file.statSync();
       return stat.size == item.inputSize &&
@@ -366,27 +385,151 @@ class CheckpointService {
         captureModeFolderName: item.captureModeFolderName,
         classificationStatus: item.classificationStatus,
         hdrKind: item.hdrKind,
+        sourceStyles: item.sourceStyles,
+        sourcePortrait: item.sourcePortrait,
+        completedTarget: item.completedTarget?.name,
         family: item.family,
         huaweiHdr: item.huaweiHdr,
         huaweiHasXtstyle: item.huaweiHasXtstyle,
         huaweiPortrait: item.huaweiPortrait,
         motionPhoto: item.motionPhoto?.toJson(),
         motionPhotoMode: item.motionPhotoMode.name,
+        appleLiveMoviePath: item.appleLiveMoviePath,
+        queueId: item.id,
+        appleLivePhotoMode: item.appleLivePhotoMode.name,
+        photoOptions: item.photoOptions,
+        appleLivePhotoModeOverride: item.appleLivePhotoModeOverride,
+        motionPhotoModeOverride: item.motionPhotoModeOverride,
+        admissionIssue: item.admissionIssue,
+        redoPending: item.redoPending,
+        redoResultPath: item.redoResultPath,
+        redoResultUsesInput: item.redoResultUsesInput,
+        completedAppleLivePhotoMode: item.completedAppleLivePhotoMode?.name,
+        completedMotionPhotoMode: item.completedMotionPhotoMode?.name,
+        completedPhotoOptions: item.completedPhotoOptions,
+        publishedOutputPaths: item.publishedOutputPaths,
       );
     }).toList();
+  }
+
+  /// Rebuild one queue item from a checkpoint record using the current global
+  /// defaults. Completed items keep the actual output path written by the run;
+  /// pending/failed items are re-planned so inherited settings pick up the
+  /// latest global defaults while explicit per-photo overrides remain frozen.
+  static QueueItem queueItemFromCheckpoint(
+    CheckpointItem cpItem,
+    ConversionConfig config, {
+    required String fallbackId,
+    String? fallbackDir,
+  }) {
+    final status = switch (cpItem.status) {
+      CheckpointItemStatus.converted => QueueItemStatus.converted,
+      CheckpointItemStatus.skippedExisting => QueueItemStatus.skippedExisting,
+      CheckpointItemStatus.skippedPolicy => QueueItemStatus.skippedPolicy,
+      CheckpointItemStatus.failed => QueueItemStatus.failed,
+      CheckpointItemStatus.pending => QueueItemStatus.pending,
+    };
+    final mpJson = cpItem.motionPhoto;
+    final item = QueueItem(
+      id: cpItem.queueId ?? fallbackId,
+      inputPath: cpItem.inputPath,
+      outputPath: cpItem.outputPath,
+      status: status,
+      errorMessage: cpItem.error,
+      policyReason: cpItem.policyReason,
+      finishedAt: cpItem.finishedAt,
+      captureModeKey: cpItem.captureModeKey,
+      captureModeFolderName: cpItem.captureModeFolderName,
+      classificationStatus: cpItem.classificationStatus,
+      hdrKind: cpItem.hdrKind,
+      sourceStyles: cpItem.sourceStyles,
+      sourcePortrait: cpItem.sourcePortrait,
+      completedTarget: OutputTarget.values
+          .where((target) => target.name == cpItem.completedTarget)
+          .firstOrNull,
+      family: cpItem.family,
+      huaweiHdr: cpItem.huaweiHdr,
+      huaweiHasXtstyle: cpItem.huaweiHasXtstyle,
+      huaweiPortrait: cpItem.huaweiPortrait,
+      motionPhoto: mpJson == null ? null : MotionPhotoSummary.fromJson(mpJson),
+      motionPhotoMode: MotionPhotoMode.values.firstWhere(
+        (mode) => mode.name == cpItem.motionPhotoMode,
+        orElse: () => MotionPhotoMode.livePhotoPair,
+      ),
+      motionPhotoModeOverride: cpItem.motionPhotoModeOverride,
+      appleLiveMoviePath: cpItem.appleLiveMoviePath,
+      appleLivePhotoMode: AppleLivePhotoMode.values.firstWhere(
+        (mode) => mode.name == cpItem.appleLivePhotoMode,
+        orElse: () => AppleLivePhotoMode.googleHeic,
+      ),
+      appleLivePhotoModeOverride: cpItem.appleLivePhotoModeOverride,
+      photoOptions: cpItem.photoOptions,
+      admissionIssue: cpItem.admissionIssue,
+      redoPending: cpItem.redoPending,
+      redoResultPath: cpItem.redoResultPath,
+      redoResultUsesInput: cpItem.redoResultUsesInput,
+      completedAppleLivePhotoMode: AppleLivePhotoMode.values
+          .where((mode) => mode.name == cpItem.completedAppleLivePhotoMode)
+          .firstOrNull,
+      completedMotionPhotoMode: MotionPhotoMode.values
+          .where((mode) => mode.name == cpItem.completedMotionPhotoMode)
+          .firstOrNull,
+      completedPhotoOptions: cpItem.completedPhotoOptions,
+      publishedOutputPaths: List<String>.of(cpItem.publishedOutputPaths),
+    );
+
+    if (status == QueueItemStatus.pending || status == QueueItemStatus.failed) {
+      final resolution = resolveAndApplyPhotoSettings(config, item);
+      item.outputPath = resolution.effectiveConfig.outputPathFor(
+        item.inputPath,
+        fallbackDir: fallbackDir,
+        captureModeFolderName: item.captureModeFolderName,
+        appleLivePhotoMode: resolution.appleLivePhotoMode,
+        hasAppleLiveMovie: item.hasAppleLivePair,
+        managedTransferLivePhoto: isTransferLivePhotoInput(
+          item.inputPath,
+          item.appleLiveMoviePath,
+        ),
+      );
+    }
+    return item;
   }
 
   /// Update a checkpoint item's status after conversion.
   static void updateItemStatus(
     Checkpoint checkpoint,
-    String inputPath,
-    CheckpointItemStatus status, {
-    String? error,
-  }) {
+    QueueItem result,
+    CheckpointItemStatus status,
+  ) {
     for (final item in checkpoint.items) {
-      if (item.inputPath == inputPath) {
+      final matches = item.queueId != null
+          ? item.queueId == result.id
+          : item.inputPath == result.inputPath;
+      if (matches) {
         item.status = status;
-        item.error = error;
+        item.outputPath = result.outputPath;
+        item.error = result.errorMessage;
+        item.completedTarget =
+            result.completedTarget?.name ?? item.completedTarget;
+        // A pending item may have inherited new defaults since batch start.
+        item.appleLivePhotoMode = result.appleLivePhotoMode.name;
+        item.motionPhotoMode = result.motionPhotoMode.name;
+        item.admissionIssue = result.admissionIssue;
+        item.redoPending = result.redoPending;
+        item.redoResultPath = result.redoResultPath;
+        item.redoResultUsesInput = result.redoResultUsesInput;
+        item.completedAppleLivePhotoMode =
+            result.completedAppleLivePhotoMode?.name ??
+            item.completedAppleLivePhotoMode;
+        item.completedMotionPhotoMode =
+            result.completedMotionPhotoMode?.name ??
+            item.completedMotionPhotoMode;
+        if (result.completedPhotoOptions != null) {
+          item.completedPhotoOptions = result.completedPhotoOptions;
+        }
+        item.publishedOutputPaths
+          ..clear()
+          ..addAll(result.publishedOutputPaths);
         item.finishedAt = DateTime.now();
         break;
       }

@@ -172,11 +172,13 @@ impl MotionPhotoAsset {
     pub fn to_json_with_media(&self, data: &[u8]) -> serde_json::Value {
         let mut v = self.to_json();
         let primary = primary_video_range(data, self);
+        let (video, split_primary) = trimmed_video_ranges(data, self.video_range, primary);
+        v["hasSeparatePrimaryVideo"] = (video != split_primary).into();
         let p_start = primary.start as usize;
         let p_end = primary.end as usize;
         if p_end <= data.len() && p_start < p_end {
             let stream0_data = &data[p_start..p_end];
-            let clean0 = standalone_bmff_length(stream0_data).unwrap_or(stream0_data.len());
+            let clean0 = split_primary.length() as usize;
             if let Some(details) = parse_stream_details(&stream0_data[..clean0]) {
                 v["videoWidth"] = details.width.into();
                 v["videoHeight"] = details.height.into();
@@ -1328,6 +1330,42 @@ pub fn primary_video_range(data: &[u8], asset: &MotionPhotoAsset) -> ByteRange {
     }
 }
 
+pub(crate) fn split_video_ranges(data: &[u8], asset: &MotionPhotoAsset) -> (ByteRange, ByteRange) {
+    trimmed_video_ranges(data, asset.video_range, primary_video_range(data, asset))
+}
+
+// A dual-stream source can yield the same standalone MP4 for both ranges.
+fn trimmed_video_ranges(
+    data: &[u8],
+    video: ByteRange,
+    primary: ByteRange,
+) -> (ByteRange, ByteRange) {
+    let trim_bmff = |range: ByteRange| -> ByteRange {
+        let start = range.start as usize;
+        let end = range.end as usize;
+        if start < end && end <= data.len() {
+            if let Ok(len) = standalone_bmff_length(&data[start..end]) {
+                if len > 0 {
+                    return ByteRange {
+                        start: range.start,
+                        end: range.start + len as u64,
+                    };
+                }
+            }
+        }
+        range
+    };
+    let clean = trim_bmff(video);
+    (
+        clean,
+        if video == primary {
+            clean
+        } else {
+            trim_bmff(primary)
+        },
+    )
+}
+
 /// Length of the complete standalone BMFF prefix of an embedded video
 /// stream. Some ColorOS Stream-1 payloads and Huawei OpenHarmony appended
 /// movies carry opaque vendor bytes after the last complete box; those are
@@ -1933,5 +1971,19 @@ mod tests {
             standalone_bmff_length(&combined).expect("first stream length"),
             first.len()
         );
+        let both = ByteRange {
+            start: 0,
+            end: combined.len() as u64,
+        };
+        let head = ByteRange {
+            start: 0,
+            end: first.len() as u64,
+        };
+        let tail = ByteRange {
+            start: head.end,
+            end: both.end,
+        };
+        assert_eq!(trimmed_video_ranges(&combined, both, head), (head, head));
+        assert_eq!(trimmed_video_ranges(&combined, both, tail), (head, tail));
     }
 }

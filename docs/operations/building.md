@@ -57,9 +57,9 @@ Styles 线性缩略图的 10-bit 通路是**构建期可选**的：只要 `vendo
 
 iOS 链接语义：Xcode 链接的是 Rust **staticlib**，`cargo:rustc-link-arg` 对 staticlib 无效，所以 `build.rs` 在 iOS 上同样用 `rustc-link-lib=static=x265-main10`，让 rustc 把 10-bit 归档打包进 `libxdremux_core.a`。Podfile 对 `libx265.a`（8-bit）与 `libxdremux_core.a` 都是 `-force_load`；两者重叠的只有 weak 模板/内联符号（10-bit 自有 C 符号带 `_x265_10bit_` 前缀），不会重复定义。
 
-坑：`build_ios.sh` 只在 `build_ios/libx265.a` 缺失时才 configure，旧 SDK 留下的归档会被一直复用。若 release 链接报 `building for 'iOS', but linking in object file ... built for 'macCatalyst'`，用 `otool -l vendor/x265/build_ios/libx265.a | grep -A4 LC_BUILD_VERSION` 看 platform（iOS=2、模拟器=7、macCatalyst=6），把该目录挪走后设置 `IPHONEOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"` 重跑。
+坑（已修复）：旧版 `build_ios.sh` 只在 `build_ios/libx265.a` 缺失时才 configure，旧 SDK 留下的归档会被一直复用。现在三个 Apple 脚本在复用前会读对应目录 `CMakeCache.txt` 的 `CMAKE_OSX_SYSROOT` 与 `CMAKE_OSX_DEPLOYMENT_TARGET`，与本次实际传给 CMake 的值比较（兼容 PATH/STRING/UNINITIALIZED 条目），不符或无缓存时只删除该构建目录重新配置，其他架构/位深、源码与 Cargo 缓存不动；SwiftUI 与 Flutter 共用的 arm64 目录在 iOS 17.0 与 15.0 之间切换也会被部署目标检查捕获。默认 SDK 跟随当前开发者目录（`xcrun --sdk iphoneos/iphonesimulator/macosx`，Flutter 脚本可用 `IPHONEOS_SDK`/`IPHONESIMULATOR_SDK` 覆盖）。若 release 链接报 `building for 'iOS', but linking in object file ... built for 'macCatalyst'`，先用 `otool -l vendor/x265/build_ios/libx265.a | grep -A4 LC_BUILD_VERSION` 看 platform（iOS=2、模拟器=7、macCatalyst=6）确认是哪份缓存被误用。
 
-发布侧同步：`release.yml` 的 Android job 已同时构建 `build_android_10bit`（缓存键 `-asm-ndk-v4-`）；`ci.yml` 的 Linux job 已同时构建 `build_desktop_10bit`；iOS job 经 `build_ios.sh` 构建 `build_ios_10bit`（缓存键 `x265-ios-sdk27.1-main10-`）。
+发布侧同步：`release.yml` 的 Android job 已同时构建 `build_android_10bit`（缓存键 `-asm-ndk-v4-`）；`ci.yml` 的 Linux job 已同时构建 `build_desktop_10bit`；iOS job 经 `build_ios.sh` 构建 `build_ios_10bit`（缓存键 `x265-ios-sdk27.2-main10-`，CI 显式选择 Xcode 27.2；iOS 27.1 仍是 Duo API 下限，见 `tools/apple/check_ios_sdk.sh`）。
 
 ### Windows 本地开发（MSVC + x265，已实测 2026-10-25）
 
@@ -132,7 +132,7 @@ tools/ohos/build_hap.sh --profile        # SDK 默认 ~/.sdks/flutter-ohos-3.41.
 
 Linux 目标位于 `apps/flutter/linux/`，与 Windows/macOS 共用同一套 Dart 代码与 Rust FFI 核心；发布形态为 AppImage / tar.gz（预览资产），打包脚本见 `tools/linux/package_linux.sh`。
 
-系统依赖：Flutter 3.50.0（`.fvmrc`）、clang、cmake、ninja、pkg-config、GTK3、libayatana-appindicator、libnotify。`file_picker` 在 Linux 走 XDG Desktop Portal（需要 `xdg-desktop-portal` 及桌面后端），不需要 zenity。
+系统依赖：Flutter 3.50.3（`.fvmrc`）、clang、cmake、ninja、pkg-config、GTK3、libayatana-appindicator、libnotify。`file_picker` 在 Linux 走 XDG Desktop Portal（需要 `xdg-desktop-portal` 及桌面后端），不需要 zenity。
 
 x265 静态库（Linux 宿主）：
 
@@ -172,7 +172,7 @@ tools/linux/package_linux.sh 0.4.4 --output build/linux-packages
 
 打包细节见 [tools/linux/README.md](../../tools/linux/README.md)。要点：产物保持 **glibc 2.35（Ubuntu 22.04+）** 基线；Rust 核心 NEEDs `libnuma.so.1`，Ubuntu 22.04 桌面默认不带，因此打包器会选用可兼容 glibc 2.35 的 libnuma（缓存的 Ubuntu 22.04 版本），并由 `AppRun` / `run.sh` / 安装后的启动器设置 `LD_LIBRARY_PATH`。tar.gz 为用户级安装（`~/.local`），不需要 root。
 
-CI：`.github/workflows/linux.yml` 在相关 PR、手动 `workflow_dispatch` 和 `release.yml` 的 `workflow_call` 中，于 `ubuntu-22.04` 上构建并打包，校验 glibc 基线、无 appindicator / libdartjni 依赖，上传 workflow artifact。构建使用只读权限和独立的 jammy x265 缓存；Release 调用时由统一 publish 汇总并检查附件，PR 和构建预检不会发布。直接运行 Linux workflow 时，只有手动填写 `attach_release_tag`，独立写权限 job 才会把产物附加到匹配版本的既有 Release。
+CI：`.github/workflows/linux.yml` 在相关 PR、手动 `workflow_dispatch` 和 `release.yml` 的 `workflow_call` 中，于 `ubuntu-22.04` 上构建并打包，校验 glibc 基线、无 appindicator / libdartjni 依赖，上传 workflow artifact。构建使用只读权限和独立的 jammy x265 缓存；版本由 `tools/release/resolve_version.py --mode linux` 统一解析，Release 调用显式传入包内版本、构建号和资产版本，不再从当前 ref 推断 tag。统一 publish 汇总并检查附件，PR 和构建预检不会发布。直接运行 Linux workflow 时，只有手动填写 `attach_release_tag`，独立写权限 job 才会把产物附加到匹配版本的既有 Release。
 
 已验证：GTK 拖放导入、`xdremux photo.heic` 命令行导入、Rust FFI 转换与 x265 编码、XDG Portal 文件选择。暂未接入：系统托盘（`TrayService` 仅 Windows）、完成通知（仅 Windows/Android）、移动端相册与分享；Apple/OPPO 回传页在 Linux 上仍按既有产品门禁隐藏。
 
@@ -219,4 +219,4 @@ cargo run --release -p xdremux-core --example styles_diag -- <file.heic>
 
 ## 5. 安装包
 
-Windows：Inno Setup（`tools/installer/xdremux.iss`，`BuildArch` 参数化 x64/ARM64）。
+Windows：Inno Setup（`tools/installer/xdremux.iss`，`BuildArch` 参数化 x64/ARM64）。正式 Release 只构建 x64；ARM64 使用 `.github/workflows/windows-arm64.yml` 手动实验，产物不进 Release。

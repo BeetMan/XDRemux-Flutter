@@ -13,7 +13,7 @@
 //! The JSON config uses the Dart / Swift `ConversionConfig` keys verbatim:
 //! `outputMode` ("oppo" | "apple"), `oppoCompatibility`, `oppoCameraTail`,
 //! `applePhotographicStyles`, `applePhotographicStyles3`, `applePortrait`,
-//! `fileNameSuffix`, `categorizeOutputByMode`. Deprecated `strictTmap` keys in
+//! `gainMap444`, `fileNameSuffix`, `categorizeOutputByMode`. Deprecated `strictTmap` keys in
 //! saved configs are accepted and ignored. Missing keys take the shared
 //! defaults.
 
@@ -23,15 +23,42 @@ use serde_json::{json, Value};
 
 use crate::ConvertConfig;
 
+/// Target container for the shared conversion pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputContainer {
+    #[default]
+    Heic,
+    Jpeg,
+}
+
+impl OutputContainer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Heic => "heic",
+            Self::Jpeg => "jpeg",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Heic => "heic",
+            Self::Jpeg => "jpg",
+        }
+    }
+}
+
 /// Parsed front-end config.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelineConfig {
     pub apple_output: bool,
+    pub output_container: OutputContainer,
+    pub jpeg_quality: u8,
     pub oppo_compat: u8,
     pub oppo_camera_tail: u8,
     pub styles: bool,
     pub styles3: bool,
     pub portrait: bool,
+    pub gain_map_444: bool,
     pub file_name_suffix: String,
     pub categorize_output_by_mode: bool,
     /// `hevcEncoder`: which compiled HEVC encoder this conversion uses (a
@@ -44,11 +71,14 @@ impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
             apple_output: false,
+            output_container: OutputContainer::Heic,
+            jpeg_quality: crate::jpeg_export::JPEG_QUALITY,
             oppo_compat: 2,        // "on"
             oppo_camera_tail: 255, // "automatic"
             styles: false,
             styles3: false,
             portrait: false,
+            gain_map_444: false,
             file_name_suffix: "_iso".to_string(),
             categorize_output_by_mode: false,
             hevc_encoder: None,
@@ -104,6 +134,20 @@ pub fn parse_config(config_json: &str) -> Result<PipelineConfig, String> {
         Some("apple") => cfg.apple_output = true,
         Some(other) => return Err(format!("unknown outputMode: {other}")),
     }
+    match s("outputContainer") {
+        None | Some("heic") => cfg.output_container = OutputContainer::Heic,
+        Some("jpeg") | Some("jpg") => cfg.output_container = OutputContainer::Jpeg,
+        Some(other) => return Err(format!("unknown outputContainer: {other}")),
+    }
+    if let Some(q_val) = v.get("jpegQuality") {
+        let q = q_val
+            .as_u64()
+            .ok_or_else(|| format!("jpegQuality must be an integer 1..=100, got {q_val}"))?;
+        if !(1..=100).contains(&q) {
+            return Err(format!("jpegQuality must be in 1..=100, got {q}"));
+        }
+        cfg.jpeg_quality = q as u8;
+    }
     if let Some(name) = s("oppoCompatibility") {
         cfg.oppo_compat = oppo_compat_byte(name)?;
     }
@@ -112,6 +156,7 @@ pub fn parse_config(config_json: &str) -> Result<PipelineConfig, String> {
     }
     cfg.styles = b("applePhotographicStyles", false);
     cfg.styles3 = b("applePhotographicStyles3", false);
+    cfg.gain_map_444 = b("gainMap444", false);
     cfg.portrait = b("applePortrait", false);
     if let Some(suffix) = s("fileNameSuffix") {
         cfg.file_name_suffix = suffix.to_string();
@@ -130,7 +175,12 @@ impl PipelineConfig {
             ConvertConfig {
                 oppo_compat: 0,
                 oppo_camera_tail: 0,
-                strict_tmap: 0,
+                strict_tmap: if self.gain_map_444 && self.output_container == OutputContainer::Heic
+                {
+                    crate::GAIN_MAP_444
+                } else {
+                    0
+                },
                 apple_photographic_styles: if self.styles3 {
                     2
                 } else if self.styles {
@@ -159,6 +209,45 @@ impl PipelineConfig {
     }
     pub fn wants_portrait(&self) -> bool {
         self.apple_output && self.portrait
+    }
+
+    pub fn jpeg_conflict_reason(&self) -> Option<&'static str> {
+        if self.output_container != OutputContainer::Jpeg {
+            return None;
+        }
+        if self.styles || self.styles3 || self.portrait {
+            return Some(
+                "dual-layer HDR JPEG does not support Apple Photographic Styles or Portrait layers",
+            );
+        }
+        if !self.apple_output && self.oppo_camera_tail != 0 && self.oppo_camera_tail != 255 {
+            return Some("dual-layer HDR JPEG does not support OPPO private camera-tail retention");
+        }
+        None
+    }
+}
+
+/// Verify that `data` is a readable dual-layer ISO 21496-1 HDR JPEG.
+pub fn verify_hdr_jpeg_bytes(data: &[u8]) -> bool {
+    crate::jpeg_export::index_dual_layer_jpeg(data).is_ok()
+        && crate::uhdr_jpeg::parse(data).ok().flatten().is_some()
+}
+
+/// Verify that `data` is a readable Google Motion Photo in the requested
+/// container (`"google-heic"` or `"google-jpeg"`).
+pub fn verify_google_motion_photo_bytes(data: &[u8], target: &str) -> bool {
+    let Ok(Some(asset)) = crate::motion_photo::parse_motion_photo(data) else {
+        return false;
+    };
+    if asset.video_range.end <= asset.video_range.start
+        || asset.video_range.end as usize > data.len()
+    {
+        return false;
+    }
+    match target {
+        "google-heic" => data.len() >= 12 && &data[4..8] == b"ftyp",
+        "google-jpeg" => data.starts_with(&[0xFF, 0xD8]),
+        _ => false,
     }
 }
 
@@ -205,16 +294,77 @@ pub fn run_pipeline(input: &str, output: &str, config_json: &str, handle: u32) -
     crate::hevc::HevcBackend::scoped(encoder, || run_with_config(input, output, &cfg, handle))
 }
 
+struct TempStageFile(std::path::PathBuf);
+
+impl TempStageFile {
+    fn for_output(output: &str) -> Result<Self, String> {
+        static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let out_path = std::path::Path::new(output);
+        let parent = out_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create output parent {}: {e}", parent.display()))?;
+        }
+        let seq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stage = parent.join(format!(
+            ".xdremux_stage_{}_{}.heic",
+            std::process::id(),
+            seq
+        ));
+        Ok(Self(stage))
+    }
+}
+
+impl Drop for TempStageFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+struct PipelineProgressGuard(u32);
+
+impl Drop for PipelineProgressGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            crate::progress::end_progress_with(self.0);
+        }
+    }
+}
+
 fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32) -> Value {
-    let (c_in, c_out) = match (CString::new(input), CString::new(output)) {
+    let _progress_guard = PipelineProgressGuard(handle);
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "errorMessage": e,
+        });
+    }
+    if cfg.output_container == OutputContainer::Jpeg {
+        return run_hdr_jpeg_pipeline(input, output, cfg, handle);
+    }
+    let stage = match TempStageFile::for_output(output) {
+        Ok(s) => s,
+        Err(e) => return json!({ "success": false, "stage": "config", "errorMessage": e }),
+    };
+    let (c_in, c_stage) = match (
+        CString::new(input),
+        CString::new(stage.0.to_string_lossy().as_bytes()),
+    ) {
         (Ok(a), Ok(b)) => (a, b),
         _ => {
             return json!({ "success": false, "stage": "config", "errorMessage": "path contains NUL" })
         }
     };
     let bytes = cfg.convert_config();
-    let result =
-        crate::xdremux_convert_with_progress(c_in.as_ptr(), c_out.as_ptr(), &bytes, handle);
+    let result = crate::convert_with_progress_keeping_handle(
+        c_in.as_ptr(),
+        c_stage.as_ptr(),
+        &bytes,
+        handle,
+    );
     let take = |p: *mut std::os::raw::c_char| -> Option<String> {
         if p.is_null() {
             None
@@ -235,81 +385,579 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
     unsafe { crate::xdremux_free_result(result) };
 
     if !success {
-        let cancelled = error.as_deref() == Some(crate::progress::CANCELLED_MESSAGE);
+        let cancelled = error.as_deref() == Some(crate::progress::CANCELLED_MESSAGE)
+            || crate::progress::is_cancelled_for(handle);
         return json!({
             "success": false, "stage": "convert", "cancelled": cancelled,
-            "errorMessage": error, "mode": mode, "family": family,
+            "errorMessage": if cancelled { Some(crate::progress::CANCELLED_MESSAGE.to_string()) } else { error },
+            "mode": mode, "family": family,
+        });
+    }
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "errorMessage": e, "mode": mode, "family": family,
         });
     }
 
-    let mut data = match std::fs::read(output) {
+    let data = match std::fs::read(&stage.0) {
         Ok(d) => d,
         Err(e) => {
             return json!({ "success": false, "stage": "verify", "outputValid": false,
-                           "errorMessage": format!("core reported success but the output is unreadable: {e}") })
+                           "errorMessage": format!("core reported success but the staged output is unreadable: {e}") })
         }
     };
+    let _ = std::fs::remove_file(&stage.0);
     let mut verified: Vec<&str> = Vec::new();
-    let verify = |data: &[u8], verified: &mut Vec<&str>| -> Result<(), String> {
-        if !crate::verify_iso_gain_map(data) {
-            return Err("output failed the ISO gain-map structure check".into());
-        }
-        verified.push("iso");
-        if cfg.wants_styles() {
-            if !crate::verify_photographic_styles(data) {
-                return Err("output is missing Apple Photographic Styles data".into());
+    let verify =
+        |data: &[u8], verified: &mut Vec<&str>, strict_level: Option<u8>| -> Result<(), String> {
+            if !crate::verify_iso_gain_map(data) {
+                return Err("output failed the ISO gain-map structure check".into());
             }
-            verified.push("styles");
-        }
-        if cfg.wants_portrait() {
-            if !crate::verify_portrait_graph(data) {
-                return Err("output is missing Apple Portrait data".into());
+            verified.push("iso");
+            if cfg.wants_styles() {
+                if let Some(level) = strict_level {
+                    crate::verify_photographic_styles_strict(data, level).map_err(|e| {
+                        format!("output Photographic Styles verification failed: {e}")
+                    })?;
+                } else if !crate::verify_photographic_styles(data) {
+                    return Err("output is missing Apple Photographic Styles data".into());
+                }
+                verified.push("styles");
             }
-            verified.push("portrait");
-        }
-        Ok(())
-    };
-    if let Err(e) = verify(&data, &mut verified) {
+            if cfg.wants_portrait() {
+                if !crate::verify_portrait_graph(data) {
+                    return Err("output is missing Apple Portrait data".into());
+                }
+                verified.push("portrait");
+            }
+            Ok(())
+        };
+    // Intermediate strictness: a Styles 3 upgrade source may carry a legacy
+    // SmartStyle key set (e.g. keys 0-5) that the completion step below
+    // fills in before its own strict Styles 2 check — deferring strict
+    // verification to the final file avoids rejecting those upgrades
+    // (acceptance 0.5.0-C/D IMG_E3730 case).
+    let intermediate_level = if cfg.wants_styles3() { None } else { Some(2) };
+    if let Err(e) = verify(&data, &mut verified, intermediate_level) {
         return json!({ "success": false, "stage": "verify", "outputValid": false, "errorMessage": e,
                        "mode": mode, "family": family, "edrScale": edr_scale, "gainMapMax": gain_map_max });
     }
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({ "success": false, "stage": "verify", "cancelled": true, "errorMessage": e,
+                       "mode": mode, "family": family });
+    }
 
     let mut styles3_applied = false;
-    if cfg.wants_styles3() {
+    let mut styles3_inference: Option<&'static str> = None;
+    let mut styles3_people_count: Option<usize> = None;
+    let mut styles3_instance_keys: Option<Vec<String>> = None;
+    let final_bytes = if cfg.wants_styles3() {
         let seed = grain_seed(file_name(input));
-        let step = (|| -> Result<Vec<u8>, String> {
-            let textured = crate::texture_styles::inject_texture_styles(&data, seed)
-                .map_err(|e| format!("PS3 texture_styles injection failed: {e}"))?;
-            crate::semantic_mattes::inject_semantic_mattes(&textured)
-                .map_err(|e| format!("PS3 semantic matte injection failed: {e}"))
+        let contour = std::fs::read(input)
+            .ok()
+            .and_then(|raw| crate::portrait::huawei_person_contour(&raw));
+        let step = (|| -> Result<crate::texture_styles::NativeTextureApplyResult, String> {
+            crate::progress::check_cancelled_for(handle)?;
+            let ensured = crate::styles_scaffold::ensure_smart_style_flags(&data)
+                .map_err(|e| format!("PS3 SmartStyle completion failed: {e}"))?;
+            crate::verify_photographic_styles_strict(&ensured, 2)
+                .map_err(|e| format!("PS3 base Styles 2 validation failed: {e}"))?;
+            crate::texture_styles::apply_styles3_texture_with_contour_and_cancel(
+                &ensured,
+                seed,
+                contour.as_ref(),
+                crate::apple_texture::TextureInferenceMode::Auto,
+                handle,
+            )
         })();
         match step {
-            Ok(patched) => {
-                let path = std::path::Path::new(output);
-                let mut publication = crate::live_photo_publish::Publication::new(true);
-                if let Err(e) = publication.stage_file(path, &patched) {
-                    return json!({ "success": false, "stage": "styles3", "errorMessage": e });
-                }
-                verified.clear();
-                if let Err(e) = publication.finish("still", || {
-                    crate::live_photo_publish::compare_file(path, &patched)?;
-                    verify(&patched, &mut verified)
-                }) {
-                    return json!({ "success": false, "stage": "styles3", "outputValid": false,
-                                   "errorMessage": e.to_string() });
-                }
+            Ok(applied) => {
                 styles3_applied = true;
+                styles3_inference = Some(if applied.used_native_inference {
+                    "native"
+                } else {
+                    "standard"
+                });
+                styles3_people_count = Some(applied.people_count);
+                styles3_instance_keys = Some(applied.instance_keys);
+                applied.bytes
             }
-            Err(e) => return json!({ "success": false, "stage": "styles3", "errorMessage": e }),
+            Err(e) => {
+                let cancelled = e == crate::progress::CANCELLED_MESSAGE
+                    || crate::progress::is_cancelled_for(handle);
+                return json!({
+                    "success": false, "stage": "styles3", "cancelled": cancelled,
+                    "errorMessage": e
+                });
+            }
         }
+    } else {
+        data
+    };
+
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        let st = if cfg.wants_styles3() {
+            "styles3"
+        } else {
+            "verify"
+        };
+        return json!({ "success": false, "stage": st, "cancelled": true, "errorMessage": e });
+    }
+
+    // Publish atomically ONLY after base conversion, Styles 2/3, and native readback succeed.
+    // Any failure or cancellation preserves pre-existing `output` intact.
+    let out_path = std::path::Path::new(output);
+    let mut publication = crate::live_photo_publish::Publication::new(true);
+    if let Err(e) = publication.stage_file(out_path, &final_bytes) {
+        let st = if cfg.wants_styles3() {
+            "styles3"
+        } else {
+            "verify"
+        };
+        return json!({ "success": false, "stage": st, "errorMessage": e });
+    }
+    verified.clear();
+    if let Err(e) = publication.finish("still", || {
+        crate::progress::check_cancelled_for(handle)?;
+        crate::live_photo_publish::compare_file(out_path, &final_bytes)?;
+        let final_level = if cfg.wants_styles3() { 3 } else { 2 };
+        verify(&final_bytes, &mut verified, Some(final_level))
+    }) {
+        let st = if cfg.wants_styles3() {
+            "styles3"
+        } else {
+            "verify"
+        };
+        let msg = e.to_string();
+        let cancelled = msg.contains(crate::progress::CANCELLED_MESSAGE)
+            || crate::progress::is_cancelled_for(handle);
+        return json!({ "success": false, "stage": st, "cancelled": cancelled,
+                       "outputValid": false, "errorMessage": msg });
     }
 
     json!({
         "success": true, "stage": "done", "cancelled": false,
+        "container": "heic", "lossy": false,
         "mode": mode, "family": family, "edrScale": edr_scale, "gainMapMax": gain_map_max,
         "outputValid": true, "verified": verified, "styles3Applied": styles3_applied,
+        "styles3Inference": styles3_inference,
+        "styles3PeopleCount": styles3_people_count,
+        "styles3InstanceKeys": styles3_instance_keys,
         "grainSeed": if styles3_applied { Some(grain_seed(file_name(input))) } else { None },
     })
+}
+
+fn run_hdr_jpeg_pipeline(input: &str, output: &str, cfg: &PipelineConfig, handle: u32) -> Value {
+    if let Some(reason) = cfg.jpeg_conflict_reason() {
+        return json!({
+            "success": false, "stage": "config", "cancelled": false,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": reason,
+        });
+    }
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e,
+        });
+    }
+    crate::progress::set_progress_for(handle, 1, 0, 1);
+    let data = match std::fs::read(input) {
+        Ok(d) => d,
+        Err(e) => {
+            return json!({
+                "success": false, "stage": "convert", "cancelled": false,
+                "container": "jpeg", "lossy": true,
+                "errorMessage": format!("cannot read input: {e}"),
+            })
+        }
+    };
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "convert", "cancelled": true,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e,
+        });
+    }
+    crate::progress::set_progress_for(handle, 2, 0, 1);
+    let exported = match crate::jpeg_export::export_static_hdr_jpeg_from_heif_with_quality(
+        &data,
+        cfg.jpeg_quality,
+    ) {
+        Ok(e) => e,
+        Err(e) => {
+            return json!({
+                "success": false, "stage": "convert", "cancelled": false,
+                "container": "jpeg", "lossy": true,
+                "errorMessage": e,
+            })
+        }
+    };
+    if let Err(e) = crate::progress::check_cancelled_for(handle) {
+        return json!({
+            "success": false, "stage": "verify", "cancelled": true,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e,
+        });
+    }
+    crate::progress::set_progress_for(handle, 4, 0, 1);
+    let out_path = std::path::Path::new(output);
+    let mut publication = crate::live_photo_publish::Publication::new(true);
+    if let Err(e) = publication.stage_file(out_path, &exported.bytes) {
+        return json!({
+            "success": false, "stage": "verify", "cancelled": false,
+            "container": "jpeg", "lossy": true,
+            "errorMessage": e.to_string(),
+        });
+    }
+    if let Err(e) = publication.finish("hdr-jpeg", || {
+        crate::progress::check_cancelled_for(handle)?;
+        crate::live_photo_publish::compare_file(out_path, &exported.bytes)?;
+        if !verify_hdr_jpeg_bytes(&exported.bytes) {
+            return Err("output failed dual-layer ISO HDR JPEG readback".into());
+        }
+        Ok(())
+    }) {
+        let msg = e.to_string();
+        let cancelled = msg.contains(crate::progress::CANCELLED_MESSAGE)
+            || crate::progress::is_cancelled_for(handle);
+        return json!({
+            "success": false, "stage": "verify", "cancelled": cancelled,
+            "container": "jpeg", "lossy": true,
+            "outputValid": false, "errorMessage": msg,
+        });
+    }
+    let gain_map_max = exported
+        .iso_metadata
+        .gain_map_max
+        .iter()
+        .copied()
+        .map(f64::from)
+        .fold(0.0_f64, f64::max);
+    let edr_scale = f64::from(exported.iso_metadata.hdr_capacity_max);
+    json!({
+        "success": true, "stage": "done", "cancelled": false,
+        "container": "jpeg", "lossy": true,
+        "jpegQuality": cfg.jpeg_quality,
+        "mode": "hdr-jpeg", "family": "iso",
+        "edrScale": edr_scale, "gainMapMax": gain_map_max,
+        "outputValid": true, "verified": ["iso-jpeg"],
+        "styles3Applied": false,
+    })
+}
+
+/// Discover a verified same-stem Apple Live Photo companion video next to
+/// `still_path`. Returns JSON:
+/// - `{found: true, moviePath, presentationTimestampUs, presentationTimestampSource}`
+/// - `{found: false, conflict: true, errorMessage}` when >1 verified videos match
+/// - `{found: false, mismatch: true, candidatePath, errorMessage}` when a same-stem
+///   video exists but its content identifier does not match
+/// - `{found: false}` when no companion video exists.
+pub fn discover_apple_live_movie(still_path: &str) -> Value {
+    let still = std::path::Path::new(still_path);
+    let Some(parent) = still.parent() else {
+        return json!({ "found": false });
+    };
+    let Some(stem) = still.file_stem().and_then(|s| s.to_str()) else {
+        return json!({ "found": false });
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return json!({ "found": false });
+    };
+    let mut candidates: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("mp4"))
+        })
+        .filter(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(stem))
+        })
+        .collect();
+    candidates.sort();
+    if candidates.is_empty() {
+        return json!({ "found": false });
+    }
+    let still_bytes = match std::fs::read(still) {
+        Ok(b) => b,
+        Err(_) => return json!({ "found": false }),
+    };
+    let mut matched: Vec<(std::path::PathBuf, Option<i64>, &'static str)> = Vec::new();
+    let mut first_mismatch: Option<(std::path::PathBuf, String)> = None;
+    for candidate in candidates {
+        let Ok(video_bytes) = std::fs::read(&candidate) else {
+            continue;
+        };
+        match crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes) {
+            Ok(_) => {
+                let (ts, src) = crate::motion_photo_export::cover_timestamp_us(&video_bytes)
+                    .unwrap_or((
+                        None,
+                        crate::motion_photo_export::PresentationTimestampSource::Unknown,
+                    ));
+                matched.push((candidate, ts, src.as_str()));
+            }
+            Err(reason) => {
+                if first_mismatch.is_none() {
+                    first_mismatch = Some((candidate, reason));
+                }
+            }
+        }
+    }
+    if matched.len() == 1 {
+        let (path, ts, src) = matched.remove(0);
+        return json!({
+            "found": true,
+            "moviePath": path.to_string_lossy(),
+            "presentationTimestampUs": ts,
+            "presentationTimestampSource": src,
+        });
+    }
+    if matched.len() > 1 {
+        return json!({
+            "found": false,
+            "conflict": true,
+            "errorMessage": "同目录存在多个匹配的实况视频候选，请手动确认配对",
+        });
+    }
+    if let Some((candidate, reason)) = first_mismatch {
+        return json!({
+            "found": false,
+            "mismatch": true,
+            "candidatePath": candidate.to_string_lossy(),
+            "errorMessage": reason,
+        });
+    }
+    json!({ "found": false })
+}
+
+/// Verify an explicit Apple Live Photo `(still_path, movie_path)` pair.
+pub fn verify_apple_live_pair(still_path: &str, movie_path: &str) -> Value {
+    let still_bytes = match std::fs::read(still_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return json!({ "paired": false, "errorMessage": format!("cannot read still: {e}") })
+        }
+    };
+    let video_bytes = match std::fs::read(movie_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return json!({ "paired": false, "errorMessage": format!("cannot read movie: {e}") })
+        }
+    };
+    if let Err(reason) = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes) {
+        let code = if reason.starts_with("Apple Live Photo content identifiers do not match") {
+            "live_photo_pair_mismatch"
+        } else {
+            "unsupported_live_photo"
+        };
+        return json!({ "paired": false, "code": code, "errorMessage": reason });
+    }
+    let (ts, src) = crate::motion_photo_export::cover_timestamp_us(&video_bytes).unwrap_or((
+        None,
+        crate::motion_photo_export::PresentationTimestampSource::Unknown,
+    ));
+    json!({
+        "paired": true,
+        "stillPath": still_path,
+        "moviePath": movie_path,
+        "presentationTimestampUs": ts,
+        "presentationTimestampSource": src.as_str(),
+    })
+}
+
+/// Export a verified Apple Live Photo pair as a single Google Motion Photo
+/// (`target`: `"google-heic"` or `"google-jpeg"`).
+///
+/// For `"google-jpeg"`, combines Task A's dual-layer ISO HDR JPEG export
+/// (preserving Exif, ICC and exact ISO gain-map metadata) with Task B's
+/// Motion Photo XMP and trailing video publication.
+pub fn export_google_motion_photo(
+    still_path: &str,
+    movie_path: &str,
+    output_path: &str,
+    target: &str,
+) -> Value {
+    export_google_motion_photo_with_quality(
+        still_path,
+        movie_path,
+        output_path,
+        target,
+        crate::jpeg_export::JPEG_QUALITY,
+    )
+}
+
+pub fn export_google_motion_photo_with_quality(
+    still_path: &str,
+    movie_path: &str,
+    output_path: &str,
+    target: &str,
+    jpeg_quality: u8,
+) -> Value {
+    let parsed_target = match target {
+        "google-heic" => crate::motion_photo_export::GoogleMotionPhotoTarget::Heic,
+        "google-jpeg" => crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg,
+        other => {
+            return json!({
+                "success": false,
+                "errorMessage": format!("unknown Google Motion Photo target: {other}"),
+            })
+        }
+    };
+    if parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg
+        && !(1..=100).contains(&jpeg_quality)
+    {
+        return json!({
+            "success": false,
+            "errorMessage": format!("jpegQuality must be in 1..=100, got {jpeg_quality}"),
+        });
+    }
+    let still = std::path::Path::new(still_path);
+    let movie = std::path::Path::new(movie_path);
+    let out = std::path::Path::new(output_path);
+
+    let result = match parsed_target {
+        crate::motion_photo_export::GoogleMotionPhotoTarget::Heic => {
+            crate::motion_photo_export::export_apple_pair_files_to(
+                still,
+                movie,
+                out,
+                parsed_target,
+                None,
+            )
+        }
+        crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg => (|| {
+            let still_bytes = std::fs::read(still)
+                .map_err(|e| format!("failed to read {}: {e}", still.display()))?;
+            let video_bytes = std::fs::read(movie)
+                .map_err(|e| format!("failed to read {}: {e}", movie.display()))?;
+            let _pair = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes)?;
+            let prepared_export =
+                crate::jpeg_export::export_static_hdr_jpeg_from_heif_with_xmp_and_quality(
+                    &still_bytes,
+                    jpeg_quality,
+                    |gain_len| {
+                        let xmp = crate::motion_photo_export::google_jpeg_motion_xmp_for_video(
+                            &video_bytes,
+                            Some(gain_len as u64),
+                        )?;
+                        Ok(Some(xmp.xmp))
+                    },
+                )?;
+            let prepared = crate::motion_photo_export::PreparedJpegInput {
+                bytes: &prepared_export.bytes,
+                video_offset: prepared_export.gain_map_range.end,
+            };
+            crate::motion_photo_export::export_apple_pair_files_to(
+                still,
+                movie,
+                out,
+                parsed_target,
+                Some(prepared),
+            )
+        })(),
+    };
+
+    match result {
+        Ok(exported) => json!({
+            "success": true,
+            "outputPath": exported.output_path.to_string_lossy(),
+            "container": exported.container,
+            "lossy": parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg,
+            "jpegQuality": if parsed_target == crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg { Some(jpeg_quality) } else { None },
+            "videoMime": exported.video_mime,
+            "videoStart": exported.video_range.start,
+            "videoEnd": exported.video_range.end,
+            "presentationTimestampUs": exported.presentation_timestamp_us,
+            "presentationTimestampSource": exported.presentation_timestamp_source.as_str(),
+        }),
+        Err(error) => json!({
+            "success": false,
+            "errorMessage": error,
+        }),
+    }
+}
+
+/// Pair an already-converted Apple Live Photo still at `still_path` with its
+/// original companion video at `source_movie_path`, attaching Apple
+/// Photographic Styles companion movie tracks when `still_path` carries Styles
+/// and `source_movie_path` does not yet have them, then publishing either as a
+/// `<stem>.pvt` bundle (`bundle == true`) or sibling `.heic` + `.mov`.
+pub fn pair_apple_live_movie(still_path: &str, source_movie_path: &str, bundle: bool) -> Value {
+    let still_p = std::path::Path::new(still_path);
+    let src_mov_p = std::path::Path::new(source_movie_path);
+    let result = (|| -> Result<Value, String> {
+        let still_bytes = std::fs::read(still_p)
+            .map_err(|e| format!("failed to read converted still {}: {e}", still_p.display()))?;
+        let movie_bytes = std::fs::read(src_mov_p)
+            .map_err(|e| format!("failed to read source MOV {}: {e}", src_mov_p.display()))?;
+        if !crate::live_photo::existing_pair_is_valid(&still_bytes, &movie_bytes) {
+            return Err(
+                "converted still and source MOV do not share a valid Apple ContentIdentifier"
+                    .into(),
+            );
+        }
+        let mut movie_styles_attached = false;
+        let final_movie = if crate::live_photo_styles::still_has_styles(&still_bytes)
+            && !crate::live_photo_styles::movie_has_style_tracks(&movie_bytes)
+        {
+            let level = crate::live_photo_styles::MovieStyleLevel::from_env();
+            let attached =
+                crate::live_photo_styles::attach_style_tracks(&movie_bytes, &still_bytes, level)?;
+            movie_styles_attached = level != crate::live_photo_styles::MovieStyleLevel::Off;
+            attached
+        } else {
+            movie_bytes
+        };
+        if !crate::live_photo::existing_pair_is_valid(&still_bytes, &final_movie) {
+            return Err("styled MOV lost Apple Live Photo ContentIdentifier pairing".into());
+        }
+        if bundle {
+            let bundle_path = still_p.with_extension("pvt");
+            let temp_mov = TempStageFile::for_output(
+                still_p.with_extension("mov").to_string_lossy().as_ref(),
+            )?;
+            std::fs::write(&temp_mov.0, &final_movie)
+                .map_err(|e| format!("failed to stage MOV: {e}"))?;
+            let paths = crate::live_photo_bundle::write_bundle(still_p, &temp_mov.0, &bundle_path)?;
+            let _ = std::fs::remove_file(still_p);
+            Ok(json!({
+                "success": true,
+                "bundlePath": paths.bundle.to_string_lossy(),
+                "stillPath": paths.still.to_string_lossy(),
+                "videoPath": paths.movie.to_string_lossy(),
+                "movieStylesAttached": movie_styles_attached,
+            }))
+        } else {
+            let out_mov = still_p.with_extension("mov");
+            let same_mov = std::fs::canonicalize(src_mov_p)
+                .ok()
+                .zip(std::fs::canonicalize(&out_mov).ok())
+                .is_some_and(|(a, b)| a == b)
+                || src_mov_p == out_mov;
+            if same_mov {
+                return Err("paired MOV output must not overwrite the original MOV".into());
+            }
+            crate::live_photo_publish::publish_replacing_file(&out_mov, &final_movie)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "success": true,
+                "stillPath": still_p.to_string_lossy(),
+                "videoPath": out_mov.to_string_lossy(),
+                "movieStylesAttached": movie_styles_attached,
+            }))
+        }
+    })();
+    match result {
+        Ok(v) => v,
+        Err(e) => json!({ "success": false, "errorMessage": e }),
+    }
 }
 
 /// Pre-conversion plan for one input: classification, Huawei admission,
@@ -326,29 +974,148 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         }
     };
     let classification = crate::categorize::classify_bytes(&data);
-    let (hdr_kind, family, convertible, convert_error) =
-        match crate::extract_lhdr_or_uhdr_from_bytes(&data) {
-            Ok(extracted) => {
-                let fam = if extracted.mode == "uhdr"
-                    || extracted
-                        .meta_floats
-                        .first()
-                        .map(|v| *v >= 3.0)
-                        .unwrap_or(false)
-                {
-                    "x7"
-                } else {
-                    "x6"
-                };
-                (
-                    Some(extracted.mode.clone()),
-                    Some(fam.to_string()),
-                    true,
-                    None,
-                )
+    // `refusal_kind` tells a front-end whether a refused plan is a damaged
+    // file ("unusable") or a request the file cannot serve ("request").
+    let (hdr_kind, family, convertible, convert_error, refusal_kind) = if let Some(conflict) =
+        cfg.jpeg_conflict_reason()
+    {
+        let kind = match crate::iso_source::classify(&data) {
+            crate::iso_source::IsoSource::Hdr(_) | crate::iso_source::IsoSource::Unusable(_) => {
+                Some("iso".to_string())
             }
-            Err(e) => (None, None, false, Some(e)),
+            crate::iso_source::IsoSource::Other => crate::extract_lhdr_or_uhdr_from_bytes(&data)
+                .ok()
+                .map(|e| e.mode),
         };
+        (
+            kind,
+            None,
+            false,
+            Some(conflict.to_string()),
+            Some("request"),
+        )
+    } else {
+        match crate::iso_source::classify(&data) {
+            // A standard ISO HDR HEIC goes by the same admission and the same
+            // request rules as the conversion entry, so what the plan accepts is
+            // exactly what a run does with it.
+            crate::iso_source::IsoSource::Hdr(ref meta) => {
+                if cfg.output_container == OutputContainer::Jpeg {
+                    (
+                        Some("iso".to_string()),
+                        Some("iso".to_string()),
+                        true,
+                        None,
+                        Some("request"),
+                    )
+                } else {
+                    let config = cfg.convert_config();
+                    let styles = config.apple_photographic_styles;
+                    let mut refused: Option<String> = crate::iso_source::action(
+                        &data,
+                        meta,
+                        styles != 0,
+                        styles >= 2,
+                        config.apple_portrait != 0,
+                        crate::exif::OppoCompat::from_u8(config.oppo_compat),
+                    )
+                    .err()
+                    .map(str::to_string);
+                    // Plan 0.5.0联调： a Styles request the MakerNote merge cannot
+                    // serve (e.g. IMG_0015's unknown out-of-line UNDEFINED payload
+                    // with no room to grow the directory) must be refused at plan
+                    // time with the same reason execution would give — not planned
+                    // convertible and failed mid-conversion.
+                    if refused.is_none() && styles != 0 {
+                        // Shared "new thumbnail needed?" judgement (acceptance
+                        // 0.5.0-C/D返修）: a file that already carries Styles reuses
+                        // its existing linear thumbnail on upgrade, so no gain
+                        // decode is needed — skip the gain probe (a 4:4:4-coded
+                        // gain map must not block a Styles 2→3 upgrade) but keep
+                        // the linkage and MakerNote checks execution will run.
+                        // A fresh Styles request mirrors execution order
+                        // (preserved-HDR path decodes the gain map before
+                        // scaffolding): statically unsupported gain layouts refuse.
+                        let already_styled = crate::photographic_styles_item(meta).is_some();
+                        if already_styled {
+                            if let Err(e) = crate::verify_styles_linkage(&data, meta) {
+                                refused = Some(e);
+                            } else if let Err(e) =
+                                crate::styles_scaffold::maker_note_merge_probe(&data, true)
+                            {
+                                refused = Some(e);
+                            }
+                        } else if let Err(e) =
+                            crate::linear_thumbnail::iso_gain_map_probe(&data, meta)
+                        {
+                            refused = Some(e);
+                        } else if let Err(e) =
+                            crate::styles_scaffold::maker_note_merge_probe(&data, false)
+                        {
+                            refused = Some(e);
+                        }
+                    }
+                    (
+                        Some("iso".to_string()),
+                        refused.is_none().then(|| "iso".to_string()),
+                        refused.is_none(),
+                        refused,
+                        Some("request"),
+                    )
+                }
+            }
+            crate::iso_source::IsoSource::Unusable(reason) => (
+                Some("iso".to_string()),
+                None,
+                false,
+                Some(reason),
+                Some("unusable"),
+            ),
+            crate::iso_source::IsoSource::Other => {
+                match crate::extract_lhdr_or_uhdr_from_bytes(&data) {
+                    Ok(extracted) => {
+                        let fam = if extracted.mode == "uhdr"
+                            || extracted
+                                .meta_floats
+                                .first()
+                                .map(|v| *v >= 3.0)
+                                .unwrap_or(false)
+                        {
+                            "x7"
+                        } else {
+                            "x6"
+                        };
+                        let refusal = if cfg.wants_portrait() {
+                            crate::portrait_depth::oppo_portrait_rejection(
+                                &data,
+                                &crate::container::tail_entry_names(&data),
+                            )
+                        } else {
+                            None
+                        };
+                        (
+                            Some(extracted.mode.clone()),
+                            Some(fam.to_string()),
+                            refusal.is_none(),
+                            refusal.map(|reason| reason.message.to_string()),
+                            None,
+                        )
+                    }
+                    Err(e) => (
+                        None,
+                        None,
+                        false,
+                        Some(e),
+                        if cfg.output_container == OutputContainer::Jpeg {
+                            Some("request")
+                        } else {
+                            None
+                        },
+                    ),
+                }
+            }
+        }
+    };
     let is_heic = {
         let lower = input.to_ascii_lowercase();
         lower.ends_with(".heic") || lower.ends_with(".heif")
@@ -382,7 +1149,12 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         .flatten()
         .is_some();
     // Same rule as Dart `HuaweiPhotoPolicy.admission` / Swift `HuaweiPhotoPolicy`.
-    let admitted = !huawei_hdr || portrait_ready || cfg.styles || cfg.styles3 || motion;
+    let admitted = !huawei_hdr
+        || portrait_ready
+        || cfg.styles
+        || cfg.styles3
+        || motion
+        || cfg.output_container == OutputContainer::Jpeg;
     let policy_reason = if admitted {
         None
     } else {
@@ -390,7 +1162,9 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
     };
 
     let capture_folder = classification.mode.map(|m| m.folder_name());
-    let output_mode_folder = if cfg.apple_output {
+    let output_mode_folder = if cfg.output_container == OutputContainer::Jpeg {
+        "HDR JPEG"
+    } else if cfg.apple_output {
         "Apple 标准"
     } else {
         "OPPO 兼容"
@@ -401,6 +1175,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         "inputName": file_name(input),
         "convertible": convertible,
         "convertError": convert_error,
+        "refusalKind": if convertible { None } else { refusal_kind },
         "classification": {
             "modeKey": classification.mode.map(|m| m.key()),
             "folderName": capture_folder,
@@ -412,7 +1187,9 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         "isMotionPhoto": motion,
         "policy": { "admitted": admitted, "reason": policy_reason },
         "output": {
-            "fileName": format!("{stem}{}.heic", cfg.file_name_suffix),
+            "fileName": format!("{stem}{}.{}", cfg.file_name_suffix, cfg.output_container.extension()),
+            "container": cfg.output_container.as_str(),
+            "lossy": cfg.output_container == OutputContainer::Jpeg,
             // Dart groups by capture mode, Swift by output mode; both folders
             // are offered so each front-end keeps its layout.
             "captureModeFolder": if cfg.categorize_output_by_mode { capture_folder } else { None },
@@ -424,6 +1201,23 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gain_map_sampling_is_opt_in_for_apple_heic() {
+        for (mode, format, enabled, expected) in [
+            ("apple", "heic", false, 0),
+            ("apple", "heic", true, crate::GAIN_MAP_444),
+            ("oppo", "heic", true, 0),
+            ("apple", "jpeg", true, 0),
+        ] {
+            let config = parse_config(
+                &json!({"outputMode":mode,"outputContainer":format,"gainMap444":enabled})
+                    .to_string(),
+            )
+            .unwrap();
+            assert_eq!(config.convert_config().strict_tmap, expected);
+        }
+    }
 
     #[test]
     fn config_defaults_and_apple_gating() {
@@ -467,8 +1261,46 @@ mod tests {
         assert!(!o.wants_styles());
 
         assert!(parse_config(r#"{"outputMode":"both"}"#).is_err());
+        assert!(parse_config(r#"{"outputContainer":"png"}"#).is_err());
         assert!(parse_config(r#"{"oppoCompatibility":"maybe"}"#).is_err());
         assert!(parse_config("not json").is_err());
+
+        let jpg = parse_config(r#"{"outputContainer":"jpeg"}"#).unwrap();
+        assert_eq!(jpg.output_container, OutputContainer::Jpeg);
+        assert_eq!(jpg.jpeg_quality, 95);
+        assert!(jpg.jpeg_conflict_reason().is_none());
+
+        let jpg_q = parse_config(r#"{"outputContainer":"jpeg","jpegQuality":82}"#).unwrap();
+        assert_eq!(jpg_q.jpeg_quality, 82);
+        assert!(parse_config(r#"{"outputContainer":"jpeg","jpegQuality":0}"#).is_err());
+        assert!(parse_config(r#"{"outputContainer":"jpeg","jpegQuality":101}"#).is_err());
+
+        let jpg_styles =
+            parse_config(r#"{"outputContainer":"jpeg","applePhotographicStyles":true}"#).unwrap();
+        assert!(jpg_styles.jpeg_conflict_reason().is_some());
+
+        let jpg_tail =
+            parse_config(r#"{"outputContainer":"jpeg","oppoCameraTail":"preserve"}"#).unwrap();
+        assert!(jpg_tail.jpeg_conflict_reason().is_some());
+    }
+
+    #[test]
+    fn plan_jpeg_container_sets_jpg_extension_and_refuses_conflicts() {
+        let dir = std::env::temp_dir().join(format!("xdremux-plan-jpg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.heic");
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        let plan = plan_output(
+            path.to_str().unwrap(),
+            r#"{"outputContainer":"jpeg","applePhotographicStyles":true,"fileNameSuffix":"_hdr"}"#,
+        );
+        assert_eq!(plan["success"], true);
+        assert_eq!(plan["convertible"], false);
+        assert_eq!(plan["refusalKind"], "request");
+        assert_eq!(plan["output"]["fileName"], "sample_hdr.jpg");
+        assert_eq!(plan["output"]["container"], "jpeg");
+        assert_eq!(plan["output"]["lossy"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -504,6 +1336,8 @@ mod tests {
         );
         assert_eq!(plan["success"], true);
         assert_eq!(plan["convertible"], false);
+        // Not a standard HDR file, so a front-end keeps its own admission.
+        assert!(plan["refusalKind"].is_null());
         assert_eq!(plan["policy"]["admitted"], true);
         assert_eq!(plan["output"]["fileName"], "garbage_hdr.heic");
         assert_eq!(plan["output"]["outputModeFolder"], "Apple 标准");

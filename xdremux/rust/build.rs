@@ -42,6 +42,11 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=XDREMUX_HEVC_BACKEND");
     println!("cargo:rerun-if-env-changed=XDREMUX_USE_FFMPEG");
+    // The build scripts skip *building* Main10 when XDREMUX_MAIN10=0; honor
+    // the same switch here so a stale archive left in the default platform
+    // directory is not picked up and linked anyway.
+    println!("cargo:rerun-if-env-changed=XDREMUX_MAIN10");
+    let main10_disabled = std::env::var("XDREMUX_MAIN10").ok().as_deref() == Some("0");
     let legacy_ffmpeg = std::env::var_os("XDREMUX_USE_FFMPEG").is_some();
     let backend = std::env::var("XDREMUX_HEVC_BACKEND")
         .ok()
@@ -77,6 +82,12 @@ fn main() {
     if want_vt {
         build_videotoolbox_backend();
     }
+    // VideoToolbox *decode* (4:4:4 gain tiles) is compiled on every Apple
+    // target, independent of the encode backend choice; when the VT encode
+    // backend is already compiled in, its copy of vt_hevc.c provides the
+    // decode symbols too.
+    build_videotoolbox_decode(&target_os, want_vt);
+    println!("cargo:rustc-check-cfg=cfg(xdremux_hevc_vt_decode)");
     // Declared unconditionally so cfg-off builds do not warn (the cfg is only
     // set below when a 10-bit archive is present).
     println!("cargo:rustc-check-cfg=cfg(xdremux_main10)");
@@ -156,7 +167,9 @@ fn main() {
     // docs/research/x265-main10-feasibility-20261025.md. When the archive is
     // absent the bridge is not compiled and the 8-bit Apple Log path stays in
     // use, so each platform can adopt 10-bit independently.
-    let main10_file_and_dir: Option<(String, String)> = {
+    let main10_file_and_dir: Option<(String, String)> = if main10_disabled {
+        None
+    } else {
         let main10_override = std::env::var("XDREMUX_X265_MAIN10_DIR")
             .ok()
             .filter(|s| !s.is_empty());
@@ -220,13 +233,12 @@ fn main() {
             "libx265-main10.a"
         };
         let staged = std::path::Path::new(&out_dir).join(unique_name);
-        let needs_copy = match (std::fs::metadata(main10_file), std::fs::metadata(&staged)) {
-            (Ok(source), Ok(staged_meta)) => source.len() != staged_meta.len(),
-            _ => true,
-        };
-        if needs_copy {
-            std::fs::copy(main10_file, &staged).expect("stage the 10-bit x265 archive");
-        }
+        // Always overwrite the staged copy. A rebuilt archive can have the
+        // same length with different contents (e.g. only the SDK or the
+        // deployment target changed), so length is not a valid freshness
+        // check; this script runs only when Cargo detected an input change,
+        // and the copy is cheap next to the link it feeds.
+        std::fs::copy(main10_file, &staged).expect("stage the 10-bit x265 archive");
         println!("cargo:rustc-link-search=native={out_dir}");
         // On iOS too: link args never reach the staticlib that Xcode links,
         // while a static -l is bundled into libxdremux_core.a next to the
@@ -325,6 +337,30 @@ fn build_videotoolbox_backend() {
         .flag("-fvisibility=default")
         .warnings(true)
         .compile("xdremux_vt_hevc");
+    for framework in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+}
+
+/// Compile `vt_hevc.c` for the decode entry points on Apple targets.
+/// `cfg(xdremux_hevc_vt_decode)` is set on macOS/iOS regardless of the
+/// encode backend; the archive is only built when the VT encode backend
+/// did not already compile the same file.
+fn build_videotoolbox_decode(target_os: &str, want_vt_backend: bool) {
+    if !matches!(target_os, "macos" | "ios") {
+        return;
+    }
+    println!("cargo:rustc-cfg=xdremux_hevc_vt_decode");
+    if want_vt_backend {
+        return;
+    }
+    println!("cargo:rerun-if-changed=src/vt_hevc.c");
+    cc::Build::new()
+        .file("src/vt_hevc.c")
+        .opt_level(2)
+        .flag("-fvisibility=default")
+        .warnings(true)
+        .compile("xdremux_vt_hevc_decode");
     for framework in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

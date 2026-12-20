@@ -7,7 +7,9 @@ The latest release is 0.4.8. The 0.4.4 names below
 describe the existing preview assets; use the checked-out pubspec version when
 building new candidates. The Linux workflow runs on matching pull requests and
 manual dispatch, with read-only build permissions. The release workflow also
-calls it and gates publication on the Linux artifacts. Direct manual attachment
+calls it, explicitly passes the centrally resolved package/build/asset versions,
+and gates publication on the Linux artifacts; the Linux workflow never infers a
+release version from the currently selected ref. Direct manual attachment
 is a separate job, restricted to the Linux workflow and an existing matching
 release; it cannot run when called by the Release workflow.
 

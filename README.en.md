@@ -193,7 +193,7 @@ When reporting an issue, please include your platform, device model, OS and app 
 
 ## Code and documentation
 
-Standard Flutter builds are pinned to **Flutter 3.50.0 / Dart 3.14.0** (see `apps/flutter/.fvmrc`); HarmonyOS Flutter uses its dedicated adapted SDK. Linux desktop builds require clang, cmake, ninja, pkg-config, GTK3, libayatana-appindicator, libnotify, and statically linked x265 4.2 against a glibc 2.35 baseline (see [tools/linux/README.md](tools/linux/README.md)).
+Standard Flutter builds are pinned to **Flutter 3.50.3 / Dart 3.14.3** (see `apps/flutter/.fvmrc`); HarmonyOS Flutter uses its dedicated adapted SDK. Linux desktop builds require clang, cmake, ninja, pkg-config, GTK3, libayatana-appindicator, libnotify, and statically linked x265 4.2 against a glibc 2.35 baseline (see [tools/linux/README.md](tools/linux/README.md)).
 
 ### Documentation index
 

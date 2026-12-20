@@ -159,6 +159,59 @@ void main() {
     },
   );
 
+  test(
+    'a checkpoint referencing only MOV protects the whole receipt',
+    () async {
+      final bucket = await Directory(
+        '${root.path}/xdremux_checkpoint_inputs/transfer-$first',
+      ).create(recursive: true);
+      final still = await File(
+        '${bucket.path}/source.heic',
+      ).writeAsBytes([1, 2]);
+      final movie = await File(
+        '${bucket.path}/movie.mov',
+      ).writeAsBytes([3, 4, 5]);
+      final marker = await File('${bucket.path}/receipt.json').writeAsString(
+        jsonEncode({
+          'id': first,
+          'name': 'source.pvt.zip',
+          'size': 100,
+          'sha256': '0' * 64,
+          'still': {'name': 'source.heic', 'size': 2},
+          'movie': {'name': 'movie.mov', 'size': 3},
+          'state': 'added',
+          'queueId': 'transfer-$first',
+        }),
+      );
+      final checkpoint = File('${root.path}/xdremux_checkpoint.jsonl');
+      await checkpoint.writeAsString(
+        [
+          jsonEncode({'type': 'header', 'totalJobs': 1}),
+          jsonEncode({
+            'type': 'item',
+            'inputPath': '${root.path}/external.heic',
+            'appleLiveMoviePath': movie.path,
+          }),
+        ].join('\n'),
+      );
+      final blocked = (await scanTransferCopies(root.path, {})).single;
+      expect(blocked.reason, 'queue');
+      expect(blocked.bytes, 5);
+      await checkpoint.delete();
+      final trash = await bucket.rename(
+        '${bucket.parent.path}/transfer-trash-$first',
+      );
+      await File('${trash.path}/${still.uri.pathSegments.last}').delete();
+      final retry = (await scanTransferCopies(root.path, {})).single;
+      expect(retry.bytes, 3);
+      expect(retry.canClean, isTrue);
+      final cleanup = await cleanTransferCopies(root.path, [retry], {});
+      expect(cleanup.deleted, {retry.id});
+      expect(await trash.exists(), isFalse);
+      expect(await marker.exists(), isFalse);
+    },
+  );
+
   test('an ACKed copy no longer referenced anywhere can be cleaned', () async {
     final path = await copy();
     await persistTransferAck(

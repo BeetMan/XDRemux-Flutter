@@ -87,6 +87,7 @@ class TransferController extends ChangeNotifier with WidgetsBindingObserver {
     _syncKeepAwake();
     super.notifyListeners();
   }
+
   static Future<String>? _modelName;
   static const _aliasKey = 'transfer.alias.v1';
 
@@ -791,6 +792,19 @@ class TransferController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<String> loadAllInbox() async {
+    await ensureLocal();
+    final native = service;
+    final generation = _stopGeneration;
+    while (moreInbox && _ownsRuntime(native, generation)) {
+      await loadInbox();
+    }
+    if (!_ownsRuntime(native, generation)) {
+      throw const TransferException('closed');
+    }
+    return native.ready!['core_instance_id'] as String;
+  }
+
   Future<void> _loadInbox(
     TransferService native,
     int generation, {
@@ -827,8 +841,15 @@ class TransferController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<TransferIntakeAck> importReceipt(String id) async {
-    await ensureLocal();
+  Future<TransferIntakeAck> importReceipt(
+    String id, {
+    String? runtimeId,
+  }) async {
+    if (runtimeId == null) {
+      await ensureLocal();
+    } else if (ready?['core_instance_id'] != runtimeId || stopping) {
+      throw const TransferException('closed');
+    }
     return _hold(() => TransferIntake(service).importReceipt(id));
   }
 

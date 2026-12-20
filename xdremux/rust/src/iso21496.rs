@@ -680,6 +680,166 @@ pub fn make_clean_tmap_payload(meta: &IsoMeta) -> Vec<u8> {
     }
 }
 
+/// Parse a HEIF `tmap` item payload back into [`IsoMeta`].
+///
+/// The item form is `ToneMapImage.version` (1 byte) + the bare ISO 21496-1
+/// `GainMapMetadata` (Appendix C.2.2): at least 62 bytes mono / 142 bytes
+/// multichannel. Padding or future optional fields after the recognized
+/// fields are ignored. Rationals are
+/// read generically (`numerator/denominator`), never assuming the writers'
+/// fixed denominator of 100000 — denominators are only required non-zero.
+/// Per-channel vectors come back with `channel_count` entries (1 or 3);
+/// callers must not collapse a multichannel map to a single gain.
+/// Return the ISO 21496-1 `GainMapMetadata` bytes inside a HEIF `tmap` item
+/// payload, stripping the one-byte `ToneMapImage.version` and retaining any
+/// padding or future optional fields. Keeping these bytes is
+/// what lets a JPEG remux preserve the source's exact rational numerators and
+/// denominators instead of requantizing floats.
+fn iso_parameters_required_len(parameters: &[u8]) -> Result<usize, String> {
+    if parameters.len() < 5 {
+        return Err("tmap payload: truncated ISO gain-map metadata".into());
+    }
+    let channel_count = if parameters[4] & 0x80 != 0 { 3 } else { 1 };
+    let required = 21 + channel_count * 40;
+    if parameters.len() < required {
+        return Err(format!(
+            "tmap payload: flags say {channel_count} channel(s) but length is {} (expected at least {required})",
+            parameters.len()
+        ));
+    }
+    Ok(required)
+}
+
+fn heif_tmap_parameter_start(payload: &[u8]) -> Result<usize, String> {
+    match payload.first() {
+        None => Err("tmap payload: empty".into()),
+        Some(&version) if version != 0 => Err(format!(
+            "tmap payload: unsupported HEIF tone-map version {version}"
+        )),
+        Some(_) => {
+            if payload.len() == 1 {
+                return Err("tmap payload: truncated ISO gain-map metadata".into());
+            }
+            iso_parameters_required_len(&payload[1..])?;
+            Ok(1)
+        }
+    }
+}
+
+pub fn heif_tmap_iso_parameters(payload: &[u8]) -> Result<&[u8], String> {
+    let start = heif_tmap_parameter_start(payload)?;
+    iso_parameters_required_len(&payload[start..])?;
+    Ok(&payload[start..])
+}
+
+pub fn parse_heif_tmap_payload(payload: &[u8]) -> Result<IsoMeta, String> {
+    let start = heif_tmap_parameter_start(payload)?;
+    let i32_at = |at: usize| -> Result<i32, String> {
+        payload
+            .get(at..at + 4)
+            .map(|b| i32::from_be_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "tmap payload: truncated".to_string())
+    };
+    let u16_at = |at: usize| -> Result<u16, String> {
+        payload
+            .get(at..at + 2)
+            .map(|b| u16::from_be_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "tmap payload: truncated".to_string())
+    };
+    let u32_at = |at: usize| -> Result<u32, String> {
+        payload
+            .get(at..at + 4)
+            .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "tmap payload: truncated".to_string())
+    };
+    // Signed numerator / unsigned denominator rational.
+    let rational = |at: usize| -> Result<f32, String> {
+        let num = i32_at(at)? as f32;
+        let den = u32_at(at + 4)?;
+        if den == 0 {
+            return Err("tmap payload: zero rational denominator".into());
+        }
+        Ok(num / den as f32)
+    };
+    let unsigned_rational = |at: usize| -> Result<f32, String> {
+        let num = u32_at(at)? as f32;
+        let den = u32_at(at + 4)?;
+        if den == 0 {
+            return Err("tmap payload: zero rational denominator".into());
+        }
+        Ok(num / den as f32)
+    };
+
+    let minimum_version = u16_at(start)?;
+    if minimum_version != 0 {
+        return Err(format!(
+            "tmap payload: unsupported minimum version {minimum_version}"
+        ));
+    }
+    let flags = payload[start + 4];
+    if flags & 0x3f != 0 {
+        return Err(format!(
+            "tmap payload: nonzero reserved gain-map flags 0x{flags:02x}"
+        ));
+    }
+    let is_multichannel = flags & 0x80 != 0;
+    let channel_count = if is_multichannel { 3 } else { 1 };
+    let expected = start + 21 + channel_count * 40;
+    if payload.len() < expected {
+        return Err(format!(
+            "tmap payload: flags say {channel_count} channel(s) but length is {} (expected at least {expected})",
+            payload.len()
+        ));
+    }
+    let cap_min = unsigned_rational(start + 5)?;
+    let cap_max = unsigned_rational(start + 13)?;
+    let mut gain_map_min = Vec::with_capacity(channel_count);
+    let mut gain_map_max = Vec::with_capacity(channel_count);
+    let mut gamma = Vec::with_capacity(channel_count);
+    let mut offset_sdr = Vec::with_capacity(channel_count);
+    let mut offset_hdr = Vec::with_capacity(channel_count);
+    for c in 0..channel_count {
+        let base = start + 21 + c * 40;
+        gain_map_min.push(rational(base)?);
+        gain_map_max.push(rational(base + 8)?);
+        let g = unsigned_rational(base + 16)?;
+        if !(g > 0.0) || !g.is_finite() {
+            return Err(format!(
+                "tmap payload: channel {c} gamma must be finite and > 0, got {g}"
+            ));
+        }
+        gamma.push(g);
+        offset_sdr.push(rational(base + 24)?);
+        offset_hdr.push(rational(base + 32)?);
+    }
+    for (name, values) in [
+        ("gain_map_min", &gain_map_min),
+        ("gain_map_max", &gain_map_max),
+        ("offset_sdr", &offset_sdr),
+        ("offset_hdr", &offset_hdr),
+    ] {
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(format!("tmap payload: non-finite {name}"));
+        }
+    }
+    Ok(IsoMeta {
+        gain_map_min,
+        gain_map_max,
+        gamma,
+        offset_sdr,
+        offset_hdr,
+        hdr_capacity_min: cap_min,
+        hdr_capacity_max: cap_max,
+        // The ISO fields are base/alternate headrooms in that order. Their
+        // ordering, not the base headroom's absolute value, determines the
+        // gain direction.
+        base_rendition_is_hdr: cap_min > cap_max,
+        scale: cap_max.max(1.0),
+        channel_count,
+        use_base_color_space: flags & 0x40 != 0,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Strict ISO 21496-1 GainMapMetadata (C.2.2)
 // ---------------------------------------------------------------------------
@@ -1268,5 +1428,136 @@ mod tests {
         assert_eq!(&payload[13..17], &[0x00, 0x03, 0x0D, 0x40]);
         // alt headroom den (100000)
         assert_eq!(&payload[17..21], &[0x00, 0x01, 0x86, 0xA0]);
+    }
+
+    #[test]
+    fn parse_heif_tmap_derives_base_direction_from_headroom_order() {
+        let mut upward = build_iso_metadata(4.0);
+        upward.hdr_capacity_min = 1.0;
+        upward.hdr_capacity_max = 2.0;
+        let parsed = parse_heif_tmap_payload(&make_apple_tmap_payload(&upward)).unwrap();
+        assert!(!parsed.base_rendition_is_hdr);
+
+        let mut downward = upward.clone();
+        downward.hdr_capacity_min = 2.0;
+        downward.hdr_capacity_max = 1.0;
+        let parsed = parse_heif_tmap_payload(&make_apple_tmap_payload(&downward)).unwrap();
+        assert!(parsed.base_rendition_is_hdr);
+    }
+
+    #[test]
+    fn heif_tmap_accepts_future_trailing_bytes_and_requires_item_version_zero() {
+        let mut payload = make_apple_tmap_payload(&build_iso_metadata(4.0));
+        payload[4] = 1; // higher backwards-compatible writer version
+        payload.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
+        let parsed = parse_heif_tmap_payload(&payload).unwrap();
+        assert_eq!(parsed.channel_count, 1);
+        assert_eq!(
+            heif_tmap_iso_parameters(&payload).unwrap(),
+            &payload[1..],
+            "the exact JPEG payload must retain future extension bytes"
+        );
+
+        let mut bad_version = payload;
+        bad_version[0] = 1;
+        let error = parse_heif_tmap_payload(&bad_version).unwrap_err();
+        assert!(error.contains("tone-map version"), "{error}");
+    }
+
+    #[test]
+    fn parse_heif_tmap_payload_round_trips_all_writer_forms() {
+        // 62-byte Apple form (mono) and 142-byte ImageIO form (RGB).
+        let mut mono = build_iso_metadata(4.0);
+        mono.gain_map_min = vec![0.0];
+        mono.gain_map_max = vec![2.0];
+        mono.gamma = vec![1.0];
+        mono.offset_sdr = vec![0.0];
+        mono.offset_hdr = vec![0.0];
+        let parsed = parse_heif_tmap_payload(&make_apple_tmap_payload(&mono)).unwrap();
+        assert_eq!(parsed.channel_count, 1);
+        assert_eq!(parsed.gain_map_max, vec![2.0]);
+        assert_eq!(parsed.hdr_capacity_max, 2.0);
+        assert!(!parsed.base_rendition_is_hdr);
+
+        let mut rgb = build_iso_metadata(8.0);
+        rgb.gain_map_min = vec![-1.0, 0.0, 0.5];
+        rgb.gain_map_max = vec![1.0, 2.0, 3.0];
+        rgb.gamma = vec![1.0, 1.5, 2.2];
+        rgb.offset_sdr = vec![0.01, 0.02, 0.03];
+        rgb.offset_hdr = vec![0.04, 0.05, 0.06];
+        let parsed = parse_heif_tmap_payload(&make_imageio_native_tmap_payload(&rgb)).unwrap();
+        assert_eq!(parsed.channel_count, 3);
+        assert_eq!(parsed.gain_map_min, rgb.gain_map_min);
+        assert_eq!(parsed.gain_map_max, rgb.gain_map_max);
+        assert_eq!(parsed.gamma, rgb.gamma);
+        assert_eq!(parsed.offset_sdr, rgb.offset_sdr);
+        assert_eq!(parsed.offset_hdr, rgb.offset_hdr);
+
+        // The bare 61-byte strict form is the payload after the item version.
+        let bare = make_iso21496_metadata_payload(&mono);
+        assert_eq!(bare.len(), 61);
+        let mut item = vec![0];
+        item.extend_from_slice(&bare);
+        let parsed = parse_heif_tmap_payload(&item).unwrap();
+        assert_eq!(parsed.channel_count, 1);
+        assert_eq!(parsed.gain_map_max, vec![2.0]);
+    }
+
+    #[test]
+    fn parse_heif_tmap_payload_reads_generic_denominators_and_rejects_bad_forms() {
+        // Hand-built 62-byte payload with denominator 16 (not the writers'
+        // 100000): gamma 24/16 = 1.5, gain max 32/16 = 2, offsets 1/16.
+        let mut payload = vec![0u8; 62];
+        payload[5] = 0x40;
+        let put = |payload: &mut [u8], at: usize, v: i32| {
+            payload[at..at + 4].copy_from_slice(&v.to_be_bytes());
+        };
+        // rationals start at 6: capMin, capMax, gainMin, gainMax, gamma, baseOff, altOff
+        put(&mut payload, 6, 0);
+        put(&mut payload, 10, 16);
+        put(&mut payload, 14, 32);
+        put(&mut payload, 18, 16);
+        put(&mut payload, 22, 0);
+        put(&mut payload, 26, 16);
+        put(&mut payload, 30, 32);
+        put(&mut payload, 34, 16);
+        put(&mut payload, 38, 24);
+        put(&mut payload, 42, 16);
+        put(&mut payload, 46, 1);
+        put(&mut payload, 50, 16);
+        put(&mut payload, 54, 2);
+        put(&mut payload, 58, 16);
+        let parsed = parse_heif_tmap_payload(&payload).unwrap();
+        assert_eq!(parsed.hdr_capacity_max, 2.0);
+        assert_eq!(parsed.gain_map_max, vec![2.0]);
+        assert_eq!(parsed.gamma, vec![1.5]);
+        assert_eq!(parsed.offset_sdr, vec![0.0625]);
+        assert_eq!(parsed.offset_hdr, vec![0.125]);
+        assert!(parsed.use_base_color_space);
+
+        // Zero denominators and truncated payloads are rejected, not guessed.
+        let mut bad = payload.clone();
+        bad[42] = 0;
+        bad[43] = 0;
+        bad[44] = 0;
+        bad[45] = 0;
+        assert!(parse_heif_tmap_payload(&bad).is_err());
+        assert!(parse_heif_tmap_payload(&payload[..40]).is_err());
+        // Flags/length mismatch: multichannel flag on a 62-byte payload.
+        let mut bad = payload.clone();
+        bad[5] = 0x80;
+        assert!(parse_heif_tmap_payload(&bad).is_err());
+        // Reserved low flag bits and a nonzero minimum version are not
+        // silently ignored; writers use zero for both in the C.2.2 form.
+        let mut bad = payload.clone();
+        bad[5] |= 0x01;
+        assert!(parse_heif_tmap_payload(&bad)
+            .unwrap_err()
+            .contains("reserved gain-map flags"));
+        let mut bad = payload.clone();
+        bad[2] = 1;
+        assert!(parse_heif_tmap_payload(&bad)
+            .unwrap_err()
+            .contains("unsupported minimum version"));
     }
 }

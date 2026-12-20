@@ -129,6 +129,23 @@ impl ExifOrientation {
         }
     }
 
+    /// The `imir` axis and the `irot` quarter turns that state this
+    /// orientation in a HEIF item's properties, applied in that order.
+    /// `irot` alone cannot carry a mirror, so the orientations that combine
+    /// one with a rotation give both.
+    pub const fn container_transform(self) -> (Option<u8>, u8) {
+        match self {
+            Self::FlipHorizontal => (Some(1), 0),
+            Self::FlipVertical => (Some(0), 0),
+            Self::Transpose => (Some(1), 1),
+            Self::Transverse => (Some(1), 3),
+            Self::Rotate180 => (None, 2),
+            Self::Rotate90Clockwise => (None, 3),
+            Self::Rotate90CounterClockwise => (None, 1),
+            Self::Normal => (None, 0),
+        }
+    }
+
     pub const fn swaps_axes(self) -> bool {
         matches!(
             self,
@@ -889,6 +906,38 @@ mod tests {
                 orientation.output_dimensions(640, 480),
                 if swaps_axes { (480, 640) } else { (640, 480) },
                 "EXIF {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn container_transform_states_each_orientation() {
+        use crate::heif_item_decode::{transform_chain_orientation, ItemTransform};
+        for value in 1..=8u16 {
+            let orientation = ExifOrientation::from_u16(value).unwrap();
+            let (mirror, turns) = orientation.container_transform();
+            let mut chain = Vec::new();
+            if let Some(axis) = mirror {
+                chain.push(ItemTransform::Mirror(axis));
+            }
+            chain.push(ItemTransform::Rotation(turns));
+            // A reader that applies the chain, and nothing else, shows the
+            // picture the way the Exif tag asks for.
+            assert_eq!(
+                transform_chain_orientation(&chain).unwrap(),
+                orientation,
+                "EXIF {value}"
+            );
+        }
+        // The mirrored orientations lose their mirror when only the rotation
+        // is written: each then reads as a different picture.
+        for value in [2u16, 4, 5, 7] {
+            let orientation = ExifOrientation::from_u16(value).unwrap();
+            let (_, turns) = orientation.container_transform();
+            assert_ne!(
+                transform_chain_orientation(&[ItemTransform::Rotation(turns)]).unwrap(),
+                orientation,
+                "EXIF {value} without its mirror"
             );
         }
     }

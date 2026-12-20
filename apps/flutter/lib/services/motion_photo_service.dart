@@ -26,9 +26,11 @@ class MotionPhotoService {
     String inputPath,
     String outputPath, {
     bool bundle = false,
+    String? publishOutputPath,
   }) async {
-    final movTarget = outputPath.replaceAll(RegExp(r'\.[^.]+$'), '.mov');
-    for (final target in [outputPath, movTarget]) {
+    final publishStillPath = publishOutputPath ?? outputPath;
+    final movTarget = publishStillPath.replaceAll(RegExp(r'\.[^.]+$'), '.mov');
+    for (final target in [publishStillPath, movTarget]) {
       if (File(inputPath).absolute.path == File(target).absolute.path ||
           (File(target).existsSync() &&
               FileSystemEntity.identicalSync(inputPath, target))) {
@@ -61,7 +63,7 @@ class MotionPhotoService {
         throw StateError('Live Photo pair is missing');
       }
       if (bundle) {
-        final bundlePath = outputPath.replaceAll(RegExp(r'\.[^.]+$'), '.pvt');
+        final bundlePath = publishStillPath.replaceAll(RegExp(r'\.[^.]+$'), '.pvt');
         // Rust re-checks the pair, swaps the bundle in and reads it back; if
         // that check fails it restores the previous bundle. A retry replaces
         // the previous bundle of the same name.
@@ -93,7 +95,7 @@ class MotionPhotoService {
         () => XdRemuxFFI.publishLivePhotoPair(
           still,
           movie,
-          outputPath,
+          publishStillPath,
           movTarget,
           replace: true,
         ),
@@ -103,7 +105,7 @@ class MotionPhotoService {
           '${published['errorMessage'] ?? 'Live Photo publication failed'}',
         );
       }
-      return outputPath;
+      return publishStillPath;
     } finally {
       // Published or not, a leftover staging directory only wastes space in
       // the temporary folder; it must not change the item's result.
@@ -163,6 +165,7 @@ class MotionPhotoService {
       stillBytes: stillEnd - stillStart,
       videoBytes: videoEnd - videoStart,
       streamCount: streams,
+      hasSeparatePrimaryVideo: report['hasSeparatePrimaryVideo'] == true,
       videoWidth: (report['videoWidth'] as num?)?.toInt(),
       videoHeight: (report['videoHeight'] as num?)?.toInt(),
       durationMs: (report['durationMs'] as num?)?.toInt(),
@@ -185,67 +188,30 @@ class MotionPhotoService {
     );
   }
 
-  /// Export the video stream(s) of a Motion Photo next to [outputPath].
-  ///
-  /// Writes `<output stem>.motion.mp4` (full video range) and, for OPPO
-  /// dual-stream files, `<output stem>.primary.mp4` (high-quality stream).
-  /// Returns the written file names. Throws on failure; the caller decides
-  /// whether to surface the error or degrade silently.
-  static Future<List<String>> exportVideos(
+  /// Split inside the caller's staging directory. Publish only the streams
+  /// that match the frozen plan, together with the converted still.
+  static List<(File, String)> stageVideos(
     String inputPath,
-    String outputPath,
-  ) async {
-    final temp = await getTemporaryDirectory();
-    final splitDir = Directory(
-      '${temp.path}${Platform.pathSeparator}motion_split_'
-      '${DateTime.now().microsecondsSinceEpoch}',
+    Directory stage, {
+    required String motionTarget,
+    required String? primaryTarget,
+  }) {
+    final report = XdRemuxFFI.motionPhotoSplit(
+      inputPath,
+      '${stage.path}${Platform.pathSeparator}split',
     );
-    try {
-      final report = XdRemuxFFI.motionPhotoSplit(inputPath, splitDir.path);
-      if (report['success'] != true) {
-        throw report['errorMessage'] ?? 'split failed';
-      }
-      final outFile = File(outputPath);
-      final stem = outFile.uri.pathSegments.last.replaceAll(
-        RegExp(r'\.[^.]+$'),
-        '',
-      );
-      final written = <String>[];
-      final candidates = <String, String>{
-        'videoPath': '$stem.motion.mp4',
-        'primaryVideoPath': '$stem.primary.mp4',
-      };
-      for (final entry in candidates.entries) {
-        final src = report[entry.key] as String?;
-        if (src == null || src.isEmpty) continue;
-        final srcFile = File(src);
-        if (!srcFile.existsSync()) continue;
-        final destDir = outFile.parent.path;
-        final desired = entry.value;
-        // Collision avoidance: never overwrite a previously exported video.
-        var target = '$destDir${Platform.pathSeparator}$desired';
-        if (File(target).existsSync()) {
-          final dot = desired.lastIndexOf('.');
-          final s = dot > 0 ? desired.substring(0, dot) : desired;
-          final ext = dot > 0 ? desired.substring(dot) : '';
-          var i = 2;
-          while (true) {
-            target = '$destDir${Platform.pathSeparator}$s $i$ext';
-            if (!File(target).existsSync()) break;
-            i++;
-          }
-        }
-        await srcFile.copy(target);
-        written.add(target.split(Platform.pathSeparator).last);
-      }
-      return written;
-    } finally {
-      if (splitDir.existsSync()) {
-        try {
-          splitDir.deleteSync(recursive: true);
-        } catch (_) {}
-      }
+    if (report['success'] != true) {
+      throw report['errorMessage'] ?? 'split failed';
     }
+    final video = report['videoPath'] as String?;
+    final primary = report['primaryVideoPath'] as String?;
+    if (video == null || (primary != null) != (primaryTarget != null)) {
+      throw StateError('Split streams differ from the planned outputs');
+    }
+    return [
+      (File(video), motionTarget),
+      if (primary != null) (File(primary), primaryTarget!),
+    ];
   }
 
   /// Extract the still image of a Motion Photo to a temporary file and

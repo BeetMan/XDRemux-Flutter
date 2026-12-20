@@ -89,6 +89,13 @@ pub fn begin_progress_with(handle: u32) -> u32 {
     handle
 }
 
+/// Detach the current worker thread's thread-local progress handle without
+/// clearing the slot in the shared registry (caller keeps ownership of the
+/// slot until the outer pipeline drops it).
+pub(crate) fn end_progress_thread_only() {
+    TL_HANDLE.with(|h| h.set(0));
+}
+
 /// Release the calling thread's progress handle and clear its slot.
 pub fn end_progress() {
     end_progress_with(TL_HANDLE.with(|h| {
@@ -186,6 +193,15 @@ pub fn is_cancelled_for(handle: u32) -> bool {
 /// Check point for long loops: `Err(CANCELLED_MESSAGE)` once cancelled.
 pub fn check_cancelled() -> Result<(), String> {
     if is_cancelled() {
+        Err(CANCELLED_MESSAGE.to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// Check point bound to an explicit handle (`0` = no-op).
+pub fn check_cancelled_for(handle: u32) -> Result<(), String> {
+    if is_cancelled_for(handle) || is_cancelled() {
         Err(CANCELLED_MESSAGE.to_string())
     } else {
         Ok(())

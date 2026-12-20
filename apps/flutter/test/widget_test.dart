@@ -18,14 +18,17 @@ void main() {
     );
   });
 
-  test('input path filter accepts HEIC/HEIF/JPEG and rejects unrelated files', () {
-    expect(isSupportedInputPath('photo.HEIC'), isTrue);
-    expect(isSupportedInputPath('photo.heif'), isTrue);
-    expect(isSupportedInputPath('photo.jpg'), isTrue);
-    expect(isSupportedInputPath('photo.JPEG'), isTrue);
-    expect(isSupportedInputPath('photo.png'), isFalse);
-    expect(isSupportedInputPath('photo.txt'), isFalse);
-  });
+  test(
+    'input path filter accepts HEIC/HEIF/JPEG and rejects unrelated files',
+    () {
+      expect(isSupportedInputPath('photo.HEIC'), isTrue);
+      expect(isSupportedInputPath('photo.heif'), isTrue);
+      expect(isSupportedInputPath('photo.jpg'), isTrue);
+      expect(isSupportedInputPath('photo.JPEG'), isTrue);
+      expect(isSupportedInputPath('photo.png'), isFalse);
+      expect(isSupportedInputPath('photo.txt'), isFalse);
+    },
+  );
 
   testWidgets('XdRemuxApp renders home page', (WidgetTester tester) async {
     await tester.pumpWidget(const XdRemuxApp());
@@ -59,10 +62,12 @@ void main() {
     await tester.pumpAndSettle();
 
     // Settings sheet should show its title and the sections that now exist.
-    expect(find.text('转换设置'), findsOneWidget);
-    expect(find.text('输出模式'), findsOneWidget);
-    expect(find.text('Apple 标准'), findsOneWidget);
-    expect(find.text('Apple 人像模式'), findsOneWidget);
+    expect(find.text('默认转换设置'), findsOneWidget);
+    expect(find.text('输出目标'), findsOneWidget);
+    expect(find.text('ISO HDR JPEG'), findsOneWidget);
+    expect(find.text('Apple 标准 HEIC'), findsOneWidget);
+    // Apple-only controls stay hidden until the Apple HEIC target is chosen.
+    expect(find.text('人像模式'), findsNothing);
     expect(find.text('跳过已有有效输出'), findsOneWidget);
     // The Swift "conversion engine" selector was retired (commit 6e6a184):
     // Apple platforms always convert through the packaged Rust core, so the
@@ -70,6 +75,10 @@ void main() {
     expect(find.text('转换引擎'), findsNothing);
     expect(find.text('兼容性高级设置'), findsOneWidget);
     expect(find.text('一般保持默认；只在排查相册兼容性时修改'), findsOneWidget);
+    await tester.tap(find.text('Apple 标准 HEIC'));
+    await tester.pumpAndSettle();
+    expect(find.text('人像模式'), findsOneWidget);
+
     expect(find.text('输入照片类型'), findsNothing);
     expect(find.text('OPPO 兼容模式'), findsNothing);
 
@@ -78,6 +87,95 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('输入照片类型'), findsOneWidget);
     expect(find.text('OPPO 兼容模式'), findsOneWidget);
+  });
+
+  testWidgets('Only Apple Standard HEIC shows editable photo features', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const XdRemuxApp());
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+
+    Future<void> selectOutputTarget(String label) async {
+      final field = find.byType(DropdownButtonFormField<OutputTarget>);
+      expect(field, findsOneWidget);
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> toggle(String label) async {
+      final tile = find.widgetWithText(SwitchListTile, label);
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+
+    SwitchListTile tile(String label) => tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, label),
+    );
+
+    // Apple-only editing controls are hidden while the inherited default is
+    // an OPPO-compatible or JPEG output.
+    expect(find.widgetWithText(SwitchListTile, '摄影风格 2'), findsNothing);
+    expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
+    expect(find.widgetWithText(SwitchListTile, '人像模式'), findsNothing);
+
+    await selectOutputTarget('Apple 标准 HEIC');
+    expect(find.textContaining('调整背景虚化强度'), findsOneWidget);
+    await toggle('摄影风格 3');
+    expect(tile('摄影风格 2').value, isTrue);
+    expect(tile('摄影风格 2').onChanged, isNull);
+    await toggle('人像模式');
+    expect(tile('人像模式').value, isTrue);
+
+    for (final target in ['OPPO 兼容 HEIC', 'ISO HDR JPEG']) {
+      await selectOutputTarget(target);
+      expect(find.widgetWithText(SwitchListTile, '摄影风格 2'), findsNothing);
+      expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
+      expect(find.widgetWithText(SwitchListTile, '人像模式'), findsNothing);
+      await selectOutputTarget('Apple 标准 HEIC');
+      expect(tile('摄影风格 2').value, isTrue);
+      expect(tile('摄影风格 3').value, isTrue);
+      expect(tile('人像模式').value, isTrue);
+    }
+  });
+
+  testWidgets('HDR JPEG target exposes adjustable primary quality', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const XdRemuxApp());
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('ISO HDR JPEG'));
+    await tester.tap(find.text('ISO HDR JPEG'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('主图质量'), findsOneWidget);
+    final quality = find.byWidgetPredicate(
+      (widget) => widget is Slider && widget.min == 50 && widget.max == 100,
+    );
+    expect(tester.widget<Slider>(quality).value, 95);
+    await tester.ensureVisible(quality);
+    await tester.tap(quality);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Slider>(quality).value, 75);
+    await tester.tap(find.byIcon(Icons.close).hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(quality, findsNothing);
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+    expect(quality, findsOneWidget);
+    expect(tester.widget<Slider>(quality).value, 75);
+    await tester.pump(const Duration(milliseconds: 500));
   });
 
   testWidgets('Add files button is visible and enabled', (
@@ -132,26 +230,33 @@ void main() {
     expect(find.byType(GridView), findsNothing);
   });
 
-  test('Motion Photo policy defaults to livePhotoPair and persists in config', () {
-    final config = ConversionConfig();
-    expect(config.motionPhotoDefaultMode, MotionPhotoMode.livePhotoPair);
+  test(
+    'Motion Photo policy defaults to livePhotoPair and persists in config',
+    () {
+      final config = ConversionConfig();
+      expect(config.motionPhotoDefaultMode, MotionPhotoMode.livePhotoPair);
 
-    // JSON round-trip preserves a non-default choice.
-    config.motionPhotoDefaultMode = MotionPhotoMode.still;
-    final restored = ConversionConfig.fromJson(config.toJson());
-    expect(restored.motionPhotoDefaultMode, MotionPhotoMode.still);
+      // JSON round-trip preserves a non-default choice.
+      config.motionPhotoDefaultMode = MotionPhotoMode.still;
+      final restored = ConversionConfig.fromJson(config.toJson());
+      expect(restored.motionPhotoDefaultMode, MotionPhotoMode.still);
 
-    // Unknown persisted values (e.g. legacy 'skip') fall back to livePhotoPair.
-    final legacy = ConversionConfig.fromJson(
-      config.toJson()..['motionPhotoDefaultMode'] = 'skip',
-    );
-    expect(legacy.motionPhotoDefaultMode, MotionPhotoMode.livePhotoPair);
+      // Unknown persisted values (e.g. legacy 'skip') fall back to livePhotoPair.
+      final legacy = ConversionConfig.fromJson(
+        config.toJson()..['motionPhotoDefaultMode'] = 'skip',
+      );
+      expect(legacy.motionPhotoDefaultMode, MotionPhotoMode.livePhotoPair);
 
-    // QueueItem defaults to livePhotoPair as well.
-    final item = QueueItem(id: 't', inputPath: '/a.jpg', outputPath: '/b.heic');
-    expect(item.motionPhotoMode, MotionPhotoMode.livePhotoPair);
-    expect(item.motionPhoto, isNull);
-  });
+      // QueueItem defaults to livePhotoPair as well.
+      final item = QueueItem(
+        id: 't',
+        inputPath: '/a.jpg',
+        outputPath: '/b.heic',
+      );
+      expect(item.motionPhotoMode, MotionPhotoMode.livePhotoPair);
+      expect(item.motionPhoto, isNull);
+    },
+  );
 
   test('MotionPhotoSummary labels', () {
     const summary = MotionPhotoSummary(
@@ -172,30 +277,49 @@ void main() {
     expect(single.videoSizeLabel, '512KB');
   });
 
-  test('findOriginalDonorForConvertedFile resolves converted output to donor', () {
-    final tempDir = Directory.systemTemp.createTempSync('xdremux_donor_test');
-    addTearDown(() => tempDir.deleteSync(recursive: true));
+  test(
+    'findOriginalDonorForConvertedFile resolves converted output to donor',
+    () {
+      final tempDir = Directory.systemTemp.createTempSync('xdremux_donor_test');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
 
-    final donorFile = File('${tempDir.path}${Platform.pathSeparator}IMG_0001.heic');
-    donorFile.writeAsBytesSync([1, 2, 3]);
+      final donorFile = File(
+        '${tempDir.path}${Platform.pathSeparator}IMG_0001.heic',
+      );
+      donorFile.writeAsBytesSync([1, 2, 3]);
 
-    final convertedFile = File('${tempDir.path}${Platform.pathSeparator}IMG_0001_iso.heic');
-    convertedFile.writeAsBytesSync([4, 5, 6]);
+      final convertedFile = File(
+        '${tempDir.path}${Platform.pathSeparator}IMG_0001_iso.heic',
+      );
+      convertedFile.writeAsBytesSync([4, 5, 6]);
 
-    final resolved = findOriginalDonorForConvertedFile(convertedFile.path);
-    expect(resolved, equals(donorFile.path));
+      final resolved = findOriginalDonorForConvertedFile(convertedFile.path);
+      expect(resolved, equals(donorFile.path));
 
-    final nonExistentDonorFile = File('${tempDir.path}${Platform.pathSeparator}IMG_9999_iso.heic');
-    nonExistentDonorFile.writeAsBytesSync([7, 8, 9]);
-    expect(findOriginalDonorForConvertedFile(nonExistentDonorFile.path), isNull);
+      final nonExistentDonorFile = File(
+        '${tempDir.path}${Platform.pathSeparator}IMG_9999_iso.heic',
+      );
+      nonExistentDonorFile.writeAsBytesSync([7, 8, 9]);
+      expect(
+        findOriginalDonorForConvertedFile(nonExistentDonorFile.path),
+        isNull,
+      );
 
-    final customDonor = File('${tempDir.path}${Platform.pathSeparator}IMG_0002.jpg');
-    customDonor.writeAsBytesSync([1, 2, 3]);
-    final customConverted = File('${tempDir.path}${Platform.pathSeparator}IMG_0002_custom.heic');
-    customConverted.writeAsBytesSync([4, 5, 6]);
-    expect(
-      findOriginalDonorForConvertedFile(customConverted.path, customSuffix: '_custom'),
-      equals(customDonor.path),
-    );
-  });
+      final customDonor = File(
+        '${tempDir.path}${Platform.pathSeparator}IMG_0002.jpg',
+      );
+      customDonor.writeAsBytesSync([1, 2, 3]);
+      final customConverted = File(
+        '${tempDir.path}${Platform.pathSeparator}IMG_0002_custom.heic',
+      );
+      customConverted.writeAsBytesSync([4, 5, 6]);
+      expect(
+        findOriginalDonorForConvertedFile(
+          customConverted.path,
+          customSuffix: '_custom',
+        ),
+        equals(customDonor.path),
+      );
+    },
+  );
 }

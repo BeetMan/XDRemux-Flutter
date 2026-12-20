@@ -1360,12 +1360,12 @@ fn attach_portrait_graph(
     let meta = isobmff::parse_source_meta(base).map_err(|e| format!("meta parse: {e}"))?;
 
     let primary = meta.primary_id;
-    // tmap = the ISO gain-map grid (non-primary grid item).
-    let tmap = meta
-        .items
-        .iter()
-        .find(|i| i.itype == "grid" && i.item_id != primary)
-        .map(|i| i.item_id)
+    // The gain-map grid is the second input of the tone map (tmap → dimg
+    // [primary, gain]), not merely the first non-primary grid: an auxiliary
+    // grid listed ahead of it must not take the auxiliaries' place.
+    let gain_grid = isobmff::primary_tone_map(&meta)
+        .filter(|(tmap, gain)| *tmap != primary && *gain != primary)
+        .map(|(_, gain)| gain)
         .ok_or("no gain-map grid item")?;
 
     let mut next_id = meta
@@ -1515,7 +1515,7 @@ fn attach_portrait_graph(
         new_refs.push(IrefEntry {
             rtype: "auxl".into(),
             from: image_id,
-            to: vec![primary, tmap],
+            to: vec![primary, gain_grid],
         });
     }
     new_refs.push(IrefEntry {
