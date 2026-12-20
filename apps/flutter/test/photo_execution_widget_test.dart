@@ -391,7 +391,6 @@ void main() {
   testWidgets(
     'preflight cancellation leaves queue state and output bytes untouched',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-preflight-cancel-'),
       ))!;
@@ -444,12 +443,12 @@ void main() {
         await tester.runAsync(() => temp.delete(recursive: true));
       }
     },
+    skip: !oppoStill.existsSync(),
   );
 
   testWidgets(
     'production edit of a converted item snapshots the previous result for redo',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-redo-snapshot-'),
       ))!;
@@ -506,16 +505,12 @@ void main() {
         );
       }
     },
+    skip: !oppoStill.existsSync(),
   );
 
   testWidgets(
     'production scheduler converts only C, restores A/B, then batch finishes without touching C',
     (tester) async {
-      if (!appleStill.existsSync() ||
-          !appleMovie.existsSync() ||
-          !oppoStill.existsSync()) {
-        return;
-      }
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-round-restart-'),
       ))!;
@@ -736,7 +731,6 @@ void main() {
   testWidgets(
     'reassessment after a default change keeps a completed Google export single-file',
     (tester) async {
-      if (!appleStill.existsSync() || !appleMovie.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-phantom-pair-'),
       ))!;
@@ -957,7 +951,6 @@ void main() {
   testWidgets(
     'in-place skip uses the original and never claims a foreign target',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review1-reuse-'),
       ))!;
@@ -1013,12 +1006,12 @@ void main() {
         );
       }
     },
+    skip: !oppoStill.existsSync(),
   );
 
   testWidgets(
     'review1: genuinely reusable output skips without any dialog or rewrite',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review1-reuse-'),
       ))!;
@@ -1102,12 +1095,12 @@ void main() {
         );
       }
     },
+    skip: !oppoStill.existsSync(),
   );
 
   testWidgets(
     'direct redo keeps the captured result through cancel and execution failure',
     (tester) async {
-      if (!oppoStill.existsSync() || Platform.isWindows) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-direct-redo-'),
       ))!;
@@ -1204,12 +1197,12 @@ void main() {
         );
       }
     },
+    skip: (!oppoStill.existsSync() || Platform.isWindows),
   );
 
   testWidgets(
     'review1: invalid stale output requires confirmation and cancel preserves bytes',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review1-stale-'),
       ))!;
@@ -1262,12 +1255,12 @@ void main() {
         );
       }
     },
+    skip: !oppoStill.existsSync(),
   );
 
   testWidgets(
     'review1: skip-existing disabled never silently reuses an occupied target',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review1-skipoff-'),
       ))!;
@@ -1308,12 +1301,12 @@ void main() {
         );
       }
     },
+    skip: !oppoStill.existsSync(),
   );
 
   testWidgets(
     'review2: same-name foreign live pair is never silently reused (flat output)',
     (tester) async {
-      if (!standardMotion.existsSync() || !masterMotion.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review2-flat-'),
       ))!;
@@ -1442,12 +1435,12 @@ void main() {
         );
       }
     },
+    skip: (!standardMotion.existsSync() || !masterMotion.existsSync()),
   );
 
   testWidgets(
     'review2: same-name foreign live pair is never silently reused (.pvt bundle)',
     (tester) async {
-      if (!standardMotion.existsSync() || !masterMotion.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review2-pvt-'),
       ))!;
@@ -1558,17 +1551,12 @@ void main() {
         );
       }
     },
+    skip: (!standardMotion.existsSync() || !masterMotion.existsSync()),
   );
 
   testWidgets(
     'review2: split mode never silently reuses same-name stale videos',
     (tester) async {
-      if (!masterMotion.existsSync() ||
-          !standardMotionStill.existsSync() ||
-          !standardMotionVideo.existsSync() ||
-          !standardMotionPrimary.existsSync()) {
-        return;
-      }
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review2-split-'),
       ))!;
@@ -1677,12 +1665,16 @@ void main() {
         );
       }
     },
+    skip:
+        (!masterMotion.existsSync() ||
+        !standardMotionStill.existsSync() ||
+        !standardMotionVideo.existsSync() ||
+        !standardMotionPrimary.existsSync()),
   );
 
   testWidgets(
     'review3: split export failure stays retryable and retry records written videos',
     (tester) async {
-      if (!masterMotion.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review3-export-'),
       ))!;
@@ -1803,12 +1795,12 @@ void main() {
         );
       }
     },
+    skip: !masterMotion.existsSync(),
   );
 
   testWidgets(
     'review4: conversion publishes split videos without gallery access when auto-save is off',
     (tester) async {
-      if (!masterMotion.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-review4-gallery-off-'),
       ))!;
@@ -1938,6 +1930,7 @@ void main() {
         );
       }
     },
+    skip: !masterMotion.existsSync(),
   );
 
   Future<void> exerciseGalleryRounds(
@@ -2208,7 +2201,6 @@ void main() {
   testWidgets(
     'manual gallery save freezes a .pvt pair outside the replaceable bundle',
     (tester) async {
-      if (!appleStill.existsSync() || !appleMovie.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-gallery-pvt-freeze-'),
       ))!;
@@ -2293,7 +2285,6 @@ void main() {
   testWidgets('details entry refreshes a repaired output directory once', (
     tester,
   ) async {
-    if (!oppoStill.existsSync()) return;
     final temp = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('xdremux-repair-plan-'),
     ))!;
@@ -2339,11 +2330,6 @@ void main() {
   testWidgets(
     'batch gallery registration freezes later JPEGs while the first video copies',
     (tester) async {
-      if (!masterMotion.existsSync() ||
-          !appleStill.existsSync() ||
-          !appleMovie.existsSync()) {
-        return;
-      }
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-gallery-batch-freeze-'),
       ))!;
@@ -2513,7 +2499,6 @@ void main() {
   testWidgets(
     'batch gallery save reports a snapshot temp failure and continues',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-gallery-temp-failure-'),
       ))!;
@@ -2614,11 +2599,6 @@ void main() {
   testWidgets(
     'queued gallery writes keep both versions when a redo replaces the same JPEG',
     (tester) async {
-      if (!masterMotion.existsSync() ||
-          !appleStill.existsSync() ||
-          !appleMovie.existsSync()) {
-        return;
-      }
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-gallery-versions-'),
       ))!;
@@ -2795,7 +2775,6 @@ void main() {
   testWidgets(
     'Live Photo remake pauses previous gallery save until cancel or completion',
     (tester) async {
-      if (!appleStill.existsSync() || !appleMovie.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-live-redo-gallery-'),
       ))!;
@@ -2975,7 +2954,6 @@ void main() {
   testWidgets(
     'batch gallery save releases the first snapshot after that item imports',
     (tester) async {
-      if (!oppoStill.existsSync()) return;
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-gallery-batch-release-'),
       ))!;
