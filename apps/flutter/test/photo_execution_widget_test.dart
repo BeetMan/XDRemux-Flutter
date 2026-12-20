@@ -925,11 +925,22 @@ void main() {
     );
   }
 
+  Future<void> pumpRoute(WidgetTester tester) async {
+    if (!homeState(tester).isProcessing) {
+      await tester.pumpAndSettle();
+      return;
+    }
+    // The active progress indicator keeps animating after the route settles.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+  }
+
   Future<void> openDetails(WidgetTester tester, String fileName) async {
     final cardName = find.text(fileName).last;
     await tester.ensureVisible(cardName);
     await tester.tap(cardName);
-    await tester.pumpAndSettle();
+    await pumpRoute(tester);
     expect(find.byType(PhotoDetailsSession), findsOneWidget);
   }
 
@@ -939,7 +950,7 @@ void main() {
     await tester.tap(
       find.descendant(of: session, matching: find.byIcon(Icons.close)).first,
     );
-    await tester.pumpAndSettle();
+    await pumpRoute(tester);
     expect(find.byType(PhotoDetailsSession), findsNothing);
   }
 
@@ -2842,25 +2853,39 @@ void main() {
         expect(canUseOutputResult(item), isTrue);
         expect(canSaveOutputToGallery(item), isFalse);
 
-        await openDetails(tester, 'live.heic');
+        Future<void> openLiveResult() async {
+          await openDetails(tester, 'live.heic');
+          await tester.scrollUntilVisible(
+            find.text('更多'),
+            250,
+            scrollable: find
+                .descendant(
+                  of: find.byType(PhotoDetailsSession),
+                  matching: find.byType(Scrollable),
+                )
+                .last,
+          );
+        }
+
+        await openLiveResult();
         expect(find.text('上次成品'), findsOneWidget);
         expect(find.text('保存'), findsNothing);
         await tester.ensureVisible(find.text('更多'));
         await tester.tap(find.text('更多'));
-        await tester.pumpAndSettle();
+        await pumpRoute(tester);
         expect(find.text('保存 HEIF + MOV'), findsNothing);
         expect(find.text('保存到相册'), findsNothing);
         await tester.tapAt(const Offset(8, 8));
-        await tester.pumpAndSettle();
+        await pumpRoute(tester);
         await closeDetails(tester);
 
         unawaited(state.saveOutputForItem(item));
         state.showOutputActionsForItem(item);
-        await tester.pumpAndSettle();
+        await pumpRoute(tester);
         expect(find.text('保存 HEIF + MOV'), findsNothing);
         expect(find.text('保存到相册'), findsNothing);
         await tester.tapAt(const Offset(8, 8));
-        await tester.pumpAndSettle();
+        await pumpRoute(tester);
         await pumpReal(tester);
         expect(
           exportService.singles,
@@ -2884,7 +2909,7 @@ void main() {
         expect(item.status, QueueItemStatus.cancelled);
         expect(item.hasRedoResult, isTrue);
         expect(canSaveOutputToGallery(item), isTrue);
-        await openDetails(tester, 'live.heic');
+        await openLiveResult();
         expect(find.text('保存'), findsOneWidget);
         await closeDetails(tester);
         expect([
@@ -2918,7 +2943,7 @@ void main() {
         final newPaths = currentOutputFilePaths(item);
         final newSizes = [for (final path in newPaths) File(path).lengthSync()];
 
-        await openDetails(tester, 'live.heic');
+        await openLiveResult();
         expect(find.text('保存'), findsOneWidget);
         await tester.ensureVisible(find.text('更多'));
         await tester.tap(find.text('更多'));
@@ -3042,7 +3067,9 @@ void main() {
         expect(retainedSecond, isTrue);
         expect(exportService.batches.map((batch) => batch.itemIds), [
           [first.id],
+          [second.id],
         ]);
+        expect(destination.savedPaths, [first.outputPath]);
 
         secondImport.complete();
         await waitForTerminal(
