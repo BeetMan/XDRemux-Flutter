@@ -54,9 +54,12 @@ class RecordingGalleryDestination implements OutputExportDestination {
     return true;
   }
 
+  Future<void> Function()? onImageWrite;
+
   @override
   Future<void> saveImage(String path, String? album) async {
     calls.add('image');
+    if (onImageWrite != null) await onImageWrite!();
     if (failWrites) throw StateError('gallery write denied');
     savedPaths.add(logicalGalleryExportPath(path));
     savedSizes.add(File(path).lengthSync());
@@ -2766,5 +2769,537 @@ void main() {
       }
     },
     skip: !masterMotion.existsSync(),
+  );
+
+  List<Directory> galleryScratchDirs(String root) => Directory(root)
+      .listSync(recursive: true)
+      .whereType<Directory>()
+      .where(
+        (dir) => dir.uri.pathSegments.any(
+          (part) => part.startsWith('.xdremux-gallery-'),
+        ),
+      )
+      .toList();
+
+  testWidgets(
+    'Live Photo remake pauses previous gallery save until cancel or completion',
+    (tester) async {
+      if (!appleStill.existsSync() || !appleMovie.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-live-redo-gallery-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'apple',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+        'livePhotoBundle': false,
+      });
+      final destination = RecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      try {
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await appleStill.copy('${inputDir.path}/live.heic');
+          await appleMovie.copy('${inputDir.path}/live.mov');
+        });
+        Directory('${temp.path}/out').createSync(recursive: true);
+        await pumpApp(
+          tester,
+          temp,
+          outputExportService: exportService,
+          mobileGalleryPlatformOverride: true,
+        );
+        await dropFiles(tester, [
+          '${inputDir.path}/live.heic',
+          '${inputDir.path}/live.mov',
+        ], 1);
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        expect(item.hasAppleLivePair, isTrue);
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
+        expect(hasLivePhotoOutput(item), isTrue);
+        final oldPaths = currentOutputFilePaths(item);
+        expect(oldPaths, hasLength(2));
+        final oldSizes = [for (final path in oldPaths) File(path).lengthSync()];
+
+        unawaited(state.reconvertQueueItem(item.id));
+        expect(await waitForDialog(tester), isTrue);
+        await confirmDialog(tester);
+        await waitForTerminal(
+          tester,
+          () => item.status == QueueItemStatus.running,
+        );
+        expect(item.hasRedoResult, isTrue);
+        expect(canUseOutputResult(item), isTrue);
+        expect(canSaveOutputToGallery(item), isFalse);
+
+        await openDetails(tester, 'live.heic');
+        expect(find.text('上次成品'), findsOneWidget);
+        expect(find.text('保存'), findsNothing);
+        await tester.ensureVisible(find.text('更多'));
+        await tester.tap(find.text('更多'));
+        await tester.pumpAndSettle();
+        expect(find.text('保存 HEIF + MOV'), findsNothing);
+        expect(find.text('保存到相册'), findsNothing);
+        await tester.tapAt(const Offset(8, 8));
+        await tester.pumpAndSettle();
+        await closeDetails(tester);
+
+        unawaited(state.saveOutputForItem(item));
+        state.showOutputActionsForItem(item);
+        await tester.pumpAndSettle();
+        expect(find.text('保存 HEIF + MOV'), findsNothing);
+        expect(find.text('保存到相册'), findsNothing);
+        await tester.tapAt(const Offset(8, 8));
+        await tester.pumpAndSettle();
+        await pumpReal(tester);
+        expect(
+          exportService.singles,
+          isEmpty,
+          reason: 'a running remake must not start a gallery snapshot read',
+        );
+        expect(destination.savedPaths, isEmpty);
+        expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+
+        var cancellable = false;
+        for (var i = 0; i < 50; i++) {
+          await pumpReal(tester, const Duration(milliseconds: 10));
+          if (state.canCancelSingleItemRound(item.id)) {
+            cancellable = true;
+            break;
+          }
+        }
+        expect(cancellable, isTrue);
+        state.cancelSingleItemRound(item.id);
+        await waitRoundDone(tester, state);
+        expect(item.status, QueueItemStatus.cancelled);
+        expect(item.hasRedoResult, isTrue);
+        expect(canSaveOutputToGallery(item), isTrue);
+        await openDetails(tester, 'live.heic');
+        expect(find.text('保存'), findsOneWidget);
+        await closeDetails(tester);
+        expect([
+          for (final path in currentOutputFilePaths(item))
+            File(path).lengthSync(),
+        ], oldSizes);
+
+        unawaited(state.saveOutputForItem(item));
+        await waitForTerminal(
+          tester,
+          () => destination.savedPaths.length >= 2,
+          tenthsOfSecond: 100,
+        );
+        expect(exportService.singles, hasLength(1));
+        expect(destination.savedSizes, oldSizes);
+
+        destination.savedPaths.clear();
+        destination.savedSizes.clear();
+        exportService.singles.clear();
+        unawaited(state.reconvertQueueItem(item.id));
+        expect(await waitForDialog(tester), isTrue);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state);
+        expect(
+          item.status,
+          QueueItemStatus.converted,
+          reason: item.errorMessage,
+        );
+        expect(item.hasRedoResult, isFalse);
+        expect(canSaveOutputToGallery(item), isTrue);
+        final newPaths = currentOutputFilePaths(item);
+        final newSizes = [for (final path in newPaths) File(path).lengthSync()];
+
+        await openDetails(tester, 'live.heic');
+        expect(find.text('保存'), findsOneWidget);
+        await tester.ensureVisible(find.text('更多'));
+        await tester.tap(find.text('更多'));
+        await tester.pumpAndSettle();
+        expect(find.text('保存 HEIF + MOV'), findsOneWidget);
+        await tester.tapAt(const Offset(8, 8));
+        await tester.pumpAndSettle();
+        await closeDetails(tester);
+
+        unawaited(state.saveOutputForItem(item));
+        await waitForTerminal(
+          tester,
+          () => destination.savedPaths.length >= 2,
+          tenthsOfSecond: 100,
+        );
+        expect(destination.savedSizes, newSizes);
+        expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+    skip: !appleStill.existsSync() || !appleMovie.existsSync(),
+  );
+
+  testWidgets(
+    'batch gallery save releases the first snapshot after that item imports',
+    (tester) async {
+      if (!oppoStill.existsSync()) return;
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-gallery-batch-release-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+      });
+      final destination = RecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      final secondImport = Completer<void>();
+      destination.firstVideoWrite = null;
+      var imageWrites = 0;
+      destination.onImageWrite = () async {
+        imageWrites += 1;
+        if (imageWrites == 2) await secondImport.future;
+      };
+      addTearDown(() {
+        if (!secondImport.isCompleted) secondImport.complete();
+      });
+      try {
+        final inputDir = Directory('${temp.path}/in')
+          ..createSync(recursive: true);
+        await tester.runAsync(() async {
+          await oppoStill.copy('${inputDir.path}/first.heic');
+          await oppoStill.copy('${inputDir.path}/second.heic');
+        });
+        Directory('${temp.path}/out').createSync(recursive: true);
+        await pumpApp(
+          tester,
+          temp,
+          outputExportService: exportService,
+          mobileGalleryPlatformOverride: true,
+        );
+        await dropFiles(tester, [
+          '${inputDir.path}/first.heic',
+          '${inputDir.path}/second.heic',
+        ], 2);
+        final state = homeState(tester);
+        state.conversionConfig.autoSaveToGallery = true;
+        final first = state.queueItems.firstWhere(
+          (item) => item.fileName == 'first.heic',
+        );
+        final second = state.queueItems.firstWhere(
+          (item) => item.fileName == 'second.heic',
+        );
+
+        unawaited(state.startBatchConversion());
+        await waitRoundDone(tester, state, itemId: second.id);
+        expect(
+          first.status,
+          QueueItemStatus.converted,
+          reason: first.errorMessage,
+        );
+        expect(
+          second.status,
+          QueueItemStatus.converted,
+          reason: second.errorMessage,
+        );
+        await waitForTerminal(
+          tester,
+          () => imageWrites >= 2,
+          tenthsOfSecond: 100,
+        );
+
+        final firstName = File(first.outputPath).uri.pathSegments.last;
+        final secondName = File(second.outputPath).uri.pathSegments.last;
+        final scratches = galleryScratchDirs('${temp.path}/out');
+        final retainedFirst = scratches.any(
+          (dir) => dir.listSync().any(
+            (entity) => entity.uri.pathSegments.last == firstName,
+          ),
+        );
+        final retainedSecond = scratches.any(
+          (dir) => dir.listSync().any(
+            (entity) => entity.uri.pathSegments.last == secondName,
+          ),
+        );
+        // Record whether the first snapshot is still held after that import.
+        expect(
+          retainedFirst,
+          isFalse,
+          reason:
+              'the first snapshot must be released after its gallery import, '
+              'not kept until the whole batch finishes',
+        );
+        expect(retainedSecond, isTrue);
+        expect(exportService.batches.map((batch) => batch.itemIds), [
+          [first.id],
+        ]);
+
+        secondImport.complete();
+        await waitForTerminal(
+          tester,
+          () => destination.savedPaths.length >= 2,
+          tenthsOfSecond: 100,
+        );
+        expect(exportService.batches.map((batch) => batch.itemIds), [
+          [first.id],
+          [second.id],
+        ]);
+        expect(destination.savedPaths, [first.outputPath, second.outputPath]);
+        expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+    skip: !oppoStill.existsSync(),
+  );
+
+  Future<void> restoreConvertedQueue(
+    WidgetTester tester,
+    Directory temp,
+    List<QueueItem> items, {
+    OutputExportService? outputExportService,
+  }) async {
+    final checkpoint = Checkpoint(
+      header: CheckpointHeader(
+        configHash: '',
+        totalJobs: items.length,
+        startedAt: DateTime.now(),
+        appVersion: '0.4.8',
+      ),
+      items: CheckpointService.createItemsFromQueue(items),
+    );
+    File(
+      '${temp.path}/xdremux_checkpoint.jsonl',
+    ).writeAsStringSync(checkpoint.toJsonl());
+    await pumpApp(
+      tester,
+      temp,
+      outputExportService: outputExportService,
+      mobileGalleryPlatformOverride: true,
+    );
+    for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
+      await pumpReal(tester);
+    }
+    await tester.tap(find.text('恢复'));
+    await tester.pump();
+    await waitForTerminal(
+      tester,
+      () => homeState(tester).queueItems.length == items.length,
+    );
+  }
+
+  testWidgets(
+    'running remake refuses gallery save until the previous still is idle again',
+    (tester) async {
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-running-gallery-save-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+      });
+      final destination = RecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      try {
+        final input = File('${temp.path}/in/photo.heic')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(const [1, 2, 3, 4]);
+        final output = File('${temp.path}/out/photo.heic')
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(const [9, 8, 7, 6]);
+        final item = QueueItem(
+          id: 'photo',
+          inputPath: input.path,
+          outputPath: output.path,
+          status: QueueItemStatus.converted,
+          publishedOutputPaths: [output.path],
+        );
+        final pendingInput = File('${temp.path}/in/pending.heic')
+          ..writeAsBytesSync(const [5, 5, 5]);
+        final pending = QueueItem(
+          id: 'pending',
+          inputPath: pendingInput.path,
+          outputPath: '${temp.path}/out/pending.heic',
+        );
+        await restoreConvertedQueue(tester, temp, [
+          item,
+          pending,
+        ], outputExportService: exportService);
+        final state = homeState(tester);
+        final restored = state.queueItems.firstWhere(
+          (entry) => entry.fileName == 'photo.heic',
+        );
+        expect(restored.status, QueueItemStatus.converted);
+        restored.captureSuccessfulResultForRedo();
+        restored.redoPending = true;
+        restored.status = QueueItemStatus.running;
+        expect(canSaveOutputToGallery(restored), isFalse);
+
+        unawaited(state.saveOutputForItem(restored));
+        state.showOutputActionsForItem(restored);
+        await tester.pumpAndSettle();
+        expect(find.text('保存到相册'), findsNothing);
+        await tester.tapAt(const Offset(8, 8));
+        await tester.pumpAndSettle();
+        await pumpReal(tester);
+        expect(exportService.singles, isEmpty);
+        expect(destination.savedPaths, isEmpty);
+        expect(galleryScratchDirs(temp.path), isEmpty);
+
+        restored.status = QueueItemStatus.cancelled;
+        expect(canSaveOutputToGallery(restored), isTrue);
+        unawaited(state.saveOutputForItem(restored));
+        await waitForTerminal(
+          tester,
+          () => destination.savedPaths.isNotEmpty,
+          tenthsOfSecond: 100,
+        );
+        expect(destination.savedPaths, [output.path]);
+        expect(exportService.singles, hasLength(1));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'save-all releases the first still snapshot after that import finishes',
+    (tester) async {
+      final temp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('xdremux-save-all-release-'),
+      ))!;
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': '${temp.path}/out',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'skipExisting': false,
+      });
+      final destination = RecordingGalleryDestination();
+      final exportService = RecordingOutputExportService(destination);
+      final secondImport = Completer<void>();
+      var imageWrites = 0;
+      destination.onImageWrite = () async {
+        imageWrites += 1;
+        if (imageWrites == 2) await secondImport.future;
+      };
+      addTearDown(() {
+        if (!secondImport.isCompleted) secondImport.complete();
+      });
+      try {
+        Directory('${temp.path}/out').createSync(recursive: true);
+        Directory('${temp.path}/in').createSync(recursive: true);
+        final items = <QueueItem>[];
+        for (final name in ['first', 'second']) {
+          final input = File('${temp.path}/in/$name.heic')
+            ..writeAsBytesSync([1, 2, 3, name.length]);
+          final output = File('${temp.path}/out/${name}_iso.heic')
+            ..writeAsBytesSync([9, 8, 7, name.length]);
+          items.add(
+            QueueItem(
+              id: name,
+              inputPath: input.path,
+              outputPath: output.path,
+              status: QueueItemStatus.converted,
+              publishedOutputPaths: [output.path],
+            ),
+          );
+        }
+        final pendingInput = File('${temp.path}/in/pending.heic')
+          ..writeAsBytesSync(const [4, 4, 4]);
+        items.add(
+          QueueItem(
+            id: 'pending',
+            inputPath: pendingInput.path,
+            outputPath: '${temp.path}/out/pending.heic',
+          ),
+        );
+        await restoreConvertedQueue(
+          tester,
+          temp,
+          items,
+          outputExportService: exportService,
+        );
+        final state = homeState(tester);
+        expect(
+          state.queueItems
+              .where((item) => item.status == QueueItemStatus.converted)
+              .length,
+          2,
+        );
+
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(400, 800);
+        addTearDown(tester.view.reset);
+        await tester.pump();
+        final saveAll = find.byTooltip('全部保存到相册');
+        expect(saveAll, findsWidgets);
+        await tester.tap(saveAll.first);
+        await waitForTerminal(
+          tester,
+          () => imageWrites >= 2,
+          tenthsOfSecond: 100,
+        );
+
+        final firstName = 'first_iso.heic';
+        final secondName = 'second_iso.heic';
+        final scratches = galleryScratchDirs('${temp.path}/out');
+        final retainedFirst = scratches.any(
+          (dir) => dir.listSync().any(
+            (entity) => entity.uri.pathSegments.last == firstName,
+          ),
+        );
+        final retainedSecond = scratches.any(
+          (dir) => dir.listSync().any(
+            (entity) => entity.uri.pathSegments.last == secondName,
+          ),
+        );
+        expect(
+          retainedFirst,
+          isFalse,
+          reason:
+              'the first snapshot must be released after its gallery import, '
+              'not kept until the whole batch finishes',
+        );
+        expect(retainedSecond, isTrue);
+
+        secondImport.complete();
+        await waitForTerminal(
+          tester,
+          () => destination.savedPaths.length >= 2,
+          tenthsOfSecond: 100,
+        );
+        expect(destination.savedPaths, [
+          items[0].outputPath,
+          items[1].outputPath,
+        ]);
+        expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () =>
+              temp.existsSync() ? temp.delete(recursive: true) : Future.value(),
+        );
+      }
+    },
   );
 }

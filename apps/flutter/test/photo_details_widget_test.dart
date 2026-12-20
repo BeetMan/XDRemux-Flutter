@@ -163,6 +163,9 @@ class FakePhotoDetailsHost implements PhotoDetailsHost {
 
   @override
   Future<void> openOutputForItem(QueueItem item) async {}
+
+  @override
+  bool get showsMobileGallerySave => true;
 }
 
 ConversionConfig detailsConfig(OutputTarget target) {
@@ -521,9 +524,22 @@ void main() {
       expect(find.text('上次成品'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
       expect(find.text('分享'), findsOneWidget);
+      expect(find.text('保存'), findsOneWidget);
       expect(find.text('重新转换'), findsOneWidget);
       expect(find.text('转换这张'), findsNothing);
 
+      item.status = QueueItemStatus.running;
+      host.notify();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('上次成品'), findsOneWidget);
+      expect(find.text('打开'), findsOneWidget);
+      expect(find.text('分享'), findsOneWidget);
+      expect(find.text('保存'), findsNothing);
+
+      item.status = QueueItemStatus.pending;
+      host.notify();
+      await tester.pumpAndSettle();
+      expect(find.text('保存'), findsOneWidget);
       await tester.ensureVisible(find.text('分享'));
       await tester.tap(find.text('分享'));
       await tester.pumpAndSettle();
@@ -596,6 +612,7 @@ void main() {
       expect(host.cancelledIds, [item.id]);
       expect(find.text('打开'), findsNothing);
       expect(find.text('分享'), findsNothing);
+      expect(find.text('保存'), findsNothing);
 
       item.status = QueueItemStatus.converted;
       item.completedTarget = OutputTarget.appleHeic;
@@ -614,6 +631,7 @@ void main() {
       expect(find.text('重新转换'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
       expect(find.text('分享'), findsOneWidget);
+      expect(find.text('保存'), findsOneWidget);
       await tester.tap(find.text('分享'));
       await tester.pumpAndSettle();
       expect(host.sharedIds, [item.id]);

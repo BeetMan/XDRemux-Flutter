@@ -39,6 +39,13 @@ bool canUseOutputResult(QueueItem item) {
       current.every((path) => published.contains(path));
 }
 
+/// Gallery import reads the still and companion as separate files. Pause that
+/// save while the same item is running so a Live Photo remake cannot mix an
+/// old still with a newly published movie. Open/share stay available, and a
+/// save that already started keeps its registered snapshot.
+bool canSaveOutputToGallery(QueueItem item) =>
+    canUseOutputResult(item) && item.status != QueueItemStatus.running;
+
 /// A Live Photo is an output bundle, never just the still at outputPath.
 bool hasLivePhotoOutput(QueueItem item) {
   if (resultUsesInputFor(item)) return false;
@@ -185,26 +192,33 @@ Future<String> zipOutputFilesForShare(List<String> paths) async {
   final out = await Directory.systemTemp.createTemp('xdremux-files-share-');
   final zipPath = '${out.path}${Platform.pathSeparator}$stem-files.zip';
   final sourcePaths = List<String>.of(paths);
-  await Isolate.run(() async {
-    final encoder = ZipFileEncoder()
-      ..create(zipPath, level: ZipFileEncoder.store);
-    final used = <String>{};
-    for (final path in sourcePaths) {
-      final file = File(path);
-      final segments = file.uri.pathSegments.where((part) => part.isNotEmpty);
-      final originalName = segments.isEmpty ? 'output' : segments.last;
-      var name = originalName;
-      final dot = originalName.lastIndexOf('.');
-      final base = dot > 0 ? originalName.substring(0, dot) : originalName;
-      final extension = dot > 0 ? originalName.substring(dot) : '';
-      for (var index = 2; !used.add(name); index++) {
-        name = '$base-$index$extension';
+  try {
+    await Isolate.run(() async {
+      final encoder = ZipFileEncoder()
+        ..create(zipPath, level: ZipFileEncoder.store);
+      final used = <String>{};
+      for (final path in sourcePaths) {
+        final file = File(path);
+        final segments = file.uri.pathSegments.where((part) => part.isNotEmpty);
+        final originalName = segments.isEmpty ? 'output' : segments.last;
+        var name = originalName;
+        final dot = originalName.lastIndexOf('.');
+        final base = dot > 0 ? originalName.substring(0, dot) : originalName;
+        final extension = dot > 0 ? originalName.substring(dot) : '';
+        for (var index = 2; !used.add(name); index++) {
+          name = '$base-$index$extension';
+        }
+        await encoder.addFile(file, name);
       }
-      await encoder.addFile(file, name);
-    }
-    await encoder.close();
-  });
-  return zipPath;
+      await encoder.close();
+    });
+    return zipPath;
+  } catch (_) {
+    try {
+      await out.delete(recursive: true);
+    } catch (_) {}
+    rethrow;
+  }
 }
 
 /// Moves a verified Live Photo or Motion Photo into place together with its
@@ -516,13 +530,29 @@ class OutputExportService {
     }
     // OpenHarmony's share channel accepts exactly one file. Package split
     // results instead of surfacing a platform error after the sheet action.
-    final sharedPaths =
-        destination.operatingSystem == 'ohos' && paths.length > 1
-        ? [await zipOutputFilesForShare(paths)]
-        : paths;
-    // Do not swallow missing MOV / platform / presentation errors, and do not
-    // call a displayed share sheet a completed transfer.
-    await destination.share(sharedPaths, originals: hasLivePhotoOutput(item));
+    // Native share copies that ZIP into its own cache before returning, so
+    // the Dart temp directory can be removed after success or failure.
+    Directory? shareScratch;
+    try {
+      final List<String> sharedPaths;
+      if (destination.operatingSystem == 'ohos' && paths.length > 1) {
+        final zipPath = await zipOutputFilesForShare(paths);
+        shareScratch = File(zipPath).parent;
+        sharedPaths = [zipPath];
+      } else {
+        sharedPaths = paths;
+      }
+      // Do not swallow missing MOV / platform / presentation errors, and do not
+      // call a displayed share sheet a completed transfer.
+      await destination.share(sharedPaths, originals: hasLivePhotoOutput(item));
+    } finally {
+      final scratch = shareScratch;
+      if (scratch != null) {
+        try {
+          await scratch.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
   }
 
   Future<GalleryExportBatchResult> saveBatch(

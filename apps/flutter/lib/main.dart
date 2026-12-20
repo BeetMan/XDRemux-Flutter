@@ -571,6 +571,9 @@ class HomePageState extends State<HomePage>
   bool get _isMobileGalleryPlatform =>
       widget.mobileGalleryPlatformOverride ??
       (Platform.isAndroid || Platform.isIOS);
+
+  @override
+  bool get showsMobileGallerySave => _isMobileGalleryPlatform;
   Checkpoint? _checkpoint;
   PhotoExecutionRound? _activeRound;
   PhotoExecutionSchedule? _activeSchedule;
@@ -5392,26 +5395,31 @@ class HomePageState extends State<HomePage>
     final writeEnqueued = _enqueueGalleryWrite(
       () async {
         await preparationDone.future;
-        final exportable = [
-          for (final save in prepared)
-            if (save.preparationError == null) save.item,
-        ];
-        final exportResults = exportable.isEmpty
-            ? const <GalleryExportResult>[]
-            : (await exports.saveBatch(
-                exportable,
-                albumFor: (item) => item.captureModeFolderName,
-              )).results;
         final combined = <GalleryExportResult>[];
-        var exportIndex = 0;
         for (final save in prepared) {
-          final preparationError = save.preparationError;
-          if (preparationError != null) {
-            combined.add(
-              _gallerySnapshotFailureResult(save.item, preparationError),
-            );
-          } else {
-            combined.add(exportResults[exportIndex++]);
+          try {
+            final preparationError = save.preparationError;
+            if (preparationError != null) {
+              combined.add(
+                _gallerySnapshotFailureResult(save.item, preparationError),
+              );
+            } else {
+              // Import this frozen copy before the next item, then drop its
+              // scratch so a large batch does not keep every snapshot until
+              // the whole gallery write finishes.
+              final batch = await exports.saveBatch([
+                save.item,
+              ], albumFor: (item) => item.captureModeFolderName);
+              combined.addAll(batch.results);
+            }
+          } finally {
+            final scratch = save.scratch;
+            if (scratch != null) {
+              try {
+                await scratch.delete(recursive: true);
+              } catch (_) {}
+              scratchDirs.remove(scratch);
+            }
           }
         }
         return GalleryExportBatchResult(combined).message;
@@ -5439,6 +5447,7 @@ class HomePageState extends State<HomePage>
 
   Future<void> _saveOutputToGallery(QueueItem item) async {
     if (_manualGallerySavePending) return;
+    if (!canSaveOutputToGallery(item)) return;
     _manualGallerySavePending = true;
     try {
       final job = _prepareGallerySnapshotJobs([item], config: _config).single;
@@ -5473,7 +5482,8 @@ class HomePageState extends State<HomePage>
   }
 
   @override
-  Future<void> saveOutputForItem(QueueItem item) => _saveOutputToGallery(item);
+  Future<void> saveOutputForItem(QueueItem item) =>
+      _saveOutputToGallery(_queueItemById(item.id) ?? item);
 
   @override
   Future<void> shareOutputForItem(QueueItem item) async {
@@ -5571,6 +5581,7 @@ class HomePageState extends State<HomePage>
   /// is still dismissing is rejected on iOS.
   Future<void> _showOutputActions(QueueItem item) async {
     final canUseOutput = canUseOutputResult(item);
+    final canSaveOutput = canSaveOutputToGallery(item);
     final action = await showModalBottomSheet<_OutputAction>(
       context: context,
       useSafeArea: true,
@@ -5581,7 +5592,7 @@ class HomePageState extends State<HomePage>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (canUseOutput && (Platform.isAndroid || Platform.isIOS))
+                if (canSaveOutput && _isMobileGalleryPlatform)
                   ListTile(
                     leading: const Icon(Icons.photo_library),
                     title: Text(
@@ -5711,6 +5722,7 @@ class HomePageState extends State<HomePage>
       case _OutputAction.details:
         _showPhotoDetails(item);
       case _OutputAction.save:
+        if (!canSaveOutputToGallery(item)) return;
         await saveOutputForItem(item);
       case _OutputAction.share:
         await shareOutputForItem(item);

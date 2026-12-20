@@ -60,9 +60,16 @@ class FakeDestination implements OutputExportDestination {
     if (failLive) throw PlatformException(code: 'live_photo_save_failed');
   }
 
+  List<int>? sharedZipBytes;
+  Future<void> Function(List<String> paths)? onShare;
+
   @override
   Future<void> share(List<String> paths, {required bool originals}) async {
     calls.add('share');
+    if (onShare != null) await onShare!(paths);
+    if (paths.length == 1 && paths.single.toLowerCase().endsWith('.zip')) {
+      sharedZipBytes = await File(paths.single).readAsBytes();
+    }
     if (failShare) throw StateError('share unavailable');
     shared = List.of(paths);
     this.originals = originals;
@@ -296,6 +303,21 @@ void main() {
     },
   );
 
+  test('gallery save is paused while the same item is running a remake', () {
+    pair.publishedOutputPaths.addAll([
+      pair.outputPath,
+      livePhotoMoviePath(pair.outputPath),
+    ]);
+    expect(canSaveOutputToGallery(pair), isTrue);
+    pair.status = QueueItemStatus.running;
+    pair.redoPending = true;
+    pair.redoResultPath = pair.outputPath;
+    expect(canUseOutputResult(pair), isTrue);
+    expect(canSaveOutputToGallery(pair), isFalse);
+    pair.status = QueueItemStatus.cancelled;
+    expect(canSaveOutputToGallery(pair), isTrue);
+  });
+
   test(
     'redo pending export uses the captured previous result, not the new plan',
     () async {
@@ -481,14 +503,21 @@ void main() {
       expect(destination.shared, hasLength(1));
       final zipPath = destination.shared!.single;
       expect(zipPath, endsWith('.zip'));
-      final archive = ZipDecoder().decodeBytes(
-        await File(zipPath).readAsBytes(),
-      );
+      expect(destination.sharedZipBytes, isNotNull);
+      final archive = ZipDecoder().decodeBytes(destination.sharedZipBytes!);
       expect(
         archive.files.map((file) => file.name),
         containsAll(['out.heic', 'out.motion.mp4', 'out.primary.mp4']),
       );
       expect(destination.originals, isFalse);
+      expect(
+        File(zipPath).parent.existsSync(),
+        isFalse,
+        reason: 'Dart must drop the temporary ZIP directory after sharing',
+      );
+      expect(File(pair.outputPath).existsSync(), isTrue);
+      expect(File(splitA).existsSync(), isTrue);
+      expect(File(splitB).existsSync(), isTrue);
 
       pair.motionPhotoMode = MotionPhotoMode.still;
       pair.completedMotionPhotoMode = MotionPhotoMode.still;
@@ -497,6 +526,75 @@ void main() {
         ..add(pair.outputPath);
       await service.share(pair);
       expect(destination.shared, [pair.outputPath]);
+    },
+  );
+
+  test('OHOS split share deletes the temp ZIP after a share failure', () async {
+    destination = FakeDestination('ohos')..failShare = true;
+    service = OutputExportService(
+      destination: destination,
+      validatePair: (s, m) async => true,
+    );
+    pair.motionPhoto = const MotionPhotoSummary(
+      kind: 'oppoLivePhoto',
+      stillBytes: 1,
+      videoBytes: 1,
+      streamCount: 2,
+      hasSeparatePrimaryVideo: true,
+    );
+    pair.motionPhotoMode = MotionPhotoMode.stillAndVideo;
+    pair.completedMotionPhotoMode = MotionPhotoMode.stillAndVideo;
+    final splitA = '${temp.path}/out.motion.mp4';
+    final splitB = '${temp.path}/out.primary.mp4';
+    await File(splitA).writeAsBytes(const [2]);
+    await File(splitB).writeAsBytes(const [3]);
+    pair.publishedOutputPaths.addAll([pair.outputPath, splitA, splitB]);
+
+    String? zipPath;
+    destination.onShare = (paths) async {
+      zipPath = paths.single;
+      expect(File(zipPath!).existsSync(), isTrue);
+    };
+    await expectLater(service.share(pair), throwsStateError);
+    expect(zipPath, isNotNull);
+    expect(File(zipPath!).parent.existsSync(), isFalse);
+    expect(File(pair.outputPath).existsSync(), isTrue);
+    expect(File(splitA).existsSync(), isTrue);
+    expect(File(splitB).existsSync(), isTrue);
+  });
+
+  test(
+    'OHOS split share deletes the temp directory when packaging fails',
+    () async {
+      final before = Directory.systemTemp
+          .listSync()
+          .whereType<Directory>()
+          .where(
+            (dir) => dir.uri.pathSegments.any(
+              (part) => part.startsWith('xdremux-files-share-'),
+            ),
+          )
+          .map((dir) => dir.path)
+          .toSet();
+      await expectLater(
+        zipOutputFilesForShare([
+          pair.outputPath,
+          '${temp.path}/missing.motion.mp4',
+        ]),
+        throwsA(anything),
+      );
+      final leftover = Directory.systemTemp
+          .listSync()
+          .whereType<Directory>()
+          .where(
+            (dir) => dir.uri.pathSegments.any(
+              (part) => part.startsWith('xdremux-files-share-'),
+            ),
+          )
+          .map((dir) => dir.path)
+          .where((path) => !before.contains(path));
+      expect(leftover, isEmpty);
+      expect(File(pair.outputPath).existsSync(), isTrue);
     },
   );
   test('batch counts items only after the complete bundle saves', () async {

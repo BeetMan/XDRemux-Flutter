@@ -44,6 +44,7 @@ abstract class PhotoDetailsHost {
   Future<void> shareOutputForItem(QueueItem item);
   void revealOutputForItem(QueueItem item);
   Future<void> openOutputForItem(QueueItem item);
+  bool get showsMobileGallerySave;
 }
 
 Widget photoDetailRow(
@@ -986,6 +987,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
 
     Widget resultActions() {
       final canUseResult = canUseOutputResult(item);
+      final canSaveResult = canSaveOutputToGallery(item);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1011,7 +1013,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                   icon: const Icon(Icons.share, size: 18),
                   label: Text(t('分享', 'Share')),
                 ),
-              if (canUseResult && (Platform.isAndroid || Platform.isIOS))
+              if (canSaveResult && widget.host.showsMobileGallerySave)
                 OutlinedButton.icon(
                   onPressed: () => widget.host.saveOutputForItem(item),
                   icon: const Icon(Icons.photo_library_outlined, size: 18),
