@@ -2753,7 +2753,8 @@ class HomePageState extends State<HomePage>
           applePhotographicStyles: requested.styles,
           applePhotographicStyles3: requested.styles3,
           applePortrait: requested.portrait,
-        )) {
+        ) &&
+        requested.planOf(inputPath)['requestSatisfied'] == true) {
       return PhotoReuseClass.inPlaceSatisfied;
     }
 
@@ -2778,7 +2779,8 @@ class HomePageState extends State<HomePage>
           applePhotographicStyles: requested.styles,
           applePhotographicStyles3: requested.styles3,
           applePortrait: requested.portrait,
-        );
+        ) &&
+        requested.planOf(candidate)['requestSatisfied'] == true;
     if (!stillValid) return PhotoReuseClass.overwriteRequired;
     if (producesLivePair &&
         !await _livePhotoOutputValidOnBackground(
