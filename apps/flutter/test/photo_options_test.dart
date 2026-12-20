@@ -348,6 +348,92 @@ void main() {
       },
     );
 
+    test(
+      'gainMap444 snapshots round-trip and legacy missing values inherit',
+      () {
+        final global = configWithTarget(OutputTarget.appleHeic)
+          ..gainMap444 = true;
+        final item = photoItem('gainmap');
+        item.updatePhotoOptions(
+          global,
+          (options) => options.copyWith(jpegQuality: 90),
+        );
+        expect(item.photoOptions?.gainMap444, isTrue);
+
+        final wire = item.photoOptions!.toJson();
+        expect(wire['gainMap444'], isTrue);
+        final restored = PhotoOptions.fromJson(wire);
+        expect(restored.gainMap444, isTrue);
+
+        final explicitOff = PhotoOptions.fromJson({
+          ...wire,
+          'gainMap444': false,
+        });
+        expect(explicitOff.gainMap444, isFalse);
+        final explicitConfig = global.copy()..gainMap444 = true;
+        explicitOff.applyTo(explicitConfig);
+        expect(explicitConfig.gainMap444, isFalse);
+
+        final legacyJson = {...wire}..remove('gainMap444');
+        final legacy = PhotoOptions.fromJson(legacyJson);
+        expect(legacy.gainMap444, isNull);
+        final legacyConfig = global.copy()..gainMap444 = true;
+        legacy.applyTo(legacyConfig);
+        expect(legacyConfig.gainMap444, isTrue);
+      },
+    );
+
+    test(
+      'gainMap444 is retained as an edit value but gated out of incompatible output',
+      () {
+        final global = configWithTarget(OutputTarget.appleHeic)
+          ..gainMap444 = true;
+        final item = photoItem('gainmap-gated');
+        item.updatePhotoOptions(
+          global,
+          (options) => options.copyWith(outputTarget: OutputTarget.oppoHeic),
+        );
+
+        final resolution = resolveAndApplyPhotoSettings(global, item);
+        expect(resolution.editConfig.gainMap444, isTrue);
+        expect(resolution.effectiveConfig.gainMap444, isFalse);
+
+        item.updatePhotoOptions(
+          global,
+          (options) => options.copyWith(outputTarget: OutputTarget.appleHeic),
+        );
+        final appleResolution = resolveAndApplyPhotoSettings(global, item);
+        expect(appleResolution.editConfig.gainMap444, isTrue);
+        expect(appleResolution.effectiveConfig.gainMap444, isTrue);
+      },
+    );
+
+    test('clearing one mode override preserves the other override slots', () {
+      final global = configWithTarget(OutputTarget.oppoHeic);
+      final item = photoItem(
+        'clear-mode',
+        appleLivePair: true,
+        motionPhoto: true,
+      );
+      item.updatePhotoOptions(
+        global,
+        (options) => options.copyWith(jpegQuality: 88),
+      );
+      item.overrideAppleLivePhotoMode(AppleLivePhotoMode.googleJpeg);
+      item.overrideMotionPhotoMode(MotionPhotoMode.stillAndVideo);
+
+      item.clearAppleLivePhotoModeOverride();
+      expect(item.appleLivePhotoModeOverride, isNull);
+      expect(item.motionPhotoModeOverride, MotionPhotoMode.stillAndVideo);
+      expect(item.photoOptions?.jpegQuality, 88);
+      expect(item.hasCustomPhotoSettings, isTrue);
+
+      item.clearMotionPhotoModeOverride();
+      expect(item.motionPhotoModeOverride, isNull);
+      expect(item.photoOptions?.jpegQuality, 88);
+      expect(item.hasCustomPhotoSettings, isTrue);
+    });
+
     test('restore-default clears all three independent override slots', () {
       final global = configWithTarget(OutputTarget.oppoHeic);
       final item = photoItem('restore', appleLivePair: true, motionPhoto: true);
@@ -533,13 +619,15 @@ void main() {
           CheckpointItemStatus.converted,
         );
       }
-      final restored = Checkpoint.fromJsonl(checkpoint.toJsonl())!.items.map(
-        (row) => CheckpointService.queueItemFromCheckpoint(
-          row,
-          initial,
-          fallbackId: row.inputPath,
-        ),
-      ).toList();
+      final restored = Checkpoint.fromJsonl(checkpoint.toJsonl())!.items
+          .map(
+            (row) => CheckpointService.queueItemFromCheckpoint(
+              row,
+              initial,
+              fallbackId: row.inputPath,
+            ),
+          )
+          .toList();
       expect(restored.first.outputPath, pair.outputPath);
       expect(restored.first.appleLivePhotoMode, AppleLivePhotoMode.googleHeic);
       expect(restored.last.motionPhotoMode, MotionPhotoMode.still);
@@ -781,6 +869,42 @@ void main() {
         expect(restored.outputPath, '/out/completed_MP.jpg');
       },
     );
+
+    test('redo result snapshots survive checkpoint restart', () {
+      final item = photoItem('redo')
+        ..status = QueueItemStatus.converted
+        ..completedTarget = OutputTarget.appleHeic
+        ..outputPath = '/out/redo-old.heic'
+        ..publishedOutputPaths.add('/out/redo-old.heic');
+      item.markTerminalForRedo();
+      // Re-planning a pending redo intentionally points outputPath at the
+      // future output; the previous artifact must not be lost with it.
+      item.outputPath = '/out/redo-new.jpg';
+
+      final wire =
+          jsonDecode(
+                jsonEncode(
+                  CheckpointService.createItemsFromQueue([
+                    item,
+                  ]).single.toJson(),
+                ),
+              )
+              as Map<String, dynamic>;
+      expect(wire['redoResultPath'], '/out/redo-old.heic');
+      expect(wire['redoResultUsesInput'], isFalse);
+
+      final checkpointItem = CheckpointItem.fromJson(wire);
+      final restored = CheckpointService.queueItemFromCheckpoint(
+        checkpointItem,
+        configWithTarget(OutputTarget.hdrJpeg),
+        fallbackId: 'restored-redo',
+      );
+      expect(restored.redoPending, isTrue);
+      expect(restored.hasRedoResult, isTrue);
+      expect(restored.redoResultPath, '/out/redo-old.heic');
+      expect(restored.redoResultUsesInput, isFalse);
+      expect(restored.outputPath, isNot('/out/redo-old.heic'));
+    });
 
     test(
       'mixed checkpoint restart keeps inherited items dynamic and custom items stable',

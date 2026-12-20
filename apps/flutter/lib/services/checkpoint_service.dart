@@ -402,8 +402,11 @@ class CheckpointService {
         motionPhotoModeOverride: item.motionPhotoModeOverride,
         admissionIssue: item.admissionIssue,
         redoPending: item.redoPending,
+        redoResultPath: item.redoResultPath,
+        redoResultUsesInput: item.redoResultUsesInput,
         completedAppleLivePhotoMode: item.completedAppleLivePhotoMode?.name,
         completedMotionPhotoMode: item.completedMotionPhotoMode?.name,
+        completedPhotoOptions: item.completedPhotoOptions,
         publishedOutputPaths: item.publishedOutputPaths,
       );
     }).toList();
@@ -448,8 +451,7 @@ class CheckpointService {
       huaweiHdr: cpItem.huaweiHdr,
       huaweiHasXtstyle: cpItem.huaweiHasXtstyle,
       huaweiPortrait: cpItem.huaweiPortrait,
-      motionPhoto:
-          mpJson == null ? null : MotionPhotoSummary.fromJson(mpJson),
+      motionPhoto: mpJson == null ? null : MotionPhotoSummary.fromJson(mpJson),
       motionPhotoMode: MotionPhotoMode.values.firstWhere(
         (mode) => mode.name == cpItem.motionPhotoMode,
         orElse: () => MotionPhotoMode.livePhotoPair,
@@ -464,12 +466,15 @@ class CheckpointService {
       photoOptions: cpItem.photoOptions,
       admissionIssue: cpItem.admissionIssue,
       redoPending: cpItem.redoPending,
+      redoResultPath: cpItem.redoResultPath,
+      redoResultUsesInput: cpItem.redoResultUsesInput,
       completedAppleLivePhotoMode: AppleLivePhotoMode.values
           .where((mode) => mode.name == cpItem.completedAppleLivePhotoMode)
           .firstOrNull,
       completedMotionPhotoMode: MotionPhotoMode.values
           .where((mode) => mode.name == cpItem.completedMotionPhotoMode)
           .firstOrNull,
+      completedPhotoOptions: cpItem.completedPhotoOptions,
       publishedOutputPaths: List<String>.of(cpItem.publishedOutputPaths),
     );
 
@@ -511,12 +516,17 @@ class CheckpointService {
         item.motionPhotoMode = result.motionPhotoMode.name;
         item.admissionIssue = result.admissionIssue;
         item.redoPending = result.redoPending;
+        item.redoResultPath = result.redoResultPath;
+        item.redoResultUsesInput = result.redoResultUsesInput;
         item.completedAppleLivePhotoMode =
             result.completedAppleLivePhotoMode?.name ??
             item.completedAppleLivePhotoMode;
         item.completedMotionPhotoMode =
             result.completedMotionPhotoMode?.name ??
             item.completedMotionPhotoMode;
+        if (result.completedPhotoOptions != null) {
+          item.completedPhotoOptions = result.completedPhotoOptions;
+        }
         item.publishedOutputPaths
           ..clear()
           ..addAll(result.publishedOutputPaths);

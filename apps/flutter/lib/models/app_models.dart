@@ -397,7 +397,10 @@ class BackendCapabilities {
               '当前构建未通过 Swift Core capability 验证；当前版本不会启动 Swift CLI。',
               'This build did not pass the Swift Core capability probe; the Swift CLI is not launched in this version.',
             )
-          : t('Swift 后端仅支持 macOS/iOS。', 'The Swift backend is only available on macOS/iOS.'),
+          : t(
+              'Swift 后端仅支持 macOS/iOS。',
+              'The Swift backend is only available on macOS/iOS.',
+            ),
       swiftAppleFeaturesUnavailableReason: t(
         'Apple 功能仍需 macOS 原生工具链和样例验证；当前版本保持关闭。',
         'Apple features still need the macOS native toolchain and sample validation; disabled in this version.',
@@ -483,19 +486,40 @@ enum OppoCompatMode {
   String get appHelp {
     switch (this) {
       case OppoCompatMode.auto:
-        return t('根据原图标记自动选择；适合大多数照片。', 'Chosen automatically from source markers; suits most photos.');
+        return t(
+          '根据原图标记自动选择；适合大多数照片。',
+          'Chosen automatically from source markers; suits most photos.',
+        );
       case OppoCompatMode.on:
-        return t('写入 OPPO 兼容标记，优先保证 OPPO 相册识别。', 'Writes OPPO-compatible markers to prioritize OPPO Gallery recognition.');
+        return t(
+          '写入 OPPO 兼容标记，优先保证 OPPO 相册识别。',
+          'Writes OPPO-compatible markers to prioritize OPPO Gallery recognition.',
+        );
       case OppoCompatMode.tail:
-        return t('写入 OPPO 兼容标记，并完整保留相机附加信息。', 'Writes OPPO-compatible markers and keeps the full camera extras.');
+        return t(
+          '写入 OPPO 兼容标记，并完整保留相机附加信息。',
+          'Writes OPPO-compatible markers and keeps the full camera extras.',
+        );
       case OppoCompatMode.iso:
-        return t('移除 OPPO 标记，写入标准 ISO HDR 标记。', 'Removes OPPO markers and writes standard ISO HDR markers.');
+        return t(
+          '移除 OPPO 标记，写入标准 ISO HDR 标记。',
+          'Removes OPPO markers and writes standard ISO HDR markers.',
+        );
       case OppoCompatMode.isoNoLocal:
-        return t('标准 ISO HDR，并移除本地 HDR 标记。', 'Standard ISO HDR, and removes the local HDR marker.');
+        return t(
+          '标准 ISO HDR，并移除本地 HDR 标记。',
+          'Standard ISO HDR, and removes the local HDR marker.',
+        );
       case OppoCompatMode.isoGraph:
-        return t('清除路由标记，但保留原始元数据关系图。', 'Clears routing markers but keeps the original metadata relationship graph.');
+        return t(
+          '清除路由标记，但保留原始元数据关系图。',
+          'Clears routing markers but keeps the original metadata relationship graph.',
+        );
       case OppoCompatMode.off:
-        return t('不修改路由标记；适合 Apple 照片/纯 ISO 输出。', 'Does not modify routing markers; suits Apple Photos / pure ISO output.');
+        return t(
+          '不修改路由标记；适合 Apple 照片/纯 ISO 输出。',
+          'Does not modify routing markers; suits Apple Photos / pure ISO output.',
+        );
     }
   }
 
@@ -565,27 +589,54 @@ enum OppoCameraTailMode {
   String get appHelp {
     switch (this) {
       case OppoCameraTailMode.automatic:
-        return t('兼容模式开启时完整保留；纯 ISO 输出时移除私有 HDR。', 'Fully preserved when compatibility mode is on; private HDR removed for pure ISO output.');
+        return t(
+          '兼容模式开启时完整保留；纯 ISO 输出时移除私有 HDR。',
+          'Fully preserved when compatibility mode is on; private HDR removed for pure ISO output.',
+        );
       case OppoCameraTailMode.off:
-        return t('不复制 OPPO 相机尾部元数据。', 'Does not copy OPPO camera tail metadata.');
+        return t(
+          '不复制 OPPO 相机尾部元数据。',
+          'Does not copy OPPO camera tail metadata.',
+        );
       case OppoCameraTailMode.watermark:
-        return t('仅保留水印及其辅助元数据。', 'Keeps only the watermark and its auxiliary metadata.');
+        return t(
+          '仅保留水印及其辅助元数据。',
+          'Keeps only the watermark and its auxiliary metadata.',
+        );
       case OppoCameraTailMode.compact:
-        return t('保留水印、人像编辑及必要的 HDR 变换条目。', 'Keeps watermark, portrait edits and required HDR transform entries.');
+        return t(
+          '保留水印、人像编辑及必要的 HDR 变换条目。',
+          'Keeps watermark, portrait edits and required HDR transform entries.',
+        );
       case OppoCameraTailMode.preserve:
         return t('原样保留完整相机尾部。', 'Keeps the full camera tail unchanged.');
       case OppoCameraTailMode.preserveWithoutPortrait:
-        return t('删除景深、分割和人像编辑条目。', 'Removes depth, segmentation and portrait edit entries.');
+        return t(
+          '删除景深、分割和人像编辑条目。',
+          'Removes depth, segmentation and portrait edit entries.',
+        );
       case OppoCameraTailMode.preserveWithoutPortraitOrPrivateHdr:
-        return t('同时删除人像编辑和私有 HDR 条目。', 'Removes portrait edits and private HDR entries.');
+        return t(
+          '同时删除人像编辑和私有 HDR 条目。',
+          'Removes portrait edits and private HDR entries.',
+        );
       case OppoCameraTailMode.preserveWithoutPrivateUhdr:
-        return t('仅删除私有 UHDR gain map 条目。', 'Removes only private UHDR gain-map entries.');
+        return t(
+          '仅删除私有 UHDR gain map 条目。',
+          'Removes only private UHDR gain-map entries.',
+        );
       case OppoCameraTailMode.preserveWithoutPrivateHdr:
         return t('删除所有私有 HDR 条目。', 'Removes all private HDR entries.');
       case OppoCameraTailMode.preserveNoUhdr:
-        return t('保留结构，但中和私有 UHDR 条目名。', 'Keeps structure but neutralizes private UHDR entry names.');
+        return t(
+          '保留结构，但中和私有 UHDR 条目名。',
+          'Keeps structure but neutralizes private UHDR entry names.',
+        );
       case OppoCameraTailMode.preserveNoHdr:
-        return t('保留结构，但中和所有私有 HDR 条目名。', 'Keeps structure but neutralizes all private HDR entry names.');
+        return t(
+          '保留结构，但中和所有私有 HDR 条目名。',
+          'Keeps structure but neutralizes all private HDR entry names.',
+        );
     }
   }
 
@@ -891,7 +942,10 @@ class ConversionConfig {
         (e) => e.name == json['outputContainer'],
         orElse: () => OutputContainer.heic,
       ),
-      jpegQuality: ((json['jpegQuality'] as num?)?.toInt() ?? 95).clamp(50, 100),
+      jpegQuality: ((json['jpegQuality'] as num?)?.toInt() ?? 95).clamp(
+        50,
+        100,
+      ),
       outputDirectory: json['outputDirectory'] as String?,
       oppoCompatibility: OppoCompatMode.values.firstWhere(
         (e) => e.name == json['oppoCompatibility'],
@@ -917,10 +971,11 @@ class ConversionConfig {
         (e) => e.name == json['motionPhotoDefaultMode'],
         orElse: () => MotionPhotoMode.livePhotoPair,
       ),
-      appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy.values.firstWhere(
-        (e) => e.name == policyRaw,
-        orElse: () => AppleLivePhotoDefaultPolicy.auto,
-      ),
+      appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy.values
+          .firstWhere(
+            (e) => e.name == policyRaw,
+            orElse: () => AppleLivePhotoDefaultPolicy.auto,
+          ),
       livePhotoBundle: json['livePhotoBundle'] as bool? ?? true,
     );
   }
@@ -973,8 +1028,13 @@ class ConversionConfig {
         ? null
         : '${input.parent.parent.parent.path}${sep}xdremux_transfer_outputs$sep$receiptId';
     final baseDirectory = managedLive
-        ? (outputDirectory == null ? transferOutput! : '$outputDirectory$sep$receiptId')
-        : (outputDirectory ?? transferOutput ?? fallbackDir ?? input.parent.path);
+        ? (outputDirectory == null
+              ? transferOutput!
+              : '$outputDirectory$sep$receiptId')
+        : (outputDirectory ??
+              transferOutput ??
+              fallbackDir ??
+              input.parent.path);
     // Android: capture-mode subdirectories are handled by the gallery album
     // (Pictures/<mode>), not the file system. Desktop: use subdirectories.
     final useSubdir =
@@ -1021,6 +1081,7 @@ class PhotoOptions {
   final bool applePhotographicStyles;
   final bool applePhotographicStyles3;
   final bool applePortrait;
+  final bool? gainMap444;
 
   const PhotoOptions({
     this.outputTarget = OutputTarget.oppoHeic,
@@ -1028,6 +1089,7 @@ class PhotoOptions {
     this.applePhotographicStyles = false,
     this.applePhotographicStyles3 = false,
     this.applePortrait = false,
+    this.gainMap444,
   });
 
   factory PhotoOptions.fromConfig(ConversionConfig config) => PhotoOptions(
@@ -1036,6 +1098,7 @@ class PhotoOptions {
     applePhotographicStyles: config.applePhotographicStyles,
     applePhotographicStyles3: config.applePhotographicStyles3,
     applePortrait: config.applePortrait,
+    gainMap444: config.gainMap444,
   );
 
   PhotoOptions copyWith({
@@ -1044,6 +1107,7 @@ class PhotoOptions {
     bool? applePhotographicStyles,
     bool? applePhotographicStyles3,
     bool? applePortrait,
+    bool? gainMap444,
   }) => PhotoOptions(
     outputTarget: outputTarget ?? this.outputTarget,
     jpegQuality: (jpegQuality ?? this.jpegQuality).clamp(50, 100).toInt(),
@@ -1052,6 +1116,7 @@ class PhotoOptions {
     applePhotographicStyles3:
         applePhotographicStyles3 ?? this.applePhotographicStyles3,
     applePortrait: applePortrait ?? this.applePortrait,
+    gainMap444: gainMap444 ?? this.gainMap444,
   );
 
   /// Apply this snapshot to [config] without touching global-only policy such
@@ -1063,6 +1128,8 @@ class PhotoOptions {
     config.applePhotographicStyles = applePhotographicStyles;
     config.applePhotographicStyles3 = applePhotographicStyles3;
     config.applePortrait = applePortrait;
+    final gainMap = gainMap444;
+    if (gainMap != null) config.gainMap444 = gainMap;
   }
 
   Map<String, dynamic> toJson() => {
@@ -1071,6 +1138,7 @@ class PhotoOptions {
     'applePhotographicStyles': applePhotographicStyles,
     'applePhotographicStyles3': applePhotographicStyles3,
     'applePortrait': applePortrait,
+    if (gainMap444 != null) 'gainMap444': gainMap444,
   };
 
   factory PhotoOptions.fromJson(Map<String, dynamic> json) {
@@ -1086,19 +1154,47 @@ class PhotoOptions {
     );
     return PhotoOptions(
       outputTarget: target,
-      jpegQuality:
-          ((json['jpegQuality'] as num?)?.toInt() ?? 95).clamp(50, 100).toInt(),
+      jpegQuality: ((json['jpegQuality'] as num?)?.toInt() ?? 95)
+          .clamp(50, 100)
+          .toInt(),
       applePhotographicStyles: json['applePhotographicStyles'] == true,
       applePhotographicStyles3: json['applePhotographicStyles3'] == true,
       applePortrait: json['applePortrait'] == true,
+      gainMap444: json.containsKey('gainMap444')
+          ? json['gainMap444'] == true
+          : null,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PhotoOptions &&
+      other.outputTarget == outputTarget &&
+      other.jpegQuality == jpegQuality &&
+      other.applePhotographicStyles == applePhotographicStyles &&
+      other.applePhotographicStyles3 == applePhotographicStyles3 &&
+      other.applePortrait == applePortrait &&
+      other.gainMap444 == gainMap444;
+
+  @override
+  int get hashCode => Object.hash(
+    outputTarget,
+    jpegQuality,
+    applePhotographicStyles,
+    applePhotographicStyles3,
+    applePortrait,
+    gainMap444,
+  );
 }
 
 String? transferReceiptIdForInput(String inputPath) {
   final parent = File(inputPath).parent;
-  final bucket = parent.uri.pathSegments.where((part) => part.isNotEmpty).lastOrNull;
-  final inputs = parent.parent.uri.pathSegments.where((part) => part.isNotEmpty).lastOrNull;
+  final bucket = parent.uri.pathSegments
+      .where((part) => part.isNotEmpty)
+      .lastOrNull;
+  final inputs = parent.parent.uri.pathSegments
+      .where((part) => part.isNotEmpty)
+      .lastOrNull;
   if (inputs != 'xdremux_checkpoint_inputs' ||
       bucket == null ||
       !RegExp(r'^transfer-[0-9a-f-]{36}$').hasMatch(bucket)) {
@@ -1108,7 +1204,8 @@ String? transferReceiptIdForInput(String inputPath) {
 }
 
 bool isTransferLivePhotoInput(String still, String? movie) =>
-    movie != null && movie.isNotEmpty &&
+    movie != null &&
+    movie.isNotEmpty &&
     transferReceiptIdForInput(still) != null &&
     File(still).parent.path == File(movie).parent.path;
 
@@ -1204,13 +1301,20 @@ class MotionPhotoSummary {
   String get videoSizeLabel {
     final bytes = primaryBytes ?? videoBytes;
     final mb = bytes / (1024 * 1024);
-    return mb >= 1 ? '${mb.toStringAsFixed(1)}MB' : '${(bytes / 1024).round()}KB';
+    return mb >= 1
+        ? '${mb.toStringAsFixed(1)}MB'
+        : '${(bytes / 1024).round()}KB';
   }
 
   String get resolutionLabel {
-    if (videoWidth != null && videoHeight != null && videoWidth! > 0 && videoHeight! > 0) {
+    if (videoWidth != null &&
+        videoHeight != null &&
+        videoWidth! > 0 &&
+        videoHeight! > 0) {
       final is4k = (videoWidth! >= 3840 || videoHeight! >= 3840);
-      final tag = is4k ? ' (4K)' : (videoWidth! >= 1920 || videoHeight! >= 1920 ? ' (1080P)' : '');
+      final tag = is4k
+          ? ' (4K)'
+          : (videoWidth! >= 1920 || videoHeight! >= 1920 ? ' (1080P)' : '');
       return '$videoWidth×$videoHeight$tag';
     }
     return '';
@@ -1239,16 +1343,29 @@ class MotionPhotoSummary {
     final rate = audioSampleRate != null && audioSampleRate! > 0
         ? ' ${(audioSampleRate! / 1000).toStringAsFixed(audioSampleRate! % 1000 == 0 ? 0 : 1)}kHz'
         : '';
-    final ch = audioChannels == 1 ? t('单声道', 'Mono') : (audioChannels == 2 ? t('立体声', 'Stereo') : '');
-    return [codec, if (rate.isNotEmpty) rate.trim(), if (ch.isNotEmpty) ch].join(' · ');
+    final ch = audioChannels == 1
+        ? t('单声道', 'Mono')
+        : (audioChannels == 2 ? t('立体声', 'Stereo') : '');
+    return [
+      codec,
+      if (rate.isNotEmpty) rate.trim(),
+      if (ch.isNotEmpty) ch,
+    ].join(' · ');
   }
 
   String get dualStreamSummary {
     if (!isDualStream) return t('单码流', 'Single stream');
-    final pMb = primaryBytes != null ? (primaryBytes! / (1024 * 1024)).toStringAsFixed(1) : null;
-    final sMb = secondaryBytes != null ? (secondaryBytes! / (1024 * 1024)).toStringAsFixed(1) : null;
+    final pMb = primaryBytes != null
+        ? (primaryBytes! / (1024 * 1024)).toStringAsFixed(1)
+        : null;
+    final sMb = secondaryBytes != null
+        ? (secondaryBytes! / (1024 * 1024)).toStringAsFixed(1)
+        : null;
     if (pMb != null && sMb != null) {
-      return t('双码流 (高清主流 ${pMb}MB + 预览代理 ${sMb}MB)', 'Dual stream (Primary ${pMb}MB + Proxy ${sMb}MB)');
+      return t(
+        '双码流 (高清主流 ${pMb}MB + 预览代理 ${sMb}MB)',
+        'Dual stream (Primary ${pMb}MB + Proxy ${sMb}MB)',
+      );
     }
     return t('双码流 (高清流 + 预览流)', 'Dual stream (High-res + Preview)');
   }
@@ -1279,31 +1396,33 @@ class MotionPhotoSummary {
     'secondaryFps': secondaryFps,
   };
 
-  factory MotionPhotoSummary.fromJson(Map<String, dynamic> json) => MotionPhotoSummary(
-    kind: json['kind'] as String? ?? 'unknown',
-    stillBytes: (json['stillBytes'] as num?)?.toInt() ?? 0,
-    videoBytes: (json['videoBytes'] as num?)?.toInt() ?? 0,
-    hasSeparatePrimaryVideo: json['hasSeparatePrimaryVideo'] == true,
-    streamCount: (json['streamCount'] as num?)?.toInt() ?? 1,
-    videoWidth: (json['videoWidth'] as num?)?.toInt(),
-    videoHeight: (json['videoHeight'] as num?)?.toInt(),
-    durationMs: (json['durationMs'] as num?)?.toInt(),
-    fps: (json['fps'] as num?)?.toDouble(),
-    frameCount: (json['frameCount'] as num?)?.toInt(),
-    videoCodec: json['videoCodec'] as String?,
-    hasAudio: json['hasAudio'] as bool? ?? false,
-    audioCodec: json['audioCodec'] as String?,
-    audioChannels: (json['audioChannels'] as num?)?.toInt(),
-    audioSampleRate: (json['audioSampleRate'] as num?)?.toInt(),
-    audioDurationMs: (json['audioDurationMs'] as num?)?.toInt(),
-    presentationTimestampUs: (json['presentationTimestampUs'] as num?)?.toInt(),
-    presentationSource: json['presentationSource'] as String?,
-    primaryBytes: (json['primaryBytes'] as num?)?.toInt(),
-    secondaryBytes: (json['secondaryBytes'] as num?)?.toInt(),
-    secondaryWidth: (json['secondaryWidth'] as num?)?.toInt(),
-    secondaryHeight: (json['secondaryHeight'] as num?)?.toInt(),
-    secondaryFps: (json['secondaryFps'] as num?)?.toDouble(),
-  );
+  factory MotionPhotoSummary.fromJson(Map<String, dynamic> json) =>
+      MotionPhotoSummary(
+        kind: json['kind'] as String? ?? 'unknown',
+        stillBytes: (json['stillBytes'] as num?)?.toInt() ?? 0,
+        videoBytes: (json['videoBytes'] as num?)?.toInt() ?? 0,
+        hasSeparatePrimaryVideo: json['hasSeparatePrimaryVideo'] == true,
+        streamCount: (json['streamCount'] as num?)?.toInt() ?? 1,
+        videoWidth: (json['videoWidth'] as num?)?.toInt(),
+        videoHeight: (json['videoHeight'] as num?)?.toInt(),
+        durationMs: (json['durationMs'] as num?)?.toInt(),
+        fps: (json['fps'] as num?)?.toDouble(),
+        frameCount: (json['frameCount'] as num?)?.toInt(),
+        videoCodec: json['videoCodec'] as String?,
+        hasAudio: json['hasAudio'] as bool? ?? false,
+        audioCodec: json['audioCodec'] as String?,
+        audioChannels: (json['audioChannels'] as num?)?.toInt(),
+        audioSampleRate: (json['audioSampleRate'] as num?)?.toInt(),
+        audioDurationMs: (json['audioDurationMs'] as num?)?.toInt(),
+        presentationTimestampUs: (json['presentationTimestampUs'] as num?)
+            ?.toInt(),
+        presentationSource: json['presentationSource'] as String?,
+        primaryBytes: (json['primaryBytes'] as num?)?.toInt(),
+        secondaryBytes: (json['secondaryBytes'] as num?)?.toInt(),
+        secondaryWidth: (json['secondaryWidth'] as num?)?.toInt(),
+        secondaryHeight: (json['secondaryHeight'] as num?)?.toInt(),
+        secondaryFps: (json['secondaryFps'] as num?)?.toDouble(),
+      );
 }
 
 class QueueItem {
@@ -1331,6 +1450,16 @@ class QueueItem {
   /// an old JPEG from being reused merely because it still exists.
   bool redoPending;
 
+  /// Primary file of the last successful result, captured when that terminal
+  /// result is marked for redo. [outputPath] is immediately re-planned for the
+  /// next run, so without this snapshot the UI and export inventory would
+  /// confuse the future output with the artifact that already exists.
+  String? redoResultPath;
+
+  /// Whether [redoResultPath] refers to the original input rather than a
+  /// converted output (policy/in-place skip outcomes).
+  bool redoResultUsesInput;
+
   /// Concrete modes used by the last completed execution. The nullable
   /// override fields remain the source of truth for future planning; these
   /// values describe what produced the published artifact.
@@ -1352,6 +1481,7 @@ class QueueItem {
   final int sourceStyles;
   final bool sourcePortrait;
   OutputTarget? completedTarget;
+  PhotoOptions? completedPhotoOptions;
 
   /// "x6" or "x7" family, null when unknown.
   String? family;
@@ -1442,7 +1572,10 @@ class QueueItem {
     return switch (p.stage) {
       1 => t('解析元数据…', 'Parsing metadata…'),
       2 => t('解码JPEG…', 'Decoding JPEG…'),
-      3 => t('编码 HEVC ${p.current}/${p.total}', 'Encoding HEVC ${p.current}/${p.total}'),
+      3 => t(
+        '编码 HEVC ${p.current}/${p.total}',
+        'Encoding HEVC ${p.current}/${p.total}',
+      ),
       4 => t('组装输出…', 'Assembling output…'),
       _ => '',
     };
@@ -1461,6 +1594,8 @@ class QueueItem {
     this.admissionCheckRevision = 0,
     this.admissionProbeFingerprint,
     this.redoPending = false,
+    this.redoResultPath,
+    this.redoResultUsesInput = false,
     this.completedAppleLivePhotoMode,
     this.completedMotionPhotoMode,
     List<String>? publishedOutputPaths,
@@ -1471,6 +1606,7 @@ class QueueItem {
     this.sourceStyles = 0,
     this.sourcePortrait = false,
     this.completedTarget,
+    this.completedPhotoOptions,
     this.family,
     this.huaweiHdr = false,
     this.huaweiHasXtstyle = false,
@@ -1509,6 +1645,42 @@ class QueueItem {
     return photoOptions = update(current);
   }
 
+  /// Whether a previous successful result remains explicitly addressable
+  /// while a redo is pending (including after a failed or cancelled redo).
+  bool get hasRedoResult =>
+      redoPending && redoResultPath != null && redoResultPath!.isNotEmpty;
+
+  /// Capture the currently successful terminal result for a re-conversion.
+  /// Unlike [markTerminalForRedo], this does not consume the terminal status;
+  /// the execution round performs that reset only after user confirmation.
+  void captureSuccessfulResultForRedo() {
+    if (!status.isSuccessful || redoPending) return;
+    redoResultUsesInput = actionUsesInput;
+    redoResultPath = actionUsesInput ? inputPath : outputPath;
+  }
+
+  /// Mark a terminal item for re-conversion after an actual settings change.
+  /// Successful terminal outcomes snapshot their result before the status is
+  /// reset; failed/cancelled redoes keep the snapshot they already have.
+  void markTerminalForRedo() {
+    if (!status.isTerminal) return;
+    captureSuccessfulResultForRedo();
+    redoPending = true;
+    status = QueueItemStatus.pending;
+    errorMessage = null;
+    startedAt = null;
+    finishedAt = null;
+    progress = null;
+  }
+
+  /// A newly published result supersedes the artifact snapshot retained for
+  /// the pending redo.
+  void clearRedoResult() {
+    redoPending = false;
+    redoResultPath = null;
+    redoResultUsesInput = false;
+  }
+
   /// Pin Apple Live Photo handling to one concrete mode.
   void overrideAppleLivePhotoMode(AppleLivePhotoMode mode) {
     appleLivePhotoModeOverride = AppleLivePhotoModeSelection.fromMode(mode);
@@ -1518,14 +1690,21 @@ class QueueItem {
   /// Explicitly make this photo's Apple Live Photo handling follow its own
   /// output target, independent of the global default policy.
   void followOutputTargetForAppleLivePhoto() {
-    appleLivePhotoModeOverride =
-        AppleLivePhotoModeSelection.followOutputTarget;
+    appleLivePhotoModeOverride = AppleLivePhotoModeSelection.followOutputTarget;
   }
 
   /// Pin embedded Motion Photo handling to one concrete mode.
   void overrideMotionPhotoMode(MotionPhotoMode mode) {
     motionPhotoModeOverride = mode;
     motionPhotoMode = mode;
+  }
+
+  void clearAppleLivePhotoModeOverride() {
+    appleLivePhotoModeOverride = null;
+  }
+
+  void clearMotionPhotoModeOverride() {
+    motionPhotoModeOverride = null;
   }
 
   /// Restore inheritance for all three per-photo override slots in one step.
@@ -1649,7 +1828,8 @@ class PhotoSettingsResolver {
     final editConfig = globalConfig.copy();
     photoOptions?.applyTo(editConfig);
 
-    final appleSelection = appleLivePhotoModeOverride ??
+    final appleSelection =
+        appleLivePhotoModeOverride ??
         AppleLivePhotoModeSelection.fromDefaultPolicy(
           globalConfig.appleLivePhotoDefaultPolicy,
         );
@@ -1680,16 +1860,19 @@ class PhotoSettingsResolver {
     final effectiveConfig = editConfig.copy()
       ..outputMode = effectiveOutputMode
       ..outputContainer = effectiveOutputContainer;
-    final googleMotion = hasAppleLivePair &&
+    final googleMotion =
+        hasAppleLivePair &&
         (appleLiveMode == AppleLivePhotoMode.googleHeic ||
             appleLiveMode == AppleLivePhotoMode.googleJpeg);
-    final allowsAppleEditing = effectiveOutputMode == OutputMode.apple &&
+    final allowsAppleEditing =
+        effectiveOutputMode == OutputMode.apple &&
         effectiveOutputContainer == OutputContainer.heic &&
         !googleMotion;
     if (!allowsAppleEditing) {
       effectiveConfig.applePhotographicStyles = false;
       effectiveConfig.applePhotographicStyles3 = false;
       effectiveConfig.applePortrait = false;
+      effectiveConfig.gainMap444 = false;
     } else {
       // Styles 3 includes the Styles 2 editing layer for planning and
       // verification. The user's earlier Styles 2 edit remains untouched in
@@ -1877,7 +2060,8 @@ class PhotoDetailsModel {
     };
   }
 
-  String get edrScaleLabel => edrScale == null ? '-' : '${edrScale!.toStringAsFixed(2)}×';
+  String get edrScaleLabel =>
+      edrScale == null ? '-' : '${edrScale!.toStringAsFixed(2)}×';
 
   String get gainMapMaxLabel {
     final gain = gainMapMax;

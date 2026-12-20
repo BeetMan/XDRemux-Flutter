@@ -495,27 +495,41 @@ void main() {
         final other = testItem(inputDir, 'other', id: 'other')
           ..status = QueueItemStatus.converted;
         final skipped = testItem(inputDir, 'skipped', id: 'skipped');
-        final result = snapshot([selected, skipped]);
+        final failed = testItem(inputDir, 'failed', id: 'failed');
+        final cancelled = testItem(inputDir, 'cancelled', id: 'cancelled');
+        final result = snapshot([selected, skipped, failed, cancelled]);
         final round = PhotoExecutionRound(
-          tasks: selectBatchTasks([selected, skipped], result),
+          tasks: selectBatchTasks([
+            selected,
+            skipped,
+            failed,
+            cancelled,
+          ], result),
           batch: false,
         );
 
         round.recordOutcome(selected.id, QueueItemStatus.converted);
         round.recordOutcome(skipped.id, QueueItemStatus.skippedExisting);
+        round.recordOutcome(failed.id, QueueItemStatus.failed);
+        round.recordOutcome(cancelled.id, QueueItemStatus.cancelled);
         round.recordOutcome(other.id, QueueItemStatus.failed);
         selected.status = QueueItemStatus.converted;
         skipped.status = QueueItemStatus.skippedExisting;
+        failed.status = QueueItemStatus.failed;
+        cancelled.status = QueueItemStatus.cancelled;
 
-        expect(round.stats.total, 2);
+        expect(round.stats.total, 4);
         expect(round.stats.converted, 1);
         expect(round.stats.skippedExisting, 1);
-        expect(round.stats.failed, 0);
+        expect(round.stats.failed, 1);
+        expect(round.stats.cancelled, 1);
         expect(
           newlyConvertedItemsForRound([
             selected,
             other,
             skipped,
+            failed,
+            cancelled,
           ], round).map((item) => item.id),
           ['selected'],
         );

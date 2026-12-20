@@ -10,13 +10,63 @@ import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import 'file_action_service.dart';
 
+/// Primary path of the result the user may act on now. While a redo is
+/// pending this is the captured previous artifact; [QueueItem.outputPath] may
+/// already describe the future re-planned output instead. Policy and in-place
+/// skips have no separate product, so their actionable result is the input.
+String resultOutputPathFor(QueueItem item) {
+  if (item.hasRedoResult) return item.redoResultPath!;
+  return item.actionUsesInput ? item.inputPath : item.outputPath;
+}
+
+/// Whether result actions target the original input rather than a converted
+/// output, including a policy/in-place skip captured for a pending redo.
+bool resultUsesInputFor(QueueItem item) =>
+    item.hasRedoResult ? item.redoResultUsesInput : item.actionUsesInput;
+
+bool _usesCompletedOutputFacts(QueueItem item) =>
+    item.isSuccessful || item.hasRedoResult;
+
+/// File actions are allowed only when the result is either the original input
+/// or has explicit publication provenance. The publication list is cumulative,
+/// so it proves ownership even though it may contain older generations too.
+bool canUseOutputResult(QueueItem item) {
+  if (resultUsesInputFor(item)) return true;
+  if (item.publishedOutputPaths.isEmpty) return false;
+  final published = Set<String>.of(item.publishedOutputPaths);
+  final current = currentOutputFilePaths(item);
+  return current.isNotEmpty &&
+      current.every((path) => published.contains(path));
+}
+
+/// Gallery import reads the still and companion as separate files. Pause that
+/// save while the same item is running so a Live Photo remake cannot mix an
+/// old still with a newly published movie. Open/share stay available, and a
+/// save that already started keeps its registered snapshot.
+bool canSaveOutputToGallery(QueueItem item) =>
+    canUseOutputResult(item) && item.status != QueueItemStatus.running;
+
 /// A Live Photo is an output bundle, never just the still at outputPath.
-bool hasLivePhotoOutput(QueueItem item) =>
-    !item.actionUsesInput &&
-    ((item.motionPhoto != null &&
-            !RegExp(r'\.jpe?g$', caseSensitive: false).hasMatch(item.outputPath) &&
-            item.motionPhotoMode == MotionPhotoMode.livePhotoPair) ||
-        item.preservesAppleLivePhoto);
+bool hasLivePhotoOutput(QueueItem item) {
+  if (resultUsesInputFor(item)) return false;
+  final outputPath = resultOutputPathFor(item);
+  final jpegOutput = RegExp(
+    r'\.jpe?g$',
+    caseSensitive: false,
+  ).hasMatch(outputPath);
+  final completedFacts = _usesCompletedOutputFacts(item);
+  if (item.hasAppleLivePair) {
+    final mode = completedFacts
+        ? item.completedAppleLivePhotoMode ?? item.appleLivePhotoMode
+        : item.appleLivePhotoMode;
+    return mode == AppleLivePhotoMode.appleLivePhoto;
+  }
+  if (item.motionPhoto == null || jpegOutput) return false;
+  final mode = completedFacts
+      ? item.completedMotionPhotoMode ?? item.motionPhotoMode
+      : item.motionPhotoMode;
+  return mode == MotionPhotoMode.livePhotoPair;
+}
 
 String livePhotoMoviePath(String still) =>
     still.replaceFirst(RegExp(r'\.[^./\\]+$'), '.mov');
@@ -51,14 +101,50 @@ List<String> originalTransferPaths(QueueItem item) => [
   if (item.hasAppleLivePair) item.appleLiveMoviePath!,
 ];
 
+String _withoutOutputExtension(String path) =>
+    path.replaceFirst(RegExp(r'\.[^./\\]+$'), '');
+
+/// Files produced by the item's latest successful execution, derived from the
+/// completion facts rather than from the cumulative protection inventory.
+///
+/// [QueueItem.publishedOutputPaths] intentionally keeps earlier generations
+/// so queue mates cannot overwrite them. Those historical paths are proof of
+/// ownership/provenance, not necessarily part of the result the user sees
+/// now: after an Apple Live Photo is redone as a Google single file, for
+/// example, its old MOV must not be attached to the new JPEG again.
+List<String> currentOutputFilePaths(QueueItem item) {
+  if (resultUsesInputFor(item)) return [item.inputPath];
+  final outputPath = resultOutputPathFor(item);
+  if (outputPath.isEmpty) return const [];
+  if (hasLivePhotoOutput(item)) {
+    return [outputPath, livePhotoMoviePath(outputPath)];
+  }
+  if (item.motionPhoto != null) {
+    final mode = _usesCompletedOutputFacts(item)
+        ? item.completedMotionPhotoMode ?? item.motionPhotoMode
+        : item.motionPhotoMode;
+    if (mode == MotionPhotoMode.stillAndVideo) {
+      final stem = _withoutOutputExtension(outputPath);
+      return [
+        outputPath,
+        '$stem.motion.mp4',
+        if (item.motionPhoto!.hasSeparatePrimaryVideo) '$stem.primary.mp4',
+      ];
+    }
+  }
+  return [outputPath];
+}
+
 /// Every file a converted [item] consists of: the still plus its MOV for a
-/// Live Photo (the `.pvt` folder when bundled), otherwise the output alone.
+/// Live Photo (the `.pvt` folder when bundled), otherwise the output and any
+/// split videos from the same execution.
 List<String> outputTransferPaths(QueueItem item) {
-  if (!hasLivePhotoOutput(item)) return [item.outputPath];
-  final bundle = livePhotoBundleDir(item.outputPath);
+  if (!hasLivePhotoOutput(item)) return currentOutputFilePaths(item);
+  final outputPath = resultOutputPathFor(item);
+  final bundle = livePhotoBundleDir(outputPath);
   if (bundle != null) return [bundle];
-  final movie = livePhotoMoviePath(item.outputPath);
-  return [item.outputPath, if (File(movie).existsSync()) movie];
+  final movie = livePhotoMoviePath(outputPath);
+  return [outputPath, if (File(movie).existsSync()) movie];
 }
 
 /// Apple share sheets send a `.pvt` directory as a package (AirDrop delivers
@@ -92,6 +178,47 @@ Future<String> zipLivePhotoBundle(String bundleDir) async {
     await encoder.close();
   });
   return zipPath;
+}
+
+/// Zip one multi-file converted result for platforms whose share contract only
+/// accepts a single path. Entries use their plain file names; a numeric suffix
+/// disambiguates same-name files from different directories.
+Future<String> zipOutputFilesForShare(List<String> paths) async {
+  final firstSegments = File(
+    paths.first,
+  ).uri.pathSegments.where((part) => part.isNotEmpty);
+  final firstName = firstSegments.isEmpty ? 'output' : firstSegments.last;
+  final stem = firstName.replaceFirst(RegExp(r'\.[^.]+$'), '');
+  final out = await Directory.systemTemp.createTemp('xdremux-files-share-');
+  final zipPath = '${out.path}${Platform.pathSeparator}$stem-files.zip';
+  final sourcePaths = List<String>.of(paths);
+  try {
+    await Isolate.run(() async {
+      final encoder = ZipFileEncoder()
+        ..create(zipPath, level: ZipFileEncoder.store);
+      final used = <String>{};
+      for (final path in sourcePaths) {
+        final file = File(path);
+        final segments = file.uri.pathSegments.where((part) => part.isNotEmpty);
+        final originalName = segments.isEmpty ? 'output' : segments.last;
+        var name = originalName;
+        final dot = originalName.lastIndexOf('.');
+        final base = dot > 0 ? originalName.substring(0, dot) : originalName;
+        final extension = dot > 0 ? originalName.substring(dot) : '';
+        for (var index = 2; !used.add(name); index++) {
+          name = '$base-$index$extension';
+        }
+        await encoder.addFile(file, name);
+      }
+      await encoder.close();
+    });
+    return zipPath;
+  } catch (_) {
+    try {
+      await out.delete(recursive: true);
+    } catch (_) {}
+    rethrow;
+  }
 }
 
 /// Moves a verified Live Photo or Motion Photo into place together with its
@@ -272,14 +399,35 @@ class OutputExportService {
       Isolate.run(() => XdRemuxFFI.livePhotoPairValid(still, movie));
 
   Future<List<String>> filesFor(QueueItem item) async {
-    if (!item.isSuccessful) {
+    if (!item.isSuccessful && !item.hasRedoResult) {
       throw StateError(
         t('此项尚未成功转换', 'This item has not converted successfully'),
       );
     }
-    final still = item.actionUsesInput ? item.inputPath : item.outputPath;
+    final still = resultUsesInputFor(item)
+        ? item.inputPath
+        : resultOutputPathFor(item);
     final paired = hasLivePhotoOutput(item);
-    final paths = [still, if (paired) livePhotoMoviePath(still)];
+    final List<String> paths;
+    paths = paired
+        ? [still, livePhotoMoviePath(still)]
+        : currentOutputFilePaths(item);
+    if (!resultUsesInputFor(item) && item.publishedOutputPaths.isNotEmpty) {
+      // Publication history is cumulative so older generations stay
+      // protected. The current inventory must nevertheless be contained in
+      // it; otherwise ownership is uncertain and exporting could pick up a
+      // foreign same-name file. This applies to Live Photo movies as well as
+      // split Motion Photo videos.
+      final published = Set<String>.of(item.publishedOutputPaths);
+      if (paths.any((path) => !published.contains(path))) {
+        throw StateError(
+          t(
+            '上次成品发布记录无效，请重新转换。',
+            'The previous publication record is invalid; convert again.',
+          ),
+        );
+      }
+    }
     // Validate the complete bundle before any gallery write or share action.
     for (final path in paths) {
       final file = File(path);
@@ -320,10 +468,11 @@ class OutputExportService {
         : paired
         ? GalleryExportKind.independentPair
         : GalleryExportKind.image;
-    final expected = paired ? 2 : 1;
+    var expected = paired ? 2 : 1;
     var saved = 0;
     try {
       final paths = await filesFor(item);
+      expected = paired ? 2 : paths.length;
       if (iosPair) {
         // PhotoKit requests add-only permission itself and writes both
         // resources in one transaction. Never call Gal.putImage afterwards.
@@ -341,11 +490,20 @@ class OutputExportService {
         if (!await destination.galleryPermission()) {
           throw StateError(t('未获得相册写入权限', 'Gallery write permission denied'));
         }
-        await destination.saveImage(paths[0], album);
-        saved = 1;
         if (paired) {
+          await destination.saveImage(paths[0], album);
+          saved = 1;
           await destination.saveVideo(paths[1], album);
           saved = 2;
+        } else {
+          for (final path in paths) {
+            if (RegExp(r'\.(mp4|mov)$', caseSensitive: false).hasMatch(path)) {
+              await destination.saveVideo(path, album);
+            } else {
+              await destination.saveImage(path, album);
+            }
+            saved++;
+          }
         }
       }
       return GalleryExportResult(kind, saved, expected);
@@ -370,9 +528,31 @@ class OutputExportService {
       await destination.share([shared], originals: true);
       return;
     }
-    // Do not swallow missing MOV / platform / presentation errors, and do not
-    // call a displayed share sheet a completed transfer.
-    await destination.share(paths, originals: hasLivePhotoOutput(item));
+    // OpenHarmony's share channel accepts exactly one file. Package split
+    // results instead of surfacing a platform error after the sheet action.
+    // Native share copies that ZIP into its own cache before returning, so
+    // the Dart temp directory can be removed after success or failure.
+    Directory? shareScratch;
+    try {
+      final List<String> sharedPaths;
+      if (destination.operatingSystem == 'ohos' && paths.length > 1) {
+        final zipPath = await zipOutputFilesForShare(paths);
+        shareScratch = File(zipPath).parent;
+        sharedPaths = [zipPath];
+      } else {
+        sharedPaths = paths;
+      }
+      // Do not swallow missing MOV / platform / presentation errors, and do not
+      // call a displayed share sheet a completed transfer.
+      await destination.share(sharedPaths, originals: hasLivePhotoOutput(item));
+    } finally {
+      final scratch = shareScratch;
+      if (scratch != null) {
+        try {
+          await scratch.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
   }
 
   Future<GalleryExportBatchResult> saveBatch(
