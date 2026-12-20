@@ -79,10 +79,22 @@ bool isCompanionVideoPath(String path) {
   return lower.endsWith('.mov') || lower.endsWith('.mp4');
 }
 
-String _normalizedFileStem(String path) {
+/// Pairing stem for a still or companion video.
+///
+/// Android content-URI copies are stored as `<microsecondsSinceEpoch>_<name>`
+/// so two picks of the same display name do not collide. Live Photo pairing
+/// must ignore that cache prefix; otherwise `IMG_3715.HEIC` and `IMG_3715.mov`
+/// receive different timestamps and never match.
+String normalizedFileStem(String path) {
   final name = path.split(RegExp(r'[/\\]')).last;
   final dot = name.lastIndexOf('.');
-  return (dot > 0 ? name.substring(0, dot) : name).toLowerCase();
+  var stem = (dot > 0 ? name.substring(0, dot) : name).toLowerCase();
+  final cachePrefix = RegExp(r'^\d{13,}_');
+  if (cachePrefix.hasMatch(stem)) {
+    final stripped = stem.replaceFirst(cachePrefix, '');
+    if (stripped.isNotEmpty) stem = stripped;
+  }
+  return stem;
 }
 
 /// When a user picks a previously converted output file (e.g. `foo_iso.heic`),
@@ -1932,7 +1944,7 @@ class HomePageState extends State<HomePage>
       final materialized = await CheckpointService.materializeTemporaryInput(
         resolved,
       );
-      final stem = _normalizedFileStem(materialized);
+      final stem = normalizedFileStem(materialized);
       explicitMoviesByStem.putIfAbsent(stem, () => []).add(materialized);
     }
     final consumedMovieStems = <String>{};
@@ -1946,7 +1958,7 @@ class HomePageState extends State<HomePage>
     );
     Future<_PreparedInput> prepareAt(int i) => prepared[i] ??= () {
       final f = stillFiles[i];
-      final stem = _normalizedFileStem(f.path ?? f.name);
+      final stem = normalizedFileStem(f.path ?? f.name);
       final matchedMovies = explicitMoviesByStem[stem];
       final explicitMovie = matchedMovies != null && matchedMovies.length == 1
           ? matchedMovies.first
@@ -2048,7 +2060,7 @@ class HomePageState extends State<HomePage>
             !item.inputPath.toLowerCase().endsWith('.heif')) {
           continue;
         }
-        if (_normalizedFileStem(item.inputPath) != entry.key ||
+        if (normalizedFileStem(item.inputPath) != entry.key ||
             isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
           continue;
         }
@@ -4764,7 +4776,7 @@ class HomePageState extends State<HomePage>
             ? p
             : await CheckpointService.materializeTemporaryInput(p);
         droppedMoviesByStem
-            .putIfAbsent(_normalizedFileStem(materialized), () => [])
+            .putIfAbsent(normalizedFileStem(materialized), () => [])
             .add(materialized);
       } else {
         stillPaths.add(p);
@@ -4790,7 +4802,7 @@ class HomePageState extends State<HomePage>
         final path = transferInput != null
             ? resolvedPath
             : await CheckpointService.materializeTemporaryInput(resolvedPath);
-        final stem = _normalizedFileStem(path);
+        final stem = normalizedFileStem(path);
         final matchedMovies = droppedMoviesByStem[stem];
         final explicitMovie = matchedMovies != null && matchedMovies.length == 1
             ? matchedMovies.first
@@ -4882,7 +4894,7 @@ class HomePageState extends State<HomePage>
             !item.inputPath.toLowerCase().endsWith('.heif')) {
           continue;
         }
-        if (_normalizedFileStem(item.inputPath) != entry.key ||
+        if (normalizedFileStem(item.inputPath) != entry.key ||
             isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
           continue;
         }
