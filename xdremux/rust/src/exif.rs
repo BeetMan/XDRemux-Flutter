@@ -812,6 +812,265 @@ pub fn apply_oppo_usercomment_patch(
     })
 }
 
+fn write_tiff_u16(value: u16, little_endian: bool) -> [u8; 2] {
+    if little_endian {
+        value.to_le_bytes()
+    } else {
+        value.to_be_bytes()
+    }
+}
+
+fn write_tiff_u32(value: u32, little_endian: bool) -> [u8; 4] {
+    if little_endian {
+        value.to_le_bytes()
+    } else {
+        value.to_be_bytes()
+    }
+}
+
+/// Desired OPPO UserComment routing flag when synthesizing a brand-new
+/// `oplus_<flags>` tag on a non-OPPO Exif payload (such as an Apple iPhone
+/// ISO HDR HEIC). Returns `None` when the mode asks for no routing bits.
+fn synthesized_oppo_tag_flags(mode: OppoCompat) -> Option<u32> {
+    match mode {
+        OppoCompat::Off | OppoCompat::IsoGraph => None,
+        OppoCompat::Auto | OppoCompat::On | OppoCompat::Tail => Some(OPPO_ULTRA_HDR_FLAG),
+        OppoCompat::Iso | OppoCompat::IsoNoLocal => Some(ISO_ULTRA_HDR_FLAG),
+    }
+}
+
+/// True when the Exif item payload already carries an OPPO UserComment tag-flag
+/// with `OPPO_ULTRA_HDR_FLAG` (`0x2000_0000`) set.
+pub fn exif_payload_has_oppo_uhdr_flag(exif_payload: &[u8]) -> bool {
+    find_oppo_tagflags(exif_payload)
+        .iter()
+        .any(|tag| (tag.value & OPPO_ULTRA_HDR_FLAG) != 0)
+}
+
+/// Patch an existing OPPO UserComment tag-flag inside `exif_entry`, or insert
+/// a new `UserComment` (tag `0x9286`, `ASCII\0\0\0oplus_<flags>`) when the
+/// source Exif has none (e.g. a standard ISO HDR HEIC shot on iPhone).
+///
+/// Relocates only the modified IFD table to the 4-byte-aligned end of the
+/// Exif item and updates its single 4-byte pointer in place, leaving every
+/// existing out-of-line payload (Apple MakerNote, ContentIdentifier, GPS IFD)
+/// untouched at its original TIFF offset.
+pub fn apply_or_insert_oppo_usercomment_patch(
+    mdat_payload: &mut Vec<u8>,
+    mdat_data_start: usize,
+    exif_entry: &IlocEntry,
+    mode: OppoCompat,
+) -> Option<OppoUserCommentPatch> {
+    if mode == OppoCompat::Off {
+        return None;
+    }
+    if let Some(patch) =
+        apply_oppo_usercomment_patch(mdat_payload, mdat_data_start, exif_entry, mode)
+    {
+        return Some(patch);
+    }
+    let desired_flags = synthesized_oppo_tag_flags(mode)?;
+    if exif_entry.construction_method != 0 || exif_entry.extents.len() != 1 {
+        return None;
+    }
+    let (offset, length) = exif_entry.extents[0];
+    if length == 0 {
+        return None;
+    }
+    let local_start = offset as i64 - mdat_data_start as i64;
+    if local_start < 0 {
+        return None;
+    }
+    let local_start = local_start as usize;
+    let local_end = local_start.checked_add(length as usize)?;
+    if local_end > mdat_payload.len() {
+        return None;
+    }
+    let mut exif_payload = mdat_payload[local_start..local_end].to_vec();
+    if exif_payload.len() < 12 {
+        return None;
+    }
+
+    let tiff_offset =
+        u32::from_be_bytes(exif_payload[0..4].try_into().expect("4-byte field")) as usize;
+    let tiff_start = 4 + tiff_offset;
+    if tiff_start < 4 || tiff_start + 8 > exif_payload.len() {
+        return None;
+    }
+    let little_endian = match &exif_payload[tiff_start..tiff_start + 2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    if read_tiff_u16(&exif_payload, tiff_start + 2, little_endian).ok()? != 42 {
+        return None;
+    }
+    let first_ifd = read_tiff_u32(&exif_payload, tiff_start + 4, little_endian).ok()? as usize;
+    let ifd0_pos = tiff_start.checked_add(first_ifd)?;
+    let ifd0_count = read_tiff_u16(&exif_payload, ifd0_pos, little_endian).ok()? as usize;
+    if ifd0_count > 4096 || ifd0_pos + 2 + ifd0_count * 12 + 4 > exif_payload.len() {
+        return None;
+    }
+
+    // Locate ExifIFD pointer (0x8769) inside IFD0 and any existing UserComment (0x9286).
+    let mut exif_ifd_ptr_entry: Option<usize> = None;
+    let mut exif_ifd_rel: Option<usize> = None;
+    let mut user_comment_entry: Option<usize> = None;
+    for i in 0..ifd0_count {
+        let e = ifd0_pos + 2 + i * 12;
+        let tag = read_tiff_u16(&exif_payload, e, little_endian).ok()?;
+        if tag == 0x8769 {
+            exif_ifd_ptr_entry = Some(e);
+            exif_ifd_rel = Some(read_tiff_u32(&exif_payload, e + 8, little_endian).ok()? as usize);
+        } else if tag == 0x9286 {
+            user_comment_entry = Some(e);
+        }
+    }
+    if let Some(rel) = exif_ifd_rel {
+        let eifd_pos = tiff_start.checked_add(rel)?;
+        let eifd_count = read_tiff_u16(&exif_payload, eifd_pos, little_endian).ok()? as usize;
+        if eifd_count > 4096 || eifd_pos + 2 + eifd_count * 12 + 4 > exif_payload.len() {
+            return None;
+        }
+        for i in 0..eifd_count {
+            let e = eifd_pos + 2 + i * 12;
+            if read_tiff_u16(&exif_payload, e, little_endian).ok()? == 0x9286 {
+                user_comment_entry = Some(e);
+                break;
+            }
+        }
+    }
+
+    // If an OPPO tag-flag already exists (e.g. already matches target flags),
+    // apply_oppo_usercomment_patch returned None because no change is needed.
+    if let Some(uc_entry) = user_comment_entry {
+        if let (Ok(ftype), Ok(cnt), Ok(val_off)) = (
+            read_tiff_u16(&exif_payload, uc_entry + 2, little_endian),
+            read_tiff_u32(&exif_payload, uc_entry + 4, little_endian),
+            read_tiff_u32(&exif_payload, uc_entry + 8, little_endian),
+        ) {
+            if matches!(ftype, 2 | 7) && cnt > 0 {
+                let start = if cnt <= 4 {
+                    Some(uc_entry + 8)
+                } else {
+                    tiff_start.checked_add(val_off as usize)
+                };
+                if let Some(slice) = start.and_then(|s| {
+                    s.checked_add(cnt as usize)
+                        .and_then(|e| exif_payload.get(s..e))
+                }) {
+                    if !find_oppo_tagflags(slice).is_empty() {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut uc_bytes = Vec::with_capacity(24);
+    uc_bytes.extend_from_slice(b"ASCII\0\0\0");
+    uc_bytes.extend_from_slice(format!("oplus_{desired_flags}").as_bytes());
+    let uc_len = uc_bytes.len() as u32;
+
+    let align4 = |buf: &mut Vec<u8>, base: usize| {
+        while (buf.len() - base) % 4 != 0 {
+            buf.push(0);
+        }
+    };
+
+    // Append UserComment payload at 4-byte-aligned end of TIFF.
+    align4(&mut exif_payload, tiff_start);
+    let uc_offset = u32::try_from(exif_payload.len() - tiff_start).ok()?;
+    exif_payload.extend_from_slice(&uc_bytes);
+
+    let mut new_uc_entry = [0u8; 12];
+    new_uc_entry[0..2].copy_from_slice(&write_tiff_u16(0x9286, little_endian));
+    new_uc_entry[2..4].copy_from_slice(&write_tiff_u16(7, little_endian));
+    new_uc_entry[4..8].copy_from_slice(&write_tiff_u32(uc_len, little_endian));
+    new_uc_entry[8..12].copy_from_slice(&write_tiff_u32(uc_offset, little_endian));
+
+    if let Some(uc_entry) = user_comment_entry {
+        // Existing non-OPPO UserComment: rewrite its 12-byte entry in place.
+        exif_payload[uc_entry..uc_entry + 12].copy_from_slice(&new_uc_entry);
+    } else if let (Some(ptr_entry), Some(rel)) = (exif_ifd_ptr_entry, exif_ifd_rel) {
+        // Relocate ExifIFD to end of payload with tag 0x9286 inserted in sorted
+        // tag order; update only the 4-byte 0x8769 pointer in IFD0.
+        let eifd_pos = tiff_start + rel;
+        let eifd_count = read_tiff_u16(&exif_payload, eifd_pos, little_endian).ok()? as usize;
+        let mut entries: Vec<(u16, [u8; 12])> = Vec::with_capacity(eifd_count + 1);
+        for i in 0..eifd_count {
+            let e = eifd_pos + 2 + i * 12;
+            let tag = read_tiff_u16(&exif_payload, e, little_endian).ok()?;
+            let mut raw = [0u8; 12];
+            raw.copy_from_slice(&exif_payload[e..e + 12]);
+            entries.push((tag, raw));
+        }
+        let next_ifd_pos = eifd_pos + 2 + eifd_count * 12;
+        let mut next_ifd = [0u8; 4];
+        next_ifd.copy_from_slice(&exif_payload[next_ifd_pos..next_ifd_pos + 4]);
+
+        entries.push((0x9286, new_uc_entry));
+        entries.sort_by_key(|(tag, _)| *tag);
+
+        align4(&mut exif_payload, tiff_start);
+        let new_eifd_rel = u32::try_from(exif_payload.len() - tiff_start).ok()?;
+        exif_payload.extend_from_slice(&write_tiff_u16(entries.len() as u16, little_endian));
+        for (_, raw) in entries {
+            exif_payload.extend_from_slice(&raw);
+        }
+        exif_payload.extend_from_slice(&next_ifd);
+        exif_payload[ptr_entry + 8..ptr_entry + 12]
+            .copy_from_slice(&write_tiff_u32(new_eifd_rel, little_endian));
+    } else {
+        // IFD0 has no ExifIFD yet: append a 1-entry ExifIFD, then relocate
+        // IFD0 with tag 0x8769 pointing to it, and update TIFF first_ifd.
+        align4(&mut exif_payload, tiff_start);
+        let new_eifd_rel = u32::try_from(exif_payload.len() - tiff_start).ok()?;
+        exif_payload.extend_from_slice(&write_tiff_u16(1, little_endian));
+        exif_payload.extend_from_slice(&new_uc_entry);
+        exif_payload.extend_from_slice(&[0u8; 4]);
+
+        let mut ptr_raw = [0u8; 12];
+        ptr_raw[0..2].copy_from_slice(&write_tiff_u16(0x8769, little_endian));
+        ptr_raw[2..4].copy_from_slice(&write_tiff_u16(4, little_endian));
+        ptr_raw[4..8].copy_from_slice(&write_tiff_u32(1, little_endian));
+        ptr_raw[8..12].copy_from_slice(&write_tiff_u32(new_eifd_rel, little_endian));
+
+        let mut entries: Vec<(u16, [u8; 12])> = Vec::with_capacity(ifd0_count + 1);
+        for i in 0..ifd0_count {
+            let e = ifd0_pos + 2 + i * 12;
+            let tag = read_tiff_u16(&exif_payload, e, little_endian).ok()?;
+            let mut raw = [0u8; 12];
+            raw.copy_from_slice(&exif_payload[e..e + 12]);
+            entries.push((tag, raw));
+        }
+        let next_ifd_pos = ifd0_pos + 2 + ifd0_count * 12;
+        let mut next_ifd = [0u8; 4];
+        next_ifd.copy_from_slice(&exif_payload[next_ifd_pos..next_ifd_pos + 4]);
+
+        entries.push((0x8769, ptr_raw));
+        entries.sort_by_key(|(tag, _)| *tag);
+
+        align4(&mut exif_payload, tiff_start);
+        let new_ifd0_rel = u32::try_from(exif_payload.len() - tiff_start).ok()?;
+        exif_payload.extend_from_slice(&write_tiff_u16(entries.len() as u16, little_endian));
+        for (_, raw) in entries {
+            exif_payload.extend_from_slice(&raw);
+        }
+        exif_payload.extend_from_slice(&next_ifd);
+        exif_payload[tiff_start + 4..tiff_start + 8]
+            .copy_from_slice(&write_tiff_u32(new_ifd0_rel, little_endian));
+    }
+
+    let delta = exif_payload.len() as i64 - length as i64;
+    let source_range = (offset as usize, (offset + length) as usize);
+    mdat_payload.splice(local_start..local_end, exif_payload);
+    Some(OppoUserCommentPatch {
+        source_range,
+        delta,
+    })
+}
+
 /// Adjust a construction-method-0 item extent for the bytes inserted/removed
 /// inside the Exif item. Ported from Swift `adjustedExtentForOppoUserCommentPatch`.
 ///
@@ -1292,5 +1551,83 @@ mod tests {
         assert!(replacement.len() >= tags[0].digits_end - tags[0].digits_start);
         // All chars should be digits
         assert!(replacement.iter().all(|b| b.is_ascii_digit()));
+    }
+
+    #[test]
+    fn insert_oppo_usercomment_into_big_endian_iphone_exif_preserves_makernote() {
+        // Build a big-endian (MM) TIFF like iPhone HEICs: IFD0 (Orientation +
+        // ExifIFD) -> ExifIFD (ExifVersion + Apple MakerNote).
+        let maker_note = b"Apple iOS\0\0\x01MM\0\x01FAKE_CONTENT_ID";
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"MM");
+        tiff.extend_from_slice(&42u16.to_be_bytes());
+        tiff.extend_from_slice(&8u32.to_be_bytes()); // IFD0 at 8
+                                                     // IFD0: 2 entries (2 + 24 + 4 = 30 bytes -> ends at 38 -> ExifIFD at 38)
+        tiff.extend_from_slice(&2u16.to_be_bytes());
+        // 0x0112 Orientation = 6 (Rotate 90 CW)
+        tiff.extend_from_slice(&0x0112u16.to_be_bytes());
+        tiff.extend_from_slice(&3u16.to_be_bytes());
+        tiff.extend_from_slice(&1u32.to_be_bytes());
+        tiff.extend_from_slice(&[0, 6, 0, 0]);
+        // 0x8769 ExifIFD pointer = 38
+        tiff.extend_from_slice(&0x8769u16.to_be_bytes());
+        tiff.extend_from_slice(&4u16.to_be_bytes());
+        tiff.extend_from_slice(&1u32.to_be_bytes());
+        tiff.extend_from_slice(&38u32.to_be_bytes());
+        tiff.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(tiff.len(), 38);
+        // ExifIFD: 2 entries (2 + 24 + 4 = 30 bytes -> MakerNote at 68)
+        tiff.extend_from_slice(&2u16.to_be_bytes());
+        // 0x9000 ExifVersion = "0232"
+        tiff.extend_from_slice(&0x9000u16.to_be_bytes());
+        tiff.extend_from_slice(&7u16.to_be_bytes());
+        tiff.extend_from_slice(&4u32.to_be_bytes());
+        tiff.extend_from_slice(b"0232");
+        // 0x927C MakerNote at offset 68
+        tiff.extend_from_slice(&0x927Cu16.to_be_bytes());
+        tiff.extend_from_slice(&7u16.to_be_bytes());
+        tiff.extend_from_slice(&(maker_note.len() as u32).to_be_bytes());
+        tiff.extend_from_slice(&68u32.to_be_bytes());
+        tiff.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(tiff.len(), 68);
+        tiff.extend_from_slice(maker_note);
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&6u32.to_be_bytes());
+        payload.extend_from_slice(b"Exif\0\0");
+        payload.extend_from_slice(&tiff);
+
+        let entry = IlocEntry {
+            item_id: 42,
+            construction_method: 0,
+            data_reference_index: 0,
+            extents: vec![(100, payload.len() as u64)],
+        };
+        let mut mdat = payload.clone();
+        let patch =
+            apply_or_insert_oppo_usercomment_patch(&mut mdat, 100, &entry, OppoCompat::On).unwrap();
+        assert!(patch.delta > 0);
+        assert!(exif_payload_has_oppo_uhdr_flag(&mdat));
+        assert!(mdat
+            .windows(b"ASCII\0\0\0oplus_536870912".len())
+            .any(|w| w == b"ASCII\0\0\0oplus_536870912"));
+        // Original MakerNote remains untouched at its exact original TIFF offset (10 + 68 = 78).
+        assert_eq!(&mdat[10 + 68..10 + 68 + maker_note.len()], maker_note);
+        // Orientation still parses as Rotate90Clockwise.
+        assert_eq!(
+            parse_exif_orientation(&mdat).unwrap(),
+            ExifOrientation::Rotate90Clockwise
+        );
+        // Idempotent when called a second time with updated extent.
+        let entry2 = IlocEntry {
+            item_id: 42,
+            construction_method: 0,
+            data_reference_index: 0,
+            extents: vec![(100, mdat.len() as u64)],
+        };
+        assert!(
+            apply_or_insert_oppo_usercomment_patch(&mut mdat, 100, &entry2, OppoCompat::On)
+                .is_none()
+        );
     }
 }

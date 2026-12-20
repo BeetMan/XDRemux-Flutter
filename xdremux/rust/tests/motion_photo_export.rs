@@ -2067,3 +2067,100 @@ fn real_iphone_joint_hdr_jpeg_motion_photo_when_corpus_is_available() {
         attempts.join("\n")
     );
 }
+
+#[test]
+fn google_heic_pipeline_upgrades_iso_hdr_still_to_oppo_ready_and_compacts_idat_xmp() {
+    let dir = tempdir("iso-hdr-google-heic");
+    let base_still = fixture_still();
+    let apple_iso_path = dir.join("IMG_ISO.HEIC");
+    let mut meta_floats = vec![0.0f32; 36];
+    meta_floats[0] = 3.0;
+    meta_floats[33] = 4.0;
+    let mask: Vec<u8> = (0..32 * 32).map(|i| ((i * 7) % 256) as u8).collect();
+    xdremux_core::isobmff_write::write_lhdr_iso_output(
+        &base_still,
+        &mask,
+        32,
+        32,
+        &meta_floats,
+        4.0,
+        xdremux_core::exif::OppoCompat::Off,
+        xdremux_core::container::OppoCameraTail::Off,
+        apple_iso_path.to_str().unwrap(),
+    )
+    .expect("build Apple-mode ISO HDR Live Photo still");
+
+    let apple_iso_bytes = fs::read(&apple_iso_path).unwrap();
+    assert!(
+        !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&apple_iso_bytes),
+        "input still is Apple-mode monochrome ISO HDR"
+    );
+    assert_eq!(
+        read_still_content_identifier(&apple_iso_bytes).as_deref(),
+        Some(CONTENT_ID),
+        "Apple ContentIdentifier survived into ISO HDR still"
+    );
+
+    let video = synthetic_movie(&SyntheticMovieSpec::default());
+    let movie_path = dir.join("IMG_ISO.MOV");
+    fs::write(&movie_path, &video).unwrap();
+    let out_path = dir.join("IMG_ISO_MP.heic");
+
+    let report = xdremux_core::pipeline::export_google_motion_photo(
+        apple_iso_path.to_str().unwrap(),
+        movie_path.to_str().unwrap(),
+        out_path.to_str().unwrap(),
+        "google-heic",
+    );
+    assert_eq!(report["success"], true, "{report}");
+    assert_eq!(report["container"], "google-heic");
+
+    let out_bytes = fs::read(&out_path).unwrap();
+    let asset = parse_motion_photo(&out_bytes)
+        .expect("parse motion photo")
+        .expect("recognized as Motion Photo");
+    assert_eq!(asset.source_kind, "androidHeifMotionPhotoV1");
+    assert_eq!(
+        &out_bytes[asset.video_range.start as usize..asset.video_range.end as usize],
+        video.as_slice()
+    );
+    let still_part = &out_bytes[..asset.still_range.end as usize];
+    assert!(
+        xdremux_core::isobmff_write::iso_heic_is_oppo_ready(still_part),
+        "google-heic still must be upgraded to OPPO-ready 3ch 4:2:0 + 142B tmap + Exif oplus_536870912"
+    );
+    assert!(
+        existing_pair_is_valid(still_part, &video),
+        "Apple ContentIdentifier must survive the OPPO upgrade and Motion Photo export"
+    );
+
+    // Re-exporting an already OPPO-ready ISO HDR still (whose XMP lives in idat)
+    // must also succeed without re-encoding or failing on idat XMP compaction.
+    let oppo_still_path = dir.join("IMG_OPPO.HEIC");
+    let (oppo_still_bytes, _) = xdremux_core::isobmff_write::write_iso_oppo_compat_bytes(
+        &apple_iso_bytes,
+        xdremux_core::exif::OppoCompat::On,
+    )
+    .expect("upgrade still directly");
+    assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(
+        &oppo_still_bytes
+    ));
+    fs::write(&oppo_still_path, &oppo_still_bytes).unwrap();
+    let out_path_2 = dir.join("IMG_OPPO_MP.heic");
+    let report2 = xdremux_core::pipeline::export_google_motion_photo(
+        oppo_still_path.to_str().unwrap(),
+        movie_path.to_str().unwrap(),
+        out_path_2.to_str().unwrap(),
+        "google-heic",
+    );
+    assert_eq!(report2["success"], true, "{report2}");
+    let out_bytes_2 = fs::read(&out_path_2).unwrap();
+    let asset2 = parse_motion_photo(&out_bytes_2)
+        .expect("parse motion photo 2")
+        .expect("recognized as Motion Photo 2");
+    assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(
+        &out_bytes_2[..asset2.still_range.end as usize]
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
