@@ -79,22 +79,30 @@ bool isCompanionVideoPath(String path) {
   return lower.endsWith('.mov') || lower.endsWith('.mp4');
 }
 
-/// Pairing stem for a still or companion video.
-///
-/// Android content-URI copies are stored as `<microsecondsSinceEpoch>_<name>`
-/// so two picks of the same display name do not collide. Live Photo pairing
-/// must ignore that cache prefix; otherwise `IMG_3715.HEIC` and `IMG_3715.mov`
-/// receive different timestamps and never match.
 String normalizedFileStem(String path) {
   final name = path.split(RegExp(r'[/\\]')).last;
   final dot = name.lastIndexOf('.');
-  var stem = (dot > 0 ? name.substring(0, dot) : name).toLowerCase();
-  final cachePrefix = RegExp(r'^\d{13,}_');
-  if (cachePrefix.hasMatch(stem)) {
-    final stripped = stem.replaceFirst(cachePrefix, '');
-    if (stripped.isNotEmpty) stem = stripped;
-  }
-  return stem;
+  return (dot > 0 ? name.substring(0, dot) : name).toLowerCase();
+}
+
+/// Keep the display name intact for Live Photo pairing, including after
+/// checkpoint materialization. Repeated picks get separate directories.
+Future<String> createPickedCachePath(
+  Directory tempRoot,
+  String displayName,
+  int index,
+) async {
+  final parent = Directory(
+    '${tempRoot.path}${Platform.pathSeparator}picked_files',
+  );
+  await parent.create(recursive: true);
+  final dir = await parent.createTemp();
+  final safeName = displayName.replaceAll(
+    RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
+    '_',
+  );
+  final name = safeName.isEmpty ? 'picked_$index.heic' : safeName;
+  return '${dir.path}${Platform.pathSeparator}$name';
 }
 
 /// When a user picks a previously converted output file (e.g. `foo_iso.heic`),
@@ -1498,18 +1506,11 @@ class HomePageState extends State<HomePage>
           (identifier.startsWith('content://') ||
               identifier.startsWith('file://'))) {
         try {
-          final tempRoot = await getTemporaryDirectory();
-          final importDir = Directory(
-            '${tempRoot.path}${Platform.pathSeparator}picked_files',
+          final cachedPath = await createPickedCachePath(
+            await getTemporaryDirectory(),
+            file.name,
+            index,
           );
-          await importDir.create(recursive: true);
-          final safeName = file.name.replaceAll(
-            RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
-            '_',
-          );
-          final name = safeName.isEmpty ? 'picked_$index.heic' : safeName;
-          final cachedPath =
-              '${importDir.path}${Platform.pathSeparator}${DateTime.now().microsecondsSinceEpoch}_$name';
           const channel = MethodChannel('xdremux/file-import');
           final imported = await channel.invokeMethod<String?>(
             'importFromUri',
@@ -1560,18 +1561,11 @@ class HomePageState extends State<HomePage>
       return null;
     }
 
-    final tempRoot = await getTemporaryDirectory();
-    final importDir = Directory(
-      '${tempRoot.path}${Platform.pathSeparator}picked_files',
+    final cachedPath = await createPickedCachePath(
+      await getTemporaryDirectory(),
+      file.name,
+      index,
     );
-    await importDir.create(recursive: true);
-    final safeName = file.name.replaceAll(
-      RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
-      '_',
-    );
-    final name = safeName.isEmpty ? 'picked_$index.heic' : safeName;
-    final cachedPath =
-        '${importDir.path}${Platform.pathSeparator}${DateTime.now().microsecondsSinceEpoch}_$name';
     await File(cachedPath).writeAsBytes(bytes, flush: true);
     debugPrint(
       '[XDRemux][file_picker] materialized ${file.name} '
@@ -1944,7 +1938,7 @@ class HomePageState extends State<HomePage>
       final materialized = await CheckpointService.materializeTemporaryInput(
         resolved,
       );
-      final stem = normalizedFileStem(materialized);
+      final stem = normalizedFileStem(pickedVideos[vi].name);
       explicitMoviesByStem.putIfAbsent(stem, () => []).add(materialized);
     }
     final consumedMovieStems = <String>{};
@@ -1958,7 +1952,7 @@ class HomePageState extends State<HomePage>
     );
     Future<_PreparedInput> prepareAt(int i) => prepared[i] ??= () {
       final f = stillFiles[i];
-      final stem = normalizedFileStem(f.path ?? f.name);
+      final stem = normalizedFileStem(f.name);
       final matchedMovies = explicitMoviesByStem[stem];
       final explicitMovie = matchedMovies != null && matchedMovies.length == 1
           ? matchedMovies.first
