@@ -130,7 +130,11 @@ pub(crate) fn action(
 /// Fast read-only check used by `plan_output` so an ISO HDR HEIC whose `tmap`
 /// payload cannot be parsed or whose box layout cannot be remuxed is refused
 /// with the same error at plan time and at conversion time.
-pub(crate) fn oppo_compat_probe(source: &[u8], meta: &ParsedMeta) -> Result<(), String> {
+pub(crate) fn oppo_compat_probe(
+    source: &[u8],
+    meta: &ParsedMeta,
+    oppo_compat: OppoCompat,
+) -> Result<(), String> {
     let top = crate::isobmff::parse_boxes(source, 0, source.len());
     let ftyp = top
         .iter()
@@ -183,6 +187,37 @@ pub(crate) fn oppo_compat_probe(source: &[u8], meta: &ParsedMeta) -> Result<(), 
     }
     let iso_meta = crate::iso21496::parse_heif_tmap_payload(&payload)?;
     crate::iso21496::validate_iso_meta(&iso_meta)?;
+    if !iso_meta.use_base_color_space {
+        let has_tmap_colr = meta.ipma_entries.iter().any(|entry| {
+            entry.item_id == tmap_id
+                && entry.associations.iter().any(|(index, _)| {
+                    meta.props
+                        .iter()
+                        .any(|property| property.index == *index && property.ptype == "colr")
+                })
+        });
+        if !has_tmap_colr {
+            return Err(
+                "alternate gain-map colour space has no tmap colr association to preserve".into(),
+            );
+        }
+    }
+    if crate::exif::mode_requires_routing_exif(oppo_compat) {
+        let entry = crate::exif::find_primary_exif_iloc_entry(
+            &meta.items,
+            &meta.iloc_entries,
+            &meta.refs,
+            meta.primary_id,
+        )
+        .ok_or("ISO to OPPO conversion needs a primary-associated Exif item")?;
+        if entry.construction_method != 0 || entry.extents.len() != 1 {
+            return Err("primary Exif item is not writable in mdat".into());
+        }
+        let payload = crate::iso_validate::read_item_payload(source, meta, entry.item_id)?;
+        if payload.len() < 12 {
+            return Err("primary Exif item is truncated".into());
+        }
+    }
     Ok(())
 }
 

@@ -227,6 +227,31 @@ impl PipelineConfig {
     }
 }
 
+fn request_already_satisfied(data: &[u8], cfg: &PipelineConfig, convertible: bool) -> bool {
+    if !convertible {
+        return false;
+    }
+    if cfg.output_container == OutputContainer::Jpeg {
+        return verify_hdr_jpeg_bytes(data);
+    }
+    if crate::iso_validate::validate_gain_map_graph(data).is_err() {
+        return false;
+    }
+    if !cfg.apple_output {
+        let mode = crate::exif::OppoCompat::from_u8(cfg.oppo_compat);
+        if mode != crate::exif::OppoCompat::Off
+            && matches!(
+                crate::iso_source::classify(data),
+                crate::iso_source::IsoSource::Hdr(_)
+            )
+            && !crate::isobmff_write::iso_heic_satisfies_oppo_compat(data, mode)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Verify that `data` is a readable dual-layer ISO 21496-1 HDR JPEG.
 pub fn verify_hdr_jpeg_bytes(data: &[u8]) -> bool {
     crate::jpeg_export::index_dual_layer_jpeg(data).is_ok()
@@ -829,6 +854,10 @@ pub fn export_google_motion_photo_with_quality(
             let video_bytes = std::fs::read(movie)
                 .map_err(|e| format!("failed to read {}: {e}", movie.display()))?;
             let _pair = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes)?;
+            // A previous google-heic export already carries motion XMP and an
+            // `mpvd` box. Drop the old video before the ISO upgrade so remux
+            // cannot leave a motion declaration without its `mpvd`.
+            let still_bytes = crate::motion_photo_export::unpack_google_heic_still(&still_bytes)?;
             // Standard ISO 21496-1 HDR HEICs (such as iPhone Live Photos)
             // carry monochrome gain maps and lack OPPO's Exif routing flag, so
             // ColorOS ignores their gain map when packaged as `google-heic`.
@@ -1049,7 +1078,12 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                     );
                     let mut refused = match action {
                         Ok(crate::iso_source::IsoAction::OppoCompat) => {
-                            crate::iso_source::oppo_compat_probe(&data, meta).err()
+                            crate::iso_source::oppo_compat_probe(
+                                &data,
+                                meta,
+                                crate::exif::OppoCompat::from_u8(config.oppo_compat),
+                            )
+                            .err()
                         }
                         Ok(_) => None,
                         Err(reason) => Some(reason.to_string()),
@@ -1218,6 +1252,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         },
         "huawei": huawei,
         "isMotionPhoto": motion,
+        "requestSatisfied": request_already_satisfied(&data, &cfg, convertible),
         "policy": { "admitted": admitted, "reason": policy_reason },
         "output": {
             "fileName": format!("{stem}{}.{}", cfg.file_name_suffix, cfg.output_container.extension()),

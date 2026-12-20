@@ -1447,6 +1447,38 @@ pub(crate) fn merge_motion_xmp(
     Ok(writer.into_inner())
 }
 
+fn heif_has_mpvd(still: &[u8]) -> bool {
+    scan_boxes(still, 0, still.len())
+        .ok()
+        .is_some_and(|boxes| boxes.iter().any(|b| &b.kind == b"mpvd"))
+}
+
+/// Drop a previous Google HEIC Motion Photo's embedded video so the still can
+/// be upgraded and packaged again. Motion XMP left in the still is replaced
+/// when the new Motion Photo is installed.
+pub fn unpack_google_heic_still(still: &[u8]) -> Result<Vec<u8>, String> {
+    match parse_motion_photo(still) {
+        Ok(Some(asset)) if asset.source_kind == "androidHeifMotionPhotoV1" => {
+            let end = asset.still_range.end as usize;
+            if end > still.len() {
+                return Err("existing Motion Photo still range is invalid".into());
+            }
+            Ok(still[..end].to_vec())
+        }
+        Ok(Some(_)) => Err("input still is already a non-HEIF Motion Photo".into()),
+        Ok(None) => Ok(still.to_vec()),
+        Err(error) => {
+            if !heif_has_mpvd(still) {
+                Ok(still.to_vec())
+            } else {
+                Err(format!(
+                    "cannot inspect existing still Motion Photo metadata: {error}"
+                ))
+            }
+        }
+    }
+}
+
 /// Merge B-owned JPEG Motion Photo XMP into an existing primary XMP packet.
 /// This is the same-crate integration point for task A; JPEG encoding, APP
 /// segment ordering, and MPF remain outside this module.
@@ -2297,20 +2329,7 @@ fn validate_heif_rewrite(source: &[u8], output: &[u8], xmp_id: u32) -> Result<()
 // ---------------------------------------------------------------------------
 
 fn strip_existing_heif_motion_video(still: &[u8]) -> Result<Vec<u8>, String> {
-    match parse_motion_photo(still) {
-        Ok(Some(asset)) if asset.source_kind == "androidHeifMotionPhotoV1" => {
-            let end = asset.still_range.end as usize;
-            if end > still.len() {
-                return Err("existing Motion Photo still range is invalid".into());
-            }
-            Ok(still[..end].to_vec())
-        }
-        Ok(Some(_)) => Err("input still is already a non-HEIF Motion Photo".into()),
-        Ok(None) => Ok(still.to_vec()),
-        Err(error) => Err(format!(
-            "cannot inspect existing still Motion Photo metadata: {error}"
-        )),
-    }
+    unpack_google_heic_still(still)
 }
 
 fn validate_video(video: &[u8]) -> Result<&'static str, String> {

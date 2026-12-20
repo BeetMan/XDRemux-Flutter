@@ -44,6 +44,9 @@ struct OutputConfig {
     /// ISO/IEC 23008-12 and Apple ImageIO's own `tmap` convention so rotated
     /// iPhone photos keep full macOS/iOS HDR recognition after remux.
     tmap_presentation_oriented: bool,
+    /// Source `tmap` colour property to keep. `None` writes the default
+    /// BT.2020 PQ box used by newly generated tone maps.
+    tmap_colr_index: Option<u32>,
 }
 
 /// Locate the source Exif item and apply the OPPO UserComment patch to the
@@ -192,6 +195,7 @@ pub fn write_lhdr_iso_output(
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
         gain_pixels_oriented,
         tmap_presentation_oriented: false,
+        tmap_colr_index: None,
     };
 
     // OPPO UserComment patch
@@ -344,6 +348,7 @@ pub fn write_uhdr_iso_output_with_color_space(
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
         gain_pixels_oriented,
         tmap_presentation_oriented: false,
+        tmap_colr_index: None,
     };
 
     // OPPO UserComment patch
@@ -422,47 +427,55 @@ fn read_item_payload_from_iloc(
     Ok(out)
 }
 
-/// True when `source_data` already satisfies OPPO/ColorOS ProXDR recognition:
-/// a 4:2:0 3-channel HEVC gain map (`chroma_format_idc == 1`), a 3-channel
-/// `tmap` payload, and an Exif `UserComment` carrying `OPPO_ULTRA_HDR_FLAG`.
-pub fn iso_heic_is_oppo_ready(source_data: &[u8]) -> bool {
-    let Ok(structure) = crate::iso_validate::validate_gain_map_graph(source_data) else {
-        return false;
-    };
+fn iso_heic_oppo_graph_ready(source_data: &[u8]) -> Option<(crate::isobmff::ParsedMeta, Vec<u8>)> {
+    let structure = crate::iso_validate::validate_gain_map_graph(source_data).ok()?;
     if structure.chroma_format_idc != 1 {
-        return false;
+        return None;
     }
-    let Ok(parsed_meta) = isobmff::parse_source_meta(source_data) else {
-        return false;
-    };
+    let parsed_meta = isobmff::parse_source_meta(source_data).ok()?;
     let idat = isobmff::find_idat_box(source_data);
-    let Some(tmap_entry) = parsed_meta
+    let tmap_entry = parsed_meta
         .iloc_entries
         .iter()
-        .find(|e| e.item_id == structure.tmap_item_id)
-    else {
-        return false;
-    };
-    let Ok(tmap_payload) = read_item_payload_from_iloc(source_data, tmap_entry, idat.as_ref())
-    else {
-        return false;
-    };
-    let Ok(iso_meta) = crate::iso21496::parse_heif_tmap_payload(&tmap_payload) else {
-        return false;
-    };
+        .find(|e| e.item_id == structure.tmap_item_id)?;
+    let tmap_payload = read_item_payload_from_iloc(source_data, tmap_entry, idat.as_ref()).ok()?;
+    if tmap_payload.len() != 142 {
+        return None;
+    }
+    let iso_meta = crate::iso21496::parse_heif_tmap_payload(&tmap_payload).ok()?;
     if iso_meta.channel_count != 3 {
+        return None;
+    }
+    let exif_entry = exif::find_primary_exif_iloc_entry(
+        &parsed_meta.items,
+        &parsed_meta.iloc_entries,
+        &parsed_meta.refs,
+        parsed_meta.primary_id,
+    )?;
+    let exif_payload = read_item_payload_from_iloc(source_data, exif_entry, idat.as_ref()).ok()?;
+    Some((parsed_meta, exif_payload))
+}
+
+/// True when `source_data` already satisfies OPPO/ColorOS ProXDR recognition:
+/// a 4:2:0 3-channel HEVC gain map (`chroma_format_idc == 1`), a 3-channel
+/// `tmap` payload, and the primary image's effective Exif `UserComment`
+/// carrying `OPPO_ULTRA_HDR_FLAG`.
+pub fn iso_heic_is_oppo_ready(source_data: &[u8]) -> bool {
+    iso_heic_satisfies_oppo_compat(source_data, OppoCompat::On)
+}
+
+/// True when `source_data` already is the ISO→OPPO remux result for `mode`.
+pub fn iso_heic_satisfies_oppo_compat(source_data: &[u8], oppo_compat: OppoCompat) -> bool {
+    if oppo_compat == OppoCompat::Off {
         return false;
     }
-    let Some(exif_entry) =
-        exif::find_exif_iloc_entry(&parsed_meta.items, &parsed_meta.iloc_entries)
-    else {
+    let Some((_, exif_payload)) = iso_heic_oppo_graph_ready(source_data) else {
         return false;
     };
-    let Ok(exif_payload) = read_item_payload_from_iloc(source_data, exif_entry, idat.as_ref())
-    else {
-        return false;
-    };
-    exif::exif_payload_has_oppo_uhdr_flag(&exif_payload)
+    match oppo_compat {
+        OppoCompat::Auto => true,
+        other => exif::user_comment_matches_mode(&exif_payload, other),
+    }
 }
 
 /// Convert a standard ISO 21496-1 HDR HEIC (such as an iPhone photo) into an
@@ -484,6 +497,7 @@ pub fn write_iso_oppo_compat_bytes(
 
     let (parsed, mut source_mdat, idat_opt) = parse_source_structure(source_data, &top, meta)?;
     let parsed_meta = isobmff::parse_source_meta(source_data)?;
+    crate::iso_source::oppo_compat_probe(source_data, &parsed_meta, oppo_compat)?;
     let exif_orientation = exif::read_heif_exif_orientation(
         source_data,
         &parsed.items,
@@ -603,6 +617,13 @@ pub fn write_iso_oppo_compat_bytes(
         crate::iso21496::format_minimal_xmp().into_bytes()
     };
 
+    let tmap_colr_index = item_property_index_from_meta(&parsed_meta, old_tmap_id, "colr");
+    if !iso_meta.use_base_color_space && tmap_colr_index.is_none() {
+        return Err(
+            "alternate gain-map colour space has no tmap colr association to preserve".into(),
+        );
+    }
+
     let tmap_payload = crate::iso21496::make_imageio_native_tmap_payload(&iso_meta);
     let cfg = OutputConfig {
         _oppo_compat: oppo_compat,
@@ -621,16 +642,22 @@ pub fn write_iso_oppo_compat_bytes(
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
         gain_pixels_oriented: false,
         tmap_presentation_oriented: true,
+        tmap_colr_index: if iso_meta.use_base_color_space {
+            None
+        } else {
+            tmap_colr_index
+        },
     };
 
-    let patch = exif::find_exif_iloc_entry(&parsed.items, &parsed.iloc_entries).and_then(|entry| {
-        exif::apply_or_insert_oppo_usercomment_patch(
-            &mut source_mdat,
-            mdat.data_start as usize,
-            entry,
-            oppo_compat,
-        )
-    });
+    let patch = patch_iso_oppo_exif(
+        &parsed,
+        &parsed_meta,
+        &mut source_mdat,
+        mdat.data_start as usize,
+        oppo_compat,
+        idat_opt.as_ref(),
+        source_data,
+    )?;
 
     let bytes = assemble_bytes(
         source_data,
@@ -648,7 +675,81 @@ pub fn write_iso_oppo_compat_bytes(
         exif_orientation,
         &cfg,
     )?;
+    if exif::mode_requires_routing_exif(oppo_compat)
+        && !iso_heic_satisfies_oppo_compat(&bytes, oppo_compat)
+    {
+        return Err("ISO to OPPO output is missing the requested routing markers".into());
+    }
     Ok((bytes, iso_meta))
+}
+
+fn item_property_index_from_meta(
+    parsed: &isobmff::ParsedMeta,
+    item_id: u32,
+    property_type: &str,
+) -> Option<u32> {
+    let entry = parsed
+        .ipma_entries
+        .iter()
+        .find(|entry| entry.item_id == item_id)?;
+    entry.associations.iter().find_map(|(index, _)| {
+        parsed
+            .props
+            .iter()
+            .find(|property| property.index == *index && property.ptype == property_type)
+            .map(|_| *index)
+    })
+}
+
+fn patch_iso_oppo_exif(
+    parsed: &ParsedSource,
+    parsed_meta: &isobmff::ParsedMeta,
+    source_mdat: &mut Vec<u8>,
+    mdat_data_start: usize,
+    oppo_compat: OppoCompat,
+    idat: Option<&BoxHeader>,
+    source_data: &[u8],
+) -> Result<Option<exif::OppoUserCommentPatch>, String> {
+    if !exif::mode_requires_routing_exif(oppo_compat) {
+        return Ok(exif::find_primary_exif_iloc_entry(
+            &parsed.items,
+            &parsed.iloc_entries,
+            &parsed.refs,
+            parsed.primary_id,
+        )
+        .and_then(|entry| {
+            exif::apply_or_insert_oppo_usercomment_patch(
+                source_mdat,
+                mdat_data_start,
+                entry,
+                oppo_compat,
+            )
+        }));
+    }
+    let entry = exif::find_primary_exif_iloc_entry(
+        &parsed_meta.items,
+        &parsed_meta.iloc_entries,
+        &parsed_meta.refs,
+        parsed_meta.primary_id,
+    )
+    .ok_or("ISO to OPPO conversion needs a primary-associated Exif item")?;
+    if entry.construction_method != 0 || entry.extents.len() != 1 {
+        return Err("primary Exif item is not writable in mdat".into());
+    }
+    if let Some(patch) = exif::apply_or_insert_oppo_usercomment_patch(
+        source_mdat,
+        mdat_data_start,
+        entry,
+        oppo_compat,
+    ) {
+        return Ok(Some(patch));
+    }
+    let payload = read_item_payload_from_iloc(source_data, entry, idat)?;
+    if exif::user_comment_matches_mode(&payload, oppo_compat) {
+        Ok(None)
+    } else {
+        Err("primary Exif UserComment could not be written for the requested routing flags".into())
+    }
 }
 
 /// Write an OPPO/ColorOS-compatible HEIC from a standard ISO 21496-1 HDR HEIC
@@ -1002,6 +1103,7 @@ pub fn assemble_prepared_tiles(
         tmap_clli: crate::iso21496::make_iso_clli_box(&iso_meta, true),
         gain_pixels_oriented: prepared.gain_pixels_oriented,
         tmap_presentation_oriented: false,
+        tmap_colr_index: None,
     };
 
     let patch = patch_oppo_usercomment(
@@ -1571,7 +1673,9 @@ fn assemble_bytes(
     let imir_i = generated_imir
         .as_ref()
         .map(|mirror| append_property(mirror));
-    let pq_colr_i = append_property(COLR_BT2020_PQ_BOX);
+    let pq_colr_i = cfg
+        .tmap_colr_index
+        .unwrap_or_else(|| append_property(COLR_BT2020_PQ_BOX));
     let srgb_colr_i = append_property(COLR_SRGB_BOX);
     let pixi10_i = append_property(PIXI_RGB10_BOX);
     let base_clli_i = append_property(&cfg.base_clli);

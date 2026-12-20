@@ -27,7 +27,7 @@
 //! Ported from Swift `adjustedOppoUserComment()` / `patchOppoUserComment()` /
 //! `applyOppoUserCommentPatch()`.
 
-use crate::isobmff::{BoxHeader, IlocEntry, ItemInfo};
+use crate::isobmff::{BoxHeader, IlocEntry, IrefEntry, ItemInfo};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -634,6 +634,150 @@ pub fn find_exif_iloc_entry<'a>(
     iloc_entries.iter().find(|entry| entry.item_id == exif_id)
 }
 
+/// Locate the Exif item associated with the primary image.
+///
+/// Prefer the unique `cdsc` link to `primary_id`. When the container states no
+/// such association, fall back to the only Exif item.
+pub fn find_primary_exif_iloc_entry<'a>(
+    items: &'a [ItemInfo],
+    iloc_entries: &'a [IlocEntry],
+    refs: &'a [IrefEntry],
+    primary_id: u32,
+) -> Option<&'a IlocEntry> {
+    let associated: Vec<u32> = items
+        .iter()
+        .filter(|item| item.itype == "Exif")
+        .filter(|item| {
+            refs.iter().any(|reference| {
+                reference.rtype == "cdsc"
+                    && reference.from == item.item_id
+                    && reference.to.contains(&primary_id)
+            })
+        })
+        .map(|item| item.item_id)
+        .collect();
+    let exif_id = if associated.len() == 1 {
+        associated[0]
+    } else if associated.is_empty() {
+        let ids: Vec<u32> = items
+            .iter()
+            .filter(|item| item.itype == "Exif")
+            .map(|item| item.item_id)
+            .collect();
+        if ids.len() == 1 {
+            ids[0]
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    iloc_entries.iter().find(|entry| entry.item_id == exif_id)
+}
+
+/// Read the UserComment value currently pointed at by the TIFF IFD chain.
+///
+/// Leftover bytes from a previous in-place rewrite are ignored: only the
+/// entry's type, count and offset decide the effective value.
+pub fn read_effective_user_comment(exif_payload: &[u8]) -> Option<Vec<u8>> {
+    if exif_payload.len() < 12 {
+        return None;
+    }
+    let tiff_offset = u32::from_be_bytes(exif_payload[0..4].try_into().ok()?) as usize;
+    let tiff_start = 4 + tiff_offset;
+    if tiff_start < 4 || tiff_start + 8 > exif_payload.len() {
+        return None;
+    }
+    let little_endian = match &exif_payload[tiff_start..tiff_start + 2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    if read_tiff_u16(exif_payload, tiff_start + 2, little_endian).ok()? != 42 {
+        return None;
+    }
+    let first_ifd = read_tiff_u32(exif_payload, tiff_start + 4, little_endian).ok()? as usize;
+    let mut pending = vec![first_ifd];
+    let mut visited = std::collections::HashSet::new();
+    let mut user_comment_entry: Option<usize> = None;
+    while let Some(relative_ifd) = pending.pop() {
+        if user_comment_entry.is_some() {
+            break;
+        }
+        if !visited.insert(relative_ifd) {
+            continue;
+        }
+        let ifd = tiff_start + relative_ifd;
+        let count = read_tiff_u16(exif_payload, ifd, little_endian).ok()? as usize;
+        if count > 4096 {
+            return None;
+        }
+        for index in 0..count {
+            let entry = ifd + 2 + index * 12;
+            if entry + 12 > exif_payload.len() {
+                return None;
+            }
+            let tag = read_tiff_u16(exif_payload, entry, little_endian).ok()?;
+            if tag == 0x9286 {
+                user_comment_entry = Some(entry);
+                break;
+            }
+            if tag == 0x8769 || tag == 0x8825 {
+                let child = read_tiff_u32(exif_payload, entry + 8, little_endian).ok()?;
+                pending.push(child as usize);
+            }
+        }
+    }
+    let entry = user_comment_entry?;
+    let field_type = read_tiff_u16(exif_payload, entry + 2, little_endian).ok()?;
+    if !matches!(field_type, 2 | 7) {
+        return None;
+    }
+    let count = read_tiff_u32(exif_payload, entry + 4, little_endian).ok()?;
+    if count == 0 {
+        return None;
+    }
+    let value_offset = read_tiff_u32(exif_payload, entry + 8, little_endian).ok()?;
+    let start = if count <= 4 {
+        entry + 8
+    } else {
+        tiff_start.checked_add(value_offset as usize)?
+    };
+    let end = start.checked_add(count as usize)?;
+    exif_payload.get(start..end).map(|bytes| bytes.to_vec())
+}
+
+/// OPPO tag-flag integer stored in the effective TIFF UserComment, if any.
+pub fn effective_oppo_tag_flags(exif_payload: &[u8]) -> Option<u32> {
+    let comment = read_effective_user_comment(exif_payload)?;
+    find_oppo_tagflags(&comment).first().map(|tag| tag.value)
+}
+
+/// True when `mode` needs a writable primary Exif UserComment to publish the
+/// requested routing bits.
+pub fn mode_requires_routing_exif(mode: OppoCompat) -> bool {
+    mode.wants_patch()
+}
+
+/// True when the effective UserComment already carries the routing bits `mode`
+/// would write.
+pub fn user_comment_matches_mode(exif_payload: &[u8], mode: OppoCompat) -> bool {
+    let flags = effective_oppo_tag_flags(exif_payload).unwrap_or(0);
+    match mode {
+        OppoCompat::Off | OppoCompat::Auto => true,
+        OppoCompat::On | OppoCompat::Tail => (flags & OPPO_ULTRA_HDR_FLAG) != 0,
+        OppoCompat::Iso => (flags & OPPO_ULTRA_HDR_FLAG) == 0 && (flags & ISO_ULTRA_HDR_FLAG) != 0,
+        OppoCompat::IsoNoLocal => {
+            (flags & OPPO_ULTRA_HDR_FLAG) == 0
+                && (flags & ISO_ULTRA_HDR_FLAG) != 0
+                && (flags & LOCAL_HDR_FLAG) == 0
+        }
+        OppoCompat::IsoGraph => {
+            (flags & OPPO_ULTRA_HDR_FLAG) == 0 && (flags & ISO_ULTRA_HDR_FLAG) == 0
+        }
+    }
+}
+
 /// Apply the OPPO UserComment patch to the source mdat payload, confined to
 /// the Exif item extent. Ported from Swift `applyOppoUserCommentPatch`.
 ///
@@ -839,12 +983,11 @@ fn synthesized_oppo_tag_flags(mode: OppoCompat) -> Option<u32> {
     }
 }
 
-/// True when the Exif item payload already carries an OPPO UserComment tag-flag
-/// with `OPPO_ULTRA_HDR_FLAG` (`0x2000_0000`) set.
+/// True when the effective TIFF UserComment carries `OPPO_ULTRA_HDR_FLAG`
+/// (`0x2000_0000`). Stale tag-flag bytes left behind by an earlier rewrite
+/// are ignored.
 pub fn exif_payload_has_oppo_uhdr_flag(exif_payload: &[u8]) -> bool {
-    find_oppo_tagflags(exif_payload)
-        .iter()
-        .any(|tag| (tag.value & OPPO_ULTRA_HDR_FLAG) != 0)
+    effective_oppo_tag_flags(exif_payload).is_some_and(|flags| (flags & OPPO_ULTRA_HDR_FLAG) != 0)
 }
 
 /// Patch an existing OPPO UserComment tag-flag inside `exif_entry`, or insert
