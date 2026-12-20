@@ -5,9 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
-import 'package:xdremux/main.dart';
 import 'package:xdremux/l10n/l10n.dart';
+import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
@@ -24,7 +26,7 @@ void main() {
   final playground =
       Platform.environment['XDREMUX_PLAYGROUND'] ?? '/Volumes/MacData/XDRemux';
   final sampleDir = '$playground/test-media/p0-2-verify';
-  final workRoot =
+  final workParent =
       Platform.environment['XDREMUX_B4_WORKDIR'] ??
       '$playground/b4-cross-platform-run/desktop-mixed-queue';
 
@@ -76,7 +78,7 @@ void main() {
       await pumpReal(tester);
       if (homeState(tester).queueIntakeCount == 0) break;
     }
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(state.queueItems, hasLength(expectedCount));
   }
 
@@ -217,37 +219,89 @@ void main() {
     expect(state.canEditQueue, isTrue);
   }
 
-  Future<void> dismissResumeIfPresent(WidgetTester tester) async {
-    for (var i = 0; i < 40; i++) {
-      await pumpReal(tester);
-      if (tester.any(find.text('放弃'))) {
-        await tester.tap(find.text('放弃'));
-        await tester.pumpAndSettle();
-        return;
-      }
-      if (tester.any(find.byType(HomePage))) return;
-    }
+  Future<List<int>?> readIfPresent(File file) async {
+    if (!file.existsSync()) return null;
+    return file.readAsBytes();
+  }
+
+  void installPathIsolation({
+    required String supportPath,
+    required String temporaryPath,
+  }) {
+    PathProviderPlatform.instance = _IsolatedPathProvider(
+      supportPath: supportPath,
+      temporaryPath: temporaryPath,
+    );
+    CheckpointService.resetForTesting();
   }
 
   testWidgets(
     'desktop mixed queue converts C alone, restores B, then batch finishes A/B',
     (tester) async {
-      if (!samplesReady) {
-        return;
+      final parent = Directory(workParent)..createSync(recursive: true);
+      final keepFile = File('${parent.path}/KEEP.txt');
+      if (!keepFile.existsSync()) {
+        keepFile.writeAsStringSync('b4-keep\n');
       }
+      final keepBefore = keepFile.readAsBytesSync();
 
-      final root = Directory(workRoot);
-      if (root.existsSync()) {
-        root.deleteSync(recursive: true);
+      final mockUser = Directory('${parent.path}/mock-user')
+        ..createSync(recursive: true);
+      final mockCheckpoint = File('${mockUser.path}/xdremux_checkpoint.jsonl');
+      final mockPrefs = File('${mockUser.path}/prefs.json');
+      if (!mockCheckpoint.existsSync()) {
+        mockCheckpoint.writeAsStringSync(
+          '{"type":"header","configHash":"mock-user","totalJobs":1,'
+          '"startedAt":"2026-12-20T00:00:00.000","appVersion":"0.4.8"}\n'
+          '{"type":"item","inputPath":"/mock/user.heic","outputPath":"/mock/user_iso.heic",'
+          '"status":"pending"}\n',
+        );
       }
-      root.createSync(recursive: true);
+      if (!mockPrefs.existsSync()) {
+        mockPrefs.writeAsStringSync(
+          '{"outputMode":"apple","jpegQuality":70,"skipExisting":true}\n',
+        );
+      }
+      final mockCheckpointBefore = mockCheckpoint.readAsBytesSync();
+      final mockPrefsBefore = mockPrefs.readAsBytesSync();
+
+      final home = Platform.environment['HOME'] ?? '';
+      final realCheckpoint = File(
+        '$home/Library/Application Support/com.example.xdremux/xdremux_checkpoint.jsonl',
+      );
+      final realPrefs = File(
+        '$home/Library/Preferences/com.example.xdremux.plist',
+      );
+      final realCheckpointBefore = await readIfPresent(realCheckpoint);
+      final realPrefsBefore = await readIfPresent(realPrefs);
+
+      final root = parent.createTempSync('run-');
       final inputDir = Directory('${root.path}/in')..createSync();
       final outputDir = Directory('${root.path}/out')..createSync();
       final compareDir = Directory('${root.path}/compare')..createSync();
+      final supportDir = Directory('${root.path}/support')..createSync();
+      final tempDir = Directory('${root.path}/tmp')..createSync();
       await oppoStill.copy('${inputDir.path}/A.heic');
       await oppoStill.copy('${inputDir.path}/B.heic');
       await appleStill.copy('${inputDir.path}/IMG_3715.HEIC');
       await appleMovie.copy('${inputDir.path}/IMG_3715.mov');
+
+      installPathIsolation(
+        supportPath: supportDir.path,
+        temporaryPath: tempDir.path,
+      );
+      SharedPreferences.setMockInitialValues({
+        'language': 'chinese',
+        'outputMode': 'oppo',
+        'outputContainer': 'heic',
+        'jpegQuality': 95,
+        'outputDirectory': outputDir.path,
+        'skipExisting': false,
+        'maxConcurrentJobs': 1,
+        'livePhotoBundle': true,
+        'applePhotographicStyles': false,
+        'applePhotographicStyles3': false,
+      });
 
       await XdRemuxService.saveConfig(
         ConversionConfig(
@@ -263,19 +317,19 @@ void main() {
           applePhotographicStyles3: false,
         ),
       );
-      CheckpointService.resetForTesting();
-      final supportDir = await getApplicationSupportDirectory();
-      final support = File('${supportDir.path}/xdremux_checkpoint.jsonl');
-      if (support.existsSync()) {
-        support.deleteSync();
-      }
 
       await tester.pumpWidget(const XdRemuxApp());
+      installPathIsolation(
+        supportPath: supportDir.path,
+        temporaryPath: tempDir.path,
+      );
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(seconds: 3)),
       );
       await tester.pump();
-      await dismissResumeIfPresent(tester);
+      expect((await getApplicationSupportDirectory()).path, supportDir.path);
+      expect(find.text('放弃'), findsNothing);
+      expect(find.text('恢复'), findsNothing);
       expect(find.textContaining('XDRemux'), findsWidgets);
 
       await dropFiles(tester, [
@@ -324,12 +378,16 @@ void main() {
       await tester.tap(find.text('转换这张'));
       await tester.pump();
       await pumpReal(tester, const Duration(milliseconds: 80));
+      var detailsReentry = 'not_observed';
       if (c.status == QueueItemStatus.running) {
-        // Real conversion can finish before the details progress strip paints.
-        // Re-open details and keep waiting on the same task.
+        final runningId = c.id;
         await closeDetails(tester, settle: false);
         await openDetails(tester, 'IMG_3715.HEIC', settle: false);
-        expect(find.byType(PhotoDetailsSession), findsOneWidget);
+        final reopened = byStem(homeState(tester))['IMG_3715.HEIC']!;
+        expect(reopened.id, runningId);
+        if (reopened.status == QueueItemStatus.running) {
+          detailsReentry = 'observed';
+        }
       }
       await waitForTerminal(
         tester,
@@ -360,7 +418,7 @@ void main() {
       final cBytes = await File(c.outputPath).readAsBytes();
 
       final checkpointFile = File(
-        '${(await getApplicationSupportDirectory()).path}/xdremux_checkpoint.jsonl',
+        '${supportDir.path}/xdremux_checkpoint.jsonl',
       );
       var persistedConvertedC = false;
       for (var i = 0; i < 300 && !persistedConvertedC; i++) {
@@ -379,7 +437,15 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await pumpReal(tester, const Duration(milliseconds: 200));
+      installPathIsolation(
+        supportPath: supportDir.path,
+        temporaryPath: tempDir.path,
+      );
       await tester.pumpWidget(const XdRemuxApp());
+      installPathIsolation(
+        supportPath: supportDir.path,
+        temporaryPath: tempDir.path,
+      );
       for (var i = 0; i < 240 && !tester.any(find.text('恢复')); i++) {
         await pumpReal(tester);
       }
@@ -458,17 +524,55 @@ void main() {
       expect(await File(restoredC.outputPath).readAsBytes(), cBytes);
       expect(await cCopy.readAsBytes(), cBytes);
 
+      expect(keepFile.readAsBytesSync(), keepBefore);
+      expect(mockCheckpoint.readAsBytesSync(), mockCheckpointBefore);
+      expect(mockPrefs.readAsBytesSync(), mockPrefsBefore);
+      expect(await readIfPresent(realCheckpoint), realCheckpointBefore);
+      expect(await readIfPresent(realPrefs), realPrefsBefore);
+
       File('${root.path}/result.txt').writeAsStringSync(
         [
+          'run=${root.path}',
           'A=${restoredA.outputPath}',
           'B=${restoredB.outputPath}',
           'C=${restoredC.outputPath}',
-          'C_quality=${restoredC.completedPhotoOptions?.jpegQuality}',
+          'C_quality_source=completedPhotoOptions/photoOptions',
+          'C_quality=${restoredC.completedPhotoOptions?.jpegQuality ?? restoredC.photoOptions?.jpegQuality}',
+          'share_list_source=OutputExportService.filesFor',
+          'share_list=${shareFiles.join(",")}',
+          'details_reentry=$detailsReentry',
+          'restore=in_process_rebuild',
           'batch=${state.lastCompletedRound!.stats.converted}',
         ].join('\n'),
       );
+      stdout.writeln('B4_RUN_DIR=${root.path}');
     },
     skip: !samplesReady,
     timeout: const Timeout(Duration(minutes: 8)),
   );
+}
+
+class _IsolatedPathProvider extends PathProviderPlatform {
+  _IsolatedPathProvider({
+    required this.supportPath,
+    required this.temporaryPath,
+  });
+
+  final String supportPath;
+  final String temporaryPath;
+
+  @override
+  Future<String?> getTemporaryPath() async => temporaryPath;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => supportPath;
+
+  @override
+  Future<String?> getLibraryPath() async => supportPath;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => supportPath;
+
+  @override
+  Future<String?> getApplicationCachePath() async => temporaryPath;
 }
