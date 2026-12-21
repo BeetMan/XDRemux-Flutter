@@ -53,8 +53,16 @@ jobs:
       # Hosted runners are virtual machines: when the hardware encoder is not
       # available the backend falls back to the software encoder, and the
       # tests check structure and decode error only, so either one passes.
+      - name: Install FFmpeg for HEIC group decode
+        run: brew install ffmpeg
+
       - name: Core tests on the VideoToolbox backend
         run: cargo test -p xdremux-core
+
+      - name: ISO OPPO P3 pixel reconstruction
+        run: |
+          command -v ffmpeg
+          cargo test -p xdremux-core --test iso_export iso_oppo_p3_reconstructs_colour -- --ignored --exact
 
       # Store builds must not contain the static encoder at all; the release
       # scripts grep the shipped binaries for its name.

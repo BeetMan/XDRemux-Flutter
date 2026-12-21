@@ -28,7 +28,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libnuma-dev
+          sudo apt-get install -y cmake ninja-build libnuma-dev ffmpeg
 
       - name: Restore x265 build
         id: x265-cache
@@ -84,6 +84,11 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
+
+      - name: ISO OPPO P3 pixel reconstruction
+        run: |
+          command -v ffmpeg
+          cargo test -p xdremux-core --test iso_export --locked iso_oppo_p3_reconstructs_colour -- --ignored --exact
 
       # The committed C header is what the Swift app compiles against. It is
       # checked here, on Linux, so a Rust PR that changes the FFI surface
