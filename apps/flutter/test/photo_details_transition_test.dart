@@ -760,44 +760,54 @@ void main() {
     },
   );
 
-  testWidgets('reopening details re-reads a repaired output directory', (
-    tester,
-  ) async {
-    final temp = await makeTemp(tester, 'xdremux-b5-repair-');
-    addTearDown(() => temp.delete(recursive: true));
-    final obstacle = File('${temp.path}/out')..writeAsStringSync('blocked');
-    final items = await seedQueue(
-      tester,
-      temp,
-      count: 1,
-      prefs: {'outputDirectory': obstacle.path},
+  for (final count in [1, 10]) {
+    testWidgets(
+      'reopening details re-reads a repaired output directory ($count items)',
+      (tester) async {
+        final temp = await makeTemp(tester, 'xdremux-b5-repair-');
+        addTearDown(() => temp.delete(recursive: true));
+        final obstacle = File('${temp.path}/out')..writeAsStringSync('blocked');
+        final items = await seedQueue(
+          tester,
+          temp,
+          count: count,
+          prefs: {'outputDirectory': obstacle.path},
+        );
+        Future<void> waitForRefresh() async {
+          final state = homeState(tester);
+          for (var i = 0; i < 60 && state.photoPlanRefreshInProgress; i++) {
+            await pumpReal(tester);
+          }
+          expect(state.photoPlanRefreshInProgress, isFalse);
+          await tester.pump();
+        }
+
+        final id = items.first.id;
+        await openCard(tester, items.first);
+        await waitForRefresh();
+        expect(
+          homeState(
+            tester,
+          ).photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
+          contains('outputParentIsFile'),
+        );
+        await closeDetails(tester);
+        await tester.runAsync(() async {
+          await obstacle.delete();
+          await Directory(obstacle.path).create();
+        });
+        await openCard(tester, homeState(tester).queueItems.first);
+        await waitForRefresh();
+        expect(
+          homeState(
+            tester,
+          ).photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
+          isNot(contains('outputParentIsFile')),
+        );
+        await closeDetails(tester);
+      },
     );
-    final id = items.single.id;
-    await openCard(tester, items.single);
-    await pumpReal(tester, const Duration(milliseconds: 80));
-    await tester.pump(const Duration(milliseconds: 320));
-    expect(
-      homeState(
-        tester,
-      ).photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
-      contains('outputParentIsFile'),
-    );
-    await closeDetails(tester);
-    await tester.runAsync(() async {
-      await obstacle.delete();
-      await Directory(obstacle.path).create();
-    });
-    await openCard(tester, homeState(tester).queueItems.single);
-    await pumpReal(tester, const Duration(milliseconds: 80));
-    await tester.pump(const Duration(milliseconds: 320));
-    expect(
-      homeState(
-        tester,
-      ).photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
-      isNot(contains('outputParentIsFile')),
-    );
-    await closeDetails(tester);
-  });
+  }
 
   testWidgets('closing details does not cancel a running conversion', (
     tester,
@@ -1678,6 +1688,79 @@ void main() {
         survivor.id,
       );
       await closeDetails(tester);
+    },
+  );
+
+  testWidgets(
+    'successive middle cards keep identity and restore the current card after 1024-480-1024',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b54-successive-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 10,
+        size: const Size(1024, 800),
+      );
+      final ids = items.map((item) => item.id).toList();
+      final session = find.byType(PhotoDetailsSession);
+      for (final item in items.sublist(4, 7)) {
+        await tester.scrollUntilVisible(card(item), 120);
+        await tester.pumpAndSettle();
+        final source = tester.getRect(cardImage(item));
+        await tester.tapAt(source.center);
+        await tester.pumpAndSettle();
+        await pumpReal(tester);
+
+        void checkTarget() {
+          final details = tester.widget<PhotoDetailsSession>(session);
+          expect(details.itemId, item.id);
+          expect(
+            find.descendant(of: session, matching: find.text(item.fileName)),
+            findsWidgets,
+          );
+          expect(
+            find.descendant(of: session, matching: find.text('转换这张')),
+            findsOneWidget,
+          );
+        }
+
+        checkTarget();
+        if (item == items[6]) {
+          for (final width in [480.0, 1024.0]) {
+            tester.view.physicalSize = Size(width, 800);
+            await tester.pumpAndSettle();
+            checkTarget();
+          }
+        }
+        await closeDetails(tester);
+        expect(session, findsNothing);
+        expect(find.byKey(photoDetailsScrimKey), findsNothing);
+        expect(find.byKey(photoDetailsFlightKey), findsNothing);
+        expect(card(item), findsOneWidget, reason: item.fileName);
+        final focus = tester.widget<FocusableActionDetector>(
+          find
+              .ancestor(
+                of: card(item),
+                matching: find.byType(FocusableActionDetector),
+              )
+              .first,
+        );
+        expect(focus.focusNode?.hasFocus, isTrue);
+        expect(tester.getRect(cardImage(item)), source);
+      }
+
+      final state = homeState(tester);
+      expect(state.queueItems.map((item) => item.id), ids);
+      expect(
+        state.queueItems.every(
+          (item) =>
+              item.status == QueueItemStatus.pending &&
+              !item.hasCustomPhotoSettings,
+        ),
+        isTrue,
+      );
+      expect(state.lastCompletedRound, isNull);
     },
   );
 }

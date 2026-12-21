@@ -286,6 +286,15 @@ class PlatformLayoutTraits {
 // keeps the closures inside them sendable no matter where they are awaited.
 // ---------------------------------------------------------------------------
 
+Future<PhotoQueuePlanSnapshot> _refreshQueueOnBackground(
+  List<QueueItem> queue,
+  ConversionConfig config,
+  String? fallbackDir,
+) => Isolate.run(() {
+  setUiLanguage(config.language);
+  return buildPhotoQueuePlanSnapshot(queue, config, fallbackDir: fallbackDir);
+}, debugName: 'photo-details-plan');
+
 Future<Map<String, dynamic>> _planOutputOnBackground(
   String inputPath,
   RequestedLayers layers,
@@ -593,6 +602,7 @@ class HomePageState extends State<HomePage>
   TransferController? _transfer;
 
   final List<QueueItem> _queue = [];
+  PageStorageBucket _queueScroll = PageStorageBucket();
   ConversionConfig _config = ConversionConfig();
   String _statusText = t('就绪', 'Ready');
   String _currentFileName = '';
@@ -2661,11 +2671,19 @@ class HomePageState extends State<HomePage>
       status == QueueItemStatus.failed ||
       status == QueueItemStatus.cancelled;
 
-  void _applyPlanSnapshotToQueue(PhotoQueuePlanSnapshot snapshot) {
+  void _applyPlanSnapshotToQueue(
+    PhotoQueuePlanSnapshot snapshot, {
+    bool notifyChanges = false,
+  }) {
     for (final item in _queue) {
       if (_activeRound?.contains(item.id) == true) continue;
       final plan = snapshot.byItemId[item.id];
-      if (plan != null) _applyPhotoItemPlan(item, plan);
+      if (plan == null) continue;
+      final before = item.outputPlanStatus;
+      _applyPhotoItemPlan(item, plan);
+      if (notifyChanges && before != item.outputPlanStatus) {
+        _cardUpdates[item.id]?.value++;
+      }
     }
   }
 
@@ -4621,6 +4639,7 @@ class HomePageState extends State<HomePage>
 
   // Limit entrance feedback to small intakes. Restored items bypass this path.
   void _appendPhoto(QueueItem item, int intakeSize) {
+    if (_queue.isEmpty) _queueScroll = PageStorageBucket();
     _queue.add(item);
     if (intakeSize <= 8) _enteringCards.add(item.id);
   }
@@ -6875,11 +6894,17 @@ class HomePageState extends State<HomePage>
         _cardShifts.clear();
       });
     }
-    return compact ? _buildMobileQueue(theme) : _buildPhotoGrid(theme);
+    // The grid and list have different row heights. Keep each offset only
+    // for the current queue when a resize switches between them.
+    return PageStorage(
+      bucket: _queueScroll,
+      child: compact ? _buildMobileQueue(theme) : _buildPhotoGrid(theme),
+    );
   }
 
   Widget _buildMobileQueue(ThemeData theme) {
     return ListView.separated(
+      key: const PageStorageKey('photo-queue-list'),
       padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
       itemCount: _queue.length + 1,
       findItemIndexCallback: (key) => _cardIndex(key, headerCount: 1),
@@ -6980,6 +7005,7 @@ class HomePageState extends State<HomePage>
             ? 3
             : 2;
         return GridView.builder(
+          key: const PageStorageKey('photo-queue-grid'),
           padding: const EdgeInsets.all(16),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: crossAxisCount,
@@ -7054,9 +7080,7 @@ class HomePageState extends State<HomePage>
     );
     final narrow = MediaQuery.sizeOf(context).width < 640;
     final reduceMotion = reduceQueueMotion(context);
-    if (_activeRound?.contains(item.id) != true) {
-      _photoPlanRefreshInProgress = true;
-    }
+    _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
     _photoDetailsFlight.begin(
       item.id,
       origin,
@@ -7113,24 +7137,40 @@ class HomePageState extends State<HomePage>
     String itemId,
     int generation,
   ) async {
-    // Disk repairs do not alter the queue/config fingerprint used by the
-    // cached plan snapshot. Re-entering details is the deliberate point to
-    // re-read those artifact/parent facts once; active-round tasks still use
-    // their confirmed frozen plan. Start after the first transition frame so
-    // opening details does not wait on inspect or a queue-wide disk check.
-    if (_activeRound?.contains(itemId) == true) {
-      if (mounted) setState(() => _photoPlanRefreshInProgress = false);
-      return;
+    if (!mounted || generation != _photoDetailsGeneration) return;
+    if (!_photoPlanRefreshInProgress) return;
+    try {
+      // Pairwise checks against other inputs make a large queue expensive.
+      // Avoid worker startup for the small queues used by single-photo edits.
+      final PhotoQueuePlanSnapshot snapshot;
+      if (_queue.length <= 8) {
+        await Future<void>.value();
+        if (!mounted || generation != _photoDetailsGeneration) return;
+        snapshot = buildPhotoQueuePlanSnapshot(
+          _queue,
+          _config,
+          fallbackDir: _androidOutputDir,
+        );
+      } else {
+        final key = _currentPhotoPlanSnapshotKey();
+        snapshot = await _refreshQueueOnBackground(
+          _queue,
+          _config,
+          _androidOutputDir,
+        );
+        if (!mounted || generation != _photoDetailsGeneration) return;
+        // Edits and queue mutations have their own newer plans.
+        if (key != _currentPhotoPlanSnapshotKey()) return;
+      }
+      if (_activeRound?.contains(itemId) == true) return;
+      _cachePhotoPlanSnapshot(snapshot);
+      _applyPlanSnapshotToQueue(snapshot, notifyChanges: true);
+    } finally {
+      if (mounted && generation == _photoDetailsGeneration) {
+        _photoPlanRefreshInProgress = false;
+        _queueRevision.value++;
+      }
     }
-    if (!mounted) return;
-    if (generation != _photoDetailsGeneration) return;
-    setState(() => _photoPlanRefreshInProgress = true);
-    await Future<void>.value();
-    if (!mounted) return;
-    if (generation != _photoDetailsGeneration) return;
-    _validateOutputPlans();
-    if (!mounted) return;
-    setState(() => _photoPlanRefreshInProgress = false);
   }
 
   void _restorePhotoDetailsFocus() {
@@ -7151,7 +7191,12 @@ class HomePageState extends State<HomePage>
   /// details surface. Independent output/retry/remove actions stay on their
   /// own controls so each activation is handled exactly once.
   void _handleItemTap(QueueItem item) {
-    setState(() => _selectedItemId = item.id);
+    if (_selectedItemId != item.id) {
+      final previous = _selectedItemId;
+      _selectedItemId = item.id;
+      _cardUpdates[previous]?.value++;
+      _cardUpdates[item.id]?.value++;
+    }
     _showPhotoDetails(item);
   }
 
