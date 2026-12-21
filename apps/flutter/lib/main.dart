@@ -302,6 +302,30 @@ Future<bool> _verifyGoogleMotionOutputOnBackground(
   label: 'verify-google-motion-output',
 );
 
+/// Whether [path] already is the requested still product.
+///
+/// Layer checks and OPPO/request qualification run together off the UI
+/// isolate so reuse preflight does not plan the photo on the root isolate.
+Future<bool> _requestedStillSatisfiedOnBackground(
+  String path,
+  RequestedLayers requested,
+) => BackgroundFfi.run(() {
+  final layersOk = requested.outputContainer == OutputContainer.jpeg
+      ? XdRemuxFFI.verifyHdrJpegOutput(path)
+      : XdRemuxFFI.carriesRequestedOutput(
+          path,
+          applePhotographicStyles: requested.styles,
+          applePhotographicStyles3: requested.styles3,
+          applePortrait: requested.portrait,
+        );
+  if (!layersOk) return false;
+  try {
+    return requested.planOf(path)['requestSatisfied'] == true;
+  } catch (_) {
+    return false;
+  }
+}, label: 'verify-requested-still');
+
 Future<Map<String, dynamic>> _exportGoogleMotionPhotoOnBackground(
   String inputPath,
   String moviePath,
@@ -2746,15 +2770,7 @@ class HomePageState extends State<HomePage>
 
     if (skipOn &&
         !checkDestination &&
-        await XdRemuxService.verifyOutputForBackend(
-          runConfig.backend,
-          inputPath,
-          outputContainer: runConfig.outputContainer,
-          applePhotographicStyles: requested.styles,
-          applePhotographicStyles3: requested.styles3,
-          applePortrait: requested.portrait,
-        ) &&
-        requested.planOf(inputPath)['requestSatisfied'] == true) {
+        await _requestedStillSatisfiedOnBackground(inputPath, requested)) {
       return PhotoReuseClass.inPlaceSatisfied;
     }
 
@@ -2772,15 +2788,7 @@ class HomePageState extends State<HomePage>
 
     final stillValid =
         File(candidate).existsSync() &&
-        await XdRemuxService.verifyOutputForBackend(
-          runConfig.backend,
-          candidate,
-          outputContainer: runConfig.outputContainer,
-          applePhotographicStyles: requested.styles,
-          applePhotographicStyles3: requested.styles3,
-          applePortrait: requested.portrait,
-        ) &&
-        requested.planOf(candidate)['requestSatisfied'] == true;
+        await _requestedStillSatisfiedOnBackground(candidate, requested);
     if (!stillValid) return PhotoReuseClass.overwriteRequired;
     if (producesLivePair &&
         !await _livePhotoOutputValidOnBackground(
