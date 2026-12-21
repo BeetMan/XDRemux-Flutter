@@ -53,13 +53,16 @@ struct GainSource {
     exact_iso_parameters: Option<Vec<u8>>,
 }
 
-fn locate_standard_iso_gain(
+pub(crate) const JPEG_INPUT_REFUSAL: &str =
+    "ISO HDR JPEG export requires a HEIC source with an HDR gain map";
+
+/// Read the same gain parameters during planning and export without decoding pixels.
+pub(crate) fn iso_gain_metadata(
     data: &[u8],
     meta: &crate::isobmff::ParsedMeta,
-) -> Result<Option<GainSource>, String> {
-    let Some((tmap_id, gain_id)) = crate::isobmff::primary_tone_map(meta) else {
-        return Ok(None);
-    };
+    tmap_id: u32,
+    gain_id: u32,
+) -> Result<(IsoMeta, Vec<u8>), String> {
     let payload = crate::iso_validate::read_item_payload(data, meta, tmap_id)
         .map_err(|error| invalid("tmap payload", error))?;
     let iso_meta = crate::iso21496::parse_heif_tmap_payload(&payload)
@@ -75,6 +78,31 @@ fn locate_standard_iso_gain(
             "an HDR base rendition cannot be reused as the SDR base of this JPEG",
         ));
     }
+    // Styles can wrap an SDR image with a neutral 1×1 map. Its declared
+    // headroom alone does not mean it contains highlight information.
+    if crate::isobmff::item_property(meta, gain_id, "ispe")
+        .and_then(|p| crate::isobmff::ispe_dimensions(&p.raw).ok())
+        == Some((1, 1))
+        && iso_meta
+            .gain_map_min
+            .iter()
+            .chain(&iso_meta.gain_map_max)
+            .all(|v| *v == 0.0)
+        && iso_meta.offset_sdr == iso_meta.offset_hdr
+    {
+        return Err("The 1×1 identity gain map contains no HDR detail".into());
+    }
+    Ok((iso_meta, exact_iso_parameters))
+}
+
+fn locate_standard_iso_gain(
+    data: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+) -> Result<Option<GainSource>, String> {
+    let Some((tmap_id, gain_id)) = crate::isobmff::primary_tone_map(meta) else {
+        return Ok(None);
+    };
+    let (iso_meta, exact_iso_parameters) = iso_gain_metadata(data, meta, tmap_id, gain_id)?;
     let image =
         heif_item_decode::decode_gain_components8(data, meta, gain_id, iso_meta.channel_count)
             .map_err(|error| invalid("gain-map decode", error))?;
@@ -430,6 +458,9 @@ where
             "quality",
             format!("JPEG quality {quality} is outside 1..=100"),
         ));
+    }
+    if data.starts_with(&[0xff, 0xd8]) {
+        return Err(JPEG_INPUT_REFUSAL.into());
     }
     let meta = crate::isobmff::parse_source_meta(data)
         .map_err(|error| invalid("container parse", error))?;

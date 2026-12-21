@@ -674,7 +674,11 @@ fn run_hdr_jpeg_pipeline(input: &str, output: &str, cfg: &PipelineConfig, handle
     crate::progress::set_progress_for(handle, 4, 0, 1);
     let out_path = std::path::Path::new(output);
     let mut publication = crate::live_photo_publish::Publication::new(true);
-    if let Err(e) = publication.stage_file(out_path, &exported.bytes) {
+    let parent = crate::live_photo_publish::parent_of(out_path);
+    let staged = std::fs::create_dir_all(parent)
+        .map_err(|e| format!("create output parent {}: {e}", parent.display()))
+        .and_then(|()| publication.stage_file(out_path, &exported.bytes));
+    if let Err(e) = staged {
         return json!({
             "success": false, "stage": "verify", "cancelled": false,
             "container": "jpeg", "lossy": true,
@@ -1095,6 +1099,21 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
             Some(conflict.to_string()),
             Some("request"),
         )
+    } else if cfg.output_container == OutputContainer::Jpeg && data.starts_with(&[0xff, 0xd8]) {
+        // Existing dual-layer JPEGs may still satisfy the request below.
+        // The exporter takes HEIC input and cannot re-encode a JPEG source.
+        let hdr = match crate::uhdr_jpeg::parse_with_kind(&data) {
+            Ok(Some((_, crate::uhdr_jpeg::GainMapKind::Identity))) => None,
+            Ok(Some(_)) => Some("uhdr".to_string()),
+            _ => None,
+        };
+        (
+            hdr,
+            None,
+            false,
+            Some(crate::jpeg_export_heif::JPEG_INPUT_REFUSAL.to_string()),
+            Some("request"),
+        )
     } else {
         match crate::iso_source::classify(&data) {
             // A standard ISO HDR HEIC goes by the same admission and the same
@@ -1102,11 +1121,18 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
             // exactly what a run does with it.
             crate::iso_source::IsoSource::Hdr(ref meta) => {
                 if cfg.output_container == OutputContainer::Jpeg {
+                    let refused =
+                        crate::isobmff::primary_tone_map(meta).and_then(|(tmap_id, gain_id)| {
+                            crate::jpeg_export_heif::iso_gain_metadata(
+                                &data, meta, tmap_id, gain_id,
+                            )
+                            .err()
+                        });
                     (
                         Some("iso".to_string()),
                         Some("iso".to_string()),
-                        true,
-                        None,
+                        refused.is_none(),
+                        refused,
                         Some("request"),
                     )
                 } else {
