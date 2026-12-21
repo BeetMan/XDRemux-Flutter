@@ -1454,6 +1454,12 @@ fn iso_hdr_converts_to_oppo_compat_with_lossless_primary_and_markers() {
     );
     let structure =
         xdremux_core::iso_validate::validate_gain_map_structure(&out_bytes).expect("valid graph");
+    let parsed = xdremux_core::isobmff::parse_source_meta(&out_bytes).unwrap();
+    for id in std::iter::once(&structure.gain_map_item_id).chain(&structure.tile_item_ids) {
+        let props = properties_of(&parsed, *id);
+        let colr = props.iter().find(|p| &p[4..8] == b"colr").unwrap();
+        assert_eq!(&colr[16..19], &[0, 1, 0x80], "BT.709 full range");
+    }
     assert_eq!(structure.chroma_format_idc, 1);
     assert!(
         !out_bytes.windows(4).any(|w| w == b"QTI "),
@@ -1951,84 +1957,57 @@ fn set_primary_exif_construction_method(data: &mut [u8], method: u16) {
     panic!("Exif iloc entry not found");
 }
 
-fn relocate_primary_exif_to_idat(data: &[u8]) -> Vec<u8> {
-    let parsed = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
-    let entry = xdremux_core::exif::find_primary_exif_iloc_entry(
+fn relocate_primary_exif(data: &[u8], inline: bool) -> Vec<u8> {
+    use xdremux_core::isobmff::*;
+    let parsed = parse_source_meta(data).unwrap();
+    let exif = xdremux_core::exif::find_primary_exif_iloc_entry(
         &parsed.items,
         &parsed.iloc_entries,
         &parsed.refs,
         parsed.primary_id,
     )
-    .expect("primary Exif");
-    assert_eq!(entry.construction_method, 0);
-    assert_eq!(entry.extents.len(), 1);
-    let payload = any_payload(data, &parsed, entry.item_id);
-    let top = xdremux_core::isobmff::parse_boxes(data, 0, data.len());
-    let meta_box = top.iter().find(|b| &b.btype == b"meta").expect("meta");
-    assert!(meta_box.size < 1 << 31, "compact meta size");
-    let mut idat = Vec::new();
-    idat.extend_from_slice(&((payload.len() + 8) as u32).to_be_bytes());
-    idat.extend_from_slice(b"idat");
-    idat.extend_from_slice(&payload);
-    let insert_at = meta_box.data_end;
-    let mut out = Vec::with_capacity(data.len() + idat.len());
-    out.extend_from_slice(&data[..insert_at]);
-    out.extend_from_slice(&idat);
-    out.extend_from_slice(&data[insert_at..]);
-    write_be_u32(
-        &mut out,
-        meta_box.box_start,
-        (meta_box.size + idat.len()) as u32,
-    );
-
-    let iloc = iloc_box(&out);
-    let version = out[iloc.data_start];
-    assert!(version >= 1, "idat Exif needs iloc version 1+");
-    let sizes = out[iloc.data_start + 4];
-    let offset_size = ((sizes >> 4) & 0x0f) as usize;
-    let length_size = (sizes & 0x0f) as usize;
-    assert_eq!(offset_size, 4);
-    assert_eq!(length_size, 4);
-    let base_offset_size = ((out[iloc.data_start + 5] >> 4) & 0x0f) as usize;
-    let index_size = (out[iloc.data_start + 5] & 0x0f) as usize;
-    let count_width = if version >= 2 { 4 } else { 2 };
-    let mut pos = iloc.data_start + 6;
-    let count = if version >= 2 {
-        be_u32(&out, pos) as usize
+    .unwrap();
+    let payload = any_payload(data, &parsed, exif.item_id);
+    let top = parse_boxes(data, 0, data.len());
+    let meta = top.iter().find(|b| &b.btype == b"meta").unwrap();
+    let idat = find_idat_box(data).unwrap();
+    let iloc = iloc_box(data);
+    let mut entries = parsed.iloc_entries.clone();
+    let dest = entries
+        .iter_mut()
+        .find(|e| e.item_id == exif.item_id)
+        .unwrap();
+    let mut out = data.to_vec();
+    if inline {
+        dest.construction_method = 1;
+        dest.extents = vec![(
+            (idat.data_end - idat.data_start) as u64,
+            payload.len() as u64,
+        )];
+        out.splice(idat.data_end..idat.data_end, payload.iter().copied());
+        write_be_u32(&mut out, idat.box_start, (idat.size + payload.len()) as u32);
     } else {
-        be_u16(&out, pos) as usize
-    };
-    pos += count_width;
-    let delta = idat.len() as u64;
-    for _ in 0..count {
-        let id_width = if version >= 2 { 4 } else { 2 };
-        let item_id = if version >= 2 {
-            be_u32(&out, pos)
-        } else {
-            u32::from(be_u16(&out, pos))
-        };
-        pos += id_width;
-        let method_at = pos;
-        let method = be_u16(&out, pos) & 0x0f;
-        pos += 2;
-        pos += 2;
-        pos += base_offset_size;
-        let extent_count = be_u16(&out, pos) as usize;
-        pos += 2;
-        for _ in 0..extent_count {
-            pos += index_size;
-            if item_id == entry.item_id {
-                out[method_at..method_at + 2].copy_from_slice(&1u16.to_be_bytes());
-                write_be_u32(&mut out, pos, 0);
-            } else if method == 0 {
-                let offset = be_u32(&out, pos) as u64;
-                if offset >= insert_at as u64 {
-                    write_be_u32(&mut out, pos, (offset + delta) as u32);
-                }
-            }
-            pos += offset_size + length_size;
+        let (start, len) = dest.extents[0];
+        let half = len / 2;
+        dest.extents = vec![(start, half), (start + half, len - half)];
+    }
+    let delta = out.len() - data.len() + make_iloc_box(&entries).len() - iloc.size;
+    for e in entries.iter_mut().filter(|e| e.construction_method == 0) {
+        for (offset, _) in &mut e.extents {
+            *offset += delta as u64;
         }
     }
+    let shift = if inline && idat.data_end <= iloc.box_start {
+        payload.len()
+    } else {
+        0
+    };
+    out.splice(
+        iloc.box_start + shift..iloc.data_end + shift,
+        make_iloc_box(&entries),
+    );
+    write_be_u32(&mut out, meta.box_start, (meta.size + delta) as u32);
+    assert_eq!(primary_exif_payload(&out), payload);
     out
 }
 
@@ -2294,7 +2273,7 @@ fn iso_oppo_on_then_iso_reads_effective_user_comment_and_restores_routing() {
 }
 
 #[test]
-fn iso_oppo_refuses_missing_idat_and_unwritable_exif_and_keeps_old_target() {
+fn iso_oppo_refuses_missing_and_unwritable_exif_and_keeps_old_target() {
     let scratch = Scratch::new("exif-refuse");
     let (_source, source_bytes, target) = real_staged(&scratch, "source.heic");
 
@@ -2303,23 +2282,33 @@ fn iso_oppo_refuses_missing_idat_and_unwritable_exif_and_keeps_old_target() {
     let missing_path = scratch.write("missing.heic", &missing);
     assert_refused_and_keeps_target(&missing_path, &target, OPPO_ON);
 
-    let idat = relocate_primary_exif_to_idat(&source_bytes);
-    let idat_meta = xdremux_core::isobmff::parse_source_meta(&idat).expect("idat file parses");
-    let idat_exif = xdremux_core::exif::find_primary_exif_iloc_entry(
-        &idat_meta.items,
-        &idat_meta.iloc_entries,
-        &idat_meta.refs,
-        idat_meta.primary_id,
-    )
-    .expect("idat Exif");
-    assert_eq!(idat_exif.construction_method, 1);
-    let idat_path = scratch.write("idat.heic", &idat);
-    assert_refused_and_keeps_target(&idat_path, &target, OPPO_ON);
+    let auto = r#"{"outputMode":"oppo","oppoCompatibility":"auto"}"#;
+    let auto_out = convert_iso_oppo(&missing, xdremux_core::exif::OppoCompat::Auto);
+    let path = scratch.write("auto.heic", &auto_out);
+    assert_eq!(plan_for(&path, auto)["requestSatisfied"], true);
+    assert_eq!(plan_for(&path, OPPO_ON)["requestSatisfied"], false);
 
     let mut unwritable = source_bytes.clone();
     set_primary_exif_construction_method(&mut unwritable, 2);
     let unwritable_path = scratch.write("unwritable.heic", &unwritable);
     assert_refused_and_keeps_target(&unwritable_path, &target, OPPO_ON);
+}
+
+#[test]
+fn iso_oppo_routes_inline_and_split_exif_without_changing_primary_tiles() {
+    let scratch = Scratch::new("exif-layout");
+    let (_, source, target) = real_staged(&scratch, "source.heic");
+    for inline in [true, false] {
+        let bytes = relocate_primary_exif(&source, inline);
+        let path = scratch.write("relocated.heic", &bytes);
+        let plan = plan_for(&path, OPPO_ON);
+        assert_eq!(plan["convertible"], true, "{plan}");
+        let report = run_pipeline(&path, &target, OPPO_ON);
+        assert_eq!(report["success"], true, "{report}");
+        let out = std::fs::read(&target).unwrap();
+        assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&out));
+        assert_eq!(primary_tile_payloads(&out), primary_tile_payloads(&source));
+    }
 }
 
 #[test]

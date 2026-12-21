@@ -152,9 +152,23 @@ pub(crate) fn oppo_compat_probe(
     if meta_box.box_start + meta_box.size > mdat_box.box_start {
         return Err("source HEIC meta box must precede mdat for OPPO-compatible remux".into());
     }
-    let (tmap_id, _gain_id) =
+    let (tmap_id, gain_id) =
         crate::isobmff::primary_tone_map_parts(&meta.items, &meta.refs, meta.primary_id)
             .ok_or("source HEIC has no primary tone-map graph")?;
+    // The graph validator requires uniform tile coding. Check the same
+    // sampling limit as decode_hvc1_item before scheduling the remux.
+    let tile = crate::isobmff::gain_map_tiles(&meta.refs, gain_id)
+        .first()
+        .copied()
+        .unwrap_or(gain_id);
+    if let Some(chroma @ (2 | 3)) = crate::isobmff::item_property(meta, tile, "hvcC")
+        .and_then(|p| crate::isobmff::hvcc_chroma_format_idc(&p.raw))
+    {
+        let sampling = if chroma == 3 { "4:4:4" } else { "4:2:2" };
+        return Err(format!(
+            "ISO to OPPO conversion cannot decode {sampling} gain maps"
+        ));
+    }
     let tmap_entry = meta
         .iloc_entries
         .iter()
@@ -210,9 +224,6 @@ pub(crate) fn oppo_compat_probe(
             meta.primary_id,
         )
         .ok_or("ISO to OPPO conversion needs a primary-associated Exif item")?;
-        if entry.construction_method != 0 || entry.extents.len() != 1 {
-            return Err("primary Exif item is not writable in mdat".into());
-        }
         let payload = crate::iso_validate::read_item_payload(source, meta, entry.item_id)?;
         if payload.len() < 12 {
             return Err("primary Exif item is truncated".into());

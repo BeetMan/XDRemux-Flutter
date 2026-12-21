@@ -19,7 +19,7 @@ use crate::isobmff::{
 /// Context for output assembly.
 struct OutputConfig {
     _oppo_compat: OppoCompat,
-    oppo_rgb: bool, // true for OPPO LHDR RGB-copy or UHDR 3ch
+    gain_colr: Option<&'static [u8]>,
     tail_policy: OppoCameraTail,
     tile_payloads: Vec<Vec<u8>>,
     tile_ids: Vec<u32>,
@@ -180,7 +180,9 @@ pub fn write_lhdr_iso_output(
 
     let cfg = OutputConfig {
         _oppo_compat: oppo_compat,
-        oppo_rgb: oppo_compat.wants_oppo_rgb(),
+        gain_colr: oppo_compat
+            .wants_oppo_rgb()
+            .then_some(COLR_UNSPECIFIED_BT601_BOX),
         tail_policy,
         tile_payloads: tile_payloads.clone(),
         tile_ids: tile_ids.clone(),
@@ -333,7 +335,7 @@ pub fn write_uhdr_iso_output_with_color_space(
 
     let cfg = OutputConfig {
         _oppo_compat: oppo_compat,
-        oppo_rgb: true, // UHDR gain maps are always 3-channel
+        gain_colr: Some(COLR_UNSPECIFIED_BT601_BOX),
         tail_policy,
         tile_payloads: tile_payloads.clone(),
         tile_ids: tile_ids.clone(),
@@ -427,7 +429,7 @@ fn read_item_payload_from_iloc(
     Ok(out)
 }
 
-fn iso_heic_oppo_graph_ready(source_data: &[u8]) -> Option<(crate::isobmff::ParsedMeta, Vec<u8>)> {
+fn iso_heic_oppo_graph_ready(source_data: &[u8]) -> Option<crate::isobmff::ParsedMeta> {
     let structure = crate::iso_validate::validate_gain_map_graph(source_data).ok()?;
     if structure.chroma_format_idc != 1 {
         return None;
@@ -446,14 +448,7 @@ fn iso_heic_oppo_graph_ready(source_data: &[u8]) -> Option<(crate::isobmff::Pars
     if iso_meta.channel_count != 3 {
         return None;
     }
-    let exif_entry = exif::find_primary_exif_iloc_entry(
-        &parsed_meta.items,
-        &parsed_meta.iloc_entries,
-        &parsed_meta.refs,
-        parsed_meta.primary_id,
-    )?;
-    let exif_payload = read_item_payload_from_iloc(source_data, exif_entry, idat.as_ref()).ok()?;
-    Some((parsed_meta, exif_payload))
+    Some(parsed_meta)
 }
 
 /// True when `source_data` already satisfies OPPO/ColorOS ProXDR recognition:
@@ -469,20 +464,24 @@ pub fn iso_heic_satisfies_oppo_compat(source_data: &[u8], oppo_compat: OppoCompa
     if oppo_compat == OppoCompat::Off {
         return false;
     }
-    let Some((_, exif_payload)) = iso_heic_oppo_graph_ready(source_data) else {
+    let Some(meta) = iso_heic_oppo_graph_ready(source_data) else {
         return false;
     };
-    match oppo_compat {
-        OppoCompat::Auto => true,
-        other => exif::user_comment_matches_mode(&exif_payload, other),
+    if oppo_compat == OppoCompat::Auto {
+        return true;
     }
+    exif::find_primary_exif_iloc_entry(&meta.items, &meta.iloc_entries, &meta.refs, meta.primary_id)
+        .and_then(|entry| {
+            crate::iso_validate::read_item_payload(source_data, &meta, entry.item_id).ok()
+        })
+        .is_some_and(|payload| exif::user_comment_matches_mode(&payload, oppo_compat))
 }
 
 /// Convert a standard ISO 21496-1 HDR HEIC (such as an iPhone photo) into an
 /// OPPO/ColorOS ProXDR-compatible HEIC in memory without touching the primary
 /// image's HEVC tiles or Apple MakerNote / `ContentIdentifier`.
 ///
-/// Re-encodes only the gain map as 3-channel 4:2:0 BT.601 full-range HEVC
+/// Re-encodes only the gain map as 3-channel 4:2:0 BT.709 full-range HEVC
 /// tiles, emits a 142-byte 3-channel `tmap`, and patches or inserts the Exif
 /// `UserComment` OPPO routing flag (`oplus_536870912`). No synthetic `QTI `
 /// camera tail is appended.
@@ -495,15 +494,38 @@ pub fn write_iso_oppo_compat_bytes(
     let meta = find(&top, b"meta")?;
     let mdat = find(&top, b"mdat")?;
 
-    let (parsed, mut source_mdat, idat_opt) = parse_source_structure(source_data, &top, meta)?;
+    let (mut parsed, mut source_mdat, idat_opt) = parse_source_structure(source_data, &top, meta)?;
     let parsed_meta = isobmff::parse_source_meta(source_data)?;
     crate::iso_source::oppo_compat_probe(source_data, &parsed_meta, oppo_compat)?;
-    let exif_orientation = exif::read_heif_exif_orientation(
-        source_data,
-        &parsed.items,
-        &parsed.iloc_entries,
-        idat_opt.as_ref(),
-    )?;
+    let primary_exif = exif::find_primary_exif_iloc_entry(
+        &parsed_meta.items,
+        &parsed_meta.iloc_entries,
+        &parsed_meta.refs,
+        parsed_meta.primary_id,
+    );
+    let exif_orientation = if let Some(entry) = primary_exif {
+        let payload = read_item_payload_from_iloc(source_data, entry, idat_opt.as_ref())?;
+        // A routing edit needs one contiguous extent. Keep the TIFF bytes and
+        // all internal offsets intact when moving an inline or split Exif.
+        if exif::mode_requires_routing_exif(oppo_compat)
+            && (entry.construction_method == 1 || entry.extents.len() > 1)
+        {
+            let dest = parsed
+                .iloc_entries
+                .iter_mut()
+                .find(|e| e.item_id == entry.item_id)
+                .ok_or("primary Exif item has no output location")?;
+            dest.construction_method = 0;
+            dest.extents = vec![(
+                (mdat.data_start + source_mdat.len()) as u64,
+                payload.len() as u64,
+            )];
+            source_mdat.extend_from_slice(&payload);
+        }
+        exif::parse_exif_orientation(&payload)?
+    } else {
+        ExifOrientation::Normal
+    };
 
     let (old_tmap_id, old_gain_id) =
         isobmff::primary_tone_map_parts(&parsed.items, &parsed.refs, parsed.primary_id)
@@ -627,7 +649,7 @@ pub fn write_iso_oppo_compat_bytes(
     let tmap_payload = crate::iso21496::make_imageio_native_tmap_payload(&iso_meta);
     let cfg = OutputConfig {
         _oppo_compat: oppo_compat,
-        oppo_rgb: true,
+        gain_colr: Some(isobmff::COLR_UNSPECIFIED_BT709_BOX),
         tail_policy: OppoCameraTail::Off,
         tile_payloads,
         tile_ids,
@@ -649,15 +671,20 @@ pub fn write_iso_oppo_compat_bytes(
         },
     };
 
-    let patch = patch_iso_oppo_exif(
-        &parsed,
-        &parsed_meta,
-        &mut source_mdat,
-        mdat.data_start as usize,
-        oppo_compat,
-        idat_opt.as_ref(),
-        source_data,
-    )?;
+    let patch = exif::find_primary_exif_iloc_entry(
+        &parsed.items,
+        &parsed.iloc_entries,
+        &parsed.refs,
+        parsed.primary_id,
+    )
+    .and_then(|entry| {
+        exif::apply_or_insert_oppo_usercomment_patch(
+            &mut source_mdat,
+            mdat.data_start,
+            entry,
+            oppo_compat,
+        )
+    });
 
     let bytes = assemble_bytes(
         source_data,
@@ -699,57 +726,6 @@ fn item_property_index_from_meta(
             .find(|property| property.index == *index && property.ptype == property_type)
             .map(|_| *index)
     })
-}
-
-fn patch_iso_oppo_exif(
-    parsed: &ParsedSource,
-    parsed_meta: &isobmff::ParsedMeta,
-    source_mdat: &mut Vec<u8>,
-    mdat_data_start: usize,
-    oppo_compat: OppoCompat,
-    idat: Option<&BoxHeader>,
-    source_data: &[u8],
-) -> Result<Option<exif::OppoUserCommentPatch>, String> {
-    if !exif::mode_requires_routing_exif(oppo_compat) {
-        return Ok(exif::find_primary_exif_iloc_entry(
-            &parsed.items,
-            &parsed.iloc_entries,
-            &parsed.refs,
-            parsed.primary_id,
-        )
-        .and_then(|entry| {
-            exif::apply_or_insert_oppo_usercomment_patch(
-                source_mdat,
-                mdat_data_start,
-                entry,
-                oppo_compat,
-            )
-        }));
-    }
-    let entry = exif::find_primary_exif_iloc_entry(
-        &parsed_meta.items,
-        &parsed_meta.iloc_entries,
-        &parsed_meta.refs,
-        parsed_meta.primary_id,
-    )
-    .ok_or("ISO to OPPO conversion needs a primary-associated Exif item")?;
-    if entry.construction_method != 0 || entry.extents.len() != 1 {
-        return Err("primary Exif item is not writable in mdat".into());
-    }
-    if let Some(patch) = exif::apply_or_insert_oppo_usercomment_patch(
-        source_mdat,
-        mdat_data_start,
-        entry,
-        oppo_compat,
-    ) {
-        return Ok(Some(patch));
-    }
-    let payload = read_item_payload_from_iloc(source_data, entry, idat)?;
-    if exif::user_comment_matches_mode(&payload, oppo_compat) {
-        Ok(None)
-    } else {
-        Err("primary Exif UserComment could not be written for the requested routing flags".into())
-    }
 }
 
 /// Write an OPPO/ColorOS-compatible HEIC from a standard ISO 21496-1 HDR HEIC
@@ -1088,7 +1064,7 @@ pub fn assemble_prepared_tiles(
 
     let cfg = OutputConfig {
         _oppo_compat: prepared.oppo_compat,
-        oppo_rgb: prepared.oppo_rgb,
+        gain_colr: prepared.oppo_rgb.then_some(COLR_UNSPECIFIED_BT601_BOX),
         tail_policy: prepared.tail_policy,
         tile_payloads: tile_payloads.clone(),
         tile_ids: tile_ids.clone(),
@@ -1620,7 +1596,7 @@ fn assemble_bytes(
     let (mirror_axis, quarter_turns) = if primary_states_no_transform(parsed) {
         orientation.container_transform()
     } else {
-        (None, orientation.irot_quarter_turns_ccw())
+        (None, 0)
     };
     let generated_irot = isobmff::make_irot_box(quarter_turns);
     let generated_imir = mirror_axis.map(isobmff::make_imir_box);
@@ -1686,11 +1662,10 @@ fn assemble_bytes(
     // detection keys on the declared channel count: a pixi of 1 (mono)
     // makes it refuse the gain-map item, while RGB is accepted.
     let gain_pixi_i = append_property(PIXI_RGB8_BOX);
-    let gain_tile_colr_i = if cfg.oppo_rgb {
-        append_property(COLR_UNSPECIFIED_BT601_BOX)
-    } else {
-        srgb_colr_i
-    };
+    let gain_tile_colr_i = cfg
+        .gain_colr
+        .map(&mut append_property)
+        .unwrap_or(srgb_colr_i);
     let gm_hvcc_i = append_property(&gain_hvcc_box);
     let gm_grid_ispe_i = append_property(&isobmff::make_ispe_box(
         mask_width.max(1),
@@ -1872,9 +1847,8 @@ fn assemble_bytes(
         .filter(|it| !replaced.is_removed(it.item_id))
         .map(|it| it.raw_infe.clone())
         .collect();
-    let tile_itype = if cfg.oppo_rgb { "hvc1" } else { "hvc1" };
     for tid in &cfg.tile_ids {
-        infes.push(isobmff::make_infe_box(*tid, tile_itype, 1));
+        infes.push(isobmff::make_infe_box(*tid, "hvc1", 1));
     }
     infes.push(isobmff::make_infe_box(cfg.gain_grid_id, "grid", 1));
     infes.push(isobmff::make_infe_box(cfg.tmap_id, "tmap", 0));
@@ -1901,8 +1875,8 @@ fn assemble_bytes(
     // SEPARATE cdsc entry pointing at [primary, tmap]. (Merging tmap into the
     // source entry in-place differs from the reference and makes Android's
     // MediaExtractor refuse the file.) A record already pointing at
-    // [primary, tmap], kept from an earlier conversion, is reused: every Exif
-    // item ends up with exactly one such record.
+    // [primary, tmap], kept from an earlier conversion, is reused: only Exif describing
+    // the primary can acquire this compatibility record.
     let compat = vec![parsed.primary_id, cfg.tmap_id];
     for item in parsed
         .items
@@ -1920,9 +1894,11 @@ fn assemble_bytes(
                 true
             }
         });
-        let describes = output_refs
-            .iter()
-            .any(|reference| reference.rtype == "cdsc" && reference.from == item.item_id);
+        let describes = output_refs.iter().any(|reference| {
+            reference.rtype == "cdsc"
+                && reference.from == item.item_id
+                && reference.to.contains(&parsed.primary_id)
+        });
         if describes && !has_compat {
             output_refs.push(IrefEntry {
                 rtype: "cdsc".into(),
@@ -2915,13 +2891,12 @@ pub(crate) mod graph_fixture {
         meta[19] = 6.0;
         meta[29] = 200.0;
         meta[32] = 30000.0;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let unique = format!(
             "xdremux_test_reference_graph_{}_{}.heic",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock is after the Unix epoch")
-                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let tmp = std::env::temp_dir().join(unique);
         write_lhdr_iso_output(
@@ -3736,11 +3711,13 @@ mod tests {
                 image("grid", 8, true, vec![]),
                 exif(vec![1, 2]),
                 xmp("xmp", vec![1]),
+                exif(vec![2]),
             ],
             OppoCompat::Off,
         ));
         let tmap = only_item(&meta, "tmap");
         assert_eq!(describes(&meta, 3), vec![vec![1, 2], vec![1, tmap]]);
+        assert_eq!(describes(&meta, 5), vec![vec![2]]);
         // A packet describing something else is not the gain map's business.
         assert_eq!(describes(&meta, 4), vec![vec![1]]);
         let hdrgm = item_named(&meta, "hdrgm-xmp").expect("gain-map XMP is written");
@@ -4346,11 +4323,16 @@ mod tests {
     #[test]
     #[cfg(all(xdremux_hevc_x265, not(target_env = "ohos")))]
     fn uhdr_gain_map_sampling_in_written_heic() {
-        let source = transform_source(None, &[]);
+        let source = transform_source(Some(6), &[(Transform(IMIR, 0), true)]);
         let jpeg = crate::uhdr_jpeg::IDENTITY_GAINMAP_JPEG;
         let default = write_uhdr_fixture(&source, jpeg, "default420");
         assert!(isobmff::has_lossy_iso_gainmap_420(&default));
 
+        let primary = isobmff::parse_source_meta(&default).unwrap();
+        assert_eq!(
+            transform_chain(&primary, primary.primary_id),
+            vec![(Transform(IMIR, 0), true), (Transform(IROT, 0), true)]
+        );
         let tmp = unique_temp("full444");
         write_uhdr_iso_output_with_color_space(
             &source,
@@ -4364,6 +4346,19 @@ mod tests {
         )
         .unwrap();
         let full = std::fs::read(&tmp).unwrap();
+        let plan = crate::pipeline::plan_output(
+            tmp.to_str().unwrap(),
+            r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#,
+        );
+        assert_eq!(plan["convertible"], false, "{plan}");
+        assert!(
+            plan["convertError"].as_str().unwrap().contains("4:4:4"),
+            "{plan}"
+        );
+        let error = write_iso_oppo_compat_bytes(&full, OppoCompat::On)
+            .err()
+            .unwrap();
+        assert_eq!(error, plan["convertError"].as_str().unwrap());
         std::fs::remove_file(tmp).unwrap();
         let meta = isobmff::parse_source_meta(&full).unwrap();
         let (_, gain) = isobmff::primary_tone_map(&meta).unwrap();
