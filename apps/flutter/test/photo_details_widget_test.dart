@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/file_action_service.dart';
 import 'package:xdremux/services/photo_execution.dart';
 import 'package:xdremux/widgets/photo_details_content.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
@@ -520,10 +521,15 @@ void main() {
       expect(item.redoPending, isTrue);
       expect(item.redoResultPath, previousOutput);
 
+      // The share action hides on platforms without a file share sheet
+      // (Linux), so expectations follow the same gate as the widget.
+      final shareMatcher = FileActionService.canShareFiles
+          ? findsOneWidget
+          : findsNothing;
       expect(find.text('待重做'), findsOneWidget);
       expect(find.text('上次成品'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
-      expect(find.text('分享'), findsOneWidget);
+      expect(find.text('分享'), shareMatcher);
       expect(find.text('保存'), findsOneWidget);
       expect(find.text('重新转换'), findsOneWidget);
       expect(find.text('转换这张'), findsNothing);
@@ -533,17 +539,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('上次成品'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
-      expect(find.text('分享'), findsOneWidget);
+      expect(find.text('分享'), shareMatcher);
       expect(find.text('保存'), findsNothing);
 
       item.status = QueueItemStatus.pending;
       host.notify();
       await tester.pumpAndSettle();
       expect(find.text('保存'), findsOneWidget);
-      await tester.ensureVisible(find.text('分享'));
-      await tester.tap(find.text('分享'));
-      await tester.pumpAndSettle();
-      expect(host.sharedIds, [item.id]);
+      if (FileActionService.canShareFiles) {
+        await tester.ensureVisible(find.text('分享'));
+        await tester.tap(find.text('分享'));
+        await tester.pumpAndSettle();
+        expect(host.sharedIds, [item.id]);
+      }
     },
   );
 
@@ -630,11 +638,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('重新转换'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
-      expect(find.text('分享'), findsOneWidget);
+      expect(
+        find.text('分享'),
+        FileActionService.canShareFiles ? findsOneWidget : findsNothing,
+      );
       expect(find.text('保存'), findsOneWidget);
-      await tester.tap(find.text('分享'));
-      await tester.pumpAndSettle();
-      expect(host.sharedIds, [item.id]);
+      if (FileActionService.canShareFiles) {
+        await tester.tap(find.text('分享'));
+        await tester.pumpAndSettle();
+        expect(host.sharedIds, [item.id]);
+      }
       await tester.tap(find.text('重新转换'));
       await tester.pumpAndSettle();
       expect(host.reconvertedIds, [item.id]);

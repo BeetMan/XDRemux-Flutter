@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
+import 'package:xdremux/services/file_action_service.dart';
 
 void main() {
   setUp(CheckpointService.resetForTesting);
@@ -339,7 +340,10 @@ void main() {
         expect(find.text('实际结果'), findsOneWidget);
         expect(find.textContaining('单文件'), findsWidgets);
         expect(find.text('重新转换'), findsWidgets);
-        expect(find.text('分享'), findsOneWidget);
+        expect(
+          find.text('分享'),
+          FileActionService.canShareFiles ? findsOneWidget : findsNothing,
+        );
         await closeDetails(tester);
 
         // Restart the app in place only after the serialized checkpoint write

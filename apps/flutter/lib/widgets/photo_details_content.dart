@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../models/xiaomi_private_details.dart';
+import '../services/file_action_service.dart';
 import '../services/hardware_encoder.dart';
 import '../services/output_export_service.dart';
 import '../services/photo_execution.dart';
@@ -1007,7 +1008,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                   icon: const Icon(Icons.folder_open, size: 18),
                   label: Text(t('定位', 'Reveal')),
                 ),
-              if (canUseResult)
+              if (canUseResult && FileActionService.canShareFiles)
                 OutlinedButton.icon(
                   onPressed: () => widget.host.shareOutputForItem(item),
                   icon: const Icon(Icons.share, size: 18),

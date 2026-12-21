@@ -5057,8 +5057,10 @@ class HomePageState extends State<HomePage>
     } else if (Platform.isMacOS) {
       Process.run('open', ['-R', path]);
     } else if (Platform.isLinux) {
-      // Open containing directory
-      Process.run('xdg-open', [File(path).parent.path]);
+      // Open containing directory. Goes through FileActionService because
+      // xdg-open never returns on desktops it does not know (Hyprland);
+      // gio open there returns right after dbus activation.
+      FileActionService.openFile(File(path).parent.path);
     } else if (Platform.isAndroid || Platform.isIOS) {
       // Mobile: open file with system default app (Gallery/file viewer).
       FileActionService.openFile(path).then((ok) {
@@ -5615,7 +5617,7 @@ class HomePageState extends State<HomePage>
                     subtitle: Text(_galleryAlbumSubtitle(item)),
                     onTap: () => Navigator.pop(ctx, _OutputAction.save),
                   ),
-                if (canUseOutput)
+                if (canUseOutput && FileActionService.canShareFiles)
                   ListTile(
                     leading: const Icon(Icons.share),
                     title: Text(
