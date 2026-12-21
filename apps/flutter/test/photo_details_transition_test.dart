@@ -325,6 +325,17 @@ void main() {
     return homeState(tester).queueItems;
   }
 
+  File motionSample() {
+    final candidates = [
+      File('integration_test/assets/motion1.jpg'),
+      File('apps/flutter/integration_test/assets/motion1.jpg'),
+    ];
+    return candidates.firstWhere(
+      (file) => file.existsSync(),
+      orElse: () => candidates.first,
+    );
+  }
+
   Finder card(QueueItem item) => find.byKey(photoDetailsCardKey(item.id));
   Finder cardImage(QueueItem item) => find.descendant(
     of: card(item),
@@ -771,9 +782,7 @@ void main() {
   ) async {
     final temp = await makeTemp(tester, 'xdremux-b5-running-');
     addTearDown(() => temp.delete(recursive: true));
-    final sample = File(
-      '/agent/repos/XDRemux-Flutter/apps/flutter/integration_test/assets/motion1.jpg',
-    );
+    final sample = motionSample();
     expect(sample.existsSync(), isTrue);
     final input = await tester.runAsync(() async {
       final dest = File('${temp.path}/in/motion1.jpg');
@@ -1015,9 +1024,7 @@ void main() {
     (tester) async {
       final temp = await makeTemp(tester, 'xdremux-b5-invisible-');
       addTearDown(() => temp.delete(recursive: true));
-      final sample = File(
-        '/agent/repos/XDRemux-Flutter/apps/flutter/integration_test/assets/motion1.jpg',
-      );
+      final sample = motionSample();
       expect(sample.existsSync(), isTrue);
       final input = await tester.runAsync(() async {
         final dest = File('${temp.path}/in/motion1.jpg');
@@ -1171,5 +1178,51 @@ void main() {
     expect(during.dy, closeTo(before.dy, 0.5));
     await gesture.up();
     await tester.pump();
+  });
+
+  testWidgets('early details dismiss does not block later conversion', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-early-dismiss-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 2,
+      size: const Size(1024, 800),
+    );
+    await tester.tap(card(items.first));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(PhotoDetailsSession), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump();
+    expect(find.byType(PhotoDetailsSession), findsNothing);
+    expect(homeState(tester).photoPlanRefreshInProgress, isFalse);
+    final retryItem = homeState(tester).queueItems.last;
+    retryItem.status = QueueItemStatus.failed;
+    tester.element(find.byType(HomePage)).markNeedsBuild();
+    await tester.pump();
+    expect(find.byTooltip('重新尝试'), findsWidgets);
+    await tester.tap(find.byTooltip('重新尝试').first);
+    await tester.pump();
+    final confirm = find.byType(AlertDialog);
+    if (tester.any(confirm)) {
+      await tester.tap(
+        find.descendant(of: confirm, matching: find.byType(FilledButton)),
+      );
+      await tester.pump();
+    }
+    await pumpReal(tester, const Duration(milliseconds: 120));
+    expect(
+      homeState(tester).isProcessing ||
+          retryItem.status == QueueItemStatus.running ||
+          retryItem.status == QueueItemStatus.converted ||
+          retryItem.status == QueueItemStatus.failed &&
+              retryItem.errorMessage != null,
+      isTrue,
+    );
   });
 }

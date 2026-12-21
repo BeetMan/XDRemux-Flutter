@@ -6942,22 +6942,32 @@ class HomePageState extends State<HomePage>
       ),
     );
     Navigator.of(context).push(route);
+    var refreshStarted = false;
+    void startRefresh() {
+      if (refreshStarted) return;
+      refreshStarted = true;
+      unawaited(_refreshPlansAfterDetailsOpen(item.id, generation));
+    }
+
+    void refreshWhenSettled(AnimationStatus status) {
+      if (status != AnimationStatus.completed) return;
+      route.animation?.removeStatusListener(refreshWhenSettled);
+      startRefresh();
+    }
+
     route.completed.whenComplete(() {
       if (!mounted) return;
       _photoDetailsOpen = false;
       _photoDetailsFlight.end();
+      route.animation?.removeStatusListener(refreshWhenSettled);
+      if (generation == _photoDetailsGeneration && !refreshStarted) {
+        startRefresh();
+      }
       _restorePhotoDetailsFocus();
     });
-    void refreshWhenSettled(AnimationStatus status) {
-      if (status != AnimationStatus.completed) return;
-      route.animation?.removeStatusListener(refreshWhenSettled);
-      unawaited(_refreshPlansAfterDetailsOpen(item.id, generation));
-    }
 
     if (reduceMotion || route.animation?.status == AnimationStatus.completed) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(_refreshPlansAfterDetailsOpen(item.id, generation));
-      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => startRefresh());
     } else {
       route.animation?.addStatusListener(refreshWhenSettled);
     }
@@ -6976,13 +6986,12 @@ class HomePageState extends State<HomePage>
       if (mounted) setState(() => _photoPlanRefreshInProgress = false);
       return;
     }
-    if (!mounted || generation != _photoDetailsGeneration) return;
+    if (!mounted) return;
+    if (generation != _photoDetailsGeneration) return;
     setState(() => _photoPlanRefreshInProgress = true);
     await Future<void>.value();
-    if (!mounted || generation != _photoDetailsGeneration) {
-      if (mounted) setState(() => _photoPlanRefreshInProgress = false);
-      return;
-    }
+    if (!mounted) return;
+    if (generation != _photoDetailsGeneration) return;
     _validateOutputPlans();
     if (!mounted) return;
     setState(() => _photoPlanRefreshInProgress = false);
