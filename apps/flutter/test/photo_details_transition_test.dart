@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:xdremux/services/photo_details_service.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 import 'package:xdremux/widgets/photo_details_route.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
+import 'package:xdremux/widgets/queue_progress_bar.dart';
 
 final Uint8List _pngA = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -804,8 +806,10 @@ void main() {
     });
     QueuePhotoThumbnail.cache[input!.path] = _pngA;
     await pumpApp(tester, temp);
-    await dropFiles(tester, [input.path], 1);
-    final item = homeState(tester).queueItems.single;
+    final other = await writeJpeg(tester, '${temp.path}/in/still.jpg');
+    await dropFiles(tester, [input.path, other.path], 2);
+    final item = homeState(tester).queueItems.first;
+    final sibling = homeState(tester).queueItems.last;
     await openCard(tester, item);
     await tester.pump(const Duration(milliseconds: 320));
     expect(find.text('转换这张'), findsOneWidget);
@@ -820,19 +824,32 @@ void main() {
     }
     await pumpReal(tester, const Duration(milliseconds: 80));
     expect(
-      homeState(tester).isProcessing ||
-          homeState(tester).queueItems.single.status == QueueItemStatus.running,
+      homeState(tester).isProcessing || item.status == QueueItemStatus.running,
       isTrue,
     );
+    // One real timer tick updates the running card, not the entire list.
+    final idle = find.descendant(
+      of: card(sibling),
+      matching: find.byType(MobileQueueCard),
+    );
+    final idleWidget = tester.widget<MobileQueueCard>(idle);
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(item.status, QueueItemStatus.running);
+    final bar = tester.widget<QueueProgressBar>(
+      find.descendant(of: card(item), matching: find.byType(QueueProgressBar)),
+    );
+    expect(bar.itemId, item.id);
+    expect(bar.progress, isNotNull);
+    expect(bar.progress, item.progress);
+    expect(tester.widget<MobileQueueCard>(idle), same(idleWidget));
     await closeDetails(tester, settle: false);
     await tester.pump(const Duration(milliseconds: 260));
     expect(
-      homeState(tester).isProcessing ||
-          homeState(tester).queueItems.single.status == QueueItemStatus.running,
+      homeState(tester).isProcessing || item.status == QueueItemStatus.running,
       isTrue,
     );
-    await openCard(tester, homeState(tester).queueItems.single);
-    expect(homeState(tester).queueItems.single.status, QueueItemStatus.running);
+    await openCard(tester, item);
+    expect(item.status, QueueItemStatus.running);
     await closeDetails(tester);
     expect(tester.takeException(), isNull);
   });
@@ -1371,4 +1388,288 @@ void main() {
       expect(find.byType(PhotoDetailsSession), findsNothing);
     }
   });
+  double cardOpacity(WidgetTester tester, QueueItem item) => tester
+      .widget<Opacity>(
+        find.ancestor(of: card(item), matching: find.byType(Opacity)).first,
+      )
+      .opacity;
+
+  for (final narrow in [true, false]) {
+    testWidgets(
+      'queue motion: entry and removal retain photo identity (narrow=$narrow)',
+      (tester) async {
+        final temp = await makeTemp(tester, 'queue-shift-');
+        addTearDown(() => temp.delete(recursive: true));
+        final items = await seedQueue(
+          tester,
+          temp,
+          count: 3,
+          size: narrow ? const Size(390, 920) : const Size(1024, 800),
+        );
+        final next = items[1];
+        final initial = cardOpacity(tester, next);
+        await tester.pump(const Duration(milliseconds: 75));
+        expect(cardOpacity(tester, next), inExclusiveRange(initial, 1.0));
+        await tester.pumpAndSettle();
+        await openCard(tester, next);
+        await closeDetails(tester);
+        await tester.pumpAndSettle();
+        final before = tester.getTopLeft(card(next));
+        final target = tester.getTopLeft(card(items.first));
+        final state = tester.state<QueuePhotoThumbnailState>(cardImage(next));
+        if (narrow) {
+          await tester.tap(
+            find.descendant(
+              of: card(items.first),
+              matching: find.byTooltip('项目操作'),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('移出队列'));
+        } else {
+          await tester.tap(
+            find.descendant(
+              of: card(items.first),
+              matching: find.byTooltip('移出队列'),
+            ),
+          );
+        }
+        await tester.pump();
+        await tester.pump();
+        expect(homeState(tester).queueItems.map((x) => x.id), [
+          next.id,
+          items.last.id,
+        ]);
+        expect(
+          tester.getTopLeft(card(next)),
+          offsetMoreOrLessEquals(before, epsilon: 1),
+        );
+        await tester.pump(const Duration(milliseconds: 65));
+        final mid = tester.getTopLeft(card(next));
+        expect(
+          (mid - target).distance,
+          inExclusiveRange(0, (before - target).distance),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(card(next)),
+          offsetMoreOrLessEquals(target, epsilon: 1),
+        );
+        expect(
+          tester.state<QueuePhotoThumbnailState>(cardImage(next)),
+          same(state),
+        );
+        expect(cardOpacity(tester, next), 1);
+        if (narrow) {
+          expect(
+            tester
+                .widget<MobileQueueCard>(find.byType(MobileQueueCard).first)
+                .isSelected,
+            isTrue,
+          );
+        }
+        await openCard(tester, next);
+        await closeDetails(tester);
+      },
+    );
+  }
+
+  testWidgets('queue motion: reduced motion skips entry and removal', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'queue-immediate-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 2,
+      size: const Size(1024, 800),
+      disableAnimations: true,
+    );
+    final target = tester.getTopLeft(card(items.first));
+    expect(cardOpacity(tester, items.last), 1);
+    await tester.tap(find.byTooltip('移出队列').first);
+    await tester.pump();
+    expect(tester.getTopLeft(card(items.last)), target);
+    expect(homeState(tester).queueItems.single.id, items.last.id);
+  });
+
+  testWidgets(
+    'queue motion: bulk intake stays lazy and scrolling does not replay entry',
+    (tester) async {
+      final temp = await makeTemp(tester, 'queue-bulk-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(tester, temp, count: 16);
+      expect(card(items.last), findsNothing);
+      expect(cardOpacity(tester, items.first), 1);
+      final list = find
+          .ancestor(of: card(items.first), matching: find.byType(Scrollable))
+          .first;
+      final scroll = tester.state<ScrollableState>(list).position;
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pump();
+      expect(card(items.first), findsNothing);
+      expect(cardOpacity(tester, items.last), 1);
+      scroll.jumpTo(0);
+      await tester.pump();
+      expect(cardOpacity(tester, items.first), 1);
+    },
+  );
+  testWidgets(
+    'queue motion: hover and keyboard activate only the focused card',
+    (tester) async {
+      final temp = await makeTemp(tester, 'queue-focus-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 2,
+        size: const Size(1024, 800),
+      );
+      await tester.pumpAndSettle();
+      Border? outline(QueueItem item) {
+        final box = tester.widget<DecoratedBox>(
+          find
+              .ancestor(of: card(item), matching: find.byType(DecoratedBox))
+              .first,
+        );
+        return (box.decoration as BoxDecoration).border as Border?;
+      }
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(card(items.last)));
+      await tester.pumpAndSettle();
+      expect(outline(items.last)?.top.width, 1);
+      expect(outline(items.first), isNull);
+      await mouse.moveTo(const Offset(1, 1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      Focus.of(tester.element(card(items.last))).requestFocus();
+      await tester.pumpAndSettle();
+      expect(
+        Focus.of(tester.element(card(items.last))).hasPrimaryFocus,
+        isTrue,
+      );
+      expect(outline(items.last)?.top.width, 2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        items.last.id,
+      );
+      await closeDetails(tester);
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+    },
+  );
+  for (final width in [390, 1024]) {
+    testWidgets('queue motion: no first-frame jump at end of scroll $width', (
+      tester,
+    ) async {
+      final temp = await makeTemp(tester, 'queue-tail-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 10,
+        size: Size(width.toDouble(), 800),
+      );
+      await tester.pumpAndSettle();
+      final scroll = tester
+          .state<ScrollableState>(
+            find
+                .ancestor(
+                  of: card(items.first),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final last = items.last;
+      final prev = items[items.length - 2];
+      final start = tester.getTopLeft(card(last));
+
+      homeState(tester).removeQueueItem(prev.id);
+      await tester.pump();
+      final first = tester.getTopLeft(card(last));
+      await tester.pumpAndSettle();
+      expect(first, offsetMoreOrLessEquals(start, epsilon: 1));
+      expect(tester.getTopLeft(card(last)).dy, closeTo(start.dy, 1));
+      expect(homeState(tester).queueItems.last.id, last.id);
+    });
+  }
+
+  testWidgets(
+    'queue motion: clear completed restores a kept-alive offscreen card',
+    (tester) async {
+      final temp = await makeTemp(tester, 'queue-focused-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 15,
+        size: const Size(1024, 800),
+      );
+      final survivor = items.last;
+      for (final item in items.take(items.length - 1)) {
+        item.status = QueueItemStatus.skippedExisting;
+      }
+      survivor.status = QueueItemStatus.failed;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pumpAndSettle();
+      final target = tester.getTopLeft(card(items.first));
+      final scroll = tester
+          .state<ScrollableState>(
+            find
+                .ancestor(
+                  of: card(items.first),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final details = find.descendant(
+        of: card(survivor),
+        matching: find.byIcon(Icons.info_outline),
+      );
+      final strategy = FocusManager.instance.highlightStrategy;
+      FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.alwaysTraditional;
+      addTearDown(() => FocusManager.instance.highlightStrategy = strategy);
+      final focus = Focus.of(tester.element(details));
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(card(items.first), findsOneWidget);
+      await tester.tap(find.text('清除已完成'));
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(homeState(tester).queueItems.single.id, survivor.id);
+      expect(
+        tester.getTopLeft(card(survivor)),
+        offsetMoreOrLessEquals(target, epsilon: 1),
+      );
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        survivor.id,
+      );
+      await closeDetails(tester);
+    },
+  );
 }

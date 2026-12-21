@@ -51,7 +51,9 @@ import 'widgets/photo_conversion_options.dart';
 import 'widgets/photo_details_content.dart';
 import 'widgets/photo_details_route.dart';
 import 'widgets/photo_output_summary.dart';
+import 'widgets/queue_card_motion.dart';
 import 'widgets/queue_photo_labels.dart';
+import 'widgets/queue_progress_bar.dart';
 import 'widgets/queue_photo_thumbnail.dart';
 import 'widgets/codec_diagnostics_tile.dart';
 import 'services/codec_diagnostics.dart';
@@ -576,7 +578,11 @@ class HomePageState extends State<HomePage>
   int _currentConcurrency = 0;
   bool _isProcessing = false;
   final List<_PreflightIssue> _preflightIssues = <_PreflightIssue>[];
-  int? _selectedIndex;
+  String? _selectedItemId;
+  final _enteringCards = <String>{};
+  final _cardShifts = <String, Offset>{};
+  final _cardUpdates = <String, ValueNotifier<int>>{};
+  final _progressUpdates = ValueNotifier<int>(0);
   Timer? _progressTimer;
   final GlobalKey _rootKey = GlobalKey();
 
@@ -602,8 +608,8 @@ class HomePageState extends State<HomePage>
   @override
   bool get photoPlanRefreshInProgress => _photoPlanRefreshInProgress;
 
-  String _photoCardSlot(String itemId) {
-    final compact = MediaQuery.sizeOf(context).width < 600;
+  String _photoCardSlot(String itemId, {bool? narrow}) {
+    final compact = narrow ?? (MediaQuery.sizeOf(context).width < 600);
     return compact ? '$itemId-narrow' : '$itemId-wide';
   }
 
@@ -622,6 +628,10 @@ class HomePageState extends State<HomePage>
     _photoCardImageKeys.remove('$itemId-narrow');
     _photoCardImageKeys.remove('$itemId-wide');
     _photoCardFocusNodes.remove(itemId)?.dispose();
+    _cardUpdates.remove(itemId)?.dispose();
+    _enteringCards.remove(itemId);
+    _cardShifts.remove(itemId);
+    if (_selectedItemId == itemId) _selectedItemId = null;
   }
 
   FocusNode _photoCardFocusNode(String itemId) =>
@@ -1109,6 +1119,10 @@ class HomePageState extends State<HomePage>
     _shareSubscription?.cancel();
     _captureFocusNode.dispose();
     _queueRevision.dispose();
+    _progressUpdates.dispose();
+    for (final updates in _cardUpdates.values) {
+      updates.dispose();
+    }
     _photoDetailsFlight.dispose();
     for (final node in _photoCardFocusNodes.values) {
       node.dispose();
@@ -2079,7 +2093,7 @@ class HomePageState extends State<HomePage>
             unsupportedPortraitFiles.add(item);
           }
         }
-        _queue.add(item);
+        _appendPhoto(item, stillFiles.length);
         existing.add(effectivePath);
         added++;
       } catch (e) {
@@ -3394,17 +3408,15 @@ class HomePageState extends State<HomePage>
       1,
       4,
     );
-    _currentConcurrency = concurrency;
+    if (mounted) setState(() => _currentConcurrency = concurrency);
 
     // Single batch-level progress timer.
-    _startProgressTimer(concurrency);
+    _startProgressTimer();
 
     void finishIfDone() => _finishActiveRoundIfDone();
 
     void scheduleNext() {
       if (!mounted || !_isProcessing) return;
-      setState(() {});
-
       if (!round.cancelRequested) {
         final slots = concurrency - schedule.runningCount;
         for (final itemId in schedule.dispatch(slots)) {
@@ -3419,6 +3431,7 @@ class HomePageState extends State<HomePage>
           item.errorMessage = null;
           _currentFileName = item.fileName;
           _activeConversions++;
+          _notifyCardUpdate(item);
           final conversion = _convertOne(item.id, task).catchError((
             Object error,
           ) {
@@ -3525,6 +3538,7 @@ class HomePageState extends State<HomePage>
       }
     }
     _activeRound?.recordOutcome(item.id, item.status);
+    _notifyCardUpdate(item);
     _updateCheckpointForItem(item);
   }
 
@@ -3602,7 +3616,6 @@ class HomePageState extends State<HomePage>
         item.errorMessage = reason;
         item.finishedAt = DateTime.now();
         item.progress = null;
-        if (mounted) setState(() {});
         _recordExecutionOutcome(
           item,
           task,
@@ -3646,7 +3659,6 @@ class HomePageState extends State<HomePage>
             XdRemuxFFI.progressEnd(item.progressHandle);
             item.progressHandle = 0;
           }
-          if (mounted) setState(() {});
           _recordExecutionOutcome(
             item,
             task,
@@ -3667,7 +3679,6 @@ class HomePageState extends State<HomePage>
             XdRemuxFFI.progressEnd(item.progressHandle);
             item.progressHandle = 0;
           }
-          if (mounted) setState(() {});
           _recordExecutionOutcome(
             item,
             task,
@@ -3709,7 +3720,6 @@ class HomePageState extends State<HomePage>
         }
         item.finishedAt = DateTime.now();
         item.progress = null;
-        if (mounted) setState(() {});
         _recordExecutionOutcome(
           item,
           task,
@@ -3771,7 +3781,6 @@ class HomePageState extends State<HomePage>
           XdRemuxFFI.progressEnd(item.progressHandle);
           item.progressHandle = 0;
         }
-        if (mounted) setState(() {});
         _recordExecutionOutcome(
           item,
           task,
@@ -3792,7 +3801,6 @@ class HomePageState extends State<HomePage>
           XdRemuxFFI.progressEnd(item.progressHandle);
           item.progressHandle = 0;
         }
-        if (mounted) setState(() {});
         _recordExecutionOutcome(
           item,
           task,
@@ -4132,7 +4140,6 @@ class HomePageState extends State<HomePage>
     }
     item.finishedAt = DateTime.now();
     item.progress = null;
-    if (mounted) setState(() {});
 
     // M6: Update checkpoint after each file completes
     _recordExecutionOutcome(item, task, extraOutputPaths: writtenMotionVideos);
@@ -4247,14 +4254,19 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  /// Single batch-level progress timer. With concurrency=1, reads the Rust
-  /// tile-level progress buffer for the sole running item. With higher
-  /// concurrency, estimates progress from elapsed time (the global buffer
-  /// is shared by all concurrent conversions and would be garbled).
-  /// Single batch-level progress timer. Every running item reports its real
-  /// Rust tile progress through its own handle, so per-file bars are accurate
-  /// in both single and concurrent modes.
-  void _startProgressTimer(int concurrency) {
+  // Dispatch, completion and tile progress do not invalidate sibling cards.
+  // Round boundaries and queue edits still refresh the whole page.
+  void _notifyCardUpdate(QueueItem item, {bool progressOnly = false}) {
+    if (!mounted) return;
+    final updates = _cardUpdates[item.id];
+    if (updates != null) updates.value++;
+    _progressUpdates.value++;
+    if (!progressOnly || _photoDetailsFlight.itemId == item.id) {
+      _queueRevision.value++;
+    }
+  }
+
+  void _startProgressTimer() {
     _progressTimer?.cancel();
     _progressTimer = Timer.periodic(const Duration(milliseconds: 150), (_) {
       if (!mounted || !_isProcessing) return;
@@ -4274,15 +4286,16 @@ class HomePageState extends State<HomePage>
                 progressHandle: item.progressHandle,
               ),
             );
-            item.progress = (
+            final next = (
               stage: progress.stage,
               current: progress.current,
               total: progress.total,
             );
+            if (next == item.progress) continue;
+            item.progress = next;
+            _notifyCardUpdate(item, progressOnly: true);
           }
         }
-        _updateStatusText();
-        setState(() {});
         // Sync progress to the foreground service notification.
         final round = _activeRound;
         final done = round?.stats.finished ?? _convertedCount + _skippedCount;
@@ -4580,13 +4593,78 @@ class HomePageState extends State<HomePage>
     return message;
   }
 
+  // Limit entrance feedback to small intakes. Restored items bypass this path.
+  void _appendPhoto(QueueItem item, int intakeSize) {
+    _queue.add(item);
+    if (intakeSize <= 8) _enteringCards.add(item.id);
+  }
+
+  // Capture only mounted slots before removal. List rows have varying heights,
+  // whereas grid cells can move between rows into a previous cell's position.
+  void _prepareCardShifts(Set<String> removed) {
+    if (removed.isEmpty || reduceQueueMotion(context)) return;
+    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final slots = <int, Offset>{};
+    ScrollPosition? scroll;
+    var removedHeight = 0.0;
+    var removedCount = 0;
+    for (var i = 0; i < _queue.length; i++) {
+      final id = _queue[i].id;
+      final removing = removed.contains(id);
+      if (removing) removedCount++;
+      final slot = _photoCardSlot(id, narrow: narrow);
+      final card = _photoCardKeys[slot]?.currentContext;
+      final box = card?.findRenderObject();
+      if (card == null || box is! RenderBox || !box.attached || !box.hasSize) {
+        continue;
+      }
+      // A focused InkWell can outlive its painted slot in the sliver cache.
+      final position = box.localToGlobal(Offset.zero);
+      if (!position.isFinite) continue;
+      scroll ??= Scrollable.of(card).position;
+      slots[i] = position;
+      if (removing) {
+        removedHeight += box.size.height + _queueRowGap;
+      } else if (removedCount > 0) {
+        final target = slots[i - removedCount];
+        if (narrow) {
+          _cardShifts[id] = Offset(0, removedHeight);
+        } else if (target != null) {
+          _cardShifts[id] = position - target;
+        }
+      }
+    }
+
+    // At the end of the queue the viewport itself moves as the scroll extent
+    // shrinks. Subtract that movement, including for cards before the deletion.
+    if (scroll == null || scroll.pixels <= 0) return;
+    if (!narrow) {
+      final last = slots[_queue.length - 1];
+      final newLast = slots[_queue.length - 1 - removedCount];
+      if (last == null || newLast == null) return;
+      removedHeight = last.dy - newLast.dy;
+    }
+    final correction = (removedHeight - scroll.extentAfter).clamp(
+      0.0,
+      scroll.pixels,
+    );
+    if (correction == 0) return;
+    for (final i in slots.keys) {
+      final id = _queue[i].id;
+      _cardShifts[id] =
+          (_cardShifts[id] ?? Offset.zero) - Offset(0, correction);
+    }
+  }
+
   void _clearQueue() {
     if (!_canEditQueue) return;
     final removedPaths = _queue.map((item) => item.inputPath).toList();
     final oldCheckpoint = _checkpoint;
     setState(() {
+      for (final item in _queue) {
+        _forgetPhotoCard(item.id);
+      }
       _queue.clear();
-      _selectedIndex = null;
       _statusText = t('就绪', 'Ready');
       _currentFileName = '';
     });
@@ -4600,26 +4678,24 @@ class HomePageState extends State<HomePage>
 
   void _clearCompleted() {
     if (!_canEditQueue) return;
-    final removedPaths = <String>{};
-    setState(() {
-      _queue.removeWhere((item) {
-        final matches =
-            item.status == QueueItemStatus.converted ||
+    final removed = {
+      for (final item in _queue)
+        if (item.status == QueueItemStatus.converted ||
             item.status == QueueItemStatus.skippedExisting ||
-            item.status == QueueItemStatus.skippedPolicy;
-        if (matches) {
-          removedPaths.add(item.inputPath);
-        }
-        return matches;
-      });
-      if (_selectedIndex != null && _selectedIndex! >= _queue.length) {
-        _selectedIndex = _queue.isEmpty ? null : _queue.length - 1;
+            item.status == QueueItemStatus.skippedPolicy)
+          item.id: item.inputPath,
+    };
+    _prepareCardShifts(removed.keys.toSet());
+    setState(() {
+      _queue.removeWhere((item) => removed.containsKey(item.id));
+      for (final id in removed.keys) {
+        _forgetPhotoCard(id);
       }
       if (_queue.isEmpty) {
         _statusText = t('就绪', 'Ready');
       }
     });
-    _releaseQueueInputs(removedPaths);
+    _releaseQueueInputs(removed.values.toSet());
   }
 
   void _retryFailed() {
@@ -4651,13 +4727,9 @@ class HomePageState extends State<HomePage>
   void _removeItem(int index) {
     if (!_canEditQueue) return;
     final removed = _queue[index];
+    _prepareCardShifts({removed.id});
     setState(() {
       _queue.removeAt(index);
-      if (_selectedIndex != null) {
-        if (_selectedIndex! >= _queue.length) {
-          _selectedIndex = _queue.isEmpty ? null : _queue.length - 1;
-        }
-      }
       if (_queue.isEmpty) {
         _statusText = t('就绪', 'Ready');
       }
@@ -4914,7 +4986,7 @@ class HomePageState extends State<HomePage>
             unsupportedPortraitFiles.add(item);
           }
         }
-        _queue.add(item);
+        _appendPhoto(item, stillPaths.length);
         existing.add(effectivePath);
         added++;
       } catch (_) {
@@ -5075,7 +5147,7 @@ class HomePageState extends State<HomePage>
       fallbackDir: _androidOutputDir,
       queueId: 'transfer-${input.receiptId}',
     );
-    _queue.add(item);
+    _appendPhoto(item, 1);
     _preflightIssues.clear();
     _validateOutputPlans();
     _updateStatusText();
@@ -5852,9 +5924,16 @@ class HomePageState extends State<HomePage>
   Widget _buildBody(ThemeData theme, bool compact) {
     final content = Column(
       children: [
-        _buildProgressBar(theme),
+        ListenableBuilder(
+          listenable: _progressUpdates,
+          builder: (context, _) => _buildProgressBar(theme),
+        ),
         const Divider(height: 1),
-        if (_queue.isNotEmpty) _buildQueueSummary(theme),
+        if (_queue.isNotEmpty)
+          ListenableBuilder(
+            listenable: _queueRevision,
+            builder: (context, _) => _buildQueueSummary(theme),
+          ),
         Expanded(
           child: Padding(
             padding: EdgeInsets.only(
@@ -5871,7 +5950,11 @@ class HomePageState extends State<HomePage>
                 : _buildQueueView(theme, compact),
           ),
         ),
-        if (_queue.isNotEmpty && !compact) _buildFooter(theme),
+        if (_queue.isNotEmpty && !compact)
+          ListenableBuilder(
+            listenable: _queueRevision,
+            builder: (context, _) => _buildFooter(theme),
+          ),
       ],
     );
     if (_showSidePalette) {
@@ -6725,7 +6808,47 @@ class HomePageState extends State<HomePage>
     );
   }
 
+  static const _queueRowGap = 10.0;
+
+  int? _cardIndex(Key key, {int headerCount = 0}) {
+    if (key is! ValueKey<String>) return null;
+    final index = _queue.indexWhere((item) => item.id == key.value);
+    return index < 0 ? null : index + headerCount;
+  }
+
+  Widget _queueCard(
+    QueueItem item,
+    int index, {
+    required bool narrow,
+    required WidgetBuilder builder,
+  }) {
+    final updates = _cardUpdates.putIfAbsent(item.id, () => ValueNotifier(0));
+    return QueueCardMotion(
+      key: ValueKey(item.id),
+      index: index,
+      entering: _enteringCards.contains(item.id),
+      shift: _cardShifts[item.id] ?? Offset.zero,
+      focusNode: _photoCardFocusNode(item.id),
+      onActivate: () => _handleItemTap(item),
+      narrow: narrow,
+      child: KeyedSubtree(
+        key: photoDetailsCardKey(item.id),
+        child: ListenableBuilder(
+          listenable: updates,
+          builder: (context, _) => builder(context),
+        ),
+      ),
+    );
+  }
+
   Widget _buildQueueView(ThemeData theme, bool compact) {
+    // Offscreen items first built by a later scroll must not replay the intake.
+    if (_enteringCards.isNotEmpty || _cardShifts.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _enteringCards.clear();
+        _cardShifts.clear();
+      });
+    }
     return compact ? _buildMobileQueue(theme) : _buildPhotoGrid(theme);
   }
 
@@ -6733,7 +6856,8 @@ class HomePageState extends State<HomePage>
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
       itemCount: _queue.length + 1,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      findItemIndexCallback: (key) => _cardIndex(key, headerCount: 1),
+      separatorBuilder: (_, _) => const SizedBox(height: _queueRowGap),
       itemBuilder: (context, index) {
         if (index == 0) {
           return Padding(
@@ -6769,47 +6893,39 @@ class HomePageState extends State<HomePage>
 
         final itemIndex = index - 1;
         final item = _queue[itemIndex];
-        return Focus(
-          focusNode: _photoCardFocusNode(item.id),
-          child: QueueCardPressFeedback(
-            narrow: true,
-            builder: (context, child) => child,
-            child: KeyedSubtree(
-              key: photoDetailsCardKey(item.id),
-              child: MobileQueueCard(
-                cardKey: _photoCardKey(item.id),
-                imageKey: _photoCardImageKey(item.id),
-                outputTarget: _config.outputTarget,
-                item: item,
-                plan: photoExecutionPlanForItem(item.id),
-                isSelected: itemIndex == _selectedIndex,
-                onTap: () {
-                  setState(() => _selectedIndex = itemIndex);
-                  _handleItemTap(item);
-                },
-                onDetails: PlatformX.isMobile
-                    ? null
-                    : () => _showPhotoDetails(item),
-                onOutputActions: canUseOutputResult(item)
-                    ? () => unawaited(_showOutputActions(item))
-                    : null,
-                onSendOriginal: TransferBindings.available
-                    ? () => unawaited(sendOriginalForItem(item))
-                    : null,
-                onRetry: () => unawaited(
-                  item.isSuccessful || item.redoPending
-                      ? reconvertQueueItem(item.id)
-                      : convertQueueItem(item.id),
-                ),
-                onRemove: () => _removeItemById(item.id),
-                onMotionModeChanged: (mode) {
-                  if (mode != null) setMotionPhotoModeForItem(item.id, mode);
-                },
-                onAppleLiveModeChanged: (mode) {
-                  if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
-                },
-              ),
+        return _queueCard(
+          item,
+          itemIndex,
+          narrow: true,
+          builder: (context) => MobileQueueCard(
+            cardKey: _photoCardKey(item.id),
+            imageKey: _photoCardImageKey(item.id),
+            outputTarget: _config.outputTarget,
+            item: item,
+            plan: photoExecutionPlanForItem(item.id),
+            isSelected: item.id == _selectedItemId,
+            onTap: () => _handleItemTap(item),
+            onDetails: PlatformX.isMobile
+                ? null
+                : () => _showPhotoDetails(item),
+            onOutputActions: canUseOutputResult(item)
+                ? () => unawaited(_showOutputActions(item))
+                : null,
+            onSendOriginal: TransferBindings.available
+                ? () => unawaited(sendOriginalForItem(item))
+                : null,
+            onRetry: () => unawaited(
+              item.isSuccessful || item.redoPending
+                  ? reconvertQueueItem(item.id)
+                  : convertQueueItem(item.id),
             ),
+            onRemove: () => _removeItemById(item.id),
+            onMotionModeChanged: (mode) {
+              if (mode != null) setMotionPhotoModeForItem(item.id, mode);
+            },
+            onAppleLiveModeChanged: (mode) {
+              if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
+            },
           ),
         );
       },
@@ -6846,57 +6962,48 @@ class HomePageState extends State<HomePage>
             childAspectRatio: 0.9,
           ),
           itemCount: _queue.length,
+          findChildIndexCallback: _cardIndex,
           itemBuilder: (context, index) {
             final item = _queue[index];
-            return Focus(
-              focusNode: _photoCardFocusNode(item.id),
-              child: QueueCardPressFeedback(
-                narrow: false,
-                builder: (context, child) => child,
-                child: KeyedSubtree(
-                  key: photoDetailsCardKey(item.id),
-                  child: _PhotoCard(
-                    cardKey: _photoCardKey(item.id),
-                    imageKey: _photoCardImageKey(item.id),
-                    outputTarget: _config.outputTarget,
-                    item: item,
-                    plan: photoExecutionPlanForItem(item.id),
-                    isSelected: index == _selectedIndex,
-                    onTap: () {
-                      setState(() => _selectedIndex = index);
-                      _handleItemTap(item);
-                    },
-                    onRevealInput: () => _revealInExplorer(item.inputPath),
-                    onRevealOutput: () {
-                      if (Platform.isAndroid ||
-                          Platform.isIOS ||
-                          Platform.isMacOS ||
-                          PlatformX.isOhos) {
-                        _showOutputActions(item);
-                      } else {
-                        _revealInExplorer(resultOutputPathFor(item));
-                      }
-                    },
-                    onSendOriginal: TransferBindings.available
-                        ? () => unawaited(sendOriginalForItem(item))
-                        : null,
-                    onRetry: () => unawaited(
-                      item.isSuccessful || item.redoPending
-                          ? reconvertQueueItem(item.id)
-                          : convertQueueItem(item.id),
-                    ),
-                    onRemove: () => _removeItemById(item.id),
-                    onMotionModeChanged: (mode) {
-                      if (mode != null)
-                        setMotionPhotoModeForItem(item.id, mode);
-                    },
-                    onAppleLiveModeChanged: (mode) {
-                      if (mode != null)
-                        setAppleLivePhotoModeForItem(item.id, mode);
-                    },
-                    onDetails: () => _showPhotoDetails(item),
-                  ),
+            return _queueCard(
+              item,
+              index,
+              narrow: false,
+              builder: (context) => _PhotoCard(
+                cardKey: _photoCardKey(item.id),
+                imageKey: _photoCardImageKey(item.id),
+                outputTarget: _config.outputTarget,
+                item: item,
+                plan: photoExecutionPlanForItem(item.id),
+                isSelected: item.id == _selectedItemId,
+                onTap: () => _handleItemTap(item),
+                onRevealInput: () => _revealInExplorer(item.inputPath),
+                onRevealOutput: () {
+                  if (Platform.isAndroid ||
+                      Platform.isIOS ||
+                      Platform.isMacOS ||
+                      PlatformX.isOhos) {
+                    _showOutputActions(item);
+                  } else {
+                    _revealInExplorer(resultOutputPathFor(item));
+                  }
+                },
+                onSendOriginal: TransferBindings.available
+                    ? () => unawaited(sendOriginalForItem(item))
+                    : null,
+                onRetry: () => unawaited(
+                  item.isSuccessful || item.redoPending
+                      ? reconvertQueueItem(item.id)
+                      : convertQueueItem(item.id),
                 ),
+                onRemove: () => _removeItemById(item.id),
+                onMotionModeChanged: (mode) {
+                  if (mode != null) setMotionPhotoModeForItem(item.id, mode);
+                },
+                onAppleLiveModeChanged: (mode) {
+                  if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
+                },
+                onDetails: () => _showPhotoDetails(item),
               ),
             );
           },
@@ -6920,7 +7027,7 @@ class HomePageState extends State<HomePage>
       cardShowsConverted: item.status == QueueItemStatus.converted,
     );
     final narrow = MediaQuery.sizeOf(context).width < 640;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = reduceQueueMotion(context);
     if (_activeRound?.contains(item.id) != true) {
       _photoPlanRefreshInProgress = true;
     }
@@ -7018,6 +7125,7 @@ class HomePageState extends State<HomePage>
   /// details surface. Independent output/retry/remove actions stay on their
   /// own controls so each activation is handled exactly once.
   void _handleItemTap(QueueItem item) {
+    setState(() => _selectedItemId = item.id);
     _showPhotoDetails(item);
   }
 
@@ -8709,15 +8817,10 @@ class MobileQueueCard extends StatelessWidget {
       ),
       child: InkWell(
         onTap: onTap,
-        onHighlightChanged: (pressed) {
-          final feedback = context
-              .findAncestorStateOfType<QueueCardPressFeedbackState>();
-          if (pressed) {
-            feedback?.press();
-          } else {
-            feedback?.release();
-          }
-        },
+        onHighlightChanged: context
+            .findAncestorStateOfType<QueueCardMotionState>()
+            ?.highlight,
+        onHover: context.findAncestorStateOfType<QueueCardMotionState>()?.hover,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
           child: Row(
@@ -8833,19 +8936,13 @@ class MobileQueueCard extends StatelessWidget {
                         LayoutBuilder(
                           builder: (context, constraints) => ClipRRect(
                             borderRadius: BorderRadius.circular(3),
-                            child: LinearProgressIndicator(
-                              value:
-                                  item.progress != null &&
-                                      item.progress!.total > 0
-                                  ? item.progress!.current /
-                                        item.progress!.total
-                                  : null,
-                              minHeight: 4,
+                            child: QueueProgressBar(
+                              itemId: item.id,
+                              startedAt: item.startedAt,
+                              progress: item.progress,
                               backgroundColor:
                                   theme.colorScheme.surfaceContainerHighest,
-                              valueColor: AlwaysStoppedAnimation(
-                                theme.colorScheme.primary,
-                              ),
+                              color: theme.colorScheme.primary,
                             ),
                           ),
                         ),
@@ -9018,15 +9115,10 @@ class _PhotoCard extends StatelessWidget {
 
     return InkWell(
       onTap: onTap,
-      onHighlightChanged: (pressed) {
-        final feedback = context
-            .findAncestorStateOfType<QueueCardPressFeedbackState>();
-        if (pressed) {
-          feedback?.press();
-        } else {
-          feedback?.release();
-        }
-      },
+      onHighlightChanged: context
+          .findAncestorStateOfType<QueueCardMotionState>()
+          ?.highlight,
+      onHover: context.findAncestorStateOfType<QueueCardMotionState>()?.hover,
       child: Card(
         key: cardKey,
         clipBehavior: Clip.antiAlias,
@@ -9078,17 +9170,12 @@ class _PhotoCard extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          LinearProgressIndicator(
-                            value:
-                                item.progress != null &&
-                                    item.progress!.total > 0
-                                ? item.progress!.current / item.progress!.total
-                                : null,
-                            minHeight: 4,
+                          QueueProgressBar(
+                            itemId: item.id,
+                            startedAt: item.startedAt,
+                            progress: item.progress,
                             backgroundColor: Colors.white.withAlpha(80),
-                            valueColor: const AlwaysStoppedAnimation(
-                              Colors.blue,
-                            ),
+                            color: Colors.blue,
                           ),
                         ],
                       ),
