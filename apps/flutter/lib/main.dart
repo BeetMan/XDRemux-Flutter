@@ -1754,7 +1754,7 @@ class HomePageState extends State<HomePage>
             ),
           )
           .toList();
-      await _ingestPickedFiles(files, source: 'photo_picker');
+      await ingestPickedFiles(files, source: 'photo_picker');
     } on PlatformException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1807,7 +1807,7 @@ class HomePageState extends State<HomePage>
       '[XDRemux][file_picker] returned ${files.length} file(s): '
       '${files.map((file) => '${file.name}|path=${file.path}|uri=${file.uri}').join('; ')}',
     );
-    await _ingestPickedFiles(files, source: 'file_picker');
+    await ingestPickedFiles(files, source: 'file_picker');
   }
 
   /// Picked files resolved and probed ahead of the one being queued. Small:
@@ -1946,7 +1946,7 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  Future<void> _ingestPickedFiles(
+  Future<void> ingestPickedFiles(
     List<PickedItem> files, {
     required String source,
   }) {
@@ -2041,7 +2041,6 @@ class HomePageState extends State<HomePage>
       final explicitMovie = matchedMovies != null && matchedMovies.length == 1
           ? matchedMovies.first
           : null;
-      if (explicitMovie != null) consumedMovieStems.add(stem);
       return _preparePickedInput(
         f,
         i,
@@ -2069,7 +2068,9 @@ class HomePageState extends State<HomePage>
       final bucket = pickedInputBucket(path);
       if (existing.contains(bucket ?? path)) {
         if (bucket != null) {
-          await CheckpointService.cleanupSingleMaterializedInput(path);
+          // An inbox import can hold input access while it waits for this
+          // intake to finish. Queue disposal without waiting on that lock.
+          unawaited(CheckpointService.cleanupSingleMaterializedInput(path));
         }
         continue;
       }
@@ -2110,6 +2111,13 @@ class HomePageState extends State<HomePage>
           }
         }
         _appendPhoto(item, stillFiles.length);
+        final movie = item.appleLiveMoviePath;
+        if (movie != null) {
+          final stem = normalizedFileStem(stillFiles[index].name);
+          if (explicitMoviesByStem[stem]?.contains(movie) == true) {
+            consumedMovieStems.add(stem);
+          }
+        }
         existing.add(pickedInputBucket(effectivePath) ?? effectivePath);
         added++;
       } catch (e) {

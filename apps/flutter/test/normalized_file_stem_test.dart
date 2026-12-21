@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'dart:io';
+
+import 'package:flutter/material.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
+import 'package:xdremux/services/transfer/transfer_queue.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/models/checkpoint_model.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
@@ -119,6 +124,63 @@ void main() {
         everyElement(Directory(config.outputDirectory!).path),
       );
     },
+  );
+
+  final still = File('../../../test-media/p0-2-verify/IMG_3715.HEIC');
+  final movie = File('../../../test-media/p0-2-verify/IMG_3715.mov');
+  testWidgets(
+    'picking a queued document with its MOV completes while input access is busy',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('xdremux-picker-pair-');
+      final previous = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _PickerPaths(temp);
+      SharedPreferences.setMockInitialValues({
+        'skipExisting': false,
+        'outputMode': 'apple',
+        'outputDirectory': '${temp.path}/out',
+      });
+      CheckpointService.resetForTesting();
+      addTearDown(() {
+        PathProviderPlatform.instance = previous;
+        CheckpointService.resetForTesting();
+        temp.deleteSync(recursive: true);
+      });
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpAndSettle();
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      PickedItem pick(File file) => (
+        name: file.uri.pathSegments.last,
+        path: null,
+        uri: Uri.parse('content://media/${file.uri.pathSegments.last}'),
+        readBytes: file.readAsBytes,
+      );
+      await tester.runAsync(() async {
+        await state.ingestPickedFiles([pick(still)], source: 'file_picker');
+        expect(state.queueItems.single.hasAppleLivePair, isFalse);
+        final id = state.queueItems.single.id;
+        final release = Completer<void>();
+        final busy = TransferQueue.withInputAccess(() => release.future);
+        try {
+          await state
+              .ingestPickedFiles([
+                pick(still),
+                pick(movie),
+              ], source: 'file_picker')
+              .timeout(const Duration(seconds: 15));
+        } finally {
+          release.complete();
+          await busy;
+        }
+        await TransferQueue.withInputAccess(() async {});
+        expect(state.queueItems.single.id, id);
+        expect(state.queueItems.single.hasAppleLivePair, isTrue);
+        expect(File(state.queueItems.single.inputPath).existsSync(), isTrue);
+        expect(state.queueIntakeCount, 0);
+      });
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    skip: !still.existsSync() || !movie.existsSync(),
   );
 
   test('plain Live Photo names keep their original stem', () {
