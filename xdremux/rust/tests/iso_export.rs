@@ -8,6 +8,7 @@
 
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use xdremux_core::iso_validate::validate_gain_map_structure;
 use xdremux_core::isobmff::{
@@ -1134,7 +1135,9 @@ fn requests_that_would_change_the_content_do_not_publish_a_copy() {
     let scratch = Scratch::new("requests");
     let (source, bytes, target) = staged(&scratch, Spec::default(), "source.heic");
 
-    // OPPO-compatible output needs an OPPO photo to start from.
+    // Synthetic Spec::default() carries a fake 12-byte tmap payload that cannot
+    // be decoded for OPPO-compatible remux, so both the plan and the run refuse
+    // it cleanly without touching the target.
     let plan = plan_for(&source, r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#);
     assert_eq!(plan["convertible"], false, "{plan}");
     assert_eq!(plan["refusalKind"], "request", "{plan}");
@@ -1364,6 +1367,7 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     // the run leaves the target as it was.
     let plan = plan_for(&target, STYLES);
     assert_eq!(plan["convertible"], false, "{plan}");
+    assert_eq!(plan["requestSatisfied"], true, "{plan}");
     assert!(
         plan["convertError"]
             .as_str()
@@ -1379,6 +1383,7 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     // Styles 3 on a file that carries Styles 2 is still an open request.
     let plan = plan_for(&target, STYLES_3);
     assert_eq!(plan["convertible"], true, "{plan}");
+    assert_eq!(plan["requestSatisfied"], false, "{plan}");
     let upgraded = scratch.0.join("upgraded.heic");
     let report = xdremux_core::pipeline::run_pipeline(
         target.to_str().unwrap(),
@@ -1391,10 +1396,11 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     assert_eq!(hdr_payloads(&upgraded_bytes), hdr_payloads(&styled));
 
     // With Styles 3 in the file no Styles request changes it, in the plan
-    // as in a run.
+    // as in a run. The finished product still satisfies the request.
     for config_json in [STYLES, STYLES_3] {
         let plan = plan_for(&upgraded, config_json);
         assert_eq!(plan["convertible"], false, "{config_json}: {plan}");
+        assert_eq!(plan["requestSatisfied"], true, "{config_json}: {plan}");
         assert!(
             plan["convertError"]
                 .as_str()
@@ -1416,6 +1422,80 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     let report = convert(&upgraded, &copied, config(0, 0, 0));
     assert!(report.success, "{report:?}");
     assert_eq!(std::fs::read(&copied).unwrap(), upgraded_bytes);
+}
+
+#[test]
+fn iso_hdr_converts_to_oppo_compat_with_lossless_primary_and_markers() {
+    const OPPO: &str = r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#;
+    let scratch = Scratch::new("iso-to-oppo");
+    let (source, source_bytes, target) = real_staged(&scratch, "source.heic");
+
+    assert!(
+        !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&source_bytes),
+        "Apple-mode ISO HDR source starts monochrome and without OPPO Exif flag"
+    );
+
+    let plan = plan_for(&source, OPPO);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    assert!(plan["refusalKind"].is_null(), "{plan}");
+    assert_eq!(plan["classification"]["hdrKind"], "iso");
+    assert_eq!(plan["classification"]["family"], "iso");
+
+    let report = run_pipeline(&source, &target, OPPO);
+    assert_eq!(report["success"], true, "{report}");
+    assert_eq!(report["mode"], "iso", "{report}");
+    assert_eq!(report["family"], "iso", "{report}");
+    assert!(verify(&target), "output passes xdremux_verify_output");
+
+    let out_bytes = std::fs::read(&target).expect("read OPPO output");
+    assert!(
+        xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&out_bytes),
+        "output carries 4:2:0 3ch gain map + 142B 3ch tmap + Exif oplus_536870912"
+    );
+    let structure =
+        xdremux_core::iso_validate::validate_gain_map_structure(&out_bytes).expect("valid graph");
+    let parsed = xdremux_core::isobmff::parse_source_meta(&out_bytes).unwrap();
+    for id in std::iter::once(&structure.gain_map_item_id).chain(&structure.tile_item_ids) {
+        let props = properties_of(&parsed, *id);
+        let colr = props.iter().find(|p| &p[4..8] == b"colr").unwrap();
+        assert_eq!(&colr[16..19], &[0, 1, 0x80], "BT.709 full range");
+    }
+    assert_eq!(structure.chroma_format_idc, 1);
+    assert!(
+        !out_bytes.windows(4).any(|w| w == b"QTI "),
+        "ISO->OPPO remux must not fabricate an OPPO private QTI camera tail"
+    );
+
+    // Primary image HEVC tile payloads must remain byte-for-byte lossless.
+    let primary_tile_payloads = |data: &[u8]| -> Vec<Vec<u8>> {
+        let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+        let mut tiles = targets(&meta, meta.primary_id, "dimg");
+        if tiles.is_empty() {
+            tiles.push(meta.primary_id);
+        }
+        tiles
+            .into_iter()
+            .map(|id| {
+                let entry = meta
+                    .iloc_entries
+                    .iter()
+                    .find(|e| e.item_id == id)
+                    .expect("primary tile iloc");
+                assert_eq!(entry.construction_method, 0);
+                let mut payload = Vec::new();
+                for &(off, len) in &entry.extents {
+                    let s = off as usize;
+                    payload.extend_from_slice(&data[s..s + len as usize]);
+                }
+                payload
+            })
+            .collect()
+    };
+    assert_eq!(
+        primary_tile_payloads(&out_bytes),
+        primary_tile_payloads(&source_bytes),
+        "primary HEVC tiles must be passed through losslessly"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1684,4 +1764,738 @@ fn cd_acceptance_linkage_negatives_refuse_and_keep_target() {
     let report = run_pipeline(&source, &upgraded, STYLES_3);
     assert_eq!(report["success"], true, "{report}");
     assert!(verify_styles(&upgraded));
+}
+
+// ---------------------------------------------------------------------------
+// ISO → OPPO remux remediations (review of the ISO HDR OPPO path)
+// ---------------------------------------------------------------------------
+
+const OPPO_ON: &str = r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#;
+const OPPO_ISO: &str = r#"{"outputMode":"oppo","oppoCompatibility":"iso"}"#;
+
+fn any_payload(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Vec<u8> {
+    let entry = meta
+        .iloc_entries
+        .iter()
+        .find(|entry| entry.item_id == item_id)
+        .unwrap_or_else(|| panic!("item {item_id} is located"));
+    let idat = xdremux_core::isobmff::find_idat_box(data);
+    let mut payload = Vec::new();
+    for &(offset, length) in &entry.extents {
+        let base = match entry.construction_method {
+            0 => 0usize,
+            1 => idat.as_ref().expect("idat payload").data_start,
+            other => panic!("unsupported construction method {other}"),
+        };
+        let start = base + offset as usize;
+        payload.extend_from_slice(&data[start..start + length as usize]);
+    }
+    payload
+}
+
+fn primary_tile_payloads(data: &[u8]) -> Vec<Vec<u8>> {
+    let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+    let mut tiles = targets(&meta, meta.primary_id, "dimg");
+    if tiles.is_empty() {
+        tiles.push(meta.primary_id);
+    }
+    tiles
+        .into_iter()
+        .map(|id| any_payload(data, &meta, id))
+        .collect()
+}
+
+fn tmap_item_id(meta: &ParsedMeta) -> u32 {
+    meta.items
+        .iter()
+        .find(|item| item.itype == "tmap")
+        .expect("tmap")
+        .item_id
+}
+
+fn tmap_colr_primaries(data: &[u8]) -> u16 {
+    let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+    let tmap = tmap_item_id(&meta);
+    let assoc = meta
+        .ipma_entries
+        .iter()
+        .find(|entry| entry.item_id == tmap)
+        .expect("tmap associations");
+    let color = meta
+        .props
+        .iter()
+        .find(|property| {
+            property.ptype == "colr"
+                && assoc
+                    .associations
+                    .iter()
+                    .any(|(index, _)| *index == property.index)
+        })
+        .expect("tmap colr");
+    u16::from_be_bytes(color.raw[12..14].try_into().unwrap())
+}
+
+fn tmap_payload(data: &[u8]) -> Vec<u8> {
+    let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+    any_payload(data, &meta, tmap_item_id(&meta))
+}
+
+fn primary_exif_payload(data: &[u8]) -> Vec<u8> {
+    let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+    let entry = xdremux_core::exif::find_primary_exif_iloc_entry(
+        &meta.items,
+        &meta.iloc_entries,
+        &meta.refs,
+        meta.primary_id,
+    )
+    .expect("primary Exif");
+    any_payload(data, &meta, entry.item_id)
+}
+
+fn convert_iso_oppo(source: &[u8], mode: xdremux_core::exif::OppoCompat) -> Vec<u8> {
+    xdremux_core::isobmff_write::write_iso_oppo_compat_bytes(source, mode)
+        .unwrap_or_else(|error| panic!("ISO to OPPO {mode:?}: {error}"))
+        .0
+}
+
+fn assert_refused_and_keeps_target(source: &Path, target: &Path, config_json: &str) {
+    let plan = plan_for(source, config_json);
+    assert_eq!(plan["convertible"], false, "{plan}");
+    let reason = plan["convertError"].as_str().expect("plan reason");
+    let before = std::fs::read(target).expect("old target");
+    let report = run_pipeline(source, target, config_json);
+    assert_eq!(report["success"], false, "{report}");
+    assert!(
+        report["errorMessage"]
+            .as_str()
+            .is_some_and(|error| error.contains(reason)),
+        "run refuses with the plan reason: {report} vs {reason}"
+    );
+    assert_eq!(
+        std::fs::read(target).expect("kept target"),
+        before,
+        "a refused conversion must leave the old target untouched"
+    );
+}
+
+fn hide_exif_item_type(data: &mut [u8]) {
+    let pos = data
+        .windows(4)
+        .position(|window| window == b"Exif")
+        .expect("Exif item type");
+    data[pos..pos + 4].copy_from_slice(b"free");
+}
+
+fn be_u16(data: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes(data[at..at + 2].try_into().unwrap())
+}
+
+fn be_u32(data: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
+}
+
+fn write_be_u32(data: &mut [u8], at: usize, value: u32) {
+    data[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+fn iloc_box(data: &[u8]) -> xdremux_core::isobmff::BoxHeader {
+    let top = xdremux_core::isobmff::parse_boxes(data, 0, data.len());
+    let meta = top.iter().find(|b| &b.btype == b"meta").expect("meta");
+    xdremux_core::isobmff::parse_boxes(data, meta.data_start + 4, meta.data_end)
+        .into_iter()
+        .find(|b| &b.btype == b"iloc")
+        .expect("iloc")
+}
+
+fn set_primary_exif_construction_method(data: &mut [u8], method: u16) {
+    let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+    let exif_id = xdremux_core::exif::find_primary_exif_iloc_entry(
+        &meta.items,
+        &meta.iloc_entries,
+        &meta.refs,
+        meta.primary_id,
+    )
+    .expect("primary Exif")
+    .item_id;
+    let iloc = iloc_box(data);
+    let version = data[iloc.data_start];
+    assert!(version >= 1, "construction_method needs iloc version 1+");
+    let sizes = data[iloc.data_start + 4];
+    let offset_size = ((sizes >> 4) & 0x0f) as usize;
+    let length_size = (sizes & 0x0f) as usize;
+    let base_offset_size = ((data[iloc.data_start + 5] >> 4) & 0x0f) as usize;
+    let index_size = (data[iloc.data_start + 5] & 0x0f) as usize;
+    let count_width = if version >= 2 { 4 } else { 2 };
+    let mut pos = iloc.data_start + 6;
+    let count = if version >= 2 {
+        be_u32(data, pos) as usize
+    } else {
+        be_u16(data, pos) as usize
+    };
+    pos += count_width;
+    for _ in 0..count {
+        let id_width = if version >= 2 { 4 } else { 2 };
+        let item_id = if version >= 2 {
+            be_u32(data, pos)
+        } else {
+            u32::from(be_u16(data, pos))
+        };
+        pos += id_width;
+        let method_at = pos;
+        pos += 2; // construction_method
+        pos += 2; // data_reference_index
+        pos += base_offset_size;
+        let extent_count = be_u16(data, pos) as usize;
+        pos += 2;
+        let extent_width = index_size + offset_size + length_size;
+        if item_id == exif_id {
+            data[method_at..method_at + 2].copy_from_slice(&method.to_be_bytes());
+            return;
+        }
+        pos += extent_count * extent_width;
+    }
+    panic!("Exif iloc entry not found");
+}
+
+fn relocate_primary_exif(data: &[u8], inline: bool) -> Vec<u8> {
+    use xdremux_core::isobmff::*;
+    let parsed = parse_source_meta(data).unwrap();
+    let exif = xdremux_core::exif::find_primary_exif_iloc_entry(
+        &parsed.items,
+        &parsed.iloc_entries,
+        &parsed.refs,
+        parsed.primary_id,
+    )
+    .unwrap();
+    let payload = any_payload(data, &parsed, exif.item_id);
+    let top = parse_boxes(data, 0, data.len());
+    let meta = top.iter().find(|b| &b.btype == b"meta").unwrap();
+    let idat = find_idat_box(data).unwrap();
+    let iloc = iloc_box(data);
+    let mut entries = parsed.iloc_entries.clone();
+    let dest = entries
+        .iter_mut()
+        .find(|e| e.item_id == exif.item_id)
+        .unwrap();
+    let mut out = data.to_vec();
+    if inline {
+        dest.construction_method = 1;
+        dest.extents = vec![(
+            (idat.data_end - idat.data_start) as u64,
+            payload.len() as u64,
+        )];
+        out.splice(idat.data_end..idat.data_end, payload.iter().copied());
+        write_be_u32(&mut out, idat.box_start, (idat.size + payload.len()) as u32);
+    } else {
+        let (start, len) = dest.extents[0];
+        let half = len / 2;
+        dest.extents = vec![(start, half), (start + half, len - half)];
+    }
+    let delta = out.len() - data.len() + make_iloc_box(&entries).len() - iloc.size;
+    for e in entries.iter_mut().filter(|e| e.construction_method == 0) {
+        for (offset, _) in &mut e.extents {
+            *offset += delta as u64;
+        }
+    }
+    let shift = if inline && idat.data_end <= iloc.box_start {
+        payload.len()
+    } else {
+        0
+    };
+    out.splice(
+        iloc.box_start + shift..iloc.data_end + shift,
+        make_iloc_box(&entries),
+    );
+    write_be_u32(&mut out, meta.box_start, (meta.size + delta) as u32);
+    assert_eq!(primary_exif_payload(&out), payload);
+    out
+}
+
+fn paint_alternate_p3_tmap(data: &mut [u8]) {
+    let payload_at = {
+        let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parse meta");
+        let entry = meta
+            .iloc_entries
+            .iter()
+            .find(|entry| entry.item_id == tmap_item_id(&meta))
+            .expect("tmap iloc");
+        let base = if entry.construction_method == 1 {
+            xdremux_core::isobmff::find_idat_box(data)
+                .expect("idat")
+                .data_start
+        } else {
+            0
+        };
+        base + entry.extents[0].0 as usize
+    };
+    data[payload_at + 5] &= !0x40;
+    data[payload_at + 30..payload_at + 34].copy_from_slice(&10000u32.to_be_bytes());
+    let box_bytes = xdremux_core::isobmff::COLR_BT2020_PQ_BOX;
+    for index in 0..data.len().saturating_sub(box_bytes.len()) {
+        if &data[index..index + box_bytes.len()] == box_bytes {
+            data[index + 13] = 12;
+        }
+    }
+}
+
+fn nclx_to_xyz(rgb: [f32; 3], primaries: u16) -> [f32; 3] {
+    let (xr, yr, xg, yg, xb, yb) = match primaries {
+        12 => (0.680, 0.320, 0.265, 0.690, 0.150, 0.060),
+        9 => (0.708, 0.292, 0.170, 0.797, 0.131, 0.046),
+        1 => (0.640, 0.330, 0.300, 0.600, 0.150, 0.060),
+        other => panic!("unsupported nclx primaries {other}"),
+    };
+    let xr_m = xr / yr;
+    let zr_m = (1.0 - xr - yr) / yr;
+    let xg_m = xg / yg;
+    let zg_m = (1.0 - xg - yg) / yg;
+    let xb_m = xb / yb;
+    let zb_m = (1.0 - xb - yb) / yb;
+    // D65 white.
+    let xw = 0.95047;
+    let yw = 1.0;
+    let zw = 1.08883;
+    let det = xr_m * (yg * zb_m - zg_m * yb) - xg_m * (yr * zb_m - zr_m * yb)
+        + xb_m * (yr * zg_m - zr_m * yg);
+    let sr = (xw * (yg * zb_m - zg_m * yb) - xg_m * (yw * zb_m - zw * yb)
+        + xb_m * (yw * zg_m - zw * yg))
+        / det;
+    let sg = (xr_m * (yw * zb_m - zw * yb) - xw * (yr * zb_m - zr_m * yb)
+        + xb_m * (yr * zw - zr_m * yw))
+        / det;
+    let sb = (xr_m * (yg * zw - zg_m * yw) - xg_m * (yr * zw - zr_m * yw)
+        + xw * (yr * zg_m - zr_m * yg))
+        / det;
+    let r = rgb[0];
+    let g = rgb[1];
+    let b = rgb[2];
+    [
+        sr * xr_m * r + sg * xg_m * g + sb * xb_m * b,
+        sr * yr * r + sg * yg * g + sb * yb * b,
+        sr * zr_m * r + sg * zg_m * g + sb * zb_m * b,
+    ]
+}
+
+fn primary_ispe(bytes: &[u8]) -> (u32, u32) {
+    let meta = xdremux_core::isobmff::parse_source_meta(bytes).expect("parse meta");
+    let ispe = meta
+        .ipma_entries
+        .iter()
+        .find(|entry| entry.item_id == meta.primary_id)
+        .and_then(|entry| {
+            entry.associations.iter().find_map(|(index, _)| {
+                meta.props
+                    .iter()
+                    .find(|property| property.index == *index && property.ptype == "ispe")
+            })
+        })
+        .expect("primary ispe");
+    (be_u32(&ispe.raw, 12), be_u32(&ispe.raw, 16))
+}
+
+fn decode_mapped_rgb(bytes: &[u8], map: &str, name: &str) -> (u32, u32, Vec<u8>) {
+    let path = scratch_bytes(name, bytes);
+    let decoded = ffmpeg_file(&[
+        "-v",
+        "error",
+        "-i",
+        path.to_str().unwrap(),
+        "-map",
+        map,
+        "-frames:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+    ]);
+    let _ = std::fs::remove_file(&path);
+    let pixels = decoded.len() / 3;
+    let side = (pixels as f64).sqrt() as u32;
+    assert_eq!(side * side * 3, decoded.len() as u32, "decoded RGB canvas");
+    (side, side, decoded)
+}
+
+fn ffmpeg_file(args: &[&str]) -> Vec<u8> {
+    let exe = std::env::var("XDREMUX_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let output = Command::new(&exe)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap_or_else(|error| panic!("cannot start {exe}: {error}"));
+    assert!(
+        output.status.success(),
+        "ffmpeg failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn scratch_bytes(name: &str, bytes: &[u8]) -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("xdremux-iso-export-{}-{name}", std::process::id()));
+    std::fs::write(&path, bytes).expect("scratch bytes");
+    path
+}
+
+fn reconstructed_xyz(bytes: &[u8]) -> Vec<[f32; 3]> {
+    let meta = xdremux_core::isobmff::parse_source_meta(bytes).expect("parse meta");
+    let tmap = xdremux_core::iso21496::parse_heif_tmap_payload(&tmap_payload(bytes)).expect("tmap");
+    let (gain_w, gain_h, gain_rgb) = decode_mapped_rgb(bytes, "0:g:1", "gain.heic");
+    let gain_ch = tmap.channel_count as u8;
+    let samples: Vec<u16> = if gain_ch == 1 {
+        gain_rgb.chunks(3).map(|px| u16::from(px[0])).collect()
+    } else {
+        gain_rgb.iter().map(|&v| u16::from(v)).collect()
+    };
+    let gain = xdremux_core::linear_thumbnail::OwnedGainMap::from_iso_meta(
+        samples, gain_w, gain_h, gain_ch, 8, &tmap,
+    )
+    .expect("gain metadata");
+    let plane = gain.plane();
+    let (canvas_w, canvas_h, rgb) = decode_mapped_rgb(bytes, "0:g:0", "primary.heic");
+    let (width, height) = primary_ispe(bytes);
+    assert!(
+        width <= canvas_w && height <= canvas_h,
+        "decoded primary {canvas_w}x{canvas_h} must cover ispe {width}x{height}"
+    );
+    let primaries = if tmap.use_base_color_space {
+        let primary = meta
+            .ipma_entries
+            .iter()
+            .find(|entry| entry.item_id == meta.primary_id)
+            .expect("primary associations");
+        let color = meta
+            .props
+            .iter()
+            .find(|property| {
+                property.ptype == "colr"
+                    && primary
+                        .associations
+                        .iter()
+                        .any(|(index, _)| *index == property.index)
+            })
+            .expect("primary colr");
+        u16::from_be_bytes(color.raw[12..14].try_into().unwrap())
+    } else {
+        tmap_colr_primaries(bytes)
+    };
+    let mut out = Vec::new();
+    for y in (0..height).step_by((height / 8).max(1) as usize) {
+        for x in (0..width).step_by((width / 8).max(1) as usize) {
+            let at = ((y * canvas_w + x) * 3) as usize;
+            let mut scene = [0.0f32; 3];
+            for channel in 0..3 {
+                let encoded = f32::from(rgb[at + channel]) / 255.0;
+                let linear = if encoded <= 0.04045 {
+                    encoded / 12.92
+                } else {
+                    ((encoded + 0.055) / 1.055).powf(2.4)
+                };
+                scene[channel] = plane.scene_sample(linear, x, y, width, height, channel);
+            }
+            out.push(nclx_to_xyz(scene, primaries));
+        }
+    }
+    out
+}
+
+fn mean_xyz_delta(left: &[[f32; 3]], right: &[[f32; 3]]) -> f32 {
+    assert_eq!(left.len(), right.len());
+    left.iter()
+        .zip(right)
+        .map(|(a, b)| ((a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()) / 3.0)
+        .sum::<f32>()
+        / left.len() as f32
+}
+
+#[test]
+fn iso_oppo_on_then_iso_reads_effective_user_comment_and_restores_routing() {
+    let scratch = Scratch::new("stale-comment");
+    let (source, source_bytes, _) = real_staged(&scratch, "source.heic");
+    let on = convert_iso_oppo(&source_bytes, xdremux_core::exif::OppoCompat::On);
+    assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&on));
+    let on_path = scratch.write("on.heic", &on);
+
+    let iso_plan = plan_for(&on_path, OPPO_ISO);
+    assert_eq!(iso_plan["convertible"], true, "{iso_plan}");
+    assert_eq!(iso_plan["requestSatisfied"], false, "{iso_plan}");
+    let iso_target = scratch.0.join("iso.heic");
+    let iso_report = run_pipeline(&on_path, &iso_target, OPPO_ISO);
+    assert_eq!(iso_report["success"], true, "{iso_report}");
+    let iso = std::fs::read(&iso_target).unwrap();
+    let iso_exif = primary_exif_payload(&iso);
+    assert!(
+        iso_exif
+            .windows(b"oplus_536870912".len())
+            .any(|w| w == b"oplus_536870912")
+            || iso
+                .windows(b"oplus_536870912".len())
+                .any(|w| w == b"oplus_536870912"),
+        "the previous On tag-flag may remain as leftover bytes"
+    );
+    let flags = xdremux_core::exif::effective_oppo_tag_flags(&iso_exif).expect("effective flags");
+    assert_eq!(
+        flags & xdremux_core::exif::OPPO_ULTRA_HDR_FLAG,
+        0,
+        "Iso must clear the OPPO routing bit in the effective UserComment"
+    );
+    assert_ne!(
+        flags & xdremux_core::exif::ISO_ULTRA_HDR_FLAG,
+        0,
+        "Iso must set the ISO routing bit"
+    );
+    assert!(
+        !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&iso),
+        "leftover On bytes must not keep the file OPPO-ready"
+    );
+    let iso_ready_plan = plan_for(&iso_target, OPPO_ISO);
+    assert_eq!(iso_ready_plan["requestSatisfied"], true, "{iso_ready_plan}");
+
+    let restored_plan = plan_for(&iso_target, OPPO_ON);
+    assert_eq!(restored_plan["convertible"], true, "{restored_plan}");
+    assert_eq!(restored_plan["requestSatisfied"], false, "{restored_plan}");
+    let restored_target = scratch.0.join("restored.heic");
+    let restored_report = run_pipeline(&iso_target, &restored_target, OPPO_ON);
+    assert_eq!(restored_report["success"], true, "{restored_report}");
+    let restored = std::fs::read(&restored_target).unwrap();
+    assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(
+        &restored
+    ));
+    assert_eq!(
+        xdremux_core::exif::effective_oppo_tag_flags(&primary_exif_payload(&restored)).unwrap()
+            & xdremux_core::exif::OPPO_ULTRA_HDR_FLAG,
+        xdremux_core::exif::OPPO_ULTRA_HDR_FLAG
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+}
+
+#[test]
+fn iso_oppo_refuses_missing_and_unwritable_exif_and_keeps_old_target() {
+    let scratch = Scratch::new("exif-refuse");
+    let (_source, source_bytes, target) = real_staged(&scratch, "source.heic");
+
+    let mut missing = source_bytes.clone();
+    hide_exif_item_type(&mut missing);
+    let missing_path = scratch.write("missing.heic", &missing);
+    assert_refused_and_keeps_target(&missing_path, &target, OPPO_ON);
+
+    let auto = r#"{"outputMode":"oppo","oppoCompatibility":"auto"}"#;
+    let auto_out = convert_iso_oppo(&missing, xdremux_core::exif::OppoCompat::Auto);
+    let path = scratch.write("auto.heic", &auto_out);
+    assert_eq!(plan_for(&path, auto)["requestSatisfied"], true);
+    assert_eq!(plan_for(&path, OPPO_ON)["requestSatisfied"], false);
+
+    let mut unwritable = source_bytes.clone();
+    set_primary_exif_construction_method(&mut unwritable, 2);
+    let unwritable_path = scratch.write("unwritable.heic", &unwritable);
+    assert_refused_and_keeps_target(&unwritable_path, &target, OPPO_ON);
+}
+
+#[test]
+fn iso_oppo_rejects_exif_linked_only_to_secondary_images() {
+    use xdremux_core::isobmff::{make_iref_entry, parse_source_meta};
+    let scratch = Scratch::new("secondary-exif");
+    let (_, source, target) = real_staged(&scratch, "source.heic");
+    let mut bytes = convert_iso_oppo(&source, xdremux_core::exif::OppoCompat::On);
+    let meta = parse_source_meta(&bytes).unwrap();
+    let exif = meta
+        .items
+        .iter()
+        .find(|item| item.itype == "Exif")
+        .unwrap()
+        .item_id;
+    let graph = validate_gain_map_structure(&bytes).unwrap();
+    for r in meta
+        .refs
+        .iter()
+        .filter(|r| r.from == exif && r.rtype == "cdsc")
+    {
+        let original = make_iref_entry("cdsc", exif, &r.to, false);
+        let at = bytes
+            .windows(original.len())
+            .position(|b| b == original)
+            .unwrap();
+        let mut other = r.to.clone();
+        for id in &mut other {
+            if *id == meta.primary_id {
+                *id = graph.gain_map_item_id;
+            }
+        }
+        bytes[at..at + original.len()]
+            .copy_from_slice(&make_iref_entry("cdsc", exif, &other, false));
+    }
+    validate_gain_map_structure(&bytes).unwrap();
+    assert!(!xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&bytes));
+    let path = scratch.write("secondary.heic", &bytes);
+    let plan = plan_for(&path, OPPO_ON);
+    assert!(
+        plan["convertError"]
+            .as_str()
+            .unwrap()
+            .contains("primary-associated Exif"),
+        "{plan}"
+    );
+    assert_refused_and_keeps_target(&path, &target, OPPO_ON);
+}
+
+#[test]
+fn iso_oppo_routes_inline_and_split_exif_without_changing_primary_tiles() {
+    let scratch = Scratch::new("exif-layout");
+    let (_, source, target) = real_staged(&scratch, "source.heic");
+    for inline in [true, false] {
+        let bytes = relocate_primary_exif(&source, inline);
+        let path = scratch.write("relocated.heic", &bytes);
+        let plan = plan_for(&path, OPPO_ON);
+        assert_eq!(plan["convertible"], true, "{plan}");
+        let report = run_pipeline(&path, &target, OPPO_ON);
+        assert_eq!(report["success"], true, "{report}");
+        let out = std::fs::read(&target).unwrap();
+        assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&out));
+        assert_eq!(primary_tile_payloads(&out), primary_tile_payloads(&source));
+    }
+}
+
+#[test]
+fn iso_oppo_preserves_alternate_p3_gamut_and_reconstructs_colour() {
+    let scratch = Scratch::new("p3-gamut");
+    let (_source, source_bytes, target) = real_staged(&scratch, "source.heic");
+    let mut p3 = convert_iso_oppo(&source_bytes, xdremux_core::exif::OppoCompat::On);
+    paint_alternate_p3_tmap(&mut p3);
+    assert_eq!(tmap_colr_primaries(&p3), 12);
+    let painted = xdremux_core::iso21496::parse_heif_tmap_payload(&tmap_payload(&p3)).unwrap();
+    assert!(!painted.use_base_color_space);
+    assert_ne!(painted.gain_map_max[0], painted.gain_map_max[1]);
+    let p3_path = scratch.write("p3.heic", &p3);
+
+    let plan = plan_for(&p3_path, OPPO_ON);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    let report = run_pipeline(&p3_path, &target, OPPO_ON);
+    assert_eq!(report["success"], true, "{report}");
+    let out = std::fs::read(&target).unwrap();
+    let out_meta = xdremux_core::iso21496::parse_heif_tmap_payload(&tmap_payload(&out)).unwrap();
+    assert_eq!(painted.gain_map_max, out_meta.gain_map_max);
+    assert!(!out_meta.use_base_color_space);
+    assert_eq!(
+        tmap_colr_primaries(&out),
+        12,
+        "P3 alternate must not be relabeled BT.2020"
+    );
+    assert_eq!(primary_tile_payloads(&out), primary_tile_payloads(&p3));
+}
+
+/// Pixel reconstruction of the P3 remux. Needs FFmpeg that can decode HEIC
+/// item groups (`-map 0:g:0` / `0:g:1`). Default `cargo test` keeps the
+/// structure and primary-byte assertions above.
+#[test]
+#[ignore = "needs FFmpeg HEIC group decode"]
+fn iso_oppo_p3_reconstructs_colour() {
+    let scratch = Scratch::new("p3-pixels");
+    let (_source, source_bytes, target) = real_staged(&scratch, "source.heic");
+    let mut p3 = convert_iso_oppo(&source_bytes, xdremux_core::exif::OppoCompat::On);
+    paint_alternate_p3_tmap(&mut p3);
+    let p3_path = scratch.write("p3.heic", &p3);
+    let report = run_pipeline(&p3_path, &target, OPPO_ON);
+    assert_eq!(report["success"], true, "{report}");
+    let out = std::fs::read(&target).unwrap();
+
+    let before = reconstructed_xyz(&p3);
+    let after = reconstructed_xyz(&out);
+    let delta = mean_xyz_delta(&before, &after);
+    assert!(
+        delta < 0.04,
+        "reconstructed HDR colour drifted after remux: {delta}"
+    );
+    let mut relabeled = out.clone();
+    let box_bytes = xdremux_core::isobmff::COLR_BT2020_PQ_BOX;
+    for index in 0..relabeled.len().saturating_sub(box_bytes.len()) {
+        if relabeled[index + 4..index + 8] == *b"colr" && relabeled[index + 13] == 12 {
+            relabeled[index + 13] = 9;
+        }
+    }
+    assert_eq!(
+        tmap_colr_primaries(&relabeled),
+        9,
+        "the reconstruction control must actually relabel the alternate gamut"
+    );
+    let wrong = reconstructed_xyz(&relabeled);
+    let wrong_delta = mean_xyz_delta(&before, &wrong);
+    assert!(
+        wrong_delta > delta,
+        "relabeling P3 as BT.2020 must change reconstructed colour more than a faithful remux ({wrong_delta} vs {delta})"
+    );
+}
+
+#[test]
+fn iso_oppo_plan_marks_request_satisfied_only_after_routing_is_present() {
+    let scratch = Scratch::new("request-satisfied");
+    let (source, source_bytes, target) = real_staged(&scratch, "source.heic");
+    let before = plan_for(&source, OPPO_ON);
+    assert_eq!(before["convertible"], true, "{before}");
+    assert_eq!(before["requestSatisfied"], false, "{before}");
+    let report = run_pipeline(&source, &target, OPPO_ON);
+    assert_eq!(report["success"], true, "{report}");
+    let after = plan_for(&target, OPPO_ON);
+    assert_eq!(after["requestSatisfied"], true, "{after}");
+    assert_eq!(
+        primary_tile_payloads(&std::fs::read(&target).unwrap()),
+        primary_tile_payloads(&source_bytes)
+    );
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).map(PathBuf::from)
+}
+
+#[test]
+#[ignore = "needs XDREMUX_ISO_LIVE_STILL"]
+fn iphone_iso_still_converts_to_oppo_and_keeps_primary_bytes() {
+    let sample = env_path("XDREMUX_ISO_LIVE_STILL")
+        .expect("set XDREMUX_ISO_LIVE_STILL to a native iPhone ISO HDR HEIC");
+    let bytes = std::fs::read(&sample).expect("read iPhone still");
+    let scratch = Scratch::new("iphone-still");
+    let source = scratch.write("IMG.HEIC", &bytes);
+    let target = scratch.write("out.heic", b"KEEP");
+    let plan = plan_for(&source, OPPO_ON);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    assert_eq!(plan["requestSatisfied"], false, "{plan}");
+    let report = run_pipeline(&source, &target, OPPO_ON);
+    assert_eq!(report["success"], true, "{report}");
+    let out = std::fs::read(&target).unwrap();
+    assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&out));
+    assert_eq!(primary_tile_payloads(&out), primary_tile_payloads(&bytes));
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    let satisfied = plan_for(&target, OPPO_ON);
+    assert_eq!(satisfied["requestSatisfied"], true, "{satisfied}");
+
+    let on = convert_iso_oppo(&bytes, xdremux_core::exif::OppoCompat::On);
+    let iso = convert_iso_oppo(&on, xdremux_core::exif::OppoCompat::Iso);
+    assert!(!xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&iso));
+    let restored = convert_iso_oppo(&iso, xdremux_core::exif::OppoCompat::On);
+    assert!(xdremux_core::isobmff_write::iso_heic_is_oppo_ready(
+        &restored
+    ));
+}
+
+#[test]
+#[ignore = "needs XDREMUX_COLOROS_PROXDR_SAMPLE"]
+fn coloros_proxdr_keeps_compatibility_path() {
+    let sample = env_path("XDREMUX_COLOROS_PROXDR_SAMPLE")
+        .expect("set XDREMUX_COLOROS_PROXDR_SAMPLE to a ColorOS ProXDR HEIC");
+    let bytes = std::fs::read(&sample).expect("read ColorOS sample");
+    assert!(
+        matches!(xdremux_core::isobmff::parse_source_meta(&bytes), Ok(_)),
+        "ColorOS sample must parse as HEIF"
+    );
+    let scratch = Scratch::new("coloros");
+    let source = scratch.write("coloros.heic", &bytes);
+    let target = scratch.0.join("out.heic");
+    let plan = plan_for(&source, OPPO_ON);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    let report = run_pipeline(&source, &target, OPPO_ON);
+    assert_eq!(report["success"], true, "{report}");
+    assert!(verify(&target), "ColorOS conversion must still verify");
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
 }

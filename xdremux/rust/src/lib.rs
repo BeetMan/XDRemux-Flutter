@@ -2211,6 +2211,9 @@ fn xdremux_convert_impl(
                 Ok(iso_source::IsoAction::AddStyles) => {
                     add_styles_to_iso_source(&source, &meta, output, wants_styles3)
                 }
+                Ok(iso_source::IsoAction::OppoCompat) => {
+                    convert_iso_to_oppo_compat(&source, oppo_compat, output)
+                }
                 Ok(iso_source::IsoAction::Export) => export_iso_source(input, &source, output),
             };
         }
@@ -2858,6 +2861,33 @@ fn export_iso_source(input: &str, source: &[u8], output: &str) -> ConversionResu
     }
 }
 
+fn convert_iso_to_oppo_compat(
+    source: &[u8],
+    oppo_compat: exif::OppoCompat,
+    output: &str,
+) -> ConversionResult {
+    progress::set_progress(1, 0, 1);
+    let iso_meta = match isobmff_write::write_iso_oppo_compat_output(source, oppo_compat, output) {
+        Ok(meta) => meta,
+        Err(e) => return conversion_failure(format!("ISO to OPPO HEIC: {e}")),
+    };
+    progress::set_progress(0, 0, 0);
+    let gain_map_max = iso_meta
+        .gain_map_max
+        .iter()
+        .copied()
+        .fold(0.0_f32, f32::max);
+    let edr_scale = 2.0_f32.powf(iso_meta.hdr_capacity_max.max(0.0));
+    ConversionResult {
+        success: true,
+        mode: CString::new("iso").unwrap().into_raw(),
+        family: CString::new("iso").unwrap().into_raw(),
+        edr_scale: f64::from(edr_scale),
+        gain_map_max: f64::from(gain_map_max),
+        error_message: ptr::null_mut(),
+    }
+}
+
 fn conversion_failure(message: String) -> ConversionResult {
     ConversionResult {
         success: false,
@@ -3347,7 +3377,8 @@ pub extern "C" fn xdremux_verify_hdr_jpeg_output(path: *const c_char) -> bool {
 }
 
 /// Verifies a Google Motion Photo output for `target` (`"google-heic"` or
-/// `"google-jpeg"`).
+/// `"google-jpeg"`). A `google-heic` whose still is standard ISO HDR must
+/// already carry OPPO routing; Google JPEG is unchanged.
 #[no_mangle]
 pub extern "C" fn xdremux_verify_google_motion_photo_output(
     path: *const c_char,

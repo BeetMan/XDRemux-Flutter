@@ -1447,6 +1447,38 @@ pub(crate) fn merge_motion_xmp(
     Ok(writer.into_inner())
 }
 
+fn heif_has_mpvd(still: &[u8]) -> bool {
+    scan_boxes(still, 0, still.len())
+        .ok()
+        .is_some_and(|boxes| boxes.iter().any(|b| &b.kind == b"mpvd"))
+}
+
+/// Drop a previous Google HEIC Motion Photo's embedded video so the still can
+/// be upgraded and packaged again. Motion XMP left in the still is replaced
+/// when the new Motion Photo is installed.
+pub fn unpack_google_heic_still(still: &[u8]) -> Result<Vec<u8>, String> {
+    match parse_motion_photo(still) {
+        Ok(Some(asset)) if asset.source_kind == "androidHeifMotionPhotoV1" => {
+            let end = asset.still_range.end as usize;
+            if end > still.len() {
+                return Err("existing Motion Photo still range is invalid".into());
+            }
+            Ok(still[..end].to_vec())
+        }
+        Ok(Some(_)) => Err("input still is already a non-HEIF Motion Photo".into()),
+        Ok(None) => Ok(still.to_vec()),
+        Err(error) => {
+            if !heif_has_mpvd(still) {
+                Ok(still.to_vec())
+            } else {
+                Err(format!(
+                    "cannot inspect existing still Motion Photo metadata: {error}"
+                ))
+            }
+        }
+    }
+}
+
 /// Merge B-owned JPEG Motion Photo XMP into an existing primary XMP packet.
 /// This is the same-crate integration point for task A; JPEG encoding, APP
 /// segment ordering, and MPF remain outside this module.
@@ -1555,7 +1587,7 @@ fn looks_like_xmp(payload: &[u8]) -> bool {
     while start < payload.len() && payload[start].is_ascii_whitespace() {
         start += 1;
     }
-    if payload[start..].starts_with(b"<?xml") {
+    if payload[start..].starts_with(b"<?xml") || payload[start..].starts_with(b"<?xpacket") {
         let Some(pos) = payload[start..]
             .windows(b"<x:xmpmeta".len())
             .position(|window| window == b"<x:xmpmeta")
@@ -1725,6 +1757,7 @@ fn assemble_meta_box(
     iinf: &[u8],
     iloc: &[u8],
     iref: Option<&[u8]>,
+    idat: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&still[meta.payload_offset()..meta.payload_offset() + 4]);
@@ -1744,6 +1777,13 @@ fn assemble_meta_box(
                 if let Some(iref) = iref {
                     payload.extend_from_slice(iref);
                     inserted_new_iref = true;
+                }
+            }
+            b"idat" => {
+                if let Some(idat) = idat {
+                    payload.extend_from_slice(idat);
+                } else {
+                    payload.extend_from_slice(&still[child.offset..child.end()]);
                 }
             }
             _ => payload.extend_from_slice(&still[child.offset..child.end()]),
@@ -1900,19 +1940,85 @@ fn install_motion_xmp_in_heif(
     if parsed.items.iter().any(|item| item.item_id == xmp_id) && selection.item_id.is_none() {
         return Err("allocated HEIF XMP item id collides with an existing item".into());
     }
-    if selection.item_id.is_some() {
+    let selected_xmp_cm = if selection.item_id.is_some() {
         let entry = parsed
             .iloc_entries
             .iter()
             .find(|entry| entry.item_id == xmp_id)
             .ok_or("selected XMP item has no iloc entry")?;
-        if entry.construction_method != 0 {
-            return Err(
-                "selected XMP item uses idat construction; refusing to leave a duplicate motion declaration behind"
-                    .into(),
-            );
+        if entry.construction_method != 0 && entry.construction_method != 1 {
+            return Err(format!(
+                "selected XMP item uses unsupported construction method {}",
+                entry.construction_method
+            ));
         }
-    }
+        Some(entry.construction_method)
+    } else {
+        None
+    };
+
+    // When the selected XMP item lives inside `idat` (construction_method=1,
+    // as emitted by XDRemux's ISO HDR writer), compact its old bytes out of
+    // `idat` and relocate any subsequent `cm=1` extents so no stale XMP bytes
+    // remain behind when the merged XMP is written to `mdat`.
+    let mut idat_removal_intervals = Vec::new();
+    let compacted_idat_box: Option<Vec<u8>> = if selected_xmp_cm == Some(1) {
+        let (idat_start, idat_end) =
+            idat.ok_or("selected XMP item uses idat construction without an idat box")?;
+        let idat_len = (idat_end - idat_start) as u64;
+        let old_xmp = parsed
+            .iloc_entries
+            .iter()
+            .find(|entry| entry.item_id == xmp_id)
+            .ok_or("selected XMP item has no iloc entry")?;
+        let mut raw_intervals = Vec::new();
+        for &(offset, length) in &old_xmp.extents {
+            if length == 0 {
+                continue;
+            }
+            let end = offset
+                .checked_add(length)
+                .ok_or("selected idat XMP extent overflow")?;
+            if end > idat_len {
+                return Err("selected idat XMP extent extends beyond idat".into());
+            }
+            raw_intervals.push((offset, end));
+        }
+        idat_removal_intervals = normalize_removal_intervals(raw_intervals)?;
+        for entry in &parsed.iloc_entries {
+            if entry.item_id == xmp_id || entry.construction_method != 1 {
+                continue;
+            }
+            for &(offset, length) in &entry.extents {
+                if length == 0 {
+                    continue;
+                }
+                let end = offset
+                    .checked_add(length)
+                    .ok_or("non-XMP idat item extent overflow")?;
+                if idat_removal_intervals
+                    .iter()
+                    .any(|&(start, removed_end)| offset < removed_end && end > start)
+                {
+                    return Err(
+                        "existing idat XMP bytes are shared with another HEIF item; refusing unsafe compaction"
+                            .into(),
+                    );
+                }
+            }
+        }
+        let original_idat = &still[idat_start..idat_end];
+        let mut compacted_idat = Vec::with_capacity(original_idat.len());
+        let mut cursor = 0u64;
+        for &(start, end) in &idat_removal_intervals {
+            compacted_idat.extend_from_slice(&original_idat[cursor as usize..start as usize]);
+            cursor = end;
+        }
+        compacted_idat.extend_from_slice(&original_idat[cursor as usize..]);
+        Some(crate::live_photo::make_box(b"idat", &compacted_idat))
+    } else {
+        None
+    };
 
     let merged_xmp = merge_motion_xmp(
         selection.payload.as_deref(),
@@ -1980,6 +2086,7 @@ fn install_motion_xmp_in_heif(
         &iinf_box,
         &first_iloc,
         Some(&iref_box),
+        compacted_idat_box.as_deref(),
     );
 
     let prefix = &still[..meta.offset];
@@ -1991,7 +2098,7 @@ fn install_motion_xmp_in_heif(
     // rejected because compacting them would alter another item's bytes.
     let old_payload_len_u64 = old_mdat_payload_len;
     let mut removal_intervals = Vec::new();
-    if selection.item_id.is_some() {
+    if selected_xmp_cm == Some(0) {
         let old_xmp = parsed
             .iloc_entries
             .iter()
@@ -2089,6 +2196,13 @@ fn install_motion_xmp_in_heif(
                 }
                 extent.0 = map_file_offset(extent.0)?;
             }
+        } else if entry.construction_method == 1 && !idat_removal_intervals.is_empty() {
+            for extent in &mut entry.extents {
+                if extent.1 == 0 {
+                    continue;
+                }
+                extent.0 -= removed_before(&idat_removal_intervals, extent.0);
+            }
         }
     }
     if selection.item_id.is_none() {
@@ -2107,6 +2221,7 @@ fn install_motion_xmp_in_heif(
         &iinf_box,
         &final_iloc,
         Some(&iref_box),
+        compacted_idat_box.as_deref(),
     );
     if final_meta.len() != first_meta.len() {
         return Err("internal HEIF metadata size changed between rewrite passes".into());
@@ -2214,20 +2329,7 @@ fn validate_heif_rewrite(source: &[u8], output: &[u8], xmp_id: u32) -> Result<()
 // ---------------------------------------------------------------------------
 
 fn strip_existing_heif_motion_video(still: &[u8]) -> Result<Vec<u8>, String> {
-    match parse_motion_photo(still) {
-        Ok(Some(asset)) if asset.source_kind == "androidHeifMotionPhotoV1" => {
-            let end = asset.still_range.end as usize;
-            if end > still.len() {
-                return Err("existing Motion Photo still range is invalid".into());
-            }
-            Ok(still[..end].to_vec())
-        }
-        Ok(Some(_)) => Err("input still is already a non-HEIF Motion Photo".into()),
-        Ok(None) => Ok(still.to_vec()),
-        Err(error) => Err(format!(
-            "cannot inspect existing still Motion Photo metadata: {error}"
-        )),
-    }
+    unpack_google_heic_still(still)
 }
 
 fn validate_video(video: &[u8]) -> Result<&'static str, String> {
@@ -2798,13 +2900,17 @@ pub fn default_motion_output_path(
     Ok(still_path.with_file_name(format!("{stem}_MP.{extension}")))
 }
 
-/// Export one explicit file pair transactionally.  Neither input is ever used
-/// as the output.  The output is published only after the complete byte-level
-/// validation pipeline succeeds.
-pub fn export_apple_pair_files_to(
+/// Export one explicit file pair transactionally using caller-supplied still
+/// and video bytes (for example after upgrading an ISO HDR still to
+/// OPPO-compatible HEIC in memory). Path-aliasing, pair verification, and
+/// transactional publication follow the same rules as
+/// [`export_apple_pair_files_to`].
+pub(crate) fn export_apple_pair_bytes_to(
     still_path: &Path,
     video_path: &Path,
     output_path: &Path,
+    still: &[u8],
+    video: &[u8],
     target: GoogleMotionPhotoTarget,
     prepared_jpeg: Option<PreparedJpegInput<'_>>,
 ) -> Result<MotionPhotoFileExport, String> {
@@ -2812,11 +2918,7 @@ pub fn export_apple_pair_files_to(
     if paths_alias(still_path, output_path) || paths_alias(video_path, output_path) {
         return Err("Motion Photo output must not overwrite either input".into());
     }
-    let still = std::fs::read(still_path)
-        .map_err(|error| format!("failed to read {}: {error}", still_path.display()))?;
-    let video = std::fs::read(video_path)
-        .map_err(|error| format!("failed to read {}: {error}", video_path.display()))?;
-    let pair = verify_apple_pair(&still, &video)?;
+    let pair = verify_apple_pair(still, video)?;
     let export = match target {
         GoogleMotionPhotoTarget::Heic => export_google_heic(pair)?,
         GoogleMotionPhotoTarget::Jpeg => {
@@ -2836,6 +2938,35 @@ pub fn export_apple_pair_files_to(
         presentation_timestamp_us: export.presentation_timestamp_us,
         presentation_timestamp_source: export.presentation_timestamp_source,
     })
+}
+
+/// Export one explicit file pair transactionally.  Neither input is ever used
+/// as the output.  The output is published only after the complete byte-level
+/// validation pipeline succeeds.
+pub fn export_apple_pair_files_to(
+    still_path: &Path,
+    video_path: &Path,
+    output_path: &Path,
+    target: GoogleMotionPhotoTarget,
+    prepared_jpeg: Option<PreparedJpegInput<'_>>,
+) -> Result<MotionPhotoFileExport, String> {
+    validate_motion_output_path(output_path, target)?;
+    if paths_alias(still_path, output_path) || paths_alias(video_path, output_path) {
+        return Err("Motion Photo output must not overwrite either input".into());
+    }
+    let still = std::fs::read(still_path)
+        .map_err(|error| format!("failed to read {}: {error}", still_path.display()))?;
+    let video = std::fs::read(video_path)
+        .map_err(|error| format!("failed to read {}: {error}", video_path.display()))?;
+    export_apple_pair_bytes_to(
+        still_path,
+        video_path,
+        output_path,
+        &still,
+        &video,
+        target,
+        prepared_jpeg,
+    )
 }
 
 /// Export one explicit file pair to the conventional sibling `*_MP` output.

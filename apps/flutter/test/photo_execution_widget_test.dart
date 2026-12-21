@@ -916,11 +916,13 @@ void main() {
     HomePageState state, {
     String? itemId,
   }) async {
+    final previous = state.lastCompletedRound;
     await waitForTerminal(
       tester,
       () =>
           !state.isProcessing &&
           state.lastCompletedRound != null &&
+          state.lastCompletedRound != previous &&
           (itemId == null || state.lastCompletedRound!.contains(itemId)),
     );
   }

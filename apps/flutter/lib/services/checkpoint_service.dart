@@ -23,6 +23,9 @@ class CheckpointService {
   static const _materializedInputDirName = 'xdremux_checkpoint_inputs';
   static File? _checkpointFile;
 
+  @visibleForTesting
+  static Future<void> get pendingWritesForTesting => _saveChain;
+
   /// Test-only hook: drop the cached checkpoint location and pending writes
   /// so a mocked documents directory in the next test is honored.
   @visibleForTesting

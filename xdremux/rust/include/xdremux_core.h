@@ -513,7 +513,8 @@ bool xdremux_verify_hdr_jpeg_output(const char *path);
 
 /**
  * Verifies a Google Motion Photo output for `target` (`"google-heic"` or
- * `"google-jpeg"`).
+ * `"google-jpeg"`). A `google-heic` whose still is standard ISO HDR must
+ * already carry OPPO routing; Google JPEG is unchanged.
  */
 bool xdremux_verify_google_motion_photo_output(const char *path,
                                                const char *target);

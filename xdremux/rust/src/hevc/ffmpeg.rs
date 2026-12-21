@@ -122,7 +122,7 @@ fn encode_raw_tile_inner(
         "-crf",
         &crf.to_string(),
     ]);
-    if icc_rgb {
+    if pix_fmt_in == "rgb24" {
         cmd.args([
             "-vf",
             "scale=in_range=full:out_range=full:out_color_matrix=bt709",
