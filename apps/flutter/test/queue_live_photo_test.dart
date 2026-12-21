@@ -230,41 +230,16 @@ void main() {
             );
             expect(find.text('摄影风格 2'), findsOneWidget);
           }
-          Future<void> convert() async {
+          Future<void> runRound({DateTime? redoAfter}) async {
             final state = tester.state<HomePageState>(find.byType(HomePage));
-            state.startBatchConversion();
-            // Staged outputs finish cleanup before completion metadata is recorded.
-            for (
-              var i = 0;
-              i < 900 && (!item.status.isTerminal || item.finishedAt == null);
-              i++
-            ) {
-              await Future<void>.delayed(const Duration(milliseconds: 100));
-              await tester.pump(const Duration(milliseconds: 100));
-              // An explicit redo is an overwrite request: confirm it in the
-              // preflight dialog so the round can start.
-              final confirm = find.text('继续转换');
-              if (tester.any(confirm)) {
-                await tester.tap(confirm);
-                await tester.pump();
-              }
+            final previous = state.lastCompletedRound;
+            expect(state.canEditQueue, isTrue);
+            if (redoAfter == null) {
+              state.startBatchConversion();
+            } else {
+              state.reconvertQueueItem(item.id);
             }
-          }
-
-          // An explicit redo starts from a terminal state, so convert()'s
-          // not-terminal wait would exit before the round even begins. Wait
-          // for a fresh completion instead, confirming the overwrite prompt.
-          Future<void> awaitRedo(DateTime? previousFinish) async {
-            final state = tester.state<HomePageState>(find.byType(HomePage));
-            state.reconvertQueueItem(item.id);
-            for (
-              var i = 0;
-              i < 900 &&
-                  !(item.status.isTerminal &&
-                      item.finishedAt != null &&
-                      item.finishedAt != previousFinish);
-              i++
-            ) {
+            for (var i = 0; i < 900; i++) {
               await Future<void>.delayed(const Duration(milliseconds: 100));
               await tester.pump(const Duration(milliseconds: 100));
               final confirm = find.text('继续转换');
@@ -272,11 +247,21 @@ void main() {
                 await tester.tap(confirm);
                 await tester.pump();
               }
+              // The item finishes before the scheduler releases the queue.
+              if (state.canEditQueue &&
+                  state.lastCompletedRound != null &&
+                  state.lastCompletedRound != previous &&
+                  item.status.isTerminal &&
+                  item.finishedAt != null &&
+                  item.finishedAt != redoAfter) {
+                return;
+              }
             }
+            fail('Live Photo round did not finish: ${item.status}');
           }
 
           await tester.runAsync(() async {
-            await convert();
+            await runRound();
             expect(
               item.status,
               QueueItemStatus.converted,
@@ -307,7 +292,7 @@ void main() {
             final firstFinished = item.finishedAt;
             expect(firstFinished, isNotNull);
             await tester.pump(const Duration(milliseconds: 400));
-            await awaitRedo(firstFinished);
+            await runRound(redoAfter: firstFinished!);
             expect(
               item.status,
               QueueItemStatus.converted,
@@ -343,7 +328,7 @@ void main() {
               );
               final secondFinished = item.finishedAt;
               await tester.pump(const Duration(milliseconds: 400));
-              await awaitRedo(secondFinished);
+              await runRound(redoAfter: secondFinished!);
               // The explicit redo is an overwrite request: instead of
               // trusting the corrupted pair it re-exports and repairs it.
               expect(
