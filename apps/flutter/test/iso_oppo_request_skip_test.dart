@@ -181,6 +181,7 @@ void main() {
   }
 
   Future<void> waitRoundDone(WidgetTester tester, HomePageState state) async {
+    final previous = state.lastCompletedRound;
     for (var i = 0; i < 900; i++) {
       await pumpReal(tester);
       if (tester.any(find.byType(AlertDialog))) {
@@ -193,7 +194,11 @@ void main() {
           await tester.pump();
         }
       }
-      if (!state.isProcessing && state.lastCompletedRound != null) return;
+      if (!state.isProcessing &&
+          state.lastCompletedRound != null &&
+          state.lastCompletedRound != previous) {
+        return;
+      }
     }
     fail('timed out waiting for conversion');
   }
