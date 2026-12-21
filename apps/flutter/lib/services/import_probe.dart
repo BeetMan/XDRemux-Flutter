@@ -317,7 +317,8 @@ class ImportProbe {
         (isJpegTarget ||
             ((!layers.styles || details['applePhotographicStyles'] == true) &&
                 (!layers.styles3 || classification['sourceStyles'] == 3) &&
-                (!layers.portrait || XdRemuxFFI.verifyPortraitOutput(path))));
+                (!layers.portrait || XdRemuxFFI.verifyPortraitOutput(path)))) &&
+        plan['requestSatisfied'] == true;
     return ImportProbeResult(
       isIsoOutput: isoOutput,
       isRequestedOutput: requestedOutput,

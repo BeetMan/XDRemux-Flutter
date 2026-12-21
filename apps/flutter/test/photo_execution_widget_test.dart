@@ -910,11 +910,13 @@ void main() {
     HomePageState state, {
     String? itemId,
   }) async {
+    final previous = state.lastCompletedRound;
     await waitForTerminal(
       tester,
       () =>
           !state.isProcessing &&
           state.lastCompletedRound != null &&
+          state.lastCompletedRound != previous &&
           (itemId == null || state.lastCompletedRound!.contains(itemId)),
     );
   }
@@ -2832,6 +2834,14 @@ void main() {
         expect(canUseOutputResult(item), isTrue);
         expect(canSaveOutputToGallery(item), isFalse);
 
+        Future<void> savePair() async {
+          // The destination records both files before snapshot cleanup finishes.
+          var finished = false;
+          unawaited(state.saveOutputForItem(item).then((_) => finished = true));
+          await waitForTerminal(tester, () => finished, tenthsOfSecond: 100);
+          expect(destination.savedPaths, hasLength(2));
+        }
+
         Future<void> openLiveResult() async {
           await openDetails(tester, 'live.heic');
           await tester.scrollUntilVisible(
@@ -2850,8 +2860,10 @@ void main() {
         expect(find.text('上次成品'), findsOneWidget);
         expect(find.text('保存'), findsNothing);
         await tester.ensureVisible(find.text('更多'));
-        await tester.tap(find.text('更多'));
+        await tester.pump();
+        await tester.tap(find.text('更多').hitTestable());
         await pumpRoute(tester);
+        expect(find.byType(BottomSheet), findsOneWidget);
         expect(find.text('保存 HEIF + MOV'), findsNothing);
         expect(find.text('保存到相册'), findsNothing);
         await tester.tapAt(const Offset(8, 8));
@@ -2861,6 +2873,7 @@ void main() {
         unawaited(state.saveOutputForItem(item));
         state.showOutputActionsForItem(item);
         await pumpRoute(tester);
+        expect(find.byType(BottomSheet), findsOneWidget);
         expect(find.text('保存 HEIF + MOV'), findsNothing);
         expect(find.text('保存到相册'), findsNothing);
         await tester.tapAt(const Offset(8, 8));
@@ -2896,12 +2909,7 @@ void main() {
             File(path).lengthSync(),
         ], oldSizes);
 
-        unawaited(state.saveOutputForItem(item));
-        await waitForTerminal(
-          tester,
-          () => destination.savedPaths.length >= 2,
-          tenthsOfSecond: 100,
-        );
+        await savePair();
         expect(exportService.singles, hasLength(1));
         expect(destination.savedSizes, oldSizes);
 
@@ -2925,19 +2933,15 @@ void main() {
         await openLiveResult();
         expect(find.text('保存'), findsOneWidget);
         await tester.ensureVisible(find.text('更多'));
-        await tester.tap(find.text('更多'));
+        await tester.pump();
+        await tester.tap(find.text('更多').hitTestable());
         await tester.pumpAndSettle();
         expect(find.text('保存 HEIF + MOV'), findsOneWidget);
         await tester.tapAt(const Offset(8, 8));
         await tester.pumpAndSettle();
         await closeDetails(tester);
 
-        unawaited(state.saveOutputForItem(item));
-        await waitForTerminal(
-          tester,
-          () => destination.savedPaths.length >= 2,
-          tenthsOfSecond: 100,
-        );
+        await savePair();
         expect(destination.savedSizes, newSizes);
         expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
       } finally {

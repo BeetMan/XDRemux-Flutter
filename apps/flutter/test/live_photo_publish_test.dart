@@ -210,5 +210,8 @@ void main() {
         : !_coreLoadable
         ? 'Rust core not loadable by this flutter_tester'
         : false,
+    // Two real OPPO convert+compose retries finish in ~18s alone, but the
+    // default 30s budget is too short while the rest of the suite is encoding.
+    timeout: const Timeout(Duration(seconds: 90)),
   );
 }

@@ -227,6 +227,54 @@ impl PipelineConfig {
     }
 }
 
+/// Whether `data` already is the product this request would publish.
+///
+/// Reconversion can still be refused (for example a Styles 3 file asked for
+/// Styles 3 again). That refusal is about writing a new file, not about
+/// whether the existing file already satisfies the request.
+fn request_already_satisfied(data: &[u8], cfg: &PipelineConfig) -> bool {
+    if cfg.output_container == OutputContainer::Jpeg {
+        return verify_hdr_jpeg_bytes(data);
+    }
+    if crate::iso_validate::validate_gain_map_graph(data).is_err() {
+        return false;
+    }
+    if cfg.apple_output {
+        if cfg.wants_styles3() {
+            if !crate::verify_iso_gain_map(data)
+                || !crate::verify_photographic_styles(data)
+                || !styles3_layers_present(data)
+            {
+                return false;
+            }
+        } else if cfg.wants_styles() && !crate::verify_photographic_styles(data) {
+            return false;
+        }
+        if cfg.wants_portrait() && !crate::verify_portrait_graph(data) {
+            return false;
+        }
+        return true;
+    }
+    let mode = crate::exif::OppoCompat::from_u8(cfg.oppo_compat);
+    if mode != crate::exif::OppoCompat::Off
+        && matches!(
+            crate::iso_source::classify(data),
+            crate::iso_source::IsoSource::Hdr(_)
+        )
+        && !crate::isobmff_write::iso_heic_satisfies_oppo_compat(data, mode)
+    {
+        return false;
+    }
+    true
+}
+
+fn styles3_layers_present(data: &[u8]) -> bool {
+    let Ok(meta) = crate::isobmff::parse_source_meta(data) else {
+        return false;
+    };
+    crate::has_texture_styles(&meta) && crate::has_semantic_mattes(data)
+}
+
 /// Verify that `data` is a readable dual-layer ISO 21496-1 HDR JPEG.
 pub fn verify_hdr_jpeg_bytes(data: &[u8]) -> bool {
     crate::jpeg_export::index_dual_layer_jpeg(data).is_ok()
@@ -235,6 +283,11 @@ pub fn verify_hdr_jpeg_bytes(data: &[u8]) -> bool {
 
 /// Verify that `data` is a readable Google Motion Photo in the requested
 /// container (`"google-heic"` or `"google-jpeg"`).
+///
+/// A `google-heic` whose still is standard ISO HDR must already carry OPPO
+/// routing. Older exports packaged the iPhone still unchanged, so a generic
+/// Motion Photo check is not enough to treat them as the current product.
+/// Google JPEG and HEIC stills that are not ISO HDR keep the previous check.
 pub fn verify_google_motion_photo_bytes(data: &[u8], target: &str) -> bool {
     let Ok(Some(asset)) = crate::motion_photo::parse_motion_photo(data) else {
         return false;
@@ -245,9 +298,25 @@ pub fn verify_google_motion_photo_bytes(data: &[u8], target: &str) -> bool {
         return false;
     }
     match target {
-        "google-heic" => data.len() >= 12 && &data[4..8] == b"ftyp",
+        "google-heic" => {
+            data.len() >= 12
+                && &data[4..8] == b"ftyp"
+                && google_heic_still_satisfies_oppo_upgrade(data)
+        }
         "google-jpeg" => data.starts_with(&[0xFF, 0xD8]),
         _ => false,
+    }
+}
+
+fn google_heic_still_satisfies_oppo_upgrade(data: &[u8]) -> bool {
+    let Ok(still) = crate::motion_photo_export::unpack_google_heic_still(data) else {
+        return false;
+    };
+    match crate::iso_source::classify(&still) {
+        crate::iso_source::IsoSource::Hdr(_) => {
+            crate::isobmff_write::iso_heic_is_oppo_ready(&still)
+        }
+        _ => true,
     }
 }
 
@@ -823,15 +892,47 @@ pub fn export_google_motion_photo_with_quality(
     let out = std::path::Path::new(output_path);
 
     let result = match parsed_target {
-        crate::motion_photo_export::GoogleMotionPhotoTarget::Heic => {
-            crate::motion_photo_export::export_apple_pair_files_to(
+        crate::motion_photo_export::GoogleMotionPhotoTarget::Heic => (|| {
+            let still_bytes = std::fs::read(still)
+                .map_err(|e| format!("failed to read {}: {e}", still.display()))?;
+            let video_bytes = std::fs::read(movie)
+                .map_err(|e| format!("failed to read {}: {e}", movie.display()))?;
+            let _pair = crate::motion_photo_export::verify_apple_pair(&still_bytes, &video_bytes)?;
+            // A previous google-heic export already carries motion XMP and an
+            // `mpvd` box. Drop the old video before the ISO upgrade so remux
+            // cannot leave a motion declaration without its `mpvd`.
+            let still_bytes = crate::motion_photo_export::unpack_google_heic_still(&still_bytes)?;
+            // Standard ISO 21496-1 HDR HEICs (such as iPhone Live Photos)
+            // carry monochrome gain maps and lack OPPO's Exif routing flag, so
+            // ColorOS ignores their gain map when packaged as `google-heic`.
+            // Upgrade only the gain map + tmap + Exif UserComment in memory
+            // (primary tiles and Apple ContentIdentifier stay lossless) so the
+            // resulting Motion Photo lights up ProXDR on OPPO/OnePlus while
+            // staying valid ISO 21496-1 HDR on Apple/Google platforms.
+            let prepared_still = if matches!(
+                crate::iso_source::classify(&still_bytes),
+                crate::iso_source::IsoSource::Hdr(_)
+            ) && !crate::isobmff_write::iso_heic_is_oppo_ready(&still_bytes)
+            {
+                crate::isobmff_write::write_iso_oppo_compat_bytes(
+                    &still_bytes,
+                    crate::exif::OppoCompat::On,
+                )
+                .map_err(|e| format!("ISO HDR Motion Photo OPPO upgrade: {e}"))?
+                .0
+            } else {
+                still_bytes
+            };
+            crate::motion_photo_export::export_apple_pair_bytes_to(
                 still,
                 movie,
                 out,
+                &prepared_still,
+                &video_bytes,
                 parsed_target,
                 None,
             )
-        }
+        })(),
         crate::motion_photo_export::GoogleMotionPhotoTarget::Jpeg => (|| {
             let still_bytes = std::fs::read(still)
                 .map_err(|e| format!("failed to read {}: {e}", still.display()))?;
@@ -1011,16 +1112,26 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                 } else {
                     let config = cfg.convert_config();
                     let styles = config.apple_photographic_styles;
-                    let mut refused: Option<String> = crate::iso_source::action(
+                    let action = crate::iso_source::action(
                         &data,
                         meta,
                         styles != 0,
                         styles >= 2,
                         config.apple_portrait != 0,
                         crate::exif::OppoCompat::from_u8(config.oppo_compat),
-                    )
-                    .err()
-                    .map(str::to_string);
+                    );
+                    let mut refused = match action {
+                        Ok(crate::iso_source::IsoAction::OppoCompat) => {
+                            crate::iso_source::oppo_compat_probe(
+                                &data,
+                                meta,
+                                crate::exif::OppoCompat::from_u8(config.oppo_compat),
+                            )
+                            .err()
+                        }
+                        Ok(_) => None,
+                        Err(reason) => Some(reason.to_string()),
+                    };
                     // Plan 0.5.0联调： a Styles request the MakerNote merge cannot
                     // serve (e.g. IMG_0015's unknown out-of-line UNDEFINED payload
                     // with no room to grow the directory) must be refused at plan
@@ -1185,6 +1296,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         },
         "huawei": huawei,
         "isMotionPhoto": motion,
+        "requestSatisfied": request_already_satisfied(&data, &cfg),
         "policy": { "admitted": admitted, "reason": policy_reason },
         "output": {
             "fileName": format!("{stem}{}.{}", cfg.file_name_suffix, cfg.output_container.extension()),

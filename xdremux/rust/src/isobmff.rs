@@ -175,6 +175,11 @@ pub const COLR_BT2020_PQ_BOX: &[u8] = &[
     0x00, 0x09, 0x80,
 ];
 
+/// Full-range gain samples encoded with the BT.709 matrix.
+pub const COLR_UNSPECIFIED_BT709_BOX: &[u8] = &[
+    0, 0, 0, 19, b'c', b'o', b'l', b'r', b'n', b'c', b'l', b'x', 0, 2, 0, 2, 0, 1, 0x80,
+];
+
 /// Unspecified BT.601 color box (nclx: primaries=2, transfer=2, matrix=6).
 /// This is the color metadata expected for RGB compatibility gain-map tiles.
 pub const COLR_UNSPECIFIED_BT601_BOX: &[u8] = &[
@@ -1326,7 +1331,7 @@ pub(crate) fn item_property<'a>(
 
 /// Read `chroma_format_idc` from a complete `hvcC` property box. ISO/IEC
 /// 14496-15 stores it in the low two bits of byte 16 of the hvcC payload.
-fn hvcc_chroma_format_idc(hvcc: &[u8]) -> Option<u8> {
+pub(crate) fn hvcc_chroma_format_idc(hvcc: &[u8]) -> Option<u8> {
     if hvcc.len() < 25 || &hvcc[4..8] != b"hvcC" {
         return None;
     }

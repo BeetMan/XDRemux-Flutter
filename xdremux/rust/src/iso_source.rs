@@ -30,6 +30,10 @@ pub(crate) enum IsoSource {
 pub(crate) enum IsoAction {
     /// Add the Photographic Styles layers around the untouched HDR graph.
     AddStyles,
+    /// Re-encode only the gain map as 3-channel 4:2:0 + 142B 3-channel `tmap`
+    /// + OPPO Exif `UserComment` routing marker while keeping primary tiles
+    /// byte-for-byte lossless.
+    OppoCompat,
     /// Publish the file as it is.
     Export,
 }
@@ -118,11 +122,114 @@ pub(crate) fn action(
         return Ok(IsoAction::AddStyles);
     }
     if oppo_compat != OppoCompat::Off {
-        return Err(
-            "a standard ISO HDR HEIC is exported unchanged only with OPPO compatibility off; OPPO-compatible output starts from an OPPO ProXDR photo",
-        );
+        return Ok(IsoAction::OppoCompat);
     }
     Ok(IsoAction::Export)
+}
+
+/// Fast read-only check used by `plan_output` so an ISO HDR HEIC whose `tmap`
+/// payload cannot be parsed or whose box layout cannot be remuxed is refused
+/// with the same error at plan time and at conversion time.
+pub(crate) fn oppo_compat_probe(
+    source: &[u8],
+    meta: &ParsedMeta,
+    oppo_compat: OppoCompat,
+) -> Result<(), String> {
+    let top = crate::isobmff::parse_boxes(source, 0, source.len());
+    let ftyp = top
+        .iter()
+        .find(|b| &b.btype == b"ftyp")
+        .ok_or("ftyp missing")?;
+    let _ = ftyp;
+    let meta_box = top
+        .iter()
+        .find(|b| &b.btype == b"meta")
+        .ok_or("meta missing")?;
+    let mdat_box = top
+        .iter()
+        .find(|b| &b.btype == b"mdat")
+        .ok_or("mdat missing")?;
+    if meta_box.box_start + meta_box.size > mdat_box.box_start {
+        return Err("source HEIC meta box must precede mdat for OPPO-compatible remux".into());
+    }
+    let (tmap_id, gain_id) =
+        crate::isobmff::primary_tone_map_parts(&meta.items, &meta.refs, meta.primary_id)
+            .ok_or("source HEIC has no primary tone-map graph")?;
+    // The graph validator requires uniform tile coding. Check the same
+    // sampling limit as decode_hvc1_item before scheduling the remux.
+    let tile = crate::isobmff::gain_map_tiles(&meta.refs, gain_id)
+        .first()
+        .copied()
+        .unwrap_or(gain_id);
+    if let Some(chroma @ (2 | 3)) = crate::isobmff::item_property(meta, tile, "hvcC")
+        .and_then(|p| crate::isobmff::hvcc_chroma_format_idc(&p.raw))
+    {
+        let sampling = if chroma == 3 { "4:4:4" } else { "4:2:2" };
+        return Err(format!(
+            "ISO to OPPO conversion cannot decode {sampling} gain maps"
+        ));
+    }
+    let tmap_entry = meta
+        .iloc_entries
+        .iter()
+        .find(|e| e.item_id == tmap_id)
+        .ok_or("tmap item has no iloc entry")?;
+    let idat = crate::isobmff::find_idat_box(source);
+    let mut payload = Vec::new();
+    for &(offset, length) in &tmap_entry.extents {
+        let base = match tmap_entry.construction_method {
+            0 => 0usize,
+            1 => {
+                idat.as_ref()
+                    .ok_or("tmap item references missing idat")?
+                    .data_start
+            }
+            other => {
+                return Err(format!(
+                    "tmap item has unsupported construction method {other}"
+                ))
+            }
+        };
+        let start = base
+            .checked_add(usize::try_from(offset).map_err(|_| "tmap offset overflow")?)
+            .ok_or("tmap offset overflow")?;
+        let end = start
+            .checked_add(usize::try_from(length).map_err(|_| "tmap length overflow")?)
+            .ok_or("tmap extent overflow")?;
+        let bytes = source.get(start..end).ok_or("tmap extent out of range")?;
+        payload.extend_from_slice(bytes);
+    }
+    let iso_meta = crate::iso21496::parse_heif_tmap_payload(&payload)?;
+    crate::iso21496::validate_iso_meta(&iso_meta)?;
+    if !iso_meta.use_base_color_space {
+        let has_tmap_colr = meta.ipma_entries.iter().any(|entry| {
+            entry.item_id == tmap_id
+                && entry.associations.iter().any(|(index, _)| {
+                    meta.props
+                        .iter()
+                        .any(|property| property.index == *index && property.ptype == "colr")
+                })
+        });
+        if !has_tmap_colr {
+            return Err(
+                "alternate gain-map colour space has no tmap colr association to preserve".into(),
+            );
+        }
+    }
+    if crate::exif::mode_requires_routing_exif(oppo_compat) {
+        let entry = crate::exif::find_primary_exif_iloc_entry(
+            &meta.items,
+            &meta.iloc_entries,
+            &meta.refs,
+            meta.primary_id,
+        )
+        .ok_or("ISO to OPPO conversion needs a primary-associated Exif item")?;
+        let payload = crate::iso_validate::read_item_payload(source, meta, entry.item_id)?;
+        if payload.len() < 12 {
+            return Err("primary Exif item is truncated".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -156,7 +263,10 @@ mod tests {
             Ok(IsoAction::AddStyles)
         );
         for compat in [OppoCompat::Auto, OppoCompat::On, OppoCompat::IsoGraph] {
-            assert!(action(&data, &meta, false, false, false, compat).is_err());
+            assert_eq!(
+                action(&data, &meta, false, false, false, compat),
+                Ok(IsoAction::OppoCompat)
+            );
         }
         assert!(action(&data, &meta, false, false, true, OppoCompat::Off).is_err());
         assert!(action(&data, &meta, true, false, true, OppoCompat::Off).is_err());

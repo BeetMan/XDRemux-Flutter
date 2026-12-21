@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/file_action_service.dart';
 import 'package:xdremux/services/photo_execution.dart';
 import 'package:xdremux/widgets/photo_details_content.dart';
+import 'package:xdremux/widgets/photo_output_summary.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 
 class FakePhotoDetailsHost implements PhotoDetailsHost {
@@ -166,6 +168,9 @@ class FakePhotoDetailsHost implements PhotoDetailsHost {
 
   @override
   bool get showsMobileGallerySave => true;
+
+  @override
+  bool get photoPlanRefreshInProgress => false;
 }
 
 ConversionConfig detailsConfig(OutputTarget target) {
@@ -373,6 +378,75 @@ void main() {
   });
 
   testWidgets(
+    'custom badge and summary fade on edit and reset, not on refresh',
+    (tester) async {
+      final item = detailsItem(temp);
+      final host = FakePhotoDetailsHost(
+        item,
+        detailsConfig(OutputTarget.appleHeic),
+        fallbackDir: temp.path,
+      );
+      await pumpDetails(tester, host, size: const Size(1200, 920));
+
+      final picker = find.byType(SegmentedButton<OutputTarget>);
+      final badge = find.text('自定义');
+      final reset = find.text('恢复默认');
+      double opacity(Finder text) => tester
+          .widget<FadeTransition>(
+            find
+                .ancestor(of: text, matching: find.byType(FadeTransition))
+                .first,
+          )
+          .opacity
+          .value;
+      double summaryOpacity() => opacity(
+        find
+            .descendant(
+              of: find.byType(PhotoOutputSummary),
+              matching: find.byType(Text),
+            )
+            .first,
+      );
+
+      final position = tester.getTopLeft(picker);
+      expect(summaryOpacity(), 1);
+      expect(host.queueRevision.value, 0);
+      await tester.tap(
+        find.descendant(of: picker, matching: find.text('ISO HDR JPEG')),
+      );
+      await tester.pump();
+      expect(host.queueRevision.value, 1);
+      expect(tester.getTopLeft(picker), position);
+      expect(item.hasCustomPhotoSettings, isTrue);
+      expect(reset.hitTestable(), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(opacity(badge), inExclusiveRange(0, 1));
+      expect(summaryOpacity(), inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(opacity(badge), 1);
+      expect(summaryOpacity(), 1);
+
+      host.notify();
+      await tester.pump();
+      expect(opacity(badge), 1);
+      expect(summaryOpacity(), 1);
+      await tester.tap(reset);
+      await tester.pump();
+      expect(host.queueRevision.value, 3);
+      expect(item.hasCustomPhotoSettings, isFalse);
+      expect(reset, findsNothing);
+      expect(badge, findsNothing);
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(summaryOpacity(), inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(summaryOpacity(), 1);
+      expect(tester.getTopLeft(picker), position);
+      expect(host.queueRevision.value, 3);
+      expect(item.redoPending, isFalse);
+    },
+  );
+
+  testWidgets(
     'custom edits are independent, hidden Apple preferences survive, and reset restores inheritance',
     (tester) async {
       final item = detailsItem(temp, appleLivePair: true);
@@ -520,10 +594,15 @@ void main() {
       expect(item.redoPending, isTrue);
       expect(item.redoResultPath, previousOutput);
 
+      // The share action hides on platforms without a file share sheet
+      // (Linux), so expectations follow the same gate as the widget.
+      final shareMatcher = FileActionService.canShareFiles
+          ? findsOneWidget
+          : findsNothing;
       expect(find.text('待重做'), findsOneWidget);
       expect(find.text('上次成品'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
-      expect(find.text('分享'), findsOneWidget);
+      expect(find.text('分享'), shareMatcher);
       expect(find.text('保存'), findsOneWidget);
       expect(find.text('重新转换'), findsOneWidget);
       expect(find.text('转换这张'), findsNothing);
@@ -533,17 +612,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('上次成品'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
-      expect(find.text('分享'), findsOneWidget);
+      expect(find.text('分享'), shareMatcher);
       expect(find.text('保存'), findsNothing);
 
       item.status = QueueItemStatus.pending;
       host.notify();
       await tester.pumpAndSettle();
       expect(find.text('保存'), findsOneWidget);
-      await tester.ensureVisible(find.text('分享'));
-      await tester.tap(find.text('分享'));
-      await tester.pumpAndSettle();
-      expect(host.sharedIds, [item.id]);
+      if (FileActionService.canShareFiles) {
+        await tester.ensureVisible(find.text('分享'));
+        await tester.tap(find.text('分享'));
+        await tester.pumpAndSettle();
+        expect(host.sharedIds, [item.id]);
+      }
     },
   );
 
@@ -630,11 +711,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('重新转换'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
-      expect(find.text('分享'), findsOneWidget);
+      expect(
+        find.text('分享'),
+        FileActionService.canShareFiles ? findsOneWidget : findsNothing,
+      );
       expect(find.text('保存'), findsOneWidget);
-      await tester.tap(find.text('分享'));
-      await tester.pumpAndSettle();
-      expect(host.sharedIds, [item.id]);
+      if (FileActionService.canShareFiles) {
+        await tester.tap(find.text('分享'));
+        await tester.pumpAndSettle();
+        expect(host.sharedIds, [item.id]);
+      }
       await tester.tap(find.text('重新转换'));
       await tester.pumpAndSettle();
       expect(host.reconvertedIds, [item.id]);

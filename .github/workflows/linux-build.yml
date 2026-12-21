@@ -152,6 +152,23 @@ jobs:
             echo "::error::libxdremux_core.so requires $max_glibc, newer than the Ubuntu 22.04 baseline"
             exit 1
           fi
+          # CMake installs the transfer library only when the prebuilt .so
+          # exists, so a packaging regression would silently hide LAN transfer
+          # (Dart probes availability at runtime). Require it in the bundle
+          # like the macOS and iOS release checks do, and hold it to the same
+          # glibc baseline as the Rust core.
+          transfer_so="$bundle/lib/libxdremux_transfer.so"
+          if [ ! -f "$transfer_so" ]; then
+            echo "::error::libxdremux_transfer.so missing from the bundle (build-transfer.sh linux must run before flutter build)"
+            exit 1
+          fi
+          transfer_glibc="$(objdump -T "$transfer_so" \
+            | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)"
+          echo "Transfer library max GLIBC requirement: $transfer_glibc"
+          if [ "$(printf '%s\n' GLIBC_2.35 "$transfer_glibc" | sort -V | tail -n 1)" != "GLIBC_2.35" ]; then
+            echo "::error::libxdremux_transfer.so requires $transfer_glibc, newer than the Ubuntu 22.04 baseline"
+            exit 1
+          fi
           if readelf -d "$bundle/xdremux" | grep -q 'libayatana-appindicator3'; then
             echo "::error::runner still links libayatana-appindicator3 (tray_manager should be filtered on Linux)"
             exit 1

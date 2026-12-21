@@ -8,12 +8,16 @@ import 'package:flutter/services.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../models/xiaomi_private_details.dart';
+import '../services/file_action_service.dart';
 import '../services/hardware_encoder.dart';
 import '../services/output_export_service.dart';
+import '../services/photo_details_service.dart';
 import '../services/photo_execution.dart';
 import 'photo_conversion_options.dart';
+import 'photo_details_route.dart';
 import 'photo_details_section.dart';
 import 'photo_output_summary.dart';
+import 'photo_settings_motion.dart';
 import 'queue_photo_labels.dart';
 import 'queue_photo_thumbnail.dart';
 
@@ -45,6 +49,7 @@ abstract class PhotoDetailsHost {
   void revealOutputForItem(QueueItem item);
   Future<void> openOutputForItem(QueueItem item);
   bool get showsMobileGallerySave;
+  bool get photoPlanRefreshInProgress;
 }
 
 Widget photoDetailRow(
@@ -600,15 +605,17 @@ class PhotoDetailsContent extends StatelessWidget {
 class PhotoDetailsSession extends StatefulWidget {
   final String itemId;
   final PhotoDetailsHost host;
-  final PhotoDetailsModel details;
-  final String fileSizeMb;
+  final PhotoDetailsModel? details;
+  final String? fileSizeMb;
+  final PhotoDetailsFlightController? flight;
 
   const PhotoDetailsSession({
     super.key,
     required this.itemId,
     required this.host,
-    required this.details,
-    required this.fileSizeMb,
+    this.details,
+    this.fileSizeMb,
+    this.flight,
   });
 
   @override
@@ -619,17 +626,87 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
   bool _editingCompleted = false;
   bool _launchingConversion = false;
   double _narrowExtent = 0.92;
+  PhotoDetailsModel? _details;
+  String? _fileSizeMb;
+  bool _metadataReady = false;
+  String? _metadataError;
+  int _loadGeneration = 0;
+  bool? _openedNarrow;
+
+  PhotoDetailsModel get _resolvedDetails =>
+      _details ?? widget.details ?? const PhotoDetailsModel(success: true);
+
+  String get _resolvedFileSize => _fileSizeMb ?? widget.fileSizeMb ?? '-';
+
+  bool get _canCopyDetails =>
+      _metadataReady && _metadataError == null && _details?.success != false;
 
   @override
   void initState() {
     super.initState();
     widget.host.queueRevision.addListener(_onQueueChanged);
+    widget.flight?.addListener(_onFlightChanged);
+    if (widget.details != null && widget.fileSizeMb != null) {
+      _details = widget.details;
+      _fileSizeMb = widget.fileSizeMb;
+      _metadataReady = true;
+    } else {
+      _startMetadataLoad();
+    }
+  }
+
+  @override
+  void didUpdateWidget(PhotoDetailsSession oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.itemId != widget.itemId) {
+      _loadGeneration++;
+      _details = widget.details;
+      _fileSizeMb = widget.fileSizeMb;
+      _metadataReady = widget.details != null && widget.fileSizeMb != null;
+      _metadataError = null;
+      if (!_metadataReady) _startMetadataLoad();
+    }
   }
 
   @override
   void dispose() {
+    _loadGeneration++;
     widget.host.queueRevision.removeListener(_onQueueChanged);
+    widget.flight?.removeListener(_onFlightChanged);
     super.dispose();
+  }
+
+  void _onFlightChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _startMetadataLoad() async {
+    final generation = ++_loadGeneration;
+    final item = widget.host.queueItemById(widget.itemId);
+    if (item == null) return;
+    try {
+      final snapshot = await PhotoDetailsService.load(item.inputPath);
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _details = snapshot.details;
+        _fileSizeMb = snapshot.fileSizeMb;
+        _metadataReady = true;
+        _metadataError =
+            snapshot.fileError ??
+            (snapshot.details.success ? null : snapshot.details.errorMessage);
+      });
+    } catch (e) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _details = PhotoDetailsModel(
+          success: false,
+          errorMessage: e.toString(),
+        );
+        _fileSizeMb = '-';
+        _metadataReady = true;
+        _metadataError = e.toString();
+      });
+    }
   }
 
   void _onQueueChanged() {
@@ -723,9 +800,33 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     final resolution = plan.resolution;
     final theme = Theme.of(context);
     final screenSize = MediaQuery.sizeOf(context);
-    final narrow = screenSize.width < 640;
+    final animation = ModalRoute.of(context)?.animation;
+    final inFlight =
+        animation != null &&
+        animation.status != AnimationStatus.completed &&
+        animation.status != AnimationStatus.dismissed;
+    _openedNarrow ??= screenSize.width < 640;
+    final narrow = inFlight ? _openedNarrow! : screenSize.width < 640;
     final scaler = MediaQuery.textScalerOf(context);
 
+    final customBadge = PhotoSettingsFade(
+      child: item.hasCustomPhotoSettings
+          ? Align(
+              alignment: Alignment.centerLeft,
+              widthFactor: 1,
+              child: Padding(
+                padding: narrow
+                    ? const EdgeInsets.only(bottom: 6)
+                    : const EdgeInsets.only(right: 8),
+                child: photoDetailChip(
+                  theme,
+                  t('自定义', 'Custom'),
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            )
+          : null,
+    );
     final isSuccessful = item.isSuccessful;
     final editingLocked =
         !widget.host.canEditQueue ||
@@ -778,18 +879,16 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       return PhotoDetailsSection(
         icon: Icons.tune,
         title: t('转换选项', 'Conversion options'),
-        children: [
-          if (item.hasCustomPhotoSettings)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
+        action: item.hasCustomPhotoSettings
+            ? TextButton.icon(
                 onPressed: editingLocked
                     ? null
                     : () => widget.host.resetPhotoSettingsForItem(item.id),
                 icon: const Icon(Icons.restart_alt, size: 18),
                 label: Text(t('恢复默认', 'Restore defaults')),
-              ),
-            ),
+              )
+            : const SizedBox.shrink(),
+        children: [
           if (!showEditor)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1007,7 +1106,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                   icon: const Icon(Icons.folder_open, size: 18),
                   label: Text(t('定位', 'Reveal')),
                 ),
-              if (canUseResult)
+              if (canUseResult && FileActionService.canShareFiles)
                 OutlinedButton.icon(
                   onPressed: () => widget.host.shareOutputForItem(item),
                   icon: const Icon(Icons.share, size: 18),
@@ -1211,15 +1310,40 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       ],
       outputSection(),
       const SizedBox(height: 12),
-      PhotoDetailsMetadataSections(
-        item: item,
-        details: widget.details,
-        fileSizeMb: widget.fileSizeMb,
-        includeFileSummary: false,
-      ),
+      if (!_metadataReady)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            t('正在读取照片信息…', 'Reading photo details…'),
+            key: const Key('photo-details-metadata-pending'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        )
+      else ...[
+        if (_metadataError != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              _metadataError!,
+              key: const Key('photo-details-metadata-error'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+        PhotoDetailsMetadataSections(
+          item: item,
+          details: _resolvedDetails,
+          fileSizeMb: _resolvedFileSize,
+          includeFileSummary: false,
+        ),
+      ],
     ];
 
     Widget previewPane({required bool scrollable, double? previewHeight}) {
+      final hidePreview = widget.flight?.hidePreviewImage == true;
       final thumbnail = QueuePhotoThumbnail(
         inputPath: item.inputPath,
         outputPath: item.outputPath,
@@ -1230,13 +1354,23 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ClipRRect(
+            key: widget.flight?.previewKey ?? photoDetailsPreviewFrameKey,
             borderRadius: BorderRadius.circular(16),
             child: previewHeight == null
-                ? AspectRatio(aspectRatio: 1, child: thumbnail)
+                ? AspectRatio(
+                    aspectRatio: 1,
+                    child: Opacity(
+                      opacity: hidePreview ? 0 : 1,
+                      child: thumbnail,
+                    ),
+                  )
                 : SizedBox(
                     width: double.infinity,
                     height: previewHeight,
-                    child: thumbnail,
+                    child: Opacity(
+                      opacity: hidePreview ? 0 : 1,
+                      child: thumbnail,
+                    ),
                   ),
           ),
           const SizedBox(height: 10),
@@ -1295,6 +1429,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
               !widget.host.canEditQueue ||
                   _launchingConversion ||
                   item.admissionCheckInProgress ||
+                  widget.host.photoPlanRefreshInProgress ||
                   plan.blockers.isNotEmpty
               ? null
               : () => _startConversion(true),
@@ -1318,6 +1453,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
               !widget.host.canEditQueue ||
                   _launchingConversion ||
                   item.admissionCheckInProgress ||
+                  widget.host.photoPlanRefreshInProgress ||
                   plan.blockers.isNotEmpty
               ? null
               : () => _startConversion(false),
@@ -1331,6 +1467,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                 _launchingConversion ||
                 item.status != QueueItemStatus.pending ||
                 item.admissionCheckInProgress ||
+                widget.host.photoPlanRefreshInProgress ||
                 plan.blockers.isNotEmpty
             ? null
             : () => _startConversion(false),
@@ -1344,6 +1481,9 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent &&
             event.logicalKey == LogicalKeyboardKey.escape) {
+          if (ModalRoute.of(context)?.isCurrent != true) {
+            return KeyEventResult.ignored;
+          }
           Navigator.of(context).pop();
           return KeyEventResult.handled;
         }
@@ -1355,258 +1495,256 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
           alignment: narrow ? Alignment.bottomCenter : Alignment.center,
           child: Padding(
             padding: narrow ? EdgeInsets.zero : const EdgeInsets.all(24),
-            child: Material(
+            child: KeyedSubtree(
               key: const Key('photo-details-surface'),
-              color: theme.colorScheme.surface,
-              elevation: narrow ? 8 : 16,
-              shadowColor: Colors.black54,
-              borderRadius: narrow
-                  ? const BorderRadius.vertical(top: Radius.circular(24))
-                  : BorderRadius.circular(24),
-              clipBehavior: Clip.antiAlias,
-              child: SizedBox(
-                width: narrow ? screenSize.width : contentWidth,
-                height: contentHeight,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (narrow)
-                      GestureDetector(
-                        key: const Key('photo-details-drag-handle'),
-                        behavior: HitTestBehavior.opaque,
-                        onVerticalDragUpdate: (details) {
-                          setState(() {
-                            _narrowExtent =
-                                (_narrowExtent -
-                                        details.delta.dy / screenSize.height)
-                                    .clamp(0.68, 1.0);
-                          });
-                        },
-                        onDoubleTap: () => setState(
-                          () =>
-                              _narrowExtent = _narrowExtent > 0.96 ? 0.92 : 1.0,
-                        ),
-                        child: Center(
-                          child: Container(
-                            margin: const EdgeInsets.only(top: 8, bottom: 2),
-                            width: 72,
-                            height: 18,
-                            alignment: Alignment.center,
+              child: Material(
+                key: widget.flight?.surfaceKey,
+                color: theme.colorScheme.surface,
+                elevation: narrow ? 8 : 16,
+                shadowColor: Colors.black54,
+                borderRadius: narrow
+                    ? const BorderRadius.vertical(top: Radius.circular(24))
+                    : BorderRadius.circular(24),
+                clipBehavior: Clip.antiAlias,
+                child: SizedBox(
+                  width: narrow ? screenSize.width : contentWidth,
+                  height: contentHeight,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (narrow)
+                        GestureDetector(
+                          key: const Key('photo-details-drag-handle'),
+                          behavior: HitTestBehavior.opaque,
+                          onVerticalDragUpdate: (details) {
+                            setState(() {
+                              _narrowExtent =
+                                  (_narrowExtent -
+                                          details.delta.dy / screenSize.height)
+                                      .clamp(0.68, 1.0);
+                            });
+                          },
+                          onDoubleTap: () => setState(
+                            () => _narrowExtent = _narrowExtent > 0.96
+                                ? 0.92
+                                : 1.0,
+                          ),
+                          child: Center(
                             child: Container(
-                              width: 36,
-                              height: 4,
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.onSurfaceVariant
-                                    .withAlpha(80),
-                                borderRadius: BorderRadius.circular(2),
+                              margin: const EdgeInsets.only(top: 8, bottom: 2),
+                              width: 72,
+                              height: 18,
+                              alignment: Alignment.center,
+                              child: Container(
+                                width: 36,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.onSurfaceVariant
+                                      .withAlpha(80),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 10, 8, 10),
-                      child: LayoutBuilder(
-                        builder: (context, headerConstraints) {
-                          final compactHeader =
-                              narrow ||
-                              scaler.scale(16) > 24 ||
-                              headerConstraints.maxWidth < 520;
-                          final heading = Text(
-                            t('照片详情', 'Photo details'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            softWrap: false,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          );
-                          final fileName = Text(
-                            item.fileName,
-                            maxLines: compactHeader ? 1 : 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall,
-                          );
-                          final status = photoDetailChip(
-                            theme,
-                            item.status.displayName,
-                            color: photoStatusColor(item.status),
-                          );
-                          final menu = PopupMenuButton<String>(
-                            tooltip: t('更多', 'More'),
-                            icon: const Icon(Icons.more_vert),
-                            onSelected: (value) {
-                              if (value == 'copy') {
-                                Clipboard.setData(
-                                  ClipboardData(
-                                    text: photoDetailsClipboardText(
-                                      item,
-                                      widget.details,
-                                      widget.fileSizeMb,
-                                    ),
-                                  ),
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      t('已复制到剪贴板', 'Copied to clipboard'),
-                                    ),
-                                  ),
-                                );
-                              } else if (value == 'sendOriginal') {
-                                widget.host.sendOriginalForItem(item);
-                              } else if (value == 'remove') {
-                                widget.host.removeQueueItem(item.id);
-                              }
-                            },
-                            itemBuilder: (context) => [
-                              PopupMenuItem(
-                                value: 'copy',
-                                child: ListTile(
-                                  leading: const Icon(Icons.copy),
-                                  title: Text(t('复制全部信息', 'Copy details')),
-                                  contentPadding: EdgeInsets.zero,
-                                ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 10, 8, 10),
+                        child: LayoutBuilder(
+                          builder: (context, headerConstraints) {
+                            final compactHeader =
+                                narrow ||
+                                scaler.scale(16) > 24 ||
+                                headerConstraints.maxWidth < 520;
+                            final heading = Text(
+                              t('照片详情', 'Photo details'),
+                              key: _metadataReady
+                                  ? null
+                                  : const Key('photo-details-metadata-pending'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              softWrap: false,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
                               ),
-                              if (widget.host.canSendOriginal)
-                                PopupMenuItem(
-                                  value: 'sendOriginal',
-                                  child: ListTile(
-                                    leading: const Icon(Icons.send),
-                                    title: Text(
-                                      t('局域网发送原文件', 'Send original over LAN'),
+                            );
+                            final fileName = Text(
+                              item.fileName,
+                              maxLines: compactHeader ? 1 : 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            );
+                            final status = photoDetailChip(
+                              theme,
+                              item.status.displayName,
+                              color: photoStatusColor(item.status),
+                            );
+                            final menu = PopupMenuButton<String>(
+                              tooltip: t('更多', 'More'),
+                              icon: const Icon(Icons.more_vert),
+                              onSelected: (value) {
+                                if (value == 'copy') {
+                                  if (!_canCopyDetails) return;
+                                  Clipboard.setData(
+                                    ClipboardData(
+                                      text: photoDetailsClipboardText(
+                                        item,
+                                        _resolvedDetails,
+                                        _resolvedFileSize,
+                                      ),
                                     ),
-                                    contentPadding: EdgeInsets.zero,
-                                  ),
-                                ),
-                              if (widget.host.canEditQueue)
+                                  );
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        t('已复制到剪贴板', 'Copied to clipboard'),
+                                      ),
+                                    ),
+                                  );
+                                } else if (value == 'sendOriginal') {
+                                  widget.host.sendOriginalForItem(item);
+                                } else if (value == 'remove') {
+                                  widget.host.removeQueueItem(item.id);
+                                }
+                              },
+                              itemBuilder: (context) => [
                                 PopupMenuItem(
-                                  value: 'remove',
+                                  value: 'copy',
+                                  enabled: _canCopyDetails,
                                   child: ListTile(
-                                    leading: const Icon(Icons.delete_outline),
-                                    title: Text(t('移出队列', 'Remove from queue')),
+                                    leading: const Icon(Icons.copy),
+                                    title: Text(t('复制全部信息', 'Copy details')),
                                     contentPadding: EdgeInsets.zero,
                                   ),
                                 ),
-                            ],
-                          );
-                          final close = IconButton(
-                            tooltip: t('关闭', 'Close'),
-                            onPressed: () => Navigator.of(context).pop(),
-                            icon: const Icon(Icons.close),
-                          );
-                          if (compactHeader) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(child: heading),
-                                    const SizedBox(width: 8),
-                                    Flexible(fit: FlexFit.loose, child: status),
-                                  ],
-                                ),
-                                const SizedBox(height: 2),
-                                fileName,
-                                const SizedBox(height: 4),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [menu, close],
+                                if (widget.host.canSendOriginal)
+                                  PopupMenuItem(
+                                    value: 'sendOriginal',
+                                    child: ListTile(
+                                      leading: const Icon(Icons.send),
+                                      title: Text(
+                                        t('局域网发送原文件', 'Send original over LAN'),
+                                      ),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
                                   ),
-                                ),
+                                if (widget.host.canEditQueue)
+                                  PopupMenuItem(
+                                    value: 'remove',
+                                    child: ListTile(
+                                      leading: const Icon(Icons.delete_outline),
+                                      title: Text(
+                                        t('移出队列', 'Remove from queue'),
+                                      ),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
                               ],
                             );
-                          }
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    heading,
-                                    const SizedBox(height: 2),
-                                    fileName,
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              status,
-                              menu,
-                              close,
-                            ],
-                          );
-                        },
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    Expanded(
-                      child: twoColumn
-                          ? Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                SizedBox(
-                                  width: previewWidth,
-                                  child: previewPane(scrollable: true),
-                                ),
-                                const VerticalDivider(width: 1),
-                                Expanded(child: rightPane()),
-                              ],
-                            )
-                          : verticalBody(),
-                    ),
-                    const Divider(height: 1),
-                    SafeArea(
-                      top: false,
-                      left: false,
-                      right: false,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                        child: narrow
-                            ? Column(
-                                mainAxisSize: MainAxisSize.min,
+                            final close = IconButton(
+                              tooltip: t('关闭', 'Close'),
+                              onPressed: () => Navigator.of(context).pop(),
+                              icon: const Icon(Icons.close),
+                            );
+                            if (compactHeader) {
+                              return Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  if (item.hasCustomPhotoSettings)
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          bottom: 6,
-                                        ),
-                                        child: photoDetailChip(
-                                          theme,
-                                          t('自定义', 'Custom'),
-                                          color: theme.colorScheme.primary,
-                                        ),
+                                  Row(
+                                    children: [
+                                      Expanded(child: heading),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        fit: FlexFit.loose,
+                                        child: status,
                                       ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  fileName,
+                                  const SizedBox(height: 4),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [menu, close],
                                     ),
-                                  primaryAction(),
+                                  ),
+                                ],
+                              );
+                            }
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      heading,
+                                      const SizedBox(height: 2),
+                                      fileName,
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                status,
+                                menu,
+                                close,
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Expanded(
+                        child: twoColumn
+                            ? Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  SizedBox(
+                                    width: previewWidth,
+                                    child: previewPane(scrollable: true),
+                                  ),
+                                  const VerticalDivider(width: 1),
+                                  Expanded(child: rightPane()),
                                 ],
                               )
-                            : Row(
-                                children: [
-                                  if (item.hasCustomPhotoSettings)
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 8),
-                                      child: photoDetailChip(
-                                        theme,
-                                        t('自定义', 'Custom'),
-                                        color: theme.colorScheme.primary,
-                                      ),
-                                    ),
-                                  const Spacer(),
-                                  SizedBox(width: 220, child: primaryAction()),
-                                ],
-                              ),
+                            : verticalBody(),
                       ),
-                    ),
-                  ],
+                      const Divider(height: 1),
+                      SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
+                          child: narrow
+                              ? Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    PhotoSettingsSize(child: customBadge),
+                                    primaryAction(),
+                                  ],
+                                )
+                              : Row(
+                                  children: [
+                                    customBadge,
+                                    const Spacer(),
+                                    SizedBox(
+                                      width: 220,
+                                      child: primaryAction(),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -72,6 +73,12 @@ class FileActionService {
     }
   }
 
+  /// Whether the platform has a system share sheet that accepts files.
+  /// share_plus on Linux only mails text/URIs; sharing files throws
+  /// UnimplementedError, so Linux UI must gate share entries on this instead
+  /// of letting the user hit a guaranteed failure.
+  static bool get canShareFiles => !Platform.isLinux;
+
   /// Share a file via the system share sheet (ACTION_SEND on Android).
   static Future<void> shareFile(String filePath) async {
     try {
@@ -113,6 +120,12 @@ class FileActionService {
         'xdremux/share',
       ).invokeMethod<void>('shareFile', {'path': paths.single});
       return;
+    }
+    if (Platform.isLinux) {
+      // Safety net for ungated callers; UI entries hide on canShareFiles.
+      throw UnsupportedError(
+        t('Linux 桌面没有系统文件分享面板', 'Linux has no system share sheet for files'),
+      );
     }
     final files = paths.map((path) {
       final lower = path.toLowerCase();
@@ -190,6 +203,23 @@ class FileActionService {
           debugPrint('openFile macOS failed (${proc.exitCode}): ${proc.stderr}');
         }
         return proc.exitCode == 0;
+      }
+      if (Platform.isLinux) {
+        // xdg-open falls back to running the handler synchronously on desktops
+        // it does not know (Hyprland and most tiling WMs), so awaiting it
+        // hangs this future until the user closes the opened app. gio open
+        // returns right after dbus activation and is present wherever GTK
+        // runs; without it, fire-and-forget xdg-open instead of awaiting.
+        try {
+          final proc = await Process.run('gio', ['open', filePath]);
+          if (proc.exitCode != 0) {
+            debugPrint('openFile gio failed (${proc.exitCode}): ${proc.stderr}');
+          }
+          return proc.exitCode == 0;
+        } on ProcessException {
+          unawaited(Process.start('xdg-open', [filePath]));
+          return true;
+        }
       }
       final lower = filePath.toLowerCase();
       final isHeic = lower.endsWith('.heic') || lower.endsWith('.heif');
