@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../services/output_export_service.dart';
 import '../services/photo_execution.dart';
+import 'photo_settings_motion.dart';
 
 String photoOutputFileName(String path) {
   final parts = path.split(RegExp(r'[/\\]')).where((part) => part.isNotEmpty);
@@ -318,7 +319,7 @@ class PhotoOutputSummary extends StatelessWidget {
     final style = compact
         ? theme.textTheme.labelSmall
         : theme.textTheme.bodySmall;
-    final child = Row(
+    final row = Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -361,6 +362,10 @@ class PhotoOutputSummary extends StatelessWidget {
           ),
         ),
       ],
+    );
+    final child = PhotoSettingsFade(
+      value: (description.summary, description.editOverride),
+      child: row,
     );
     if (!semanticsFullPath) return child;
     return Semantics(

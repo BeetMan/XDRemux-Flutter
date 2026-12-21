@@ -17,6 +17,7 @@ import 'photo_conversion_options.dart';
 import 'photo_details_route.dart';
 import 'photo_details_section.dart';
 import 'photo_output_summary.dart';
+import 'photo_settings_motion.dart';
 import 'queue_photo_labels.dart';
 import 'queue_photo_thumbnail.dart';
 
@@ -808,6 +809,24 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     final narrow = inFlight ? _openedNarrow! : screenSize.width < 640;
     final scaler = MediaQuery.textScalerOf(context);
 
+    final customBadge = PhotoSettingsFade(
+      child: item.hasCustomPhotoSettings
+          ? Align(
+              alignment: Alignment.centerLeft,
+              widthFactor: 1,
+              child: Padding(
+                padding: narrow
+                    ? const EdgeInsets.only(bottom: 6)
+                    : const EdgeInsets.only(right: 8),
+                child: photoDetailChip(
+                  theme,
+                  t('自定义', 'Custom'),
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            )
+          : null,
+    );
     final isSuccessful = item.isSuccessful;
     final editingLocked =
         !widget.host.canEditQueue ||
@@ -860,18 +879,16 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       return PhotoDetailsSection(
         icon: Icons.tune,
         title: t('转换选项', 'Conversion options'),
-        children: [
-          if (item.hasCustomPhotoSettings)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
+        action: item.hasCustomPhotoSettings
+            ? TextButton.icon(
                 onPressed: editingLocked
                     ? null
                     : () => widget.host.resetPhotoSettingsForItem(item.id),
                 icon: const Icon(Icons.restart_alt, size: 18),
                 label: Text(t('恢复默认', 'Restore defaults')),
-              ),
-            ),
+              )
+            : const SizedBox.shrink(),
+        children: [
           if (!showEditor)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1710,36 +1727,13 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
-                                    if (item.hasCustomPhotoSettings)
-                                      Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: Padding(
-                                          padding: const EdgeInsets.only(
-                                            bottom: 6,
-                                          ),
-                                          child: photoDetailChip(
-                                            theme,
-                                            t('自定义', 'Custom'),
-                                            color: theme.colorScheme.primary,
-                                          ),
-                                        ),
-                                      ),
+                                    PhotoSettingsSize(child: customBadge),
                                     primaryAction(),
                                   ],
                                 )
                               : Row(
                                   children: [
-                                    if (item.hasCustomPhotoSettings)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 8,
-                                        ),
-                                        child: photoDetailChip(
-                                          theme,
-                                          t('自定义', 'Custom'),
-                                          color: theme.colorScheme.primary,
-                                        ),
-                                      ),
+                                    customBadge,
                                     const Spacer(),
                                     SizedBox(
                                       width: 220,

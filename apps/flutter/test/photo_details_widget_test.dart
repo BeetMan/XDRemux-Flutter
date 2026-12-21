@@ -6,6 +6,7 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/file_action_service.dart';
 import 'package:xdremux/services/photo_execution.dart';
 import 'package:xdremux/widgets/photo_details_content.dart';
+import 'package:xdremux/widgets/photo_output_summary.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 
 class FakePhotoDetailsHost implements PhotoDetailsHost {
@@ -375,6 +376,75 @@ void main() {
     expect(controls.dx, lessThan(preview.dx + 80));
     expect(controls.dy, greaterThan(preview.dy));
   });
+
+  testWidgets(
+    'custom badge and summary fade on edit and reset, not on refresh',
+    (tester) async {
+      final item = detailsItem(temp);
+      final host = FakePhotoDetailsHost(
+        item,
+        detailsConfig(OutputTarget.appleHeic),
+        fallbackDir: temp.path,
+      );
+      await pumpDetails(tester, host, size: const Size(1200, 920));
+
+      final picker = find.byType(SegmentedButton<OutputTarget>);
+      final badge = find.text('自定义');
+      final reset = find.text('恢复默认');
+      double opacity(Finder text) => tester
+          .widget<FadeTransition>(
+            find
+                .ancestor(of: text, matching: find.byType(FadeTransition))
+                .first,
+          )
+          .opacity
+          .value;
+      double summaryOpacity() => opacity(
+        find
+            .descendant(
+              of: find.byType(PhotoOutputSummary),
+              matching: find.byType(Text),
+            )
+            .first,
+      );
+
+      final position = tester.getTopLeft(picker);
+      expect(summaryOpacity(), 1);
+      expect(host.queueRevision.value, 0);
+      await tester.tap(
+        find.descendant(of: picker, matching: find.text('ISO HDR JPEG')),
+      );
+      await tester.pump();
+      expect(host.queueRevision.value, 1);
+      expect(tester.getTopLeft(picker), position);
+      expect(item.hasCustomPhotoSettings, isTrue);
+      expect(reset.hitTestable(), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(opacity(badge), inExclusiveRange(0, 1));
+      expect(summaryOpacity(), inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(opacity(badge), 1);
+      expect(summaryOpacity(), 1);
+
+      host.notify();
+      await tester.pump();
+      expect(opacity(badge), 1);
+      expect(summaryOpacity(), 1);
+      await tester.tap(reset);
+      await tester.pump();
+      expect(host.queueRevision.value, 3);
+      expect(item.hasCustomPhotoSettings, isFalse);
+      expect(reset, findsNothing);
+      expect(badge, findsNothing);
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(summaryOpacity(), inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(summaryOpacity(), 1);
+      expect(tester.getTopLeft(picker), position);
+      expect(host.queueRevision.value, 3);
+      expect(item.redoPending, isFalse);
+    },
+  );
 
   testWidgets(
     'custom edits are independent, hidden Apple preferences survive, and reset restores inheritance',

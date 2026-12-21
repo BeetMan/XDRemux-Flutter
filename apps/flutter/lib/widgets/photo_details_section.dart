@@ -4,18 +4,21 @@ import 'package:flutter/material.dart';
 class PhotoDetailsSection extends StatelessWidget {
   final IconData icon;
   final String title;
+  final Widget? action;
   final List<Widget> children;
 
   const PhotoDetailsSection({
     super.key,
     required this.icon,
     required this.title,
+    this.action,
     required this.children,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final heading = PhotoDetailsHeading(icon: icon, title: title);
     return Card(
       elevation: 0,
       shape: RoundedRectangleBorder(
@@ -25,12 +28,31 @@ class PhotoDetailsSection extends StatelessWidget {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: EdgeInsets.fromLTRB(14, action == null ? 12 : 4, 14, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            PhotoDetailsHeading(icon: icon, title: title),
-            const SizedBox(height: 8),
+            if (action == null)
+              heading
+            else
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    // Keep the target picker in place on the first custom edit.
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minHeight: kMinInteractiveDimension,
+                      ),
+                      child: heading,
+                    ),
+                    action!,
+                  ],
+                ),
+              ),
+            SizedBox(height: action == null ? 8 : 4),
             ...children,
           ],
         ),
@@ -53,11 +75,12 @@ class PhotoDetailsHeading extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Row(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Icon(icon, size: 16, color: theme.colorScheme.primary),
         const SizedBox(width: 6),
-        Expanded(
+        Flexible(
           child: Text(
             title,
             style: theme.textTheme.labelLarge?.copyWith(
