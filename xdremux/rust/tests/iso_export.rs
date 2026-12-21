@@ -2295,6 +2295,53 @@ fn iso_oppo_refuses_missing_and_unwritable_exif_and_keeps_old_target() {
 }
 
 #[test]
+fn iso_oppo_rejects_exif_linked_only_to_secondary_images() {
+    use xdremux_core::isobmff::{make_iref_entry, parse_source_meta};
+    let scratch = Scratch::new("secondary-exif");
+    let (_, source, target) = real_staged(&scratch, "source.heic");
+    let mut bytes = convert_iso_oppo(&source, xdremux_core::exif::OppoCompat::On);
+    let meta = parse_source_meta(&bytes).unwrap();
+    let exif = meta
+        .items
+        .iter()
+        .find(|item| item.itype == "Exif")
+        .unwrap()
+        .item_id;
+    let graph = validate_gain_map_structure(&bytes).unwrap();
+    for r in meta
+        .refs
+        .iter()
+        .filter(|r| r.from == exif && r.rtype == "cdsc")
+    {
+        let original = make_iref_entry("cdsc", exif, &r.to, false);
+        let at = bytes
+            .windows(original.len())
+            .position(|b| b == original)
+            .unwrap();
+        let mut other = r.to.clone();
+        for id in &mut other {
+            if *id == meta.primary_id {
+                *id = graph.gain_map_item_id;
+            }
+        }
+        bytes[at..at + original.len()]
+            .copy_from_slice(&make_iref_entry("cdsc", exif, &other, false));
+    }
+    validate_gain_map_structure(&bytes).unwrap();
+    assert!(!xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&bytes));
+    let path = scratch.write("secondary.heic", &bytes);
+    let plan = plan_for(&path, OPPO_ON);
+    assert!(
+        plan["convertError"]
+            .as_str()
+            .unwrap()
+            .contains("primary-associated Exif"),
+        "{plan}"
+    );
+    assert_refused_and_keeps_target(&path, &target, OPPO_ON);
+}
+
+#[test]
 fn iso_oppo_routes_inline_and_split_exif_without_changing_primary_tiles() {
     let scratch = Scratch::new("exif-layout");
     let (_, source, target) = real_staged(&scratch, "source.heic");

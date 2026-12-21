@@ -636,8 +636,8 @@ pub fn find_exif_iloc_entry<'a>(
 
 /// Locate the Exif item associated with the primary image.
 ///
-/// Prefer the unique `cdsc` link to `primary_id`. When the container states no
-/// such association, fall back to the only Exif item.
+/// Prefer the unique `cdsc` link to `primary_id`. A sole Exif item is
+/// implicit only when it has no explicit image association.
 pub fn find_primary_exif_iloc_entry<'a>(
     items: &'a [ItemInfo],
     iloc_entries: &'a [IlocEntry],
@@ -659,16 +659,12 @@ pub fn find_primary_exif_iloc_entry<'a>(
     let exif_id = if associated.len() == 1 {
         associated[0]
     } else if associated.is_empty() {
-        let ids: Vec<u32> = items
-            .iter()
-            .filter(|item| item.itype == "Exif")
-            .map(|item| item.item_id)
-            .collect();
-        if ids.len() == 1 {
-            ids[0]
-        } else {
+        let mut exifs = items.iter().filter(|item| item.itype == "Exif");
+        let only = exifs.next()?.item_id;
+        if exifs.next().is_some() || refs.iter().any(|r| r.rtype == "cdsc" && r.from == only) {
             return None;
         }
+        only
     } else {
         return None;
     };
