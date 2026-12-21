@@ -4610,25 +4610,29 @@ class HomePageState extends State<HomePage>
     var removedCount = 0;
     for (var i = 0; i < _queue.length; i++) {
       final id = _queue[i].id;
+      final removing = removed.contains(id);
+      if (removing) removedCount++;
       final slot = _photoCardSlot(id, narrow: narrow);
       final card = _photoCardKeys[slot]?.currentContext;
       final box = card?.findRenderObject();
-      if (card != null && box is RenderBox && box.attached && box.hasSize) {
-        scroll ??= Scrollable.of(card).position;
-        final position = box.localToGlobal(Offset.zero);
-        slots[i] = position;
-        if (removed.contains(id)) {
-          removedHeight += box.size.height + _queueRowGap;
-        } else if (removedCount > 0) {
-          final target = slots[i - removedCount];
-          if (narrow) {
-            _cardShifts[id] = Offset(0, removedHeight);
-          } else if (target != null) {
-            _cardShifts[id] = position - target;
-          }
+      if (card == null || box is! RenderBox || !box.attached || !box.hasSize) {
+        continue;
+      }
+      // A focused InkWell can outlive its painted slot in the sliver cache.
+      final position = box.localToGlobal(Offset.zero);
+      if (!position.isFinite) continue;
+      scroll ??= Scrollable.of(card).position;
+      slots[i] = position;
+      if (removing) {
+        removedHeight += box.size.height + _queueRowGap;
+      } else if (removedCount > 0) {
+        final target = slots[i - removedCount];
+        if (narrow) {
+          _cardShifts[id] = Offset(0, removedHeight);
+        } else if (target != null) {
+          _cardShifts[id] = position - target;
         }
       }
-      if (removed.contains(id)) removedCount++;
     }
 
     // At the end of the queue the viewport itself moves as the scroll extent

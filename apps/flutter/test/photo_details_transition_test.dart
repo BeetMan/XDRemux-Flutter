@@ -1605,4 +1605,71 @@ void main() {
       expect(homeState(tester).queueItems.last.id, last.id);
     });
   }
+
+  testWidgets(
+    'queue motion: clear completed restores a kept-alive offscreen card',
+    (tester) async {
+      final temp = await makeTemp(tester, 'queue-focused-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 15,
+        size: const Size(1024, 800),
+      );
+      final survivor = items.last;
+      for (final item in items.take(items.length - 1)) {
+        item.status = QueueItemStatus.skippedExisting;
+      }
+      survivor.status = QueueItemStatus.failed;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pumpAndSettle();
+      final target = tester.getTopLeft(card(items.first));
+      final scroll = tester
+          .state<ScrollableState>(
+            find
+                .ancestor(
+                  of: card(items.first),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final details = find.descendant(
+        of: card(survivor),
+        matching: find.byIcon(Icons.info_outline),
+      );
+      final strategy = FocusManager.instance.highlightStrategy;
+      FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.alwaysTraditional;
+      addTearDown(() => FocusManager.instance.highlightStrategy = strategy);
+      final focus = Focus.of(tester.element(details));
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(card(items.first), findsOneWidget);
+      await tester.tap(find.text('清除已完成'));
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(homeState(tester).queueItems.single.id, survivor.id);
+      expect(
+        tester.getTopLeft(card(survivor)),
+        offsetMoreOrLessEquals(target, epsilon: 1),
+      );
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        survivor.id,
+      );
+      await closeDetails(tester);
+    },
+  );
 }
