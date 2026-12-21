@@ -145,11 +145,15 @@ jobs:
       - name: Analyze Dart code
         run: flutter analyze --no-fatal-infos
 
+      - name: Install FFmpeg for Flutter HEIC fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
       - name: Build native FFI library
         working-directory: .
         env:
-          # CI smoke tests only exercise the FFI surface; use the desktop
-          # fallback here and keep the x265 build in the Rust job/release job.
+          # The Flutter tests encode real HEIC fixtures with the desktop fallback.
           XDREMUX_USE_FFMPEG: '1'
         run: |
           cargo build --locked -p xdremux-core --release
