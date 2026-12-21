@@ -363,6 +363,15 @@ void main() {
           });
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
+          // Checkpoint callbacks run on the widget clock, file I/O on real time.
+          var drained = false;
+          final pending = CheckpointService.pendingWritesForTesting
+              .whenComplete(() => drained = true);
+          for (var i = 0; i < 100 && !drained; i++) {
+            await pumpReal(tester);
+          }
+          expect(drained, isTrue, reason: 'checkpoint writes still pending');
+          await pending;
           await tester.runAsync(() => temp.delete(recursive: true));
         }
       },
