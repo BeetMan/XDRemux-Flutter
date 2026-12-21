@@ -52,7 +52,10 @@ void main() {
       for (var i = 0; i < 2; i++) {
         final path = await createPickedCachePath(temp, 'IMG_3715.HEIC', i);
         await File(path).writeAsBytes([i]);
-        final input = await CheckpointService.materializeTemporaryInput(path);
+        final input = await CheckpointService.materializeTemporaryInput(
+          path,
+          documentUri: Uri.parse('content://media/images/$i'),
+        );
         expect(input, isNot(path));
         expect(normalizedFileStem(input), 'img_3715');
         items.add(
@@ -77,6 +80,23 @@ void main() {
       }
 
       final original = targets(items);
+      await File(original.first).parent.create(recursive: true);
+      await File(original.first).writeAsString('earlier output');
+      final again = await createPickedCachePath(temp, 'IMG_3715.HEIC', 0);
+      await File(again).writeAsBytes([7]);
+      final copy = await CheckpointService.materializeTemporaryInput(
+        again,
+        documentUri: Uri.parse('content://media/images/0'),
+      );
+      expect(await File(copy).readAsBytes(), [7]);
+      expect(await File(items.first.inputPath).readAsBytes(), [0]);
+      final repeat = buildPhotoItemPlan(
+        QueueItem(id: 'again', inputPath: copy, outputPath: ''),
+        config,
+        fallbackDir: fallback,
+      );
+      expect(repeat.outputPath, original.first);
+      expect(repeat.outputExists, isTrue);
       final records = CheckpointService.createItemsFromQueue(items);
       final restored = [
         for (final record in records)

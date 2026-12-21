@@ -1198,10 +1198,11 @@ String? pickedInputBucket(String inputPath) {
   if (parts.length < 3) return null;
   final root = parts[parts.length - 3];
   final bucket = parts[parts.length - 2];
-  return (root == 'picked_files' || root == 'xdremux_checkpoint_inputs') &&
-          bucket.startsWith('pick-')
-      ? bucket
-      : null;
+  if (!bucket.startsWith('pick-')) return null;
+  if (root == 'picked_files') return bucket;
+  if (root != 'xdremux_checkpoint_inputs') return null;
+  // Only the input snapshot carries the per-pick suffix.
+  return bucket.split('_').first;
 }
 
 String? transferReceiptIdForInput(String inputPath) {

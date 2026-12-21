@@ -1852,10 +1852,11 @@ class HomePageState extends State<HomePage>
       // input before it enters the queue so it survives app restarts.
       final path = await CheckpointService.materializeTemporaryInput(
         resolvedPath,
+        documentUri: file.uri,
       );
       return await _PreparedInput.prepare(
         path,
-        skip: queuedBefore.contains(path),
+        skip: queuedBefore.contains(pickedInputBucket(path) ?? path),
         layers: layers,
         explicitAppleLiveMoviePath: explicitAppleLiveMoviePath,
       );
@@ -1902,7 +1903,9 @@ class HomePageState extends State<HomePage>
       '${files.map((file) => '${file.name}|path=${file.path}|uri=${file.uri}').join('; ')}',
     );
 
-    final existing = _queue.map((item) => item.inputPath).toSet();
+    final existing = _queue
+        .map((item) => pickedInputBucket(item.inputPath) ?? item.inputPath)
+        .toSet();
     final queuedBefore = Set<String>.of(existing);
     // Read once per intake, so every file of a batch is judged by the same
     // settings even when the user changes them while files are picked.
@@ -1982,7 +1985,13 @@ class HomePageState extends State<HomePage>
         skipped++;
         continue;
       }
-      if (existing.contains(path)) continue;
+      final bucket = pickedInputBucket(path);
+      if (existing.contains(bucket ?? path)) {
+        if (bucket != null) {
+          await CheckpointService.cleanupSingleMaterializedInput(path);
+        }
+        continue;
+      }
 
       try {
         String effectivePath = path;
@@ -2020,7 +2029,7 @@ class HomePageState extends State<HomePage>
           }
         }
         _queue.add(item);
-        existing.add(effectivePath);
+        existing.add(pickedInputBucket(effectivePath) ?? effectivePath);
         added++;
       } catch (e) {
         firstError ??= '$e';
