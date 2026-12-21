@@ -1,0 +1,1374 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/l10n/l10n.dart';
+import 'package:xdremux/main.dart';
+import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/services/checkpoint_service.dart';
+import 'package:xdremux/services/photo_details_service.dart';
+import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/widgets/photo_details_route.dart';
+import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
+
+final Uint8List _pngA = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+);
+final Uint8List _pngB = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+);
+final Uint8List _jpegBytes = Uint8List.fromList(<int>[
+  0xFF,
+  0xD8,
+  0xFF,
+  0xE0,
+  0x00,
+  0x10,
+  0x4A,
+  0x46,
+  0x49,
+  0x46,
+  0x00,
+  0x01,
+  0x01,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0xFF,
+  0xDB,
+  0x00,
+  0x43,
+  0x00,
+  0x08,
+  0x06,
+  0x06,
+  0x07,
+  0x06,
+  0x05,
+  0x08,
+  0x07,
+  0x07,
+  0x07,
+  0x09,
+  0x09,
+  0x08,
+  0x0A,
+  0x0C,
+  0x14,
+  0x0D,
+  0x0C,
+  0x0B,
+  0x0B,
+  0x0C,
+  0x19,
+  0x12,
+  0x13,
+  0x0F,
+  0x14,
+  0x1D,
+  0x1A,
+  0x1F,
+  0x1E,
+  0x1D,
+  0x1A,
+  0x1C,
+  0x1C,
+  0x20,
+  0x24,
+  0x2E,
+  0x27,
+  0x20,
+  0x22,
+  0x2C,
+  0x23,
+  0x1C,
+  0x1C,
+  0x28,
+  0x37,
+  0x29,
+  0x2C,
+  0x30,
+  0x31,
+  0x34,
+  0x34,
+  0x34,
+  0x1F,
+  0x27,
+  0x39,
+  0x3D,
+  0x38,
+  0x32,
+  0x3C,
+  0x2E,
+  0x33,
+  0x34,
+  0x32,
+  0xFF,
+  0xC0,
+  0x00,
+  0x0B,
+  0x08,
+  0x00,
+  0x01,
+  0x00,
+  0x01,
+  0x01,
+  0x01,
+  0x11,
+  0x00,
+  0xFF,
+  0xC4,
+  0x00,
+  0x14,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x03,
+  0xFF,
+  0xC4,
+  0x00,
+  0x14,
+  0x10,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0xFF,
+  0xDA,
+  0x00,
+  0x08,
+  0x01,
+  0x01,
+  0x00,
+  0x00,
+  0x3F,
+  0x00,
+  0x7F,
+  0xFF,
+  0xD9,
+]);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    CheckpointService.resetForTesting();
+    PhotoDetailsService.resetForTesting();
+    QueuePhotoThumbnail.cache.clear();
+    XdRemuxService.thumbnailRendererForTesting = (path, _) async {
+      return path.contains('b-') || path.contains('/b/') ? _pngB : _pngA;
+    };
+  });
+  tearDown(() {
+    PhotoDetailsService.resetForTesting();
+    XdRemuxService.thumbnailRendererForTesting = null;
+    QueuePhotoThumbnail.cache.clear();
+    QueuePhotoThumbnail.debugForceShowToggle = false;
+    setUiLanguage(AppLanguage.chinese);
+  });
+
+  Future<void> pumpReal(
+    WidgetTester tester, [
+    Duration duration = const Duration(milliseconds: 50),
+  ]) async {
+    await tester.runAsync(() => Future<void>.delayed(duration));
+    await tester.pump();
+  }
+
+  Future<Directory> makeTemp(WidgetTester tester, String prefix) async {
+    return (await tester.runAsync(
+      () => Directory.systemTemp.createTemp(prefix),
+    ))!;
+  }
+
+  Future<File> writeJpeg(WidgetTester tester, String path) async {
+    return (await tester.runAsync(() async {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(_jpegBytes, flush: true);
+      QueuePhotoThumbnail.cache[file.path] = path.contains('/b/')
+          ? _pngB
+          : _pngA;
+      return file;
+    }))!;
+  }
+
+  Future<void> pumpApp(
+    WidgetTester tester,
+    Directory temp, {
+    Size size = const Size(390, 844),
+    double textScale = 1,
+    bool disableAnimations = false,
+    Map<String, Object> prefs = const {},
+  }) async {
+    SharedPreferences.setMockInitialValues({
+      'outputDirectory': '${temp.path}/out',
+      'outputMode': 'apple',
+      'outputContainer': 'heic',
+      'skipExisting': false,
+      ...prefs,
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(disableAnimations: disableAnimations);
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => temp.path,
+        );
+    await tester.pumpWidget(const XdRemuxApp());
+    await pumpReal(tester, const Duration(milliseconds: 200));
+    await tester.pump();
+  }
+
+  HomePageState homeState(WidgetTester tester) =>
+      tester.state<HomePageState>(find.byType(HomePage));
+
+  Future<void> dropFiles(
+    WidgetTester tester,
+    List<String> paths,
+    int expectedCount,
+  ) async {
+    final drop = tester.widget<DragTarget<List<String>>>(
+      find.byType(DragTarget<List<String>>),
+    );
+    drop.onAcceptWithDetails!(
+      DragTargetDetails(data: paths, offset: Offset.zero),
+    );
+    final state = homeState(tester);
+    for (var i = 0; i < 120; i++) {
+      await pumpReal(tester);
+      if (state.queueItems.length == expectedCount &&
+          state.queueItems.every((item) => !item.admissionCheckInProgress)) {
+        break;
+      }
+    }
+    for (var i = 0; i < 40; i++) {
+      if (tester.any(find.text('知道了'))) {
+        await tester.tap(find.text('知道了'));
+        await tester.pump();
+      }
+      await pumpReal(tester);
+      if (homeState(tester).queueIntakeCount == 0) break;
+    }
+    await tester.pump();
+    expect(state.queueItems, hasLength(expectedCount));
+  }
+
+  Future<List<QueueItem>> seedQueue(
+    WidgetTester tester,
+    Directory temp, {
+    int count = 3,
+    Size size = const Size(390, 844),
+    double textScale = 1,
+    bool disableAnimations = false,
+    Map<String, Object> prefs = const {},
+    List<String>? names,
+  }) async {
+    final files = <String>[];
+    for (var i = 0; i < count; i++) {
+      final name = names?[i] ?? 'photo-$i.jpg';
+      final file = await writeJpeg(tester, '${temp.path}/in/$name');
+      files.add(file.path);
+    }
+    await pumpApp(
+      tester,
+      temp,
+      size: size,
+      textScale: textScale,
+      disableAnimations: disableAnimations,
+      prefs: prefs,
+    );
+    await dropFiles(tester, files, count);
+    return homeState(tester).queueItems;
+  }
+
+  File motionSample() {
+    final candidates = [
+      File('integration_test/assets/motion1.jpg'),
+      File('apps/flutter/integration_test/assets/motion1.jpg'),
+    ];
+    return candidates.firstWhere(
+      (file) => file.existsSync(),
+      orElse: () => candidates.first,
+    );
+  }
+
+  Finder card(QueueItem item) => find.byKey(photoDetailsCardKey(item.id));
+  Finder cardImage(QueueItem item) => find.descendant(
+    of: card(item),
+    matching: find.byType(QueuePhotoThumbnail),
+  );
+
+  Future<void> openCard(
+    WidgetTester tester,
+    QueueItem item, {
+    bool settle = true,
+  }) async {
+    final name = find.text(item.fileName);
+    await tester.ensureVisible(name.last);
+    await tester.tap(name.last);
+    await tester.pump();
+    if (settle) {
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.pump();
+    }
+    expect(find.byType(PhotoDetailsSession), findsOneWidget);
+    expect(
+      tester
+          .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+          .itemId,
+      item.id,
+    );
+  }
+
+  Future<void> closeDetails(WidgetTester tester, {bool settle = true}) async {
+    if (settle) {
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(PhotoDetailsSession),
+              matching: find.byIcon(Icons.close),
+            )
+            .first,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+    } else {
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+    }
+  }
+
+  Rect? flightRect(WidgetTester tester) {
+    final finder = find.byKey(photoDetailsFlightKey);
+    if (!tester.any(finder)) return null;
+    return tester.getRect(finder);
+  }
+
+  double detailsOpacity(WidgetTester tester) {
+    var opacity = 1.0;
+    tester.element(find.byType(PhotoDetailsSession)).visitAncestorElements((
+      element,
+    ) {
+      final widget = element.widget;
+      if (widget is Opacity) opacity *= widget.opacity;
+      return true;
+    });
+    return opacity;
+  }
+
+  bool rectClose(Rect a, Rect b, {double epsilon = 3}) {
+    return (a.left - b.left).abs() <= epsilon &&
+        (a.top - b.top).abs() <= epsilon &&
+        (a.width - b.width).abs() <= epsilon &&
+        (a.height - b.height).abs() <= epsilon;
+  }
+
+  testWidgets(
+    'non-first card expands from its image and returns to the same scroll offset',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-flight-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(tester, temp, count: 8);
+      final target = items[4];
+      await tester.scrollUntilVisible(card(target), 80);
+      await tester.pump();
+      final scrollable = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      final offsetBefore = scrollable.position.pixels;
+      final sourceImage = tester.getRect(cardImage(target));
+      final sourceCard = tester.getRect(card(target));
+
+      await tester.tap(card(target));
+      await tester.pump();
+      expect(find.byKey(photoDetailsScrimKey), findsOneWidget);
+      final startFlight = flightRect(tester);
+      expect(startFlight, isNotNull);
+      expect(rectClose(startFlight!, sourceImage, epsilon: 8), isTrue);
+
+      await tester.pump(const Duration(milliseconds: 150));
+      final midFlight = flightRect(tester);
+      expect(midFlight, isNotNull);
+      expect(midFlight!.width, greaterThan(startFlight.width + 4));
+      expect(midFlight.top, lessThan(startFlight.top - 4));
+
+      await tester.pump(const Duration(milliseconds: 180));
+      await tester.pump();
+      final preview = tester.getRect(
+        find.byKey(photoDetailsPreviewFrameKey).evaluate().isEmpty
+            ? find.byType(QueuePhotoThumbnail).last
+            : find.byKey(photoDetailsPreviewFrameKey),
+      );
+      final surface = tester.getRect(
+        find.byKey(const Key('photo-details-surface')),
+      );
+      expect(surface.width, greaterThan(sourceCard.width));
+      final endFlight = flightRect(tester);
+      if (endFlight != null) {
+        expect(rectClose(endFlight, preview, epsilon: 12), isTrue);
+      } else {
+        expect(
+          tester.getRect(find.byType(QueuePhotoThumbnail).last).width,
+          closeTo(preview.width, 12),
+        );
+      }
+
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(PhotoDetailsSession),
+              matching: find.byIcon(Icons.close),
+            )
+            .first,
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      final reverseFlight = flightRect(tester);
+      expect(reverseFlight, isNotNull);
+      expect(reverseFlight!.width, lessThan(preview.width - 4));
+
+      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+      expect(scrollable.position.pixels, closeTo(offsetBefore, 1));
+      expect(tester.getRect(cardImage(target)), sourceImage);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'same-name photos keep session isolation when an older inspect returns last',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-isolate-');
+      addTearDown(() => temp.delete(recursive: true));
+      final a = await writeJpeg(tester, '${temp.path}/a/same.jpg');
+      final b = await writeJpeg(tester, '${temp.path}/b/same.jpg');
+
+      await pumpApp(tester, temp, size: const Size(1024, 800));
+      await dropFiles(tester, [a.path, b.path], 2);
+      final items = homeState(tester).queueItems;
+      expect(items, hasLength(2));
+      expect(items[0].id, isNot(items[1].id));
+      expect(items[0].fileName, 'same.jpg');
+      expect(items[1].fileName, 'same.jpg');
+      final itemA = items[0];
+      final itemB = items[1];
+      final gates = <String, Completer<void>>{
+        itemA.inputPath: Completer<void>(),
+        itemB.inputPath: Completer<void>(),
+      };
+      PhotoDetailsService.loadOverrideForTesting = (path) async {
+        await gates[path]!.future;
+        return PhotoDetailsSnapshot(
+          details: PhotoDetailsModel(
+            success: true,
+            model: path == itemA.inputPath ? 'CAM-A' : 'CAM-B',
+          ),
+          fileSizeMb: path == itemA.inputPath ? '1.11' : '2.22',
+          fileExists: true,
+        );
+      };
+
+      await tester.tap(card(itemA));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        itemA.id,
+      );
+      await closeDetails(tester);
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+
+      await tester.tap(card(itemB));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        itemB.id,
+      );
+      gates[itemB.inputPath]!.complete();
+      await tester.pump();
+      await pumpReal(tester);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('CAM-B', skipOffstage: false), findsWidgets);
+
+      gates[itemA.inputPath]!.complete();
+      await tester.pump();
+      await pumpReal(tester);
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        itemB.id,
+      );
+      expect(find.text('CAM-B', skipOffstage: false), findsWidgets);
+      expect(find.text('CAM-A', skipOffstage: false), findsNothing);
+      expect(find.textContaining(itemB.inputPath), findsWidgets);
+      await closeDetails(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'rapid taps open one session and reverse close ignores the next card',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-rapid-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(tester, temp, count: 3);
+      await tester.tap(card(items[1]));
+      await tester.tap(card(items[1]), warnIfMissed: false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+
+      await closeDetails(tester);
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+      await openCard(tester, items[1]);
+      await closeDetails(tester, settle: false);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(card(items[2]), warnIfMissed: false);
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+
+      await openCard(tester, items[2]);
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        items[2].id,
+      );
+      await closeDetails(tester);
+    },
+  );
+
+  testWidgets(
+    'removing the source card closes details without leftover chrome',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-remove-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(tester, temp, count: 2);
+      await openCard(tester, items.first);
+      homeState(tester).removeQueueItem(items.first.id);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+      expect(find.byKey(photoDetailsScrimKey), findsNothing);
+      expect(find.byKey(photoDetailsFlightKey), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'desktop details button and output menu share the card origin path',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-menu-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 2,
+        size: const Size(1024, 800),
+      );
+      await tester.tap(find.byTooltip('照片详情').first);
+      await tester.pump();
+      expect(find.byKey(photoDetailsScrimKey), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      await closeDetails(tester);
+
+      final item = items.first;
+      final output = await writeJpeg(tester, item.outputPath);
+      item.status = QueueItemStatus.converted;
+      item.publishedOutputPaths
+        ..clear()
+        ..add(output.path);
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pump();
+      expect(find.byTooltip('照片详情'), findsWidgets);
+      await tester.tap(find.byTooltip('照片详情').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      expect(
+        tester
+            .widget<PhotoDetailsSession>(find.byType(PhotoDetailsSession))
+            .itemId,
+        item.id,
+      );
+      await closeDetails(tester);
+    },
+  );
+
+  testWidgets('converted card takeoff can crossfade to the original preview', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-crossfade-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 1,
+      size: const Size(1024, 800),
+    );
+    final item = items.single;
+    final output = await writeJpeg(tester, '${temp.path}/out/photo-0.jpg');
+    QueuePhotoThumbnail.cache[item.inputPath] = _pngA;
+    QueuePhotoThumbnail.cache[output.path] = _pngB;
+    item.outputPath = output.path;
+    item.status = QueueItemStatus.converted;
+    tester.element(find.byType(HomePage)).markNeedsBuild();
+    await tester.pump();
+    await tester.pump();
+    final thumb = tester.state<QueuePhotoThumbnailState>(
+      find.descendant(
+        of: card(item),
+        matching: find.byType(QueuePhotoThumbnail),
+      ),
+    );
+    expect(thumb.displayPath, output.path);
+    expect(thumb.visibleBytes, _pngB);
+    await openCard(tester, item, settle: false);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byKey(photoDetailsFlightKey), findsOneWidget);
+    final flightImages = tester
+        .widgetList<Image>(
+          find.descendant(
+            of: find.byKey(photoDetailsFlightKey),
+            matching: find.byType(Image),
+          ),
+        )
+        .map((image) => (image.image as MemoryImage).bytes)
+        .toList();
+    expect(flightImages, contains(_pngB));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
+    expect(find.byType(PhotoDetailsSession), findsOneWidget);
+    await closeDetails(tester);
+    final cardImage = tester.widget<Image>(
+      find.descendant(of: card(item), matching: find.byType(Image)).first,
+    );
+    expect((cardImage.image as MemoryImage).bytes, _pngB);
+  });
+
+  testWidgets(
+    'delayed metadata still shows the first transition frame and can close early',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-delay-');
+      addTearDown(() => temp.delete(recursive: true));
+      PhotoDetailsService.debugLoadDelay = const Duration(seconds: 1);
+      PhotoDetailsService.loadOverrideForTesting = (path) async {
+        return PhotoDetailsSnapshot(
+          details: PhotoDetailsModel(success: true, model: 'DELAYED'),
+          fileSizeMb: '0.01',
+          fileExists: true,
+        );
+      };
+      final items = await seedQueue(tester, temp, count: 2);
+      await tester.tap(find.text(items.first.fileName).last);
+      await tester.pump();
+      expect(find.byKey(photoDetailsScrimKey), findsOneWidget);
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      expect(
+        find.byKey(const Key('photo-details-metadata-pending')),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(milliseconds: 160));
+      await closeDetails(tester, settle: false);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'thumbnail failure uses a same-size placeholder and still opens',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-thumb-');
+      addTearDown(() => temp.delete(recursive: true));
+      XdRemuxService.thumbnailRendererForTesting = (path, _) async => null;
+      QueuePhotoThumbnail.cache.clear();
+      final items = await seedQueue(tester, temp, count: 1);
+      QueuePhotoThumbnail.cache.clear();
+      await openCard(tester, items.single);
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      expect(find.byIcon(Icons.photo), findsWidgets);
+      await closeDetails(tester);
+    },
+  );
+
+  testWidgets('reopening details re-reads a repaired output directory', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-repair-');
+    addTearDown(() => temp.delete(recursive: true));
+    final obstacle = File('${temp.path}/out')..writeAsStringSync('blocked');
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 1,
+      prefs: {'outputDirectory': obstacle.path},
+    );
+    final id = items.single.id;
+    await openCard(tester, items.single);
+    await pumpReal(tester, const Duration(milliseconds: 80));
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(
+      homeState(
+        tester,
+      ).photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
+      contains('outputParentIsFile'),
+    );
+    await closeDetails(tester);
+    await tester.runAsync(() async {
+      await obstacle.delete();
+      await Directory(obstacle.path).create();
+    });
+    await openCard(tester, homeState(tester).queueItems.single);
+    await pumpReal(tester, const Duration(milliseconds: 80));
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(
+      homeState(
+        tester,
+      ).photoExecutionPlanForItem(id)!.blockers.map((b) => b.kind.name),
+      isNot(contains('outputParentIsFile')),
+    );
+    await closeDetails(tester);
+  });
+
+  testWidgets('closing details does not cancel a running conversion', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-running-');
+    addTearDown(() => temp.delete(recursive: true));
+    final sample = motionSample();
+    expect(sample.existsSync(), isTrue);
+    final input = await tester.runAsync(() async {
+      final dest = File('${temp.path}/in/motion1.jpg');
+      await dest.parent.create(recursive: true);
+      await dest.writeAsBytes(await sample.readAsBytes(), flush: true);
+      return dest;
+    });
+    QueuePhotoThumbnail.cache[input!.path] = _pngA;
+    await pumpApp(tester, temp);
+    await dropFiles(tester, [input.path], 1);
+    final item = homeState(tester).queueItems.single;
+    await openCard(tester, item);
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(find.text('转换这张'), findsOneWidget);
+    await tester.tap(find.text('转换这张'));
+    await tester.pump();
+    final confirm = find.byType(AlertDialog);
+    if (tester.any(confirm)) {
+      await tester.tap(
+        find.descendant(of: confirm, matching: find.byType(FilledButton)),
+      );
+      await tester.pump();
+    }
+    await pumpReal(tester, const Duration(milliseconds: 80));
+    expect(
+      homeState(tester).isProcessing ||
+          homeState(tester).queueItems.single.status == QueueItemStatus.running,
+      isTrue,
+    );
+    await closeDetails(tester, settle: false);
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(
+      homeState(tester).isProcessing ||
+          homeState(tester).queueItems.single.status == QueueItemStatus.running,
+      isTrue,
+    );
+    await openCard(tester, homeState(tester).queueItems.single);
+    expect(homeState(tester).queueItems.single.status, QueueItemStatus.running);
+    await closeDetails(tester);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('overwrite confirmation cancel leaves the queue unchanged', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-overwrite-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(tester, temp, count: 1);
+    final item = items.single;
+    await tester.runAsync(() async {
+      final planned = homeState(tester).queueItems.single.outputPath;
+      await Directory(File(planned).parent.path).create(recursive: true);
+      File(planned).writeAsBytesSync(_jpegBytes);
+    });
+    await openCard(tester, item);
+    await tester.pump(const Duration(milliseconds: 320));
+    expect(find.text('转换这张'), findsOneWidget);
+    final statusBefore = homeState(tester).queueItems.single.status;
+    await tester.tap(find.text('转换这张'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.text('取消'), findsWidgets);
+    await tester.tap(find.text('取消').last);
+    await tester.pump();
+    expect(homeState(tester).isProcessing, isFalse);
+    expect(homeState(tester).queueItems.single.status, statusBefore);
+    expect(find.byType(PhotoDetailsSession), findsOneWidget);
+    await closeDetails(tester);
+  });
+
+  testWidgets('390 and 1024 layouts keep a stable preview and close with Esc', (
+    tester,
+  ) async {
+    for (final size in [const Size(390, 844), const Size(1024, 800)]) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      final temp = await makeTemp(tester, 'xdremux-b5-size-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(tester, temp, count: 2, size: size);
+      await openCard(tester, items.last);
+      expect(find.byKey(const Key('photo-details-surface')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+    }
+  });
+
+  testWidgets('resizing across 639 and 640 keeps details closable', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-resize-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 2,
+      size: const Size(639, 800),
+    );
+    await openCard(tester, items.first);
+    tester.view.physicalSize = const Size(640, 800);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(PhotoDetailsSession), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(639, 800);
+    await tester.pump();
+    await closeDetails(tester);
+    expect(find.byType(PhotoDetailsSession), findsNothing);
+  });
+
+  testWidgets('B3 narrow large-font locales still open from a card', (
+    tester,
+  ) async {
+    for (final lang in AppLanguage.values) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      setUiLanguage(lang);
+      final temp = await makeTemp(tester, 'xdremux-b5-b3-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 1,
+        size: const Size(320, 640),
+        textScale: 2,
+      );
+      await openCard(tester, items.single);
+      expect(find.byKey(const Key('photo-details-surface')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await closeDetails(tester);
+    }
+  });
+
+  testWidgets(
+    'reduced motion opens immediately and system back restores focus',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-motion-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 2,
+        disableAnimations: true,
+      );
+      await tester.tap(find.text(items.first.fileName).last);
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      expect(find.byKey(photoDetailsFlightKey), findsNothing);
+      final preview = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byType(QueuePhotoThumbnail),
+      );
+      expect(preview, findsOneWidget);
+      final previewOpacity = tester.widget<Opacity>(
+        find.ancestor(of: preview, matching: find.byType(Opacity)).first,
+      );
+      expect(previewOpacity.opacity, 1);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+      await tester.pump();
+      final cardFocus = tester.widget<Focus>(
+        find
+            .ancestor(
+              of: find.text(items.first.fileName).last,
+              matching: find.byType(Focus),
+            )
+            .first,
+      );
+      expect(
+        cardFocus.focusNode?.hasFocus == true ||
+            find
+                .ancestor(
+                  of: find.text(items.first.fileName).last,
+                  matching: find.byType(Focus),
+                )
+                .evaluate()
+                .any((element) {
+                  final widget = element.widget as Focus;
+                  return widget.focusNode?.hasFocus == true;
+                }),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'details edits keep action counts and closing does not rewrite options',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-actions-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 2,
+        size: const Size(1024, 800),
+      );
+      final item = items.first;
+      await openCard(tester, item);
+      await pumpReal(tester);
+      final beforeCustom = item.hasCustomPhotoSettings;
+      expect(beforeCustom, isFalse);
+      final segmented = find.byType(SegmentedButton<OutputTarget>);
+      final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+      expect(tester.any(segmented) || tester.any(dropdown), isTrue);
+      if (tester.any(segmented)) {
+        await tester.tap(find.text('ISO HDR JPEG').first);
+        await tester.pump();
+      } else {
+        await tester.tap(dropdown.first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('ISO HDR JPEG'), findsWidgets);
+        await tester.tap(find.text('ISO HDR JPEG').last);
+        await tester.pump();
+      }
+      expect(item.hasCustomPhotoSettings, isTrue);
+      expect(item.photoOptions?.outputTarget, OutputTarget.hdrJpeg);
+      final reset = find.text('恢复默认');
+      expect(reset, findsOneWidget);
+      await tester.ensureVisible(reset);
+      await tester.tap(reset);
+      await tester.pump();
+      expect(item.hasCustomPhotoSettings, isFalse);
+      await closeDetails(tester);
+      expect(item.hasCustomPhotoSettings, isFalse);
+
+      await tester.tap(find.byTooltip('移出队列').last);
+      await tester.pump();
+      expect(homeState(tester).queueItems, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'invisible details controls cannot convert or close mid-transition',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-invisible-');
+      addTearDown(() => temp.delete(recursive: true));
+      final sample = motionSample();
+      expect(sample.existsSync(), isTrue);
+      final input = await tester.runAsync(() async {
+        final dest = File('${temp.path}/in/motion1.jpg');
+        await dest.parent.create(recursive: true);
+        await dest.writeAsBytes(await sample.readAsBytes(), flush: true);
+        return dest;
+      });
+      QueuePhotoThumbnail.cache[input!.path] = _pngA;
+      await pumpApp(tester, temp);
+      await dropFiles(tester, [input.path], 1);
+      final item = homeState(tester).queueItems.single;
+      await tester.tap(card(item));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      final convert = find.text('转换这张');
+      expect(convert, findsOneWidget);
+      await tester.tap(convert, warnIfMissed: false);
+      await tester.pump();
+      expect(item.status, QueueItemStatus.pending);
+      expect(homeState(tester).isProcessing, isFalse);
+      expect(find.byType(AlertDialog), findsNothing);
+      final close = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byIcon(Icons.close),
+      );
+      await tester.tap(close.first, warnIfMissed: false);
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.tap(find.text('转换这张'));
+      await tester.pump();
+      final confirm = find.byType(AlertDialog);
+      if (tester.any(confirm)) {
+        await tester.tap(find.text('取消').last);
+        await tester.pump();
+        expect(item.status, QueueItemStatus.pending);
+      } else {
+        expect(
+          homeState(tester).isProcessing ||
+              item.status != QueueItemStatus.pending,
+          isTrue,
+        );
+      }
+      await closeDetails(tester);
+    },
+  );
+
+  testWidgets('reverse starts from the current flight geometry', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-reverse-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(tester, temp, count: 2);
+    await tester.tap(card(items.first));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    final before = flightRect(tester);
+    expect(before, isNotNull);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    final after = flightRect(tester);
+    expect(after, isNotNull);
+    expect((after!.width - before!.width).abs(), lessThanOrEqualTo(5));
+    expect((after.height - before.height).abs(), lessThanOrEqualTo(5));
+    expect((after.left - before.left).abs(), lessThanOrEqualTo(5));
+    expect((after.top - before.top).abs(), lessThanOrEqualTo(5));
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump();
+    expect(find.byType(PhotoDetailsSession), findsNothing);
+    expect(cardImage(items.first), findsOneWidget);
+  });
+
+  testWidgets(
+    'scrolled-out preview fades in place without a panel-sized flight',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-b5-scroll-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(tester, temp, count: 1);
+      await openCard(tester, items.single);
+      final detailsScrollable = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byType(Scrollable),
+      );
+      expect(detailsScrollable, findsWidgets);
+      await tester.drag(detailsScrollable.first, const Offset(0, -800));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await closeDetails(tester, settle: false);
+      await tester.pump(const Duration(milliseconds: 16));
+      final flight = flightRect(tester);
+      if (flight != null) {
+        expect(flight.width, lessThan(200));
+        expect(flight.height, lessThan(200));
+      }
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+      expect(find.byKey(photoDetailsFlightKey), findsNothing);
+    },
+  );
+
+  testWidgets('resizing during open still fades details on close', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-resize-close-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 1,
+      size: const Size(1024, 800),
+    );
+    await openCard(tester, items.single, settle: false);
+    await tester.pump(const Duration(milliseconds: 60));
+    tester.view.physicalSize = const Size(980, 800);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.pumpAndSettle();
+    expect(detailsOpacity(tester), 1.0);
+
+    await closeDetails(tester, settle: false);
+    await tester.pump(const Duration(milliseconds: 95));
+    final halfway = detailsOpacity(tester);
+    expect(halfway, inExclusiveRange(0.0, 1.0));
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(detailsOpacity(tester), lessThan(halfway));
+    await tester.pumpAndSettle();
+    expect(find.byType(PhotoDetailsSession), findsNothing);
+  });
+
+  testWidgets('resize mid-flight never shows two moving photos', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-resize-flight-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(tester, temp, count: 1);
+    await tester.tap(card(items.single));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    tester.view.physicalSize = const Size(1024, 800);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    final flightCount = find.byKey(photoDetailsFlightKey).evaluate().length;
+    expect(flightCount, lessThanOrEqualTo(1));
+    if (flightCount == 1) {
+      final preview = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byType(QueuePhotoThumbnail),
+      );
+      if (tester.any(preview)) {
+        final opacity = tester.widget<Opacity>(
+          find.ancestor(of: preview, matching: find.byType(Opacity)).first,
+        );
+        expect(opacity.opacity, 0);
+      }
+    }
+    await tester.pump(const Duration(milliseconds: 260));
+    await closeDetails(tester);
+  });
+
+  testWidgets('pressing a child remove button does not scale the card', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-press-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 1,
+      size: const Size(1024, 800),
+    );
+    final before = tester.getTopLeft(card(items.single));
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byTooltip('移出队列')),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    final during = tester.getTopLeft(card(items.single));
+    expect(during.dx, closeTo(before.dx, 0.5));
+    expect(during.dy, closeTo(before.dy, 0.5));
+    await gesture.up();
+    await tester.pump();
+  });
+
+  testWidgets('early details dismiss does not block later conversion', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-early-dismiss-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 2,
+      size: const Size(1024, 800),
+    );
+    await tester.tap(card(items.first));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(PhotoDetailsSession), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump();
+    expect(find.byType(PhotoDetailsSession), findsNothing);
+    expect(homeState(tester).photoPlanRefreshInProgress, isFalse);
+    final retryItem = homeState(tester).queueItems.last;
+    retryItem.status = QueueItemStatus.failed;
+    tester.element(find.byType(HomePage)).markNeedsBuild();
+    await tester.pump();
+    expect(find.byTooltip('重新尝试'), findsWidgets);
+    await tester.tap(find.byTooltip('重新尝试').first);
+    await tester.pump();
+    final confirm = find.byType(AlertDialog);
+    if (tester.any(confirm)) {
+      await tester.tap(
+        find.descendant(of: confirm, matching: find.byType(FilledButton)),
+      );
+      await tester.pump();
+    }
+    await pumpReal(tester, const Duration(milliseconds: 120));
+    expect(
+      homeState(tester).isProcessing ||
+          retryItem.status == QueueItemStatus.running ||
+          retryItem.status == QueueItemStatus.converted ||
+          retryItem.status == QueueItemStatus.failed &&
+              retryItem.errorMessage != null,
+      isTrue,
+    );
+  });
+
+  testWidgets(
+    'source toggle updates card bytes, takeoff, return thumbnail, and redo',
+    (tester) async {
+      QueuePhotoThumbnail.debugForceShowToggle = true;
+      final temp = await makeTemp(tester, 'xdremux-b5-toggle-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 1,
+        size: const Size(1024, 800),
+      );
+      final item = items.single;
+      final output = await writeJpeg(tester, '${temp.path}/out/photo-0.jpg');
+      QueuePhotoThumbnail.cache[item.inputPath] = _pngA;
+      QueuePhotoThumbnail.cache[output.path] = _pngB;
+      item.outputPath = output.path;
+      item.status = QueueItemStatus.converted;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pump();
+      await tester.pump();
+
+      Uint8List cardBytes() {
+        final image = tester.widget<Image>(
+          find.descendant(of: card(item), matching: find.byType(Image)).first,
+        );
+        return (image.image as MemoryImage).bytes;
+      }
+
+      expect(cardBytes(), _pngB);
+      expect(find.text('转换后'), findsOneWidget);
+      await tester.tap(find.text('转换后'));
+      await tester.pump();
+      await tester.pump();
+      expect(cardBytes(), _pngA);
+      expect(find.text('源'), findsOneWidget);
+
+      await openCard(tester, item, settle: false);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byKey(photoDetailsFlightKey), findsOneWidget);
+      final takeoff = tester
+          .widgetList<Image>(
+            find.descendant(
+              of: find.byKey(photoDetailsFlightKey),
+              matching: find.byType(Image),
+            ),
+          )
+          .map((image) => (image.image as MemoryImage).bytes)
+          .toList();
+      expect(takeoff, contains(_pngA));
+      expect(takeoff, isNot(contains(_pngB)));
+      await closeDetails(tester);
+      expect(cardBytes(), _pngA);
+
+      await tester.tap(find.text('源'));
+      await tester.pump();
+      await tester.pump();
+      expect(cardBytes(), _pngB);
+
+      item.status = QueueItemStatus.running;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pump();
+      QueuePhotoThumbnail.invalidate(output.path);
+      QueuePhotoThumbnail.cache[output.path] = _pngA;
+      item.status = QueueItemStatus.converted;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pump();
+      await tester.pump();
+      expect(cardBytes(), _pngA);
+      expect(cardBytes(), isNot(_pngB));
+    },
+  );
+
+  testWidgets('interrupted open keeps details opacity continuous', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-opacity-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(tester, temp, count: 1);
+    for (final fraction in [0.25, 0.50, 0.75]) {
+      await tester.tap(card(items.single));
+      await tester.pump();
+      await tester.pump(Duration(milliseconds: (300 * fraction).round()));
+      final beforeRect = flightRect(tester);
+      final beforeOpacity = detailsOpacity(tester);
+      expect(beforeRect, isNotNull);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      final afterRect = flightRect(tester);
+      final afterOpacity = detailsOpacity(tester);
+      expect(afterRect, isNotNull);
+      expect((afterRect!.left - beforeRect!.left).abs(), lessThanOrEqualTo(5));
+      expect((afterRect.top - beforeRect.top).abs(), lessThanOrEqualTo(5));
+      expect((afterRect.width - beforeRect.width).abs(), lessThanOrEqualTo(5));
+      expect(
+        (afterRect.height - beforeRect.height).abs(),
+        lessThanOrEqualTo(5),
+      );
+      expect((afterOpacity - beforeOpacity).abs(), lessThanOrEqualTo(0.01));
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+    }
+  });
+}
