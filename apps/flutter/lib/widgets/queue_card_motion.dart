@@ -1,0 +1,145 @@
+import 'package:flutter/material.dart';
+
+bool reduceQueueMotion(BuildContext context) =>
+    MediaQuery.disableAnimationsOf(context) ||
+    MediaQuery.reduceMotionOf(context);
+
+/// The sliver keeps this state with the photo when an earlier item is removed.
+class QueueCardMotion extends StatefulWidget {
+  const QueueCardMotion({
+    required super.key,
+    required this.index,
+    required this.entering,
+    required this.shift,
+    required this.focusNode,
+    required this.onActivate,
+    required this.narrow,
+    required this.child,
+  });
+
+  final int index;
+  final bool entering;
+  final Offset shift;
+  final FocusNode focusNode;
+  final VoidCallback onActivate;
+  final bool narrow;
+  final Widget child;
+
+  @override
+  State<QueueCardMotion> createState() => QueueCardMotionState();
+}
+
+class QueueCardMotionState extends State<QueueCardMotion>
+    with TickerProviderStateMixin {
+  late final _motion = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+    value: 1,
+  );
+  late final _press = AnimationController(
+    vsync: this,
+    duration: Duration(milliseconds: widget.narrow ? 80 : 70),
+  );
+
+  bool _hovered = false;
+  bool _focused = false;
+  bool _fade = false;
+  Offset _from = Offset.zero;
+
+  // Only the card's own InkWell reports presses. Nested actions keep their
+  // separate gesture arenas and cannot shrink the entire card.
+  void highlight(bool pressed) {
+    if (reduceQueueMotion(context)) return;
+    if (pressed) {
+      _press.forward();
+    } else {
+      _press.reverse();
+    }
+  }
+
+  void hover(bool value) => setState(() => _hovered = value);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.entering) {
+      _fade = true;
+      _motion.forward(from: 0);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceQueueMotion(context)) {
+      _motion.value = 1;
+      _press.value = 0;
+    }
+  }
+
+  @override
+  void didUpdateWidget(QueueCardMotion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index == widget.index && widget.shift == Offset.zero) return;
+    _fade = false;
+    _from = widget.shift;
+    if (_from == Offset.zero || reduceQueueMotion(context)) {
+      _motion.value = 1;
+    } else {
+      _motion.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _motion.dispose();
+    _press.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+    return AnimatedBuilder(
+      animation: Listenable.merge([_motion, _press]),
+      builder: (context, child) {
+        final t = Curves.easeOutCubic.transform(_motion.value);
+        return Transform.translate(
+          offset: _from * (1 - t),
+          child: Opacity(
+            opacity: _fade ? t : 1,
+            child: Transform.scale(
+              scale: 1 - _press.value * (widget.narrow ? 0.015 : 0.01),
+              child: child,
+            ),
+          ),
+        );
+      },
+      child: FocusableActionDetector(
+        focusNode: widget.focusNode,
+        onFocusChange: (value) => setState(() => _focused = value),
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onActivate();
+              return null;
+            },
+          ),
+        },
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(widget.narrow ? 18 : 12),
+            border: _focused || _hovered
+                ? Border.all(
+                    color: _focused ? color : color.withAlpha(135),
+                    width: _focused ? 2 : 1,
+                  )
+                : null,
+          ),
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}

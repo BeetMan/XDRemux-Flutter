@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import 'queue_card_motion.dart';
 import 'queue_photo_thumbnail.dart';
 
 const photoDetailsFlightKey = Key('photo-details-flight');
@@ -459,8 +460,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
   Widget build(BuildContext context) {
     WidgetsBinding.instance.addPostFrameCallback((_) => _measureDest());
     final theme = Theme.of(context);
-    final reduceMotion =
-        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = widget.reduceMotion || reduceQueueMotion(context);
     final raw = widget.animation.value;
     // Keep one progress-to-geometry mapping so a reverse starts from the
     // current rectangle instead of jumping to a different curve sample.
@@ -623,73 +623,6 @@ class _FlightPhoto extends StatelessWidget {
         imageFor(cardBytes),
         Opacity(opacity: crossfade, child: imageFor(previewBytes)),
       ],
-    );
-  }
-}
-
-class QueueCardPressFeedback extends StatefulWidget {
-  final Widget child;
-  final bool narrow;
-  final Widget Function(BuildContext context, Widget child) builder;
-
-  const QueueCardPressFeedback({
-    super.key,
-    required this.child,
-    required this.narrow,
-    required this.builder,
-  });
-
-  @override
-  State<QueueCardPressFeedback> createState() => QueueCardPressFeedbackState();
-}
-
-class QueueCardPressFeedbackState extends State<QueueCardPressFeedback>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: Duration(milliseconds: widget.narrow ? 80 : 70),
-    );
-  }
-
-  @override
-  void didUpdateWidget(QueueCardPressFeedback oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _controller.duration = Duration(milliseconds: widget.narrow ? 80 : 70);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void press() {
-    if (MediaQuery.disableAnimationsOf(context)) return;
-    _controller.forward();
-  }
-
-  void release() {
-    _controller.reverse();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final target = widget.narrow ? 0.985 : 0.99;
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        final scale = ui.lerpDouble(1, target, _controller.value)!;
-        return Transform.scale(
-          scale: scale,
-          child: widget.builder(context, child!),
-        );
-      },
-      child: widget.child,
     );
   }
 }
