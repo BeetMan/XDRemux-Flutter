@@ -9,6 +9,23 @@ import '../services/xdremux_service.dart';
 class QueuePhotoThumbnail extends StatefulWidget {
   static final Map<String, Uint8List?> cache = {};
 
+  static String visiblePath({
+    required String inputPath,
+    String? outputPath,
+    required bool isConverted,
+    bool showOutput = true,
+  }) {
+    final out = outputPath;
+    if (isConverted &&
+        showOutput &&
+        out != null &&
+        out.isNotEmpty &&
+        File(out).existsSync()) {
+      return out;
+    }
+    return inputPath;
+  }
+
   final String inputPath;
   final String? outputPath;
   final bool showToggle;
@@ -40,17 +57,12 @@ class _QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
     }
   }
 
-  String get _displayPath {
-    final out = widget.outputPath;
-    if (widget.isConverted &&
-        _showOutput &&
-        out != null &&
-        out.isNotEmpty &&
-        File(out).existsSync()) {
-      return out;
-    }
-    return widget.inputPath;
-  }
+  String get _displayPath => QueuePhotoThumbnail.visiblePath(
+    inputPath: widget.inputPath,
+    outputPath: widget.outputPath,
+    isConverted: widget.isConverted,
+    showOutput: _showOutput,
+  );
 
   @override
   Widget build(BuildContext context) {

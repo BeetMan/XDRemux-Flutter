@@ -166,6 +166,9 @@ class FakePhotoDetailsHost implements PhotoDetailsHost {
 
   @override
   bool get showsMobileGallerySave => true;
+
+  @override
+  bool get photoPlanRefreshInProgress => false;
 }
 
 ConversionConfig detailsConfig(OutputTarget target) {

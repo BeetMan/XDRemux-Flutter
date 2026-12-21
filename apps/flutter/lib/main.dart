@@ -41,7 +41,6 @@ import 'services/huawei_staged_convert.dart';
 import 'services/import_probe.dart';
 import 'services/plan_admission.dart';
 import 'services/background_ffi.dart';
-import 'services/photo_details_service.dart';
 import 'services/photo_execution.dart';
 import 'services/conversion_backend.dart';
 import 'platform_x.dart';
@@ -50,6 +49,7 @@ import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
 import 'widgets/photo_conversion_options.dart';
 import 'widgets/photo_details_content.dart';
+import 'widgets/photo_details_route.dart';
 import 'widgets/photo_output_summary.dart';
 import 'widgets/queue_photo_labels.dart';
 import 'widgets/queue_photo_thumbnail.dart';
@@ -598,6 +598,18 @@ class HomePageState extends State<HomePage>
 
   @override
   bool get showsMobileGallerySave => _isMobileGalleryPlatform;
+
+  @override
+  bool get photoPlanRefreshInProgress => _photoPlanRefreshInProgress;
+
+  GlobalKey _photoCardKey(String itemId) =>
+      _photoCardKeys.putIfAbsent(itemId, GlobalKey.new);
+
+  GlobalKey _photoCardImageKey(String itemId) =>
+      _photoCardImageKeys.putIfAbsent(itemId, GlobalKey.new);
+
+  FocusNode _photoCardFocusNode(String itemId) =>
+      _photoCardFocusNodes.putIfAbsent(itemId, FocusNode.new);
   Checkpoint? _checkpoint;
   PhotoExecutionRound? _activeRound;
   PhotoExecutionSchedule? _activeSchedule;
@@ -606,6 +618,15 @@ class HomePageState extends State<HomePage>
   bool _queueRevisionPending = false;
   PhotoQueuePlanSnapshot? _photoPlanSnapshot;
   String? _photoPlanSnapshotKey;
+  final PhotoDetailsFlightController _photoDetailsFlight =
+      PhotoDetailsFlightController();
+  final Map<String, GlobalKey> _photoCardKeys = <String, GlobalKey>{};
+  final Map<String, GlobalKey> _photoCardImageKeys = <String, GlobalKey>{};
+  final Map<String, FocusNode> _photoCardFocusNodes = <String, FocusNode>{};
+  bool _photoDetailsOpen = false;
+  bool _photoPlanRefreshInProgress = false;
+  int _photoDetailsGeneration = 0;
+  String? _photoDetailsReturnFocusId;
 
   /// Most recent finished round, retained for diagnostics and scheduler
   /// tests. It is immutable round accounting; new rounds never mutate it.
@@ -1071,6 +1092,10 @@ class HomePageState extends State<HomePage>
     _shareSubscription?.cancel();
     _captureFocusNode.dispose();
     _queueRevision.dispose();
+    _photoDetailsFlight.dispose();
+    for (final node in _photoCardFocusNodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -3268,7 +3293,8 @@ class HomePageState extends State<HomePage>
     if (_isProcessing ||
         _activeConversions != 0 ||
         TransferQueue.importing ||
-        _queueIntakes != 0) {
+        _queueIntakes != 0 ||
+        _photoPlanRefreshInProgress) {
       return;
     }
     final evaluation = await _confirmRound(
@@ -5759,40 +5785,43 @@ class HomePageState extends State<HomePage>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final compact = MediaQuery.sizeOf(context).width < 600;
-    return KeyboardListener(
-      focusNode: _captureFocusNode,
-      onKeyEvent: _onKey,
-      child: RepaintBoundary(
-        key: _rootKey,
-        child: Scaffold(
-          appBar: _buildAppBar(theme, compact),
-          bottomNavigationBar: compact && !_floatPrimaryAction
-              ? _buildMobileActionBar(theme)
-              : null,
-          body: Stack(
-            children: [
-              Positioned.fill(
-                child: _buildDropTarget(context, _buildBody(theme, compact)),
-              ),
-              // Overlays sit above the home indicator: the body runs to
-              // the screen edge once the bottom bar is gone.
-              if (_hasVerticalBar)
-                Positioned(
-                  left: _verticalBarOnLeft ? 6 : null,
-                  right: _verticalBarOnLeft ? null : 6,
-                  bottom: 10 + _overlayBottomInset(compact),
-                  child: _buildTrailingBar(theme),
+    return PhotoDetailsFlightScope(
+      controller: _photoDetailsFlight,
+      child: KeyboardListener(
+        focusNode: _captureFocusNode,
+        onKeyEvent: _onKey,
+        child: RepaintBoundary(
+          key: _rootKey,
+          child: Scaffold(
+            appBar: _buildAppBar(theme, compact),
+            bottomNavigationBar: compact && !_floatPrimaryAction
+                ? _buildMobileActionBar(theme)
+                : null,
+            body: Stack(
+              children: [
+                Positioned.fill(
+                  child: _buildDropTarget(context, _buildBody(theme, compact)),
                 ),
-              if (!_hasVerticalBar && _floatPrimaryAction)
-                Positioned(
-                  right:
-                      20 +
-                      MediaQuery.paddingOf(context).right +
-                      (_showSidePalette ? 56 : 0),
-                  bottom: 20 + _overlayBottomInset(compact),
-                  child: _buildPrimaryFab(theme),
-                ),
-            ],
+                // Overlays sit above the home indicator: the body runs to
+                // the screen edge once the bottom bar is gone.
+                if (_hasVerticalBar)
+                  Positioned(
+                    left: _verticalBarOnLeft ? 6 : null,
+                    right: _verticalBarOnLeft ? null : 6,
+                    bottom: 10 + _overlayBottomInset(compact),
+                    child: _buildTrailingBar(theme),
+                  ),
+                if (!_hasVerticalBar && _floatPrimaryAction)
+                  Positioned(
+                    right:
+                        20 +
+                        MediaQuery.paddingOf(context).right +
+                        (_showSidePalette ? 56 : 0),
+                    bottom: 20 + _overlayBottomInset(compact),
+                    child: _buildPrimaryFab(theme),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -6710,34 +6739,47 @@ class HomePageState extends State<HomePage>
 
         final itemIndex = index - 1;
         final item = _queue[itemIndex];
-        return MobileQueueCard(
-          outputTarget: _config.outputTarget,
-          item: item,
-          plan: photoExecutionPlanForItem(item.id),
-          isSelected: itemIndex == _selectedIndex,
-          onTap: () {
-            setState(() => _selectedIndex = itemIndex);
-            _handleItemTap(item);
-          },
-          onDetails: PlatformX.isMobile ? null : () => _showPhotoDetails(item),
-          onOutputActions: canUseOutputResult(item)
-              ? () => unawaited(_showOutputActions(item))
-              : null,
-          onSendOriginal: TransferBindings.available
-              ? () => unawaited(sendOriginalForItem(item))
-              : null,
-          onRetry: () => unawaited(
-            item.isSuccessful || item.redoPending
-                ? reconvertQueueItem(item.id)
-                : convertQueueItem(item.id),
+        return Focus(
+          focusNode: _photoCardFocusNode(item.id),
+          child: QueueCardPressFeedback(
+            narrow: true,
+            child: KeyedSubtree(
+              key: photoDetailsCardKey(item.id),
+              child: MobileQueueCard(
+                cardKey: _photoCardKey(item.id),
+                imageKey: _photoCardImageKey(item.id),
+                outputTarget: _config.outputTarget,
+                item: item,
+                plan: photoExecutionPlanForItem(item.id),
+                isSelected: itemIndex == _selectedIndex,
+                onTap: () {
+                  setState(() => _selectedIndex = itemIndex);
+                  _handleItemTap(item);
+                },
+                onDetails: PlatformX.isMobile
+                    ? null
+                    : () => _showPhotoDetails(item),
+                onOutputActions: canUseOutputResult(item)
+                    ? () => unawaited(_showOutputActions(item))
+                    : null,
+                onSendOriginal: TransferBindings.available
+                    ? () => unawaited(sendOriginalForItem(item))
+                    : null,
+                onRetry: () => unawaited(
+                  item.isSuccessful || item.redoPending
+                      ? reconvertQueueItem(item.id)
+                      : convertQueueItem(item.id),
+                ),
+                onRemove: () => _removeItemById(item.id),
+                onMotionModeChanged: (mode) {
+                  if (mode != null) setMotionPhotoModeForItem(item.id, mode);
+                },
+                onAppleLiveModeChanged: (mode) {
+                  if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
+                },
+              ),
+            ),
           ),
-          onRemove: () => _removeItemById(item.id),
-          onMotionModeChanged: (mode) {
-            if (mode != null) setMotionPhotoModeForItem(item.id, mode);
-          },
-          onAppleLiveModeChanged: (mode) {
-            if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
-          },
         );
       },
     );
@@ -6775,42 +6817,55 @@ class HomePageState extends State<HomePage>
           itemCount: _queue.length,
           itemBuilder: (context, index) {
             final item = _queue[index];
-            return _PhotoCard(
-              outputTarget: _config.outputTarget,
-              item: item,
-              plan: photoExecutionPlanForItem(item.id),
-              isSelected: index == _selectedIndex,
-              onTap: () {
-                setState(() => _selectedIndex = index);
-                _handleItemTap(item);
-              },
-              onRevealInput: () => _revealInExplorer(item.inputPath),
-              onRevealOutput: () {
-                if (Platform.isAndroid ||
-                    Platform.isIOS ||
-                    Platform.isMacOS ||
-                    PlatformX.isOhos) {
-                  _showOutputActions(item);
-                } else {
-                  _revealInExplorer(resultOutputPathFor(item));
-                }
-              },
-              onSendOriginal: TransferBindings.available
-                  ? () => unawaited(sendOriginalForItem(item))
-                  : null,
-              onRetry: () => unawaited(
-                item.isSuccessful || item.redoPending
-                    ? reconvertQueueItem(item.id)
-                    : convertQueueItem(item.id),
+            return Focus(
+              focusNode: _photoCardFocusNode(item.id),
+              child: QueueCardPressFeedback(
+                narrow: false,
+                child: KeyedSubtree(
+                  key: photoDetailsCardKey(item.id),
+                  child: _PhotoCard(
+                    cardKey: _photoCardKey(item.id),
+                    imageKey: _photoCardImageKey(item.id),
+                    outputTarget: _config.outputTarget,
+                    item: item,
+                    plan: photoExecutionPlanForItem(item.id),
+                    isSelected: index == _selectedIndex,
+                    onTap: () {
+                      setState(() => _selectedIndex = index);
+                      _handleItemTap(item);
+                    },
+                    onRevealInput: () => _revealInExplorer(item.inputPath),
+                    onRevealOutput: () {
+                      if (Platform.isAndroid ||
+                          Platform.isIOS ||
+                          Platform.isMacOS ||
+                          PlatformX.isOhos) {
+                        _showOutputActions(item);
+                      } else {
+                        _revealInExplorer(resultOutputPathFor(item));
+                      }
+                    },
+                    onSendOriginal: TransferBindings.available
+                        ? () => unawaited(sendOriginalForItem(item))
+                        : null,
+                    onRetry: () => unawaited(
+                      item.isSuccessful || item.redoPending
+                          ? reconvertQueueItem(item.id)
+                          : convertQueueItem(item.id),
+                    ),
+                    onRemove: () => _removeItemById(item.id),
+                    onMotionModeChanged: (mode) {
+                      if (mode != null)
+                        setMotionPhotoModeForItem(item.id, mode);
+                    },
+                    onAppleLiveModeChanged: (mode) {
+                      if (mode != null)
+                        setAppleLivePhotoModeForItem(item.id, mode);
+                    },
+                    onDetails: () => _showPhotoDetails(item),
+                  ),
+                ),
               ),
-              onRemove: () => _removeItemById(item.id),
-              onMotionModeChanged: (mode) {
-                if (mode != null) setMotionPhotoModeForItem(item.id, mode);
-              },
-              onAppleLiveModeChanged: (mode) {
-                if (mode != null) setAppleLivePhotoModeForItem(item.id, mode);
-              },
-              onDetails: () => _showPhotoDetails(item),
             );
           },
         );
@@ -6819,28 +6874,102 @@ class HomePageState extends State<HomePage>
   }
 
   void _showPhotoDetails(QueueItem item) {
+    if (_photoDetailsOpen) return;
+    if (_queueItemById(item.id) == null) return;
+    _photoDetailsOpen = true;
+    _photoDetailsReturnFocusId = item.id;
+    final generation = ++_photoDetailsGeneration;
+    final origin = capturePhotoDetailsOrigin(
+      overlayContext: context,
+      cardKey: _photoCardKey(item.id),
+      imageKey: _photoCardImageKey(item.id),
+      inputPath: item.inputPath,
+      outputPath: item.outputPath,
+      cardShowsConverted: item.status == QueueItemStatus.converted,
+    );
+    _photoDetailsFlight.begin(
+      item.id,
+      origin,
+      sourceCardKey: _photoCardKey(item.id),
+      sourceImageKey: _photoCardImageKey(item.id),
+      inputPath: item.inputPath,
+      outputPath: item.outputPath,
+      cardShowsConverted: item.status == QueueItemStatus.converted,
+    );
+    final narrow = MediaQuery.sizeOf(context).width < 640;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final route = PhotoDetailsRoute(
+      flight: _photoDetailsFlight,
+      narrow: narrow,
+      reduceMotion: reduceMotion,
+      pageBuilder: (ctx) => PhotoDetailsSession(
+        itemId: item.id,
+        host: this,
+        flight: _photoDetailsFlight,
+      ),
+    );
+    Navigator.of(context).push(route);
+    // Navigator.push completes when pop() is called, before the reverse
+    // transition finishes. Keep the origin, flight, and open lock until the
+    // route reports dismissed so close can return to the source card.
+    void unlockWhenDismissed() {
+      if (_photoDetailsFlight.itemId != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_photoDetailsFlight.itemId != null) {
+            unlockWhenDismissed();
+            return;
+          }
+          _photoDetailsOpen = false;
+          _restorePhotoDetailsFocus();
+        });
+        return;
+      }
+      if (!mounted) return;
+      _photoDetailsOpen = false;
+      _restorePhotoDetailsFocus();
+    }
+
+    unlockWhenDismissed();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_refreshPlansAfterDetailsOpen(item.id, generation));
+    });
+  }
+
+  Future<void> _refreshPlansAfterDetailsOpen(
+    String itemId,
+    int generation,
+  ) async {
     // Disk repairs do not alter the queue/config fingerprint used by the
     // cached plan snapshot. Re-entering details is the deliberate point to
     // re-read those artifact/parent facts once; active-round tasks still use
-    // their confirmed frozen plan.
-    if (_activeRound?.contains(item.id) != true) _validateOutputPlans();
-    final details = PhotoDetailsService.inspect(item.inputPath);
-    final file = File(item.inputPath);
-    final exists = file.existsSync();
-    final fileSizeMb = exists
-        ? (file.lengthSync() / (1024 * 1024)).toStringAsFixed(2)
-        : '-';
+    // their confirmed frozen plan. Start after the first transition frame so
+    // opening details does not wait on inspect or a queue-wide disk check.
+    if (_activeRound?.contains(itemId) == true) return;
+    if (!mounted || generation != _photoDetailsGeneration) return;
+    setState(() => _photoPlanRefreshInProgress = true);
+    await Future<void>.value();
+    if (!mounted || generation != _photoDetailsGeneration) {
+      if (mounted) setState(() => _photoPlanRefreshInProgress = false);
+      return;
+    }
+    _validateOutputPlans();
+    if (!mounted) return;
+    setState(() => _photoPlanRefreshInProgress = false);
+  }
 
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => PhotoDetailsSession(
-        itemId: item.id,
-        host: this,
-        details: details,
-        fileSizeMb: fileSizeMb,
-      ),
-    );
+  void _restorePhotoDetailsFocus() {
+    final itemId = _photoDetailsReturnFocusId;
+    _photoDetailsReturnFocusId = null;
+    if (itemId == null) return;
+    final node = _photoCardFocusNodes[itemId];
+    if (node != null &&
+        node.canRequestFocus &&
+        _queueItemById(itemId) != null) {
+      node.requestFocus();
+      return;
+    }
+    _captureFocusNode.requestFocus();
   }
 
   /// Tapping the thumbnail, filename or blank card area always opens the
@@ -8441,6 +8570,8 @@ class MobileQueueCard extends StatelessWidget {
   final QueueItem item;
   final PhotoItemPlan? plan;
   final bool isSelected;
+  final Key? cardKey;
+  final Key? imageKey;
   final VoidCallback onTap;
   final VoidCallback? onDetails;
   final VoidCallback? onOutputActions;
@@ -8456,6 +8587,8 @@ class MobileQueueCard extends StatelessWidget {
     required this.item,
     this.plan,
     required this.isSelected,
+    this.cardKey,
+    this.imageKey,
     required this.onTap,
     this.onDetails,
     this.onOutputActions,
@@ -8508,7 +8641,12 @@ class MobileQueueCard extends StatelessWidget {
         ? null
         : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
 
+    final flight = PhotoDetailsFlightScope.maybeOf(context);
+    final hideImage =
+        flight?.itemId == item.id && flight?.hideSourceImage == true;
+
     return Card(
+      key: cardKey,
       color: isSelected
           ? theme.colorScheme.secondaryContainer.withAlpha(150)
           : theme.colorScheme.surface,
@@ -8526,15 +8664,19 @@ class MobileQueueCard extends StatelessWidget {
           child: Row(
             children: [
               SizedBox(
+                key: imageKey,
                 width: 76,
                 height: 76,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: QueuePhotoThumbnail(
-                    inputPath: item.inputPath,
-                    outputPath: item.outputPath,
-                    showToggle: false,
-                    isConverted: item.status == QueueItemStatus.converted,
+                  child: Opacity(
+                    opacity: hideImage ? 0 : 1,
+                    child: QueuePhotoThumbnail(
+                      inputPath: item.inputPath,
+                      outputPath: item.outputPath,
+                      showToggle: false,
+                      isConverted: item.status == QueueItemStatus.converted,
+                    ),
                   ),
                 ),
               ),
@@ -8769,6 +8911,8 @@ class _PhotoCard extends StatelessWidget {
   final QueueItem item;
   final PhotoItemPlan? plan;
   final bool isSelected;
+  final Key? cardKey;
+  final Key? imageKey;
   final VoidCallback onTap;
   final VoidCallback onRevealInput;
   final VoidCallback onRevealOutput;
@@ -8784,6 +8928,8 @@ class _PhotoCard extends StatelessWidget {
     required this.item,
     this.plan,
     required this.isSelected,
+    this.cardKey,
+    this.imageKey,
     required this.onTap,
     required this.onRevealInput,
     required this.onRevealOutput,
@@ -8807,9 +8953,14 @@ class _PhotoCard extends StatelessWidget {
         ? null
         : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
 
+    final flight = PhotoDetailsFlightScope.maybeOf(context);
+    final hideImage =
+        flight?.itemId == item.id && flight?.hideSourceImage == true;
+
     return GestureDetector(
       onTap: onTap,
       child: Card(
+        key: cardKey,
         clipBehavior: Clip.antiAlias,
         elevation: isSelected ? 4 : 1,
         shape: RoundedRectangleBorder(
@@ -8825,10 +8976,16 @@ class _PhotoCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  QueuePhotoThumbnail(
-                    inputPath: item.inputPath,
-                    outputPath: item.outputPath,
-                    isConverted: isDone,
+                  KeyedSubtree(
+                    key: imageKey,
+                    child: Opacity(
+                      opacity: hideImage ? 0 : 1,
+                      child: QueuePhotoThumbnail(
+                        inputPath: item.inputPath,
+                        outputPath: item.outputPath,
+                        isConverted: isDone,
+                      ),
+                    ),
                   ),
                   Positioned(
                     top: 6,
