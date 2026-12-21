@@ -6887,6 +6887,8 @@ class HomePageState extends State<HomePage>
       outputPath: item.outputPath,
       cardShowsConverted: item.status == QueueItemStatus.converted,
     );
+    final narrow = MediaQuery.sizeOf(context).width < 640;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     _photoDetailsFlight.begin(
       item.id,
       origin,
@@ -6895,9 +6897,8 @@ class HomePageState extends State<HomePage>
       inputPath: item.inputPath,
       outputPath: item.outputPath,
       cardShowsConverted: item.status == QueueItemStatus.converted,
+      hideEndpoints: !reduceMotion,
     );
-    final narrow = MediaQuery.sizeOf(context).width < 640;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final route = PhotoDetailsRoute(
       flight: _photoDetailsFlight,
       narrow: narrow,

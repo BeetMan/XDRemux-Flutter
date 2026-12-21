@@ -60,6 +60,7 @@ class PhotoDetailsFlightController extends ChangeNotifier {
     String? inputPath,
     String? outputPath,
     bool cardShowsConverted = false,
+    bool hideEndpoints = true,
   }) {
     this.itemId = itemId;
     this.origin = origin;
@@ -68,9 +69,10 @@ class PhotoDetailsFlightController extends ChangeNotifier {
     this.inputPath = inputPath;
     this.outputPath = outputPath;
     this.cardShowsConverted = cardShowsConverted;
-    hideSourceImage = origin.hasOrigin;
-    hidePreviewImage = origin.hasOrigin;
-    flightActive = origin.hasOrigin;
+    final hide = hideEndpoints && origin.hasOrigin;
+    hideSourceImage = hide;
+    hidePreviewImage = hide;
+    flightActive = hide;
     notifyListeners();
   }
 
@@ -287,6 +289,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
     super.initState();
     widget.animation.addListener(_onTick);
     widget.animation.addStatusListener(_onStatus);
+    _onStatus(widget.animation.status);
     WidgetsBinding.instance.addPostFrameCallback((_) => _measureDest());
   }
 
@@ -313,6 +316,13 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
   }
 
   void _onStatus(AnimationStatus status) {
+    if (widget.reduceMotion) {
+      widget.flight.setFlightActive(false);
+      if (status == AnimationStatus.dismissed) {
+        widget.flight.end();
+      }
+      return;
+    }
     final flying =
         status == AnimationStatus.forward || status == AnimationStatus.reverse;
     widget.flight.setFlightActive(flying && widget.flight.origin.hasOrigin);

@@ -884,6 +884,15 @@ void main() {
       await tester.pump();
       expect(find.byType(PhotoDetailsSession), findsOneWidget);
       expect(find.byKey(photoDetailsFlightKey), findsNothing);
+      final preview = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byType(QueuePhotoThumbnail),
+      );
+      expect(preview, findsOneWidget);
+      final previewOpacity = tester.widget<Opacity>(
+        find.ancestor(of: preview, matching: find.byType(Opacity)).first,
+      );
+      expect(previewOpacity.opacity, 1);
       await tester.binding.handlePopRoute();
       await tester.pump();
       expect(find.byType(PhotoDetailsSession), findsNothing);
