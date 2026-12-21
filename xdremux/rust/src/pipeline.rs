@@ -227,29 +227,52 @@ impl PipelineConfig {
     }
 }
 
-fn request_already_satisfied(data: &[u8], cfg: &PipelineConfig, convertible: bool) -> bool {
-    if !convertible {
-        return false;
-    }
+/// Whether `data` already is the product this request would publish.
+///
+/// Reconversion can still be refused (for example a Styles 3 file asked for
+/// Styles 3 again). That refusal is about writing a new file, not about
+/// whether the existing file already satisfies the request.
+fn request_already_satisfied(data: &[u8], cfg: &PipelineConfig) -> bool {
     if cfg.output_container == OutputContainer::Jpeg {
         return verify_hdr_jpeg_bytes(data);
     }
     if crate::iso_validate::validate_gain_map_graph(data).is_err() {
         return false;
     }
-    if !cfg.apple_output {
-        let mode = crate::exif::OppoCompat::from_u8(cfg.oppo_compat);
-        if mode != crate::exif::OppoCompat::Off
-            && matches!(
-                crate::iso_source::classify(data),
-                crate::iso_source::IsoSource::Hdr(_)
-            )
-            && !crate::isobmff_write::iso_heic_satisfies_oppo_compat(data, mode)
-        {
+    if cfg.apple_output {
+        if cfg.wants_styles3() {
+            if !crate::verify_iso_gain_map(data)
+                || !crate::verify_photographic_styles(data)
+                || !styles3_layers_present(data)
+            {
+                return false;
+            }
+        } else if cfg.wants_styles() && !crate::verify_photographic_styles(data) {
             return false;
         }
+        if cfg.wants_portrait() && !crate::verify_portrait_graph(data) {
+            return false;
+        }
+        return true;
+    }
+    let mode = crate::exif::OppoCompat::from_u8(cfg.oppo_compat);
+    if mode != crate::exif::OppoCompat::Off
+        && matches!(
+            crate::iso_source::classify(data),
+            crate::iso_source::IsoSource::Hdr(_)
+        )
+        && !crate::isobmff_write::iso_heic_satisfies_oppo_compat(data, mode)
+    {
+        return false;
     }
     true
+}
+
+fn styles3_layers_present(data: &[u8]) -> bool {
+    let Ok(meta) = crate::isobmff::parse_source_meta(data) else {
+        return false;
+    };
+    crate::has_texture_styles(&meta) && crate::has_semantic_mattes(data)
 }
 
 /// Verify that `data` is a readable dual-layer ISO 21496-1 HDR JPEG.
@@ -260,6 +283,11 @@ pub fn verify_hdr_jpeg_bytes(data: &[u8]) -> bool {
 
 /// Verify that `data` is a readable Google Motion Photo in the requested
 /// container (`"google-heic"` or `"google-jpeg"`).
+///
+/// A `google-heic` whose still is standard ISO HDR must already carry OPPO
+/// routing. Older exports packaged the iPhone still unchanged, so a generic
+/// Motion Photo check is not enough to treat them as the current product.
+/// Google JPEG and HEIC stills that are not ISO HDR keep the previous check.
 pub fn verify_google_motion_photo_bytes(data: &[u8], target: &str) -> bool {
     let Ok(Some(asset)) = crate::motion_photo::parse_motion_photo(data) else {
         return false;
@@ -270,9 +298,25 @@ pub fn verify_google_motion_photo_bytes(data: &[u8], target: &str) -> bool {
         return false;
     }
     match target {
-        "google-heic" => data.len() >= 12 && &data[4..8] == b"ftyp",
+        "google-heic" => {
+            data.len() >= 12
+                && &data[4..8] == b"ftyp"
+                && google_heic_still_satisfies_oppo_upgrade(data)
+        }
         "google-jpeg" => data.starts_with(&[0xFF, 0xD8]),
         _ => false,
+    }
+}
+
+fn google_heic_still_satisfies_oppo_upgrade(data: &[u8]) -> bool {
+    let Ok(still) = crate::motion_photo_export::unpack_google_heic_still(data) else {
+        return false;
+    };
+    match crate::iso_source::classify(&still) {
+        crate::iso_source::IsoSource::Hdr(_) => {
+            crate::isobmff_write::iso_heic_is_oppo_ready(&still)
+        }
+        _ => true,
     }
 }
 
@@ -1252,7 +1296,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         },
         "huawei": huawei,
         "isMotionPhoto": motion,
-        "requestSatisfied": request_already_satisfied(&data, &cfg, convertible),
+        "requestSatisfied": request_already_satisfied(&data, &cfg),
         "policy": { "admitted": admitted, "reason": policy_reason },
         "output": {
             "fileName": format!("{stem}{}.{}", cfg.file_name_suffix, cfg.output_container.extension()),
