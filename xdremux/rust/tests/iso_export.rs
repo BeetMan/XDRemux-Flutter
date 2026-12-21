@@ -1367,6 +1367,7 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     // the run leaves the target as it was.
     let plan = plan_for(&target, STYLES);
     assert_eq!(plan["convertible"], false, "{plan}");
+    assert_eq!(plan["requestSatisfied"], true, "{plan}");
     assert!(
         plan["convertError"]
             .as_str()
@@ -1382,6 +1383,7 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     // Styles 3 on a file that carries Styles 2 is still an open request.
     let plan = plan_for(&target, STYLES_3);
     assert_eq!(plan["convertible"], true, "{plan}");
+    assert_eq!(plan["requestSatisfied"], false, "{plan}");
     let upgraded = scratch.0.join("upgraded.heic");
     let report = xdremux_core::pipeline::run_pipeline(
         target.to_str().unwrap(),
@@ -1394,10 +1396,11 @@ fn the_plan_and_the_run_agree_on_every_styles_request() {
     assert_eq!(hdr_payloads(&upgraded_bytes), hdr_payloads(&styled));
 
     // With Styles 3 in the file no Styles request changes it, in the plan
-    // as in a run.
+    // as in a run. The finished product still satisfies the request.
     for config_json in [STYLES, STYLES_3] {
         let plan = plan_for(&upgraded, config_json);
         assert_eq!(plan["convertible"], false, "{config_json}: {plan}");
+        assert_eq!(plan["requestSatisfied"], true, "{config_json}: {plan}");
         assert!(
             plan["convertError"]
                 .as_str()
@@ -2345,6 +2348,22 @@ fn iso_oppo_preserves_alternate_p3_gamut_and_reconstructs_colour() {
         "P3 alternate must not be relabeled BT.2020"
     );
     assert_eq!(primary_tile_payloads(&out), primary_tile_payloads(&p3));
+}
+
+/// Pixel reconstruction of the P3 remux. Needs FFmpeg that can decode HEIC
+/// item groups (`-map 0:g:0` / `0:g:1`). Default `cargo test` keeps the
+/// structure and primary-byte assertions above.
+#[test]
+#[ignore = "needs FFmpeg HEIC group decode"]
+fn iso_oppo_p3_reconstructs_colour() {
+    let scratch = Scratch::new("p3-pixels");
+    let (_source, source_bytes, target) = real_staged(&scratch, "source.heic");
+    let mut p3 = convert_iso_oppo(&source_bytes, xdremux_core::exif::OppoCompat::On);
+    paint_alternate_p3_tmap(&mut p3);
+    let p3_path = scratch.write("p3.heic", &p3);
+    let report = run_pipeline(&p3_path, &target, OPPO_ON);
+    assert_eq!(report["success"], true, "{report}");
+    let out = std::fs::read(&target).unwrap();
 
     let before = reconstructed_xyz(&p3);
     let after = reconstructed_xyz(&out);

@@ -2300,3 +2300,101 @@ fn iphone_google_heic_reexport_keeps_one_mpvd_and_pairing() {
     assert_eq!(fs::read(&still_path).unwrap(), still);
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn apple_iso_live_pair(dir: &Path) -> (PathBuf, PathBuf, Vec<u8>) {
+    let base_still = fixture_still();
+    let apple_iso_path = dir.join("IMG_ISO.HEIC");
+    let mut meta_floats = vec![0.0f32; 36];
+    meta_floats[0] = 3.0;
+    meta_floats[33] = 4.0;
+    let mask: Vec<u8> = (0..32 * 32).map(|i| ((i * 7) % 256) as u8).collect();
+    xdremux_core::isobmff_write::write_lhdr_iso_output(
+        &base_still,
+        &mask,
+        32,
+        32,
+        &meta_floats,
+        4.0,
+        xdremux_core::exif::OppoCompat::Off,
+        xdremux_core::container::OppoCameraTail::Off,
+        apple_iso_path.to_str().unwrap(),
+    )
+    .expect("build Apple-mode ISO HDR Live Photo still");
+    let video = synthetic_movie(&SyntheticMovieSpec::default());
+    let movie_path = dir.join("IMG_ISO.MOV");
+    fs::write(&movie_path, &video).unwrap();
+    (apple_iso_path, movie_path, video)
+}
+
+#[test]
+fn legacy_google_heic_is_readable_but_not_the_upgraded_product() {
+    let dir = tempdir("legacy-google-heic-verify");
+    let (still_path, movie_path, video) = apple_iso_live_pair(&dir);
+    let still = fs::read(&still_path).unwrap();
+    let pair = verify_apple_pair(&still, &video).unwrap();
+    let legacy = export_google_heic(pair).expect("legacy google-heic export");
+    let legacy_path = dir.join("legacy_MP.heic");
+    fs::write(&legacy_path, &legacy.bytes).unwrap();
+
+    let asset = parse_motion_photo(&legacy.bytes)
+        .expect("legacy Motion Photo parses")
+        .expect("legacy file is a Motion Photo");
+    assert_eq!(asset.source_kind, "androidHeifMotionPhotoV1");
+    let still_part = &legacy.bytes[..asset.still_range.end as usize];
+    assert!(
+        !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(still_part),
+        "legacy export keeps the Apple-mode ISO still"
+    );
+    assert!(
+        !xdremux_core::pipeline::verify_google_motion_photo_bytes(&legacy.bytes, "google-heic"),
+        "an ISO HDR google-heic that still needs the OPPO upgrade is not reusable"
+    );
+
+    let upgraded_path = dir.join("upgraded_MP.heic");
+    let report = xdremux_core::pipeline::export_google_motion_photo(
+        still_path.to_str().unwrap(),
+        movie_path.to_str().unwrap(),
+        upgraded_path.to_str().unwrap(),
+        "google-heic",
+    );
+    assert_eq!(report["success"], true, "{report}");
+    let upgraded = fs::read(&upgraded_path).unwrap();
+    assert!(xdremux_core::pipeline::verify_google_motion_photo_bytes(
+        &upgraded,
+        "google-heic"
+    ));
+
+    let jpeg_path = dir.join("pair_MP.jpg");
+    let jpeg = xdremux_core::pipeline::export_google_motion_photo(
+        still_path.to_str().unwrap(),
+        movie_path.to_str().unwrap(),
+        jpeg_path.to_str().unwrap(),
+        "google-jpeg",
+    );
+    assert_eq!(jpeg["success"], true, "{jpeg}");
+    let jpeg_bytes = fs::read(&jpeg_path).unwrap();
+    assert!(xdremux_core::pipeline::verify_google_motion_photo_bytes(
+        &jpeg_bytes,
+        "google-jpeg"
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes a previous-entry Google HEIC for Flutter reuse tests.
+/// No-ops unless the three fixture paths are set.
+#[test]
+fn legacy_google_heic_fixture_writer() {
+    let (Ok(still), Ok(movie), Ok(out)) = (
+        std::env::var("XDREMUX_LEGACY_GOOGLE_STILL"),
+        std::env::var("XDREMUX_LEGACY_GOOGLE_MOVIE"),
+        std::env::var("XDREMUX_LEGACY_GOOGLE_OUT"),
+    ) else {
+        return;
+    };
+    let still_bytes = fs::read(&still).expect("legacy still");
+    let video = fs::read(&movie).expect("legacy movie");
+    let pair = verify_apple_pair(&still_bytes, &video).expect("legacy pair");
+    let export = export_google_heic(pair).expect("legacy google-heic");
+    fs::write(&out, export.bytes).expect("write legacy google-heic");
+}
