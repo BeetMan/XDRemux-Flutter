@@ -56,7 +56,10 @@ class CheckpointService {
   /// leaving a checkpoint that points at an unreadable source. Only temporary
   /// inputs are copied; real user paths stay in place so EXIF/GPS and output
   /// directory behavior remain unchanged.
-  static Future<String> materializeTemporaryInput(String inputPath) async {
+  static Future<String> materializeTemporaryInput(
+    String inputPath, {
+    Uri? documentUri,
+  }) async {
     final source = File(inputPath);
     if (!source.existsSync()) return inputPath;
 
@@ -76,11 +79,18 @@ class CheckpointService {
         RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
         '_',
       );
-      final key = _stableInputKey(inputPath, stat.size, stat.modified);
-      // Keep the original basename visible in the queue; use a deterministic
-      // private subdirectory for collision avoidance instead of prefixing the
-      // user-facing filename with an internal hash.
-      final bucket = Directory('${dir.path}${Platform.pathSeparator}$key');
+      final pick = pickedInputBucket(inputPath);
+      // A re-picked document should find its earlier output, but never
+      // replace the bytes of a queued snapshot of that document.
+      final key = _stableInputKey(
+        pick != null && documentUri != null
+            ? documentUri.toString()
+            : '$inputPath|${stat.size}|${stat.modified.millisecondsSinceEpoch}',
+      );
+      final bucketName = pick == null ? key : 'pick-${key}_$pick';
+      final bucket = Directory(
+        '${dir.path}${Platform.pathSeparator}$bucketName',
+      );
       await bucket.create(recursive: true);
       final destination = File(
         '${bucket.path}${Platform.pathSeparator}${safeName.isEmpty ? 'input.heic' : safeName}',
@@ -113,11 +123,10 @@ class CheckpointService {
     return c == p || c.startsWith('$p/');
   }
 
-  static String _stableInputKey(String path, int size, DateTime modified) {
+  static String _stableInputKey(String text) {
     // FNV-1a keeps the materialized filename deterministic across app
     // launches without adding a crypto dependency.
     var hash = 0xcbf29ce484222325;
-    final text = '$path|$size|${modified.millisecondsSinceEpoch}';
     for (final codeUnit in text.codeUnits) {
       hash ^= codeUnit;
       hash = (hash * 0x100000001b3) & 0xffffffffffffffff;

@@ -57,7 +57,6 @@ void main() {
     () async {
       const path =
           r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic';
-      if (!File(path).existsSync()) return;
       const channel = MethodChannel('plugins.flutter.io/path_provider');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
@@ -94,6 +93,9 @@ void main() {
             .setMockMethodCallHandler(channel, null);
       }
     },
+    skip: !File(
+      r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic',
+    ).existsSync(),
   );
 
   group('Checkpoint motion-photo round-trip', () {
@@ -350,7 +352,6 @@ void main() {
       'MotionPhotoService inspects real OPPO Find X10 live photo if present',
       () async {
         const sample = r'C:\Users\Beet\Desktop\Find X10\IMG20260910130211.jpg';
-        if (!File(sample).existsSync()) return;
 
         final summary = await MotionPhotoService.inspect(sample);
         expect(summary, isNotNull);
@@ -360,6 +361,9 @@ void main() {
         expect(summary.videoHeight, 2880);
         expect(summary.resolutionLabel, contains('3840×2880'));
       },
+      skip: !File(
+        r'C:\Users\Beet\Desktop\Find X10\IMG20260910130211.jpg',
+      ).existsSync(),
     );
 
     test(
@@ -367,7 +371,6 @@ void main() {
       () async {
         const sample =
             r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic';
-        if (!File(sample).existsSync()) return;
 
         final summary = await MotionPhotoService.inspect(sample);
         expect(summary, isNotNull);
@@ -375,6 +378,9 @@ void main() {
         expect(summary.videoBytes, greaterThan(0));
         expect(summary.stillBytes, greaterThan(0));
       },
+      skip: !File(
+        r'C:\tmp\huawei\portrait-motion-20260907\IMG_20260907_021031.heic',
+      ).existsSync(),
     );
 
     test('CheckpointItem persists huawei fields', () {

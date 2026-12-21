@@ -82,10 +82,30 @@ bool isCompanionVideoPath(String path) {
   return lower.endsWith('.mov') || lower.endsWith('.mp4');
 }
 
-String _normalizedFileStem(String path) {
+String normalizedFileStem(String path) {
   final name = path.split(RegExp(r'[/\\]')).last;
   final dot = name.lastIndexOf('.');
   return (dot > 0 ? name.substring(0, dot) : name).toLowerCase();
+}
+
+/// Keep the display name intact for Live Photo pairing, including after
+/// checkpoint materialization. Repeated picks get separate directories.
+Future<String> createPickedCachePath(
+  Directory tempRoot,
+  String displayName,
+  int index,
+) async {
+  final parent = Directory(
+    '${tempRoot.path}${Platform.pathSeparator}picked_files',
+  );
+  await parent.create(recursive: true);
+  final dir = await parent.createTemp('pick-');
+  final safeName = displayName.replaceAll(
+    RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
+    '_',
+  );
+  final name = safeName.isEmpty ? 'picked_$index.heic' : safeName;
+  return '${dir.path}${Platform.pathSeparator}$name';
 }
 
 /// When a user picks a previously converted output file (e.g. `foo_iso.heic`),
@@ -1567,18 +1587,11 @@ class HomePageState extends State<HomePage>
           (identifier.startsWith('content://') ||
               identifier.startsWith('file://'))) {
         try {
-          final tempRoot = await getTemporaryDirectory();
-          final importDir = Directory(
-            '${tempRoot.path}${Platform.pathSeparator}picked_files',
+          final cachedPath = await createPickedCachePath(
+            await getTemporaryDirectory(),
+            file.name,
+            index,
           );
-          await importDir.create(recursive: true);
-          final safeName = file.name.replaceAll(
-            RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
-            '_',
-          );
-          final name = safeName.isEmpty ? 'picked_$index.heic' : safeName;
-          final cachedPath =
-              '${importDir.path}${Platform.pathSeparator}${DateTime.now().microsecondsSinceEpoch}_$name';
           const channel = MethodChannel('xdremux/file-import');
           final imported = await channel.invokeMethod<String?>(
             'importFromUri',
@@ -1629,18 +1642,11 @@ class HomePageState extends State<HomePage>
       return null;
     }
 
-    final tempRoot = await getTemporaryDirectory();
-    final importDir = Directory(
-      '${tempRoot.path}${Platform.pathSeparator}picked_files',
+    final cachedPath = await createPickedCachePath(
+      await getTemporaryDirectory(),
+      file.name,
+      index,
     );
-    await importDir.create(recursive: true);
-    final safeName = file.name.replaceAll(
-      RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
-      '_',
-    );
-    final name = safeName.isEmpty ? 'picked_$index.heic' : safeName;
-    final cachedPath =
-        '${importDir.path}${Platform.pathSeparator}${DateTime.now().microsecondsSinceEpoch}_$name';
     await File(cachedPath).writeAsBytes(bytes, flush: true);
     debugPrint(
       '[XDRemux][file_picker] materialized ${file.name} '
@@ -1748,7 +1754,7 @@ class HomePageState extends State<HomePage>
             ),
           )
           .toList();
-      await _ingestPickedFiles(files, source: 'photo_picker');
+      await ingestPickedFiles(files, source: 'photo_picker');
     } on PlatformException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1801,7 +1807,7 @@ class HomePageState extends State<HomePage>
       '[XDRemux][file_picker] returned ${files.length} file(s): '
       '${files.map((file) => '${file.name}|path=${file.path}|uri=${file.uri}').join('; ')}',
     );
-    await _ingestPickedFiles(files, source: 'file_picker');
+    await ingestPickedFiles(files, source: 'file_picker');
   }
 
   /// Picked files resolved and probed ahead of the one being queued. Small:
@@ -1927,10 +1933,11 @@ class HomePageState extends State<HomePage>
       // input before it enters the queue so it survives app restarts.
       final path = await CheckpointService.materializeTemporaryInput(
         resolvedPath,
+        documentUri: file.uri,
       );
       return await _PreparedInput.prepare(
         path,
-        skip: queuedBefore.contains(path),
+        skip: queuedBefore.contains(pickedInputBucket(path) ?? path),
         layers: layers,
         explicitAppleLiveMoviePath: explicitAppleLiveMoviePath,
       );
@@ -1939,7 +1946,7 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  Future<void> _ingestPickedFiles(
+  Future<void> ingestPickedFiles(
     List<PickedItem> files, {
     required String source,
   }) {
@@ -1977,7 +1984,9 @@ class HomePageState extends State<HomePage>
       '${files.map((file) => '${file.name}|path=${file.path}|uri=${file.uri}').join('; ')}',
     );
 
-    final existing = _queue.map((item) => item.inputPath).toSet();
+    final existing = _queue
+        .map((item) => pickedInputBucket(item.inputPath) ?? item.inputPath)
+        .toSet();
     final queuedBefore = Set<String>.of(existing);
     // Read once per intake, so every file of a batch is judged by the same
     // settings even when the user changes them while files are picked.
@@ -2013,7 +2022,7 @@ class HomePageState extends State<HomePage>
       final materialized = await CheckpointService.materializeTemporaryInput(
         resolved,
       );
-      final stem = _normalizedFileStem(materialized);
+      final stem = normalizedFileStem(pickedVideos[vi].name);
       explicitMoviesByStem.putIfAbsent(stem, () => []).add(materialized);
     }
     final consumedMovieStems = <String>{};
@@ -2027,12 +2036,11 @@ class HomePageState extends State<HomePage>
     );
     Future<_PreparedInput> prepareAt(int i) => prepared[i] ??= () {
       final f = stillFiles[i];
-      final stem = _normalizedFileStem(f.path ?? f.name);
+      final stem = normalizedFileStem(f.name);
       final matchedMovies = explicitMoviesByStem[stem];
       final explicitMovie = matchedMovies != null && matchedMovies.length == 1
           ? matchedMovies.first
           : null;
-      if (explicitMovie != null) consumedMovieStems.add(stem);
       return _preparePickedInput(
         f,
         i,
@@ -2057,7 +2065,15 @@ class HomePageState extends State<HomePage>
         skipped++;
         continue;
       }
-      if (existing.contains(path)) continue;
+      final bucket = pickedInputBucket(path);
+      if (existing.contains(bucket ?? path)) {
+        if (bucket != null) {
+          // An inbox import can hold input access while it waits for this
+          // intake to finish. Queue disposal without waiting on that lock.
+          unawaited(CheckpointService.cleanupSingleMaterializedInput(path));
+        }
+        continue;
+      }
 
       try {
         String effectivePath = path;
@@ -2095,7 +2111,14 @@ class HomePageState extends State<HomePage>
           }
         }
         _appendPhoto(item, stillFiles.length);
-        existing.add(effectivePath);
+        final movie = item.appleLiveMoviePath;
+        if (movie != null) {
+          final stem = normalizedFileStem(stillFiles[index].name);
+          if (explicitMoviesByStem[stem]?.contains(movie) == true) {
+            consumedMovieStems.add(stem);
+          }
+        }
+        existing.add(pickedInputBucket(effectivePath) ?? effectivePath);
         added++;
       } catch (e) {
         firstError ??= '$e';
@@ -2129,7 +2152,7 @@ class HomePageState extends State<HomePage>
             !item.inputPath.toLowerCase().endsWith('.heif')) {
           continue;
         }
-        if (_normalizedFileStem(item.inputPath) != entry.key ||
+        if (normalizedFileStem(item.inputPath) != entry.key ||
             isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
           continue;
         }
@@ -3829,6 +3852,8 @@ class HomePageState extends State<HomePage>
           effectiveMotionPhotoMode == MotionPhotoMode.stillAndVideo;
       if (preservesAppleLivePhoto || composesEmbeddedLivePair || splitsVideo) {
         outputPath = await stageLiveOutput();
+      } else {
+        await File(outputPath).parent.create(recursive: true);
       }
       // The core publishes the still itself: a same-directory partial, the
       // previous file moved aside, and that previous file restored if the
@@ -4892,7 +4917,7 @@ class HomePageState extends State<HomePage>
             ? p
             : await CheckpointService.materializeTemporaryInput(p);
         droppedMoviesByStem
-            .putIfAbsent(_normalizedFileStem(materialized), () => [])
+            .putIfAbsent(normalizedFileStem(materialized), () => [])
             .add(materialized);
       } else {
         stillPaths.add(p);
@@ -4918,7 +4943,7 @@ class HomePageState extends State<HomePage>
         final path = transferInput != null
             ? resolvedPath
             : await CheckpointService.materializeTemporaryInput(resolvedPath);
-        final stem = _normalizedFileStem(path);
+        final stem = normalizedFileStem(path);
         final matchedMovies = droppedMoviesByStem[stem];
         final explicitMovie = matchedMovies != null && matchedMovies.length == 1
             ? matchedMovies.first
@@ -5010,7 +5035,7 @@ class HomePageState extends State<HomePage>
             !item.inputPath.toLowerCase().endsWith('.heif')) {
           continue;
         }
-        if (_normalizedFileStem(item.inputPath) != entry.key ||
+        if (normalizedFileStem(item.inputPath) != entry.key ||
             isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
           continue;
         }

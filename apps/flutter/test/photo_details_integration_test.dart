@@ -208,11 +208,6 @@ void main() {
   testWidgets(
     'photo details edit, independent conversion, restart, and batch regression',
     (tester) async {
-      if (!appleStill.existsSync() ||
-          !appleMovie.existsSync() ||
-          !oppoStill.existsSync()) {
-        return;
-      }
       final temp = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xdremux-details-e2e-'),
       ))!;
@@ -470,7 +465,6 @@ void main() {
   testWidgets('details reopen re-reads a repaired output directory', (
     tester,
   ) async {
-    if (!oppoStill.existsSync()) return;
     final temp = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('xdremux-details-repair-'),
     ))!;

@@ -1027,10 +1027,14 @@ class ConversionConfig {
     final transferOutput = receiptId == null
         ? null
         : '${input.parent.parent.parent.path}${sep}xdremux_transfer_outputs$sep$receiptId';
+    final picked = pickedInputBucket(inputPath);
+    final sharedOutput = outputDirectory ?? fallbackDir;
     final baseDirectory = managedLive
         ? (outputDirectory == null
               ? transferOutput!
               : '$outputDirectory$sep$receiptId')
+        : picked != null && sharedOutput != null
+        ? '$sharedOutput$sep$picked'
         : (outputDirectory ??
               transferOutput ??
               fallbackDir ??
@@ -1185,6 +1189,20 @@ class PhotoOptions {
     applePortrait,
     gainMap444,
   );
+}
+
+/// Cache-backed picks keep the camera filename for Live Photo pairing.
+/// Their private directory also separates same-name outputs after restore.
+String? pickedInputBucket(String inputPath) {
+  final parts = File(inputPath).uri.pathSegments;
+  if (parts.length < 3) return null;
+  final root = parts[parts.length - 3];
+  final bucket = parts[parts.length - 2];
+  if (!bucket.startsWith('pick-')) return null;
+  if (root == 'picked_files') return bucket;
+  if (root != 'xdremux_checkpoint_inputs') return null;
+  // Only the input snapshot carries the per-pick suffix.
+  return bucket.split('_').first;
 }
 
 String? transferReceiptIdForInput(String inputPath) {
