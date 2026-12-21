@@ -77,7 +77,8 @@ class CheckpointService {
       // Keep the original basename visible in the queue; use a deterministic
       // private subdirectory for collision avoidance instead of prefixing the
       // user-facing filename with an internal hash.
-      final bucket = Directory('${dir.path}${Platform.pathSeparator}$key');
+      final bucketName = pickedInputBucket(inputPath) == null ? key : 'pick-$key';
+      final bucket = Directory('${dir.path}${Platform.pathSeparator}$bucketName');
       await bucket.create(recursive: true);
       final destination = File(
         '${bucket.path}${Platform.pathSeparator}${safeName.isEmpty ? 'input.heic' : safeName}',

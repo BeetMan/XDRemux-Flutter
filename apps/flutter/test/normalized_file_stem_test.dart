@@ -1,7 +1,21 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:xdremux/main.dart';
+import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/models/checkpoint_model.dart';
+import 'package:xdremux/services/checkpoint_service.dart';
+import 'package:xdremux/services/photo_execution.dart';
+
+class _PickerPaths extends PathProviderPlatform {
+  _PickerPaths(this.temp);
+  final Directory temp;
+  @override
+  Future<String> getTemporaryPath() async => temp.path;
+  @override
+  Future<String> getApplicationSupportPath() async => '${temp.path}/support';
+}
 
 void main() {
   test(
@@ -17,6 +31,73 @@ void main() {
       expect(paths.map((path) => File(path).parent.path).toSet(), hasLength(3));
       expect(paths.map(normalizedFileStem), everyElement('img_3715'));
       expect(File(paths.first).uri.pathSegments.last, 'IMG_3715.HEIC');
+    },
+  );
+
+  test(
+    'same-name picks keep separate outputs across restore and target changes',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'xdremux-picker-output-',
+      );
+      final previous = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _PickerPaths(temp);
+      addTearDown(() async {
+        PathProviderPlatform.instance = previous;
+        await temp.delete(recursive: true);
+      });
+      final fallback = '${temp.path}/output';
+      final config = ConversionConfig();
+      final items = <QueueItem>[];
+      for (var i = 0; i < 2; i++) {
+        final path = await createPickedCachePath(temp, 'IMG_3715.HEIC', i);
+        await File(path).writeAsBytes([i]);
+        final input = await CheckpointService.materializeTemporaryInput(path);
+        expect(input, isNot(path));
+        expect(normalizedFileStem(input), 'img_3715');
+        items.add(
+          QueueItem(
+            id: 'photo-$i',
+            inputPath: input,
+            outputPath: config.outputPathFor(input, fallbackDir: fallback),
+          ),
+        );
+      }
+
+      List<String> targets(List<QueueItem> queue) {
+        final plans = buildPhotoQueuePlanSnapshot(
+          queue,
+          config,
+          fallbackDir: fallback,
+        );
+        expect(plans.plans.every((p) => p.executable), isTrue);
+        final paths = plans.plans.map((p) => p.outputPath).toList();
+        expect(paths.map((p) => File(p).parent.path).toSet(), hasLength(2));
+        return paths;
+      }
+
+      final original = targets(items);
+      final records = CheckpointService.createItemsFromQueue(items);
+      final restored = [
+        for (final record in records)
+          CheckpointService.queueItemFromCheckpoint(
+            CheckpointItem.fromJson(record.toJson()),
+            config,
+            fallbackId: 'restored',
+            fallbackDir: fallback,
+          ),
+      ];
+      expect(targets(restored), original);
+      config.outputTarget = OutputTarget.hdrJpeg;
+      expect(
+        targets(restored),
+        original.map((p) => p.replaceFirst(RegExp(r'\.heic$'), '.jpg')),
+      );
+      config.outputDirectory = '${temp.path}/custom';
+      expect(
+        targets(restored).map((p) => File(p).parent.parent.path),
+        everyElement(Directory(config.outputDirectory!).path),
+      );
     },
   );
 

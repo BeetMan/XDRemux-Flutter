@@ -96,7 +96,7 @@ Future<String> createPickedCachePath(
     '${tempRoot.path}${Platform.pathSeparator}picked_files',
   );
   await parent.create(recursive: true);
-  final dir = await parent.createTemp();
+  final dir = await parent.createTemp('pick-');
   final safeName = displayName.replaceAll(
     RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
     '_',
@@ -3772,6 +3772,8 @@ class HomePageState extends State<HomePage>
           effectiveMotionPhotoMode == MotionPhotoMode.stillAndVideo;
       if (preservesAppleLivePhoto || composesEmbeddedLivePair || splitsVideo) {
         outputPath = await stageLiveOutput();
+      } else {
+        await File(outputPath).parent.create(recursive: true);
       }
       // The core publishes the still itself: a same-directory partial, the
       // previous file moved aside, and that previous file restored if the
