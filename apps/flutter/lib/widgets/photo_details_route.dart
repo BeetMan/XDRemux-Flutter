@@ -510,10 +510,9 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
         ? 0.0
         : ((t - 0.35) / 0.65).clamp(0.0, 1.0);
     final chromeOpacity = hasOrigin ? 1.0 : t;
-    final closing = widget.animation.status == AnimationStatus.reverse;
-    final controlOpacity = closing
-        ? (reduceMotion ? 1.0 : (t / 0.35).clamp(0.0, 1.0))
-        : contentOpacity;
+    final detailsOpacity = hasOrigin || reduceMotion || _settledAfterResize
+        ? contentOpacity
+        : t;
     final flying =
         !reduceMotion &&
         !_settledAfterResize &&
@@ -562,10 +561,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
         ),
         IgnorePointer(
           ignoring: !detailsInteractive,
-          child: Opacity(
-            opacity: hasOrigin ? contentOpacity : t,
-            child: _ControlFade(opacity: controlOpacity, child: widget.child),
-          ),
+          child: Opacity(opacity: detailsOpacity, child: widget.child),
         ),
         if (flying)
           Positioned.fromRect(
@@ -586,18 +582,6 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
           ),
       ],
     );
-  }
-}
-
-class _ControlFade extends StatelessWidget {
-  final double opacity;
-  final Widget child;
-
-  const _ControlFade({required this.opacity, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return Opacity(opacity: opacity.clamp(0.0, 1.0), child: child);
   }
 }
 

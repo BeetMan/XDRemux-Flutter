@@ -3476,6 +3476,7 @@ class HomePageState extends State<HomePage>
   }) {
     if (item.status == QueueItemStatus.converted ||
         item.status == QueueItemStatus.skippedExisting) {
+      QueuePhotoThumbnail.invalidate(item.outputPath);
       item.clearRedoResult();
       item.completedTarget = _completedTargetFor(task.plan);
       item.completedPhotoOptions = PhotoOptions.fromConfig(

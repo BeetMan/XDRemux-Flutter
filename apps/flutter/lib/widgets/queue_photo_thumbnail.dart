@@ -9,6 +9,13 @@ import '../services/xdremux_service.dart';
 class QueuePhotoThumbnail extends StatefulWidget {
   static final Map<String, Uint8List?> cache = {};
 
+  @visibleForTesting
+  static bool debugForceShowToggle = false;
+
+  static void invalidate(String path) {
+    cache.remove(path);
+  }
+
   static String visiblePath({
     required String inputPath,
     String? outputPath,
@@ -47,13 +54,30 @@ class QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
   bool _showOutput = true;
   Future<Uint8List?>? _thumbFuture;
   Uint8List? _lastThumb;
+  String? _loadedPath;
 
   bool get showingOutput => _showOutput;
 
   String get displayPath => _displayPath;
 
-  Uint8List? get visibleBytes =>
-      _lastThumb ?? QueuePhotoThumbnail.cache[_displayPath];
+  Uint8List? get visibleBytes {
+    final path = _displayPath;
+    if (_loadedPath == path && _lastThumb != null) return _lastThumb;
+    return QueuePhotoThumbnail.cache[path];
+  }
+
+  void _syncThumbRequest() {
+    final path = _displayPath;
+    if (_loadedPath == path && _thumbFuture != null) return;
+    _loadedPath = path;
+    _lastThumb = QueuePhotoThumbnail.cache[path];
+    _thumbFuture = QueuePhotoThumbnail.cache.containsKey(path)
+        ? Future.value(QueuePhotoThumbnail.cache[path])
+        : XdRemuxService.getThumbnail(path, maxPixelSize: 512).then((thumb) {
+            QueuePhotoThumbnail.cache[path] = thumb;
+            return thumb;
+          });
+  }
 
   @override
   void didUpdateWidget(QueuePhotoThumbnail oldWidget) {
@@ -63,6 +87,7 @@ class QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
         oldWidget.isConverted != widget.isConverted) {
       _thumbFuture = null;
       _lastThumb = null;
+      _loadedPath = null;
     }
   }
 
@@ -77,6 +102,7 @@ class QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final path = _displayPath;
+    _syncThumbRequest();
     final hasOutput =
         widget.isConverted &&
         widget.outputPath != null &&
@@ -87,19 +113,14 @@ class QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
       fit: StackFit.expand,
       children: [
         FutureBuilder<Uint8List?>(
+          key: ValueKey(path),
           initialData: _lastThumb,
-          future: _thumbFuture ??= QueuePhotoThumbnail.cache.containsKey(path)
-              ? Future.value(QueuePhotoThumbnail.cache[path])
-              : XdRemuxService.getThumbnail(path, maxPixelSize: 512).then((
-                  thumb,
-                ) {
-                  QueuePhotoThumbnail.cache[path] = thumb;
-                  return thumb;
-                }),
+          future: _thumbFuture,
           builder: (context, snapshot) {
             final data = snapshot.data;
             if (data != null) {
               _lastThumb = data;
+              _loadedPath = path;
               return Image.memory(
                 data,
                 fit: BoxFit.cover,
@@ -115,12 +136,19 @@ class QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
             );
           },
         ),
-        if (Platform.isMacOS && hasOutput && widget.showToggle)
+        if ((Platform.isMacOS || QueuePhotoThumbnail.debugForceShowToggle) &&
+            hasOutput &&
+            widget.showToggle)
           Positioned(
             right: 6,
             bottom: 6,
             child: InkWell(
-              onTap: () => setState(() => _showOutput = !_showOutput),
+              onTap: () => setState(() {
+                _showOutput = !_showOutput;
+                _thumbFuture = null;
+                _lastThumb = null;
+                _loadedPath = null;
+              }),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(

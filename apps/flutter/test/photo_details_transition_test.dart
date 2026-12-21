@@ -20,7 +20,6 @@ final Uint8List _pngA = base64Decode(
 final Uint8List _pngB = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
 );
-
 final Uint8List _jpegBytes = Uint8List.fromList(<int>[
   0xFF,
   0xD8,
@@ -197,6 +196,7 @@ void main() {
     PhotoDetailsService.resetForTesting();
     XdRemuxService.thumbnailRendererForTesting = null;
     QueuePhotoThumbnail.cache.clear();
+    QueuePhotoThumbnail.debugForceShowToggle = false;
     setUiLanguage(AppLanguage.chinese);
   });
 
@@ -388,6 +388,18 @@ void main() {
     final finder = find.byKey(photoDetailsFlightKey);
     if (!tester.any(finder)) return null;
     return tester.getRect(finder);
+  }
+
+  double detailsOpacity(WidgetTester tester) {
+    var opacity = 1.0;
+    tester.element(find.byType(PhotoDetailsSession)).visitAncestorElements((
+      element,
+    ) {
+      final widget = element.widget;
+      if (widget is Opacity) opacity *= widget.opacity;
+      return true;
+    });
+    return opacity;
   }
 
   bool rectClose(Rect a, Rect b, {double epsilon = 3}) {
@@ -1224,5 +1236,110 @@ void main() {
               retryItem.errorMessage != null,
       isTrue,
     );
+  });
+
+  testWidgets(
+    'source toggle updates card bytes, takeoff, return thumbnail, and redo',
+    (tester) async {
+      QueuePhotoThumbnail.debugForceShowToggle = true;
+      final temp = await makeTemp(tester, 'xdremux-b5-toggle-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 1,
+        size: const Size(1024, 800),
+      );
+      final item = items.single;
+      final output = await writeJpeg(tester, '${temp.path}/out/photo-0.jpg');
+      QueuePhotoThumbnail.cache[item.inputPath] = _pngA;
+      QueuePhotoThumbnail.cache[output.path] = _pngB;
+      item.outputPath = output.path;
+      item.status = QueueItemStatus.converted;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pump();
+      await tester.pump();
+
+      Uint8List cardBytes() {
+        final image = tester.widget<Image>(
+          find.descendant(of: card(item), matching: find.byType(Image)).first,
+        );
+        return (image.image as MemoryImage).bytes;
+      }
+
+      expect(cardBytes(), _pngB);
+      expect(find.text('转换后'), findsOneWidget);
+      await tester.tap(find.text('转换后'));
+      await tester.pump();
+      await tester.pump();
+      expect(cardBytes(), _pngA);
+      expect(find.text('源'), findsOneWidget);
+
+      await openCard(tester, item, settle: false);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byKey(photoDetailsFlightKey), findsOneWidget);
+      final takeoff = tester
+          .widgetList<Image>(
+            find.descendant(
+              of: find.byKey(photoDetailsFlightKey),
+              matching: find.byType(Image),
+            ),
+          )
+          .map((image) => (image.image as MemoryImage).bytes)
+          .toList();
+      expect(takeoff, contains(_pngA));
+      expect(takeoff, isNot(contains(_pngB)));
+      await closeDetails(tester);
+      expect(cardBytes(), _pngA);
+
+      await tester.tap(find.text('源'));
+      await tester.pump();
+      await tester.pump();
+      expect(cardBytes(), _pngB);
+
+      item.status = QueueItemStatus.running;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pump();
+      QueuePhotoThumbnail.invalidate(output.path);
+      QueuePhotoThumbnail.cache[output.path] = _pngA;
+      item.status = QueueItemStatus.converted;
+      tester.element(find.byType(HomePage)).markNeedsBuild();
+      await tester.pump();
+      await tester.pump();
+      expect(cardBytes(), _pngA);
+      expect(cardBytes(), isNot(_pngB));
+    },
+  );
+
+  testWidgets('interrupted open keeps details opacity continuous', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-opacity-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(tester, temp, count: 1);
+    for (final fraction in [0.25, 0.50, 0.75]) {
+      await tester.tap(card(items.single));
+      await tester.pump();
+      await tester.pump(Duration(milliseconds: (300 * fraction).round()));
+      final beforeRect = flightRect(tester);
+      final beforeOpacity = detailsOpacity(tester);
+      expect(beforeRect, isNotNull);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      final afterRect = flightRect(tester);
+      final afterOpacity = detailsOpacity(tester);
+      expect(afterRect, isNotNull);
+      expect((afterRect!.left - beforeRect!.left).abs(), lessThanOrEqualTo(5));
+      expect((afterRect.top - beforeRect.top).abs(), lessThanOrEqualTo(5));
+      expect((afterRect.width - beforeRect.width).abs(), lessThanOrEqualTo(5));
+      expect(
+        (afterRect.height - beforeRect.height).abs(),
+        lessThanOrEqualTo(5),
+      );
+      expect((afterOpacity - beforeOpacity).abs(), lessThanOrEqualTo(0.01));
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      expect(find.byType(PhotoDetailsSession), findsNothing);
+    }
   });
 }
