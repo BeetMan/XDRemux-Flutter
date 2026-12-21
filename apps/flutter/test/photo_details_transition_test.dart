@@ -1139,6 +1139,35 @@ void main() {
     },
   );
 
+  testWidgets('resizing during open still fades details on close', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-b5-resize-close-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(
+      tester,
+      temp,
+      count: 1,
+      size: const Size(1024, 800),
+    );
+    await openCard(tester, items.single, settle: false);
+    await tester.pump(const Duration(milliseconds: 60));
+    tester.view.physicalSize = const Size(980, 800);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.pumpAndSettle();
+    expect(detailsOpacity(tester), 1.0);
+
+    await closeDetails(tester, settle: false);
+    await tester.pump(const Duration(milliseconds: 95));
+    final halfway = detailsOpacity(tester);
+    expect(halfway, inExclusiveRange(0.0, 1.0));
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(detailsOpacity(tester), lessThan(halfway));
+    await tester.pumpAndSettle();
+    expect(find.byType(PhotoDetailsSession), findsNothing);
+  });
+
   testWidgets('resize mid-flight never shows two moving photos', (
     tester,
   ) async {

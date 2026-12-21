@@ -504,15 +504,8 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
     final radius = ui.lerpDouble(12, 24, t)!;
     final photoRadius = ui.lerpDouble(12, 16, t)!;
     final scrimOpacity = reduceMotion ? 0.54 : (0.54 * t);
-    final contentOpacity = reduceMotion || _settledAfterResize
-        ? 1.0
-        : t < 0.35
-        ? 0.0
-        : ((t - 0.35) / 0.65).clamp(0.0, 1.0);
     final chromeOpacity = hasOrigin ? 1.0 : t;
-    final detailsOpacity = hasOrigin || reduceMotion || _settledAfterResize
-        ? contentOpacity
-        : t;
+    final detailsOpacity = hasOrigin ? ((t - 0.35) / 0.65).clamp(0.0, 1.0) : t;
     final flying =
         !reduceMotion &&
         !_settledAfterResize &&
@@ -522,7 +515,6 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
         widget.animation.status != AnimationStatus.dismissed;
     final detailsInteractive =
         reduceMotion ||
-        _settledAfterResize ||
         widget.animation.status == AnimationStatus.completed ||
         raw >= 0.999;
     final crossfade = origin.imagesDiffer ? t.clamp(0.0, 1.0) : 0.0;
