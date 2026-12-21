@@ -629,6 +629,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
   bool _metadataReady = false;
   String? _metadataError;
   int _loadGeneration = 0;
+  bool? _openedNarrow;
 
   PhotoDetailsModel get _resolvedDetails =>
       _details ?? widget.details ?? const PhotoDetailsModel(success: true);
@@ -797,7 +798,13 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     final resolution = plan.resolution;
     final theme = Theme.of(context);
     final screenSize = MediaQuery.sizeOf(context);
-    final narrow = screenSize.width < 640;
+    final animation = ModalRoute.of(context)?.animation;
+    final inFlight =
+        animation != null &&
+        animation.status != AnimationStatus.completed &&
+        animation.status != AnimationStatus.dismissed;
+    _openedNarrow ??= screenSize.width < 640;
+    final narrow = inFlight ? _openedNarrow! : screenSize.width < 640;
     final scaler = MediaQuery.textScalerOf(context);
 
     final isSuccessful = item.isSuccessful;

@@ -602,11 +602,27 @@ class HomePageState extends State<HomePage>
   @override
   bool get photoPlanRefreshInProgress => _photoPlanRefreshInProgress;
 
-  GlobalKey _photoCardKey(String itemId) =>
-      _photoCardKeys.putIfAbsent(itemId, GlobalKey.new);
+  String _photoCardSlot(String itemId) {
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    return compact ? '$itemId-narrow' : '$itemId-wide';
+  }
 
-  GlobalKey _photoCardImageKey(String itemId) =>
-      _photoCardImageKeys.putIfAbsent(itemId, GlobalKey.new);
+  GlobalKey _photoCardKey(String itemId) =>
+      _photoCardKeys.putIfAbsent(_photoCardSlot(itemId), GlobalKey.new);
+
+  GlobalKey<QueuePhotoThumbnailState> _photoCardImageKey(String itemId) =>
+      _photoCardImageKeys.putIfAbsent(
+        _photoCardSlot(itemId),
+        GlobalKey<QueuePhotoThumbnailState>.new,
+      );
+
+  void _forgetPhotoCard(String itemId) {
+    _photoCardKeys.remove('$itemId-narrow');
+    _photoCardKeys.remove('$itemId-wide');
+    _photoCardImageKeys.remove('$itemId-narrow');
+    _photoCardImageKeys.remove('$itemId-wide');
+    _photoCardFocusNodes.remove(itemId)?.dispose();
+  }
 
   FocusNode _photoCardFocusNode(String itemId) =>
       _photoCardFocusNodes.putIfAbsent(itemId, FocusNode.new);
@@ -621,7 +637,8 @@ class HomePageState extends State<HomePage>
   final PhotoDetailsFlightController _photoDetailsFlight =
       PhotoDetailsFlightController();
   final Map<String, GlobalKey> _photoCardKeys = <String, GlobalKey>{};
-  final Map<String, GlobalKey> _photoCardImageKeys = <String, GlobalKey>{};
+  final Map<String, GlobalKey<QueuePhotoThumbnailState>> _photoCardImageKeys =
+      <String, GlobalKey<QueuePhotoThumbnailState>>{};
   final Map<String, FocusNode> _photoCardFocusNodes = <String, FocusNode>{};
   bool _photoDetailsOpen = false;
   bool _photoPlanRefreshInProgress = false;
@@ -4644,6 +4661,7 @@ class HomePageState extends State<HomePage>
         _statusText = t('就绪', 'Ready');
       }
     });
+    _forgetPhotoCard(removed.id);
     _releaseQueueInputs([removed.inputPath]);
   }
 
@@ -6719,17 +6737,26 @@ class HomePageState extends State<HomePage>
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
             child: Row(
               children: [
-                Text(
-                  t('待转换队列', 'Conversion queue'),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
+                Expanded(
+                  child: Text(
+                    t('待转换队列', 'Conversion queue'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  t('${_queue.length} 个文件', '${_queue.length} files'),
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    t('${_queue.length} 个文件', '${_queue.length} files'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -6743,6 +6770,7 @@ class HomePageState extends State<HomePage>
           focusNode: _photoCardFocusNode(item.id),
           child: QueueCardPressFeedback(
             narrow: true,
+            builder: (context, child) => child,
             child: KeyedSubtree(
               key: photoDetailsCardKey(item.id),
               child: MobileQueueCard(
@@ -6821,6 +6849,7 @@ class HomePageState extends State<HomePage>
               focusNode: _photoCardFocusNode(item.id),
               child: QueueCardPressFeedback(
                 narrow: false,
+                builder: (context, child) => child,
                 child: KeyedSubtree(
                   key: photoDetailsCardKey(item.id),
                   child: _PhotoCard(
@@ -6889,6 +6918,9 @@ class HomePageState extends State<HomePage>
     );
     final narrow = MediaQuery.sizeOf(context).width < 640;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_activeRound?.contains(item.id) != true) {
+      _photoPlanRefreshInProgress = true;
+    }
     _photoDetailsFlight.begin(
       item.id,
       origin,
@@ -6910,31 +6942,25 @@ class HomePageState extends State<HomePage>
       ),
     );
     Navigator.of(context).push(route);
-    // Navigator.push completes when pop() is called, before the reverse
-    // transition finishes. Keep the origin, flight, and open lock until the
-    // route reports dismissed so close can return to the source card.
-    void unlockWhenDismissed() {
-      if (_photoDetailsFlight.itemId != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          if (_photoDetailsFlight.itemId != null) {
-            unlockWhenDismissed();
-            return;
-          }
-          _photoDetailsOpen = false;
-          _restorePhotoDetailsFocus();
-        });
-        return;
-      }
+    route.completed.whenComplete(() {
       if (!mounted) return;
       _photoDetailsOpen = false;
+      _photoDetailsFlight.end();
       _restorePhotoDetailsFocus();
+    });
+    void refreshWhenSettled(AnimationStatus status) {
+      if (status != AnimationStatus.completed) return;
+      route.animation?.removeStatusListener(refreshWhenSettled);
+      unawaited(_refreshPlansAfterDetailsOpen(item.id, generation));
     }
 
-    unlockWhenDismissed();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_refreshPlansAfterDetailsOpen(item.id, generation));
-    });
+    if (reduceMotion || route.animation?.status == AnimationStatus.completed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_refreshPlansAfterDetailsOpen(item.id, generation));
+      });
+    } else {
+      route.animation?.addStatusListener(refreshWhenSettled);
+    }
   }
 
   Future<void> _refreshPlansAfterDetailsOpen(
@@ -6946,7 +6972,10 @@ class HomePageState extends State<HomePage>
     // re-read those artifact/parent facts once; active-round tasks still use
     // their confirmed frozen plan. Start after the first transition frame so
     // opening details does not wait on inspect or a queue-wide disk check.
-    if (_activeRound?.contains(itemId) == true) return;
+    if (_activeRound?.contains(itemId) == true) {
+      if (mounted) setState(() => _photoPlanRefreshInProgress = false);
+      return;
+    }
     if (!mounted || generation != _photoDetailsGeneration) return;
     setState(() => _photoPlanRefreshInProgress = true);
     await Future<void>.value();
@@ -8557,7 +8586,15 @@ class _FeatureChip extends StatelessWidget {
         children: [
           Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
           const SizedBox(width: 5),
-          Text(label, style: theme.textTheme.labelMedium),
+          Flexible(
+            fit: FlexFit.loose,
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium,
+            ),
+          ),
         ],
       ),
     );
@@ -8660,12 +8697,20 @@ class MobileQueueCard extends StatelessWidget {
       ),
       child: InkWell(
         onTap: onTap,
+        onHighlightChanged: (pressed) {
+          final feedback = context
+              .findAncestorStateOfType<QueueCardPressFeedbackState>();
+          if (pressed) {
+            feedback?.press();
+          } else {
+            feedback?.release();
+          }
+        },
         child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
           child: Row(
             children: [
               SizedBox(
-                key: imageKey,
                 width: 76,
                 height: 76,
                 child: ClipRRect(
@@ -8673,6 +8718,7 @@ class MobileQueueCard extends StatelessWidget {
                   child: Opacity(
                     opacity: hideImage ? 0 : 1,
                     child: QueuePhotoThumbnail(
+                      key: imageKey,
                       inputPath: item.inputPath,
                       outputPath: item.outputPath,
                       showToggle: false,
@@ -8958,8 +9004,17 @@ class _PhotoCard extends StatelessWidget {
     final hideImage =
         flight?.itemId == item.id && flight?.hideSourceImage == true;
 
-    return GestureDetector(
+    return InkWell(
       onTap: onTap,
+      onHighlightChanged: (pressed) {
+        final feedback = context
+            .findAncestorStateOfType<QueueCardPressFeedbackState>();
+        if (pressed) {
+          feedback?.press();
+        } else {
+          feedback?.release();
+        }
+      },
       child: Card(
         key: cardKey,
         clipBehavior: Clip.antiAlias,
@@ -8977,15 +9032,13 @@ class _PhotoCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  KeyedSubtree(
-                    key: imageKey,
-                    child: Opacity(
-                      opacity: hideImage ? 0 : 1,
-                      child: QueuePhotoThumbnail(
-                        inputPath: item.inputPath,
-                        outputPath: item.outputPath,
-                        isConverted: isDone,
-                      ),
+                  Opacity(
+                    opacity: hideImage ? 0 : 1,
+                    child: QueuePhotoThumbnail(
+                      key: imageKey,
+                      inputPath: item.inputPath,
+                      outputPath: item.outputPath,
+                      isConverted: isDone,
                     ),
                   ),
                   Positioned(

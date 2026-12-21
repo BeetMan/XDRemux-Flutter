@@ -40,18 +40,27 @@ class QueuePhotoThumbnail extends StatefulWidget {
   });
 
   @override
-  State<QueuePhotoThumbnail> createState() => _QueuePhotoThumbnailState();
+  State<QueuePhotoThumbnail> createState() => QueuePhotoThumbnailState();
 }
 
-class _QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
+class QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
   bool _showOutput = true;
   Future<Uint8List?>? _thumbFuture;
   Uint8List? _lastThumb;
 
+  bool get showingOutput => _showOutput;
+
+  String get displayPath => _displayPath;
+
+  Uint8List? get visibleBytes =>
+      _lastThumb ?? QueuePhotoThumbnail.cache[_displayPath];
+
   @override
   void didUpdateWidget(QueuePhotoThumbnail oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.inputPath != widget.inputPath) {
+    if (oldWidget.inputPath != widget.inputPath ||
+        oldWidget.outputPath != widget.outputPath ||
+        oldWidget.isConverted != widget.isConverted) {
       _thumbFuture = null;
       _lastThumb = null;
     }

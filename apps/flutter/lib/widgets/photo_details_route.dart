@@ -2,7 +2,6 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 
 import 'queue_photo_thumbnail.dart';
 
@@ -71,8 +70,14 @@ class PhotoDetailsFlightController extends ChangeNotifier {
     this.cardShowsConverted = cardShowsConverted;
     final hide = hideEndpoints && origin.hasOrigin;
     hideSourceImage = hide;
-    hidePreviewImage = hide;
+    hidePreviewImage = false;
     flightActive = hide;
+    notifyListeners();
+  }
+
+  void hidePreviewForFlight() {
+    if (hidePreviewImage) return;
+    hidePreviewImage = true;
     notifyListeners();
   }
 
@@ -132,6 +137,26 @@ bool rectVisibleIn(Rect rect, Size overlaySize) {
   return rect.overlaps(view) && rect.width > 1 && rect.height > 1;
 }
 
+bool widgetVisibleInScrollViewport(GlobalKey key, RenderBox overlay) {
+  final context = key.currentContext;
+  if (context == null) return false;
+  final box = context.findRenderObject() as RenderBox?;
+  if (box == null || !box.hasSize || !box.attached) return false;
+  final rect = measureOverlayRect(key, overlay);
+  if (rect == null || !rectVisibleIn(rect, overlay.size)) return false;
+  final scrollable = Scrollable.maybeOf(context);
+  if (scrollable == null) return true;
+  final viewport = scrollable.context.findRenderObject() as RenderBox?;
+  if (viewport == null || !viewport.hasSize) return true;
+  final local = box.localToGlobal(Offset.zero, ancestor: viewport);
+  return (local & box.size).overlaps(Offset.zero & viewport.size);
+}
+
+QueuePhotoThumbnailState? thumbnailStateOf(GlobalKey? key) {
+  final state = key?.currentState;
+  return state is QueuePhotoThumbnailState ? state : null;
+}
+
 PhotoDetailsOrigin capturePhotoDetailsOrigin({
   required BuildContext overlayContext,
   required GlobalKey cardKey,
@@ -149,17 +174,21 @@ PhotoDetailsOrigin capturePhotoDetailsOrigin({
   final imageRect = measureOverlayRect(imageKey, overlay);
   if (cardRect == null ||
       imageRect == null ||
-      !rectVisibleIn(cardRect, overlay.size) ||
-      !rectVisibleIn(imageRect, overlay.size)) {
+      !widgetVisibleInScrollViewport(cardKey, overlay) ||
+      !widgetVisibleInScrollViewport(imageKey, overlay)) {
     return const PhotoDetailsOrigin();
   }
-  final takeoffPath = QueuePhotoThumbnail.visiblePath(
-    inputPath: inputPath,
-    outputPath: outputPath,
-    isConverted: cardShowsConverted,
-    showOutput: true,
-  );
-  final takeoffBytes = QueuePhotoThumbnail.cache[takeoffPath];
+  final thumb = thumbnailStateOf(imageKey);
+  final takeoffPath =
+      thumb?.displayPath ??
+      QueuePhotoThumbnail.visiblePath(
+        inputPath: inputPath,
+        outputPath: outputPath,
+        isConverted: cardShowsConverted,
+        showOutput: thumb?.showingOutput ?? true,
+      );
+  final takeoffBytes =
+      thumb?.visibleBytes ?? QueuePhotoThumbnail.cache[takeoffPath];
   final landingBytes = QueuePhotoThumbnail.cache[inputPath];
   return PhotoDetailsOrigin(
     cardRect: cardRect,
@@ -283,14 +312,20 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
   Rect? _destPanel;
   Rect? _destPreview;
   Size? _lastOverlaySize;
+  bool _previewVisible = false;
+  bool _previewMeasured = false;
+  bool _settledAfterResize = false;
 
   @override
   void initState() {
     super.initState();
     widget.animation.addListener(_onTick);
     widget.animation.addStatusListener(_onStatus);
-    _onStatus(widget.animation.status);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _measureDest());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _onStatus(widget.animation.status);
+      _measureDest();
+    });
   }
 
   @override
@@ -325,6 +360,9 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
     }
     final flying =
         status == AnimationStatus.forward || status == AnimationStatus.reverse;
+    if (status == AnimationStatus.reverse) {
+      _remeasureSource();
+    }
     widget.flight.setFlightActive(flying && widget.flight.origin.hasOrigin);
     if (status == AnimationStatus.completed) {
       widget.flight.setFlightActive(false);
@@ -345,22 +383,34 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
       widget.flight.origin = const PhotoDetailsOrigin();
       return;
     }
-    final cardRect = measureOverlayRect(cardKey, overlay);
-    final imageRect = measureOverlayRect(imageKey, overlay);
-    if (cardRect == null ||
-        imageRect == null ||
-        !rectVisibleIn(cardRect, overlay.size) ||
-        !rectVisibleIn(imageRect, overlay.size)) {
+    if (!widgetVisibleInScrollViewport(cardKey, overlay) ||
+        !widgetVisibleInScrollViewport(imageKey, overlay)) {
       widget.flight.origin = const PhotoDetailsOrigin();
       return;
     }
-    widget.flight.origin = PhotoDetailsOrigin(
-      cardRect: cardRect,
-      imageRect: imageRect,
-      takeoffBytes: widget.flight.origin.takeoffBytes,
-      landingBytes: widget.flight.origin.landingBytes,
-      imagesDiffer: widget.flight.origin.imagesDiffer,
+    final cardRect = measureOverlayRect(cardKey, overlay);
+    final imageRect = measureOverlayRect(imageKey, overlay);
+    if (cardRect == null || imageRect == null) {
+      widget.flight.origin = const PhotoDetailsOrigin();
+      return;
+    }
+    final recaptured = capturePhotoDetailsOrigin(
+      overlayContext: context,
+      cardKey: cardKey,
+      imageKey: imageKey,
+      inputPath: inputPath,
+      outputPath: widget.flight.outputPath,
+      cardShowsConverted: widget.flight.cardShowsConverted,
     );
+    widget.flight.origin = recaptured.hasOrigin
+        ? recaptured
+        : PhotoDetailsOrigin(
+            cardRect: cardRect,
+            imageRect: imageRect,
+            takeoffBytes: widget.flight.origin.takeoffBytes,
+            landingBytes: widget.flight.origin.landingBytes,
+            imagesDiffer: widget.flight.origin.imagesDiffer,
+          );
   }
 
   void _measureDest() {
@@ -369,21 +419,39 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null || !overlay.hasSize) return;
     final panel = measureOverlayRect(widget.flight.surfaceKey, overlay);
-    final preview = measureOverlayRect(widget.flight.previewKey, overlay);
+    final previewVisible = widgetVisibleInScrollViewport(
+      widget.flight.previewKey,
+      overlay,
+    );
+    final preview = previewVisible
+        ? measureOverlayRect(widget.flight.previewKey, overlay)
+        : null;
     final sizeChanged =
         _lastOverlaySize != null && _lastOverlaySize != overlay.size;
     _lastOverlaySize = overlay.size;
-    if (panel != _destPanel || preview != _destPreview) {
+    if (panel != _destPanel ||
+        preview != _destPreview ||
+        previewVisible != _previewVisible ||
+        !_previewMeasured) {
       setState(() {
         _destPanel = panel;
         _destPreview = preview;
+        _previewVisible = previewVisible;
+        _previewMeasured = true;
       });
     }
     if (sizeChanged &&
-        widget.animation.status == AnimationStatus.forward &&
         widget.animation.value > 0 &&
         widget.animation.value < 1) {
+      _settledAfterResize = true;
       widget.flight.setFlightActive(false);
+    } else if (previewVisible &&
+        widget.flight.origin.hasOrigin &&
+        widget.animation.value < 1 &&
+        widget.animation.status != AnimationStatus.dismissed &&
+        !_settledAfterResize &&
+        !widget.reduceMotion) {
+      widget.flight.hidePreviewForFlight();
     }
   }
 
@@ -394,14 +462,9 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
     final reduceMotion =
         widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
     final raw = widget.animation.value;
-    final opening =
-        widget.animation.status != AnimationStatus.reverse &&
-        widget.animation.status != AnimationStatus.dismissed;
-    final curve = opening ? Curves.easeOutCubic : Curves.easeInCubic;
-    final t = reduceMotion ? 1.0 : curve.transform(raw);
-    if (widget.animation.status == AnimationStatus.reverse) {
-      _remeasureSource();
-    }
+    // Keep one progress-to-geometry mapping so a reverse starts from the
+    // current rectangle instead of jumping to a different curve sample.
+    final t = reduceMotion ? 1.0 : Curves.easeOutCubic.transform(raw);
     final origin = widget.flight.origin;
     final overlaySize = MediaQuery.sizeOf(context);
     final destPanel =
@@ -412,19 +475,36 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
           overlaySize.width,
           overlaySize.height * 0.92,
         );
-    final destPreview = _destPreview ?? destPanel;
-    final hasOrigin = origin.hasOrigin && !reduceMotion;
+    final destPreview = _destPreview ?? (!_previewMeasured ? destPanel : null);
+    final hasOrigin =
+        origin.hasOrigin &&
+        destPreview != null &&
+        (!_previewMeasured || _previewVisible) &&
+        !reduceMotion &&
+        !_settledAfterResize;
+    if (!hasOrigin &&
+        widget.flight.flightActive &&
+        widget.animation.status != AnimationStatus.dismissed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.flight.setFlightActive(false);
+      });
+    }
+    if (widget.animation.status == AnimationStatus.reverse) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _remeasureSource();
+      });
+    }
     final panelRect = hasOrigin
         ? Rect.lerp(origin.cardRect, destPanel, t)!
         : destPanel;
-    final photoT = hasOrigin ? t : 1.0;
     final photoRect = hasOrigin
-        ? Rect.lerp(origin.imageRect, destPreview, photoT)!
+        ? Rect.lerp(origin.imageRect, destPreview, t)!
         : destPreview;
     final radius = ui.lerpDouble(12, 24, t)!;
     final photoRadius = ui.lerpDouble(12, 16, t)!;
     final scrimOpacity = reduceMotion ? 0.54 : (0.54 * t);
-    final contentOpacity = reduceMotion
+    final contentOpacity = reduceMotion || _settledAfterResize
         ? 1.0
         : t < 0.35
         ? 0.0
@@ -436,12 +516,17 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
         : contentOpacity;
     final flying =
         !reduceMotion &&
+        !_settledAfterResize &&
         hasOrigin &&
+        photoRect != null &&
         raw < 1 &&
         widget.animation.status != AnimationStatus.dismissed;
-    final crossfade = origin.imagesDiffer
-        ? (closing ? 0.0 : ((t - 0.75) / 0.25).clamp(0.0, 1.0))
-        : 0.0;
+    final detailsInteractive =
+        reduceMotion ||
+        _settledAfterResize ||
+        widget.animation.status == AnimationStatus.completed ||
+        raw >= 0.999;
+    final crossfade = origin.imagesDiffer ? t.clamp(0.0, 1.0) : 0.0;
 
     return Stack(
       fit: StackFit.expand,
@@ -475,9 +560,12 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
             ),
           ),
         ),
-        Opacity(
-          opacity: hasOrigin ? contentOpacity : t,
-          child: _ControlFade(opacity: controlOpacity, child: widget.child),
+        IgnorePointer(
+          ignoring: !detailsInteractive,
+          child: Opacity(
+            opacity: hasOrigin ? contentOpacity : t,
+            child: _ControlFade(opacity: controlOpacity, child: widget.child),
+          ),
         ),
         if (flying)
           Positioned.fromRect(
@@ -545,17 +633,19 @@ class _FlightPhoto extends StatelessWidget {
       );
     }
 
-    final base = imageFor(takeoffBytes ?? landingBytes);
-    if (crossfade <= 0 ||
-        landingBytes == null ||
-        takeoffBytes == landingBytes) {
-      return base;
+    final cardBytes = takeoffBytes ?? landingBytes;
+    final previewBytes = landingBytes ?? takeoffBytes;
+    if (crossfade <= 0 || cardBytes == previewBytes) {
+      return imageFor(cardBytes);
+    }
+    if (crossfade >= 1) {
+      return imageFor(previewBytes);
     }
     return Stack(
       fit: StackFit.expand,
       children: [
-        base,
-        Opacity(opacity: crossfade, child: imageFor(landingBytes)),
+        imageFor(cardBytes),
+        Opacity(opacity: crossfade, child: imageFor(previewBytes)),
       ],
     );
   }
@@ -564,18 +654,20 @@ class _FlightPhoto extends StatelessWidget {
 class QueueCardPressFeedback extends StatefulWidget {
   final Widget child;
   final bool narrow;
+  final Widget Function(BuildContext context, Widget child) builder;
 
   const QueueCardPressFeedback({
     super.key,
     required this.child,
     required this.narrow,
+    required this.builder,
   });
 
   @override
-  State<QueueCardPressFeedback> createState() => _QueueCardPressFeedbackState();
+  State<QueueCardPressFeedback> createState() => QueueCardPressFeedbackState();
 }
 
-class _QueueCardPressFeedbackState extends State<QueueCardPressFeedback>
+class QueueCardPressFeedbackState extends State<QueueCardPressFeedback>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
@@ -600,30 +692,28 @@ class _QueueCardPressFeedbackState extends State<QueueCardPressFeedback>
     super.dispose();
   }
 
-  void _press() {
+  void press() {
     if (MediaQuery.disableAnimationsOf(context)) return;
     _controller.forward();
   }
 
-  void _release() {
+  void release() {
     _controller.reverse();
   }
 
   @override
   Widget build(BuildContext context) {
     final target = widget.narrow ? 0.985 : 0.99;
-    return Listener(
-      onPointerDown: (_) => _press(),
-      onPointerUp: (_) => _release(),
-      onPointerCancel: (_) => _release(),
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) {
-          final scale = ui.lerpDouble(1, target, _controller.value)!;
-          return Transform.scale(scale: scale, child: child);
-        },
-        child: widget.child,
-      ),
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final scale = ui.lerpDouble(1, target, _controller.value)!;
+        return Transform.scale(
+          scale: scale,
+          child: widget.builder(context, child!),
+        );
+      },
+      child: widget.child,
     );
   }
 }
