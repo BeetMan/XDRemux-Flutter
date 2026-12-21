@@ -543,7 +543,15 @@ void main() {
       await tester.pump();
       await pumpReal(tester);
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('CAM-B', skipOffstage: false), findsWidgets);
+      // The metadata panel can be beyond the list's initial cache extent.
+      await tester.scrollUntilVisible(
+        find.text('CAM-B'),
+        160,
+        scrollable: find
+            .ancestor(of: find.text('转换选项'), matching: find.byType(Scrollable))
+            .first,
+      );
+      expect(find.text('CAM-B'), findsWidgets);
 
       gates[itemA.inputPath]!.complete();
       await tester.pump();

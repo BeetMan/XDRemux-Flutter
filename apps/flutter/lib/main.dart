@@ -51,6 +51,7 @@ import 'widgets/photo_conversion_options.dart';
 import 'widgets/photo_details_content.dart';
 import 'widgets/photo_details_route.dart';
 import 'widgets/photo_output_summary.dart';
+import 'widgets/photo_settings_motion.dart';
 import 'widgets/queue_card_motion.dart';
 import 'widgets/queue_photo_labels.dart';
 import 'widgets/queue_progress_bar.dart';
@@ -8881,14 +8882,17 @@ class MobileQueueCard extends StatelessWidget {
                                 showStatusIcon: false,
                               ),
                             ),
-                            if (item.hasCustomPhotoSettings)
-                              Padding(
-                                padding: const EdgeInsets.only(left: 6),
-                                child: _MobileStatusPill(
-                                  label: t('自定义', 'Custom'),
-                                  color: theme.colorScheme.primary,
-                                ),
-                              ),
+                            PhotoSettingsFade(
+                              child: item.hasCustomPhotoSettings
+                                  ? Padding(
+                                      padding: const EdgeInsets.only(left: 6),
+                                      child: _MobileStatusPill(
+                                        label: t('自定义', 'Custom'),
+                                        color: theme.colorScheme.primary,
+                                      ),
+                                    )
+                                  : null,
+                            ),
                           ],
                         ),
                       ],
@@ -9302,15 +9306,18 @@ class _PhotoCard extends StatelessWidget {
                         showStatusIcon: false,
                       ),
                     ),
-                    if (item.hasCustomPhotoSettings)
-                      Text(
-                        t('自定义', 'Custom'),
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                    PhotoSettingsFade(
+                      child: item.hasCustomPhotoSettings
+                          ? Text(
+                              t('自定义', 'Custom'),
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: theme.colorScheme.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            )
+                          : null,
+                    ),
                   ],
                 ),
               ),

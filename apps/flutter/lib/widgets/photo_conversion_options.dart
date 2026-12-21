@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
+import 'photo_settings_motion.dart';
 
 Text _selectedDropdownLabel(String label) =>
     Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false);
@@ -229,7 +230,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
     final theme = Theme.of(context);
     final controlsEnabled = enabled;
     final appleEnabled = enabled && appleEditingEnabled;
-    return Column(
+    final fields = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (showOutputTarget) ...[
@@ -239,10 +240,13 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
             onChanged: onOutputTargetChanged,
           ),
           const SizedBox(height: 4),
-          Text(
-            outputTarget.appHelp,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+          PhotoSettingsFade(
+            value: outputTarget,
+            child: Text(
+              outputTarget.appHelp,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -365,6 +369,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
         ],
       ],
     );
+    return PhotoSettingsSize(child: fields);
   }
 }
 
@@ -462,13 +467,18 @@ class PhotoAppleLiveModeField extends StatelessWidget {
                 },
         ),
         const SizedBox(height: 4),
-        Text(
-          t(
-            '本次输出：${concreteMode.displayName}',
-            'This output: ${concreteMode.displayName}',
-          ),
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+        PhotoSettingsSize(
+          child: PhotoSettingsFade(
+            value: concreteMode,
+            child: Text(
+              t(
+                '本次输出：${concreteMode.displayName}',
+                'This output: ${concreteMode.displayName}',
+              ),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
           ),
         ),
       ],
@@ -498,6 +508,8 @@ class PhotoMotionModeField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final jpegFallback =
+        jpegOutput && editMode == MotionPhotoMode.livePhotoPair;
     final theme = Theme.of(context);
     final value = overrideMode == null ? 'inherit' : overrideMode!.name;
     final entries = <(String, String, MotionPhotoMode?)>[
@@ -556,20 +568,25 @@ class PhotoMotionModeField extends StatelessWidget {
                 },
         ),
         const SizedBox(height: 4),
-        Text(
-          jpegOutput && editMode == MotionPhotoMode.livePhotoPair
-              ? t(
-                  'JPEG 输出不能合成 Apple 实况，本次按仅静帧处理；切回 HEIC 后恢复该选择。',
-                  'JPEG output cannot compose an Apple Live Photo, so this run is still-only; returning to HEIC restores the choice.',
-                )
-              : t(
-                  '本次输出：${effectiveMode.displayName}',
-                  'This output: ${effectiveMode.displayName}',
-                ),
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: jpegOutput && editMode == MotionPhotoMode.livePhotoPair
-                ? theme.colorScheme.tertiary
-                : theme.colorScheme.onSurfaceVariant,
+        PhotoSettingsSize(
+          child: PhotoSettingsFade(
+            value: (effectiveMode, jpegFallback),
+            child: Text(
+              jpegFallback
+                  ? t(
+                      'JPEG 输出不能合成 Apple 实况，本次按仅静帧处理；切回 HEIC 后恢复该选择。',
+                      'JPEG output cannot compose an Apple Live Photo, so this run is still-only; returning to HEIC restores the choice.',
+                    )
+                  : t(
+                      '本次输出：${effectiveMode.displayName}',
+                      'This output: ${effectiveMode.displayName}',
+                    ),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: jpegFallback
+                    ? theme.colorScheme.tertiary
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
           ),
         ),
       ],
