@@ -121,7 +121,7 @@ Main10 启用方式：把 10-bit x265 静态库存到 `vendor/x265/build_<platfo
 - `xdremux_inject_semantic_mattes`（`semantic_mattes.rs`）：追加原生 iPhone 拍摄必带的 12 个 `2026:photo:aux:semantic*` matte（768×576 8-bit HEVC，各带 `auxC`，`auxl → [primary, tmap]`），内容为全黑占位，只为让风格 3 编辑器找到各部位；华为人像会把人物轮廓写进 `semanticpersonmatte`。
 - 非 OPPO 照片走 `xdremux_attach_style_layers`（`flags` 位 0/1/2 = 2023 styles / 纹理 / 语义 matte），华为人像 remux 后用它补风格，免二次编码。
 
-## 4.3 风格实况：MOV 伴随轨道（0.4.6）
+## 4.3 风格实况与 MOV 伴随轨道
 
 照片 App 编辑带风格的 Live Photo 时，会在视频侧也建风格分支，要求 MOV 具备原生 iOS 27 实况 MOV 的风格轨道；缺失时 macOS 27.2「照片」点编辑会断言退出。`live_photo.rs::make_live_photo` 在静帧带风格 plist 时调用 `live_photo_styles::attach_style_tracks`，只追加、不改原视频样本：
 
@@ -131,9 +131,17 @@ Main10 启用方式：把 10-bit x265 静态库存到 `vendor/x265/build_<platfo
 | `info` | + smartstyle-info mebx 轨（`{0:16, 3, 4, 5, h}`）与 `smartstyle.*` movie keys |
 | `full`（默认） | + 空的 sky / person / skin matte 轨、texturestyle-info 轨与 `texturestyle.*` keys（静帧无纹理项时不写纹理部分） |
 
-所有级别都写 `com.apple.quicktime.live-photo-info` mebx 轨（原生 iOS 27 key atom，尺寸改为 coded size，每帧重复一条无人脸记录），照片 App 的 `photographicStyleLearn` 要读它。静帧代替每一帧，不解视频；`smartstyle.bypassed = 1` 与原生一致。`examples/lp_style_tracks` 可给已有配对补轨道。
+新建伴随轨时，除 `off` 外均写入 `com.apple.quicktime.live-photo-info`，每帧写一条无人脸记录。Apple 平台按解码后的视频帧生成线性缩略图和色调曲线，其他平台按视频时序复用静帧数据。`smartstyle.bypassed` 设为 1。
 
-**已实测**：macOS 27.2「照片」与 iPhone 16e 上编辑、调风格、保存后实况与颜色保留（`fba61cb`、`2ea4963`、`52399b6`、0.4.6 验收）。**未验证**：其他系统版本；matte 轨道为空对编辑效果的影响。
+### 实况从摄影风格 2 升至摄影风格 3
+
+`pipeline::pair_apple_live_movie` 在配对标识一致后调用 `live_photo_styles::complete_style_tracks`。已有线性缩略图轨的 MOV 保留原轨道。若静帧包含 `texture_styles`、级别为 `full` 且 MOV 缺少 `texturestyle-info`，则追加一条逐帧 `mebx` 轨和 `texturestyle.*` 下的 `rendering-version`、`preset`、`intensity`、`grain` 四个键。已有键值保留。原 MOV 无需变更时，`movieStylesAttached` 为 `false`。
+
+纹理轨按主视频的显示时间排序。iPhone 实况中若 `cslg` 声明最小显示偏移为负，`ctts` 版本 0 也会使用带符号的偏移量。`examples/lp_style_tracks` 可对已配对的静帧和 MOV 单独生成伴随轨。
+
+**样本验证**　`IMG_3715` 的散装实况和 `.pvt` 都可配对。原 10 条轨道与原始媒体数据保持逐字节一致，新增纹理轨 45 个显示时间戳与主视频和原风格轨一致。再次配对及原生摄影风格 3 样本 `IMG_0004`、`IMG_0282` 的 MOV 保持原样。Google HEIC 和 JPEG 导出保留补轨后的完整 MOV。
+
+**已知限制**　新增纹理轨复用静帧的纹理参数，未重建逐帧人脸姿态和亮度。iPhone「照片」中的播放、编辑、保存与还原仍需真机验证。
 
 ## 5. 诊断工具
 

@@ -20,6 +20,10 @@ fn styles(texture: bool) -> StillStyles {
 
 /// Paired MOV with an audio-less 3-frame portrait (90° matrix) video track.
 fn paired_movie() -> Vec<u8> {
+    paired_movie_with_timing(&[])
+}
+
+fn paired_movie_with_timing(timing: &[u8]) -> Vec<u8> {
     let mut mvhd = Vec::new();
     for v in [0u32, 0, 600, 60, 0x0001_0000] {
         mvhd.extend_from_slice(&v.to_be_bytes());
@@ -56,6 +60,7 @@ fn paired_movie() -> Vec<u8> {
         &[
             full_box(b"stsd", 0, 0, &stsd),
             full_box(b"stts", 0, 0, &stts),
+            timing.to_vec(),
         ]
         .concat(),
     );
@@ -409,6 +414,92 @@ fn full_level_without_texture_skips_texture_track() {
     let moov = moov_of(&out);
     assert_eq!(traks(moov).len(), 2 + 2 + 3 + 1);
     assert!(!contains(moov, b"texturestyle"));
+}
+
+#[test]
+fn styles3_upgrade_preserves_source_tracks_and_adds_texture_only_once() {
+    // Native iPhone MOVs use a negative ctts v0 offset for B frames.
+    let words = |values: &[i32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect::<Vec<_>>()
+    };
+    let timing = [
+        full_box(b"ctts", 0, 0, &words(&[3, 1, 0, 1, 3000, 1, -3000])),
+        full_box(b"cslg", 0, 0, &words(&[3000, -3000, 3000, 0, 9000])),
+    ]
+    .concat();
+    let seen = std::cell::Cell::new(None);
+    let mov = attach_still(
+        &paired_movie_with_timing(&timing),
+        &styles(false),
+        MovieStyleLevel::Full,
+        fake_thumbnail(&seen),
+    )
+    .unwrap();
+    let still = include_bytes!("../tests/fixtures/apple_live_flat_red.heic");
+    let still = crate::texture_styles::inject_uri_metadata_item(
+        still,
+        STYLES_URI,
+        &crate::styles_native::build_style_metadata(),
+    )
+    .unwrap();
+    assert!(complete_style_tracks(&mov, &still, MovieStyleLevel::Full)
+        .unwrap()
+        .is_none());
+    let styled = crate::texture_styles::inject_texture_styles(&still, 42).unwrap();
+    for level in [
+        MovieStyleLevel::Off,
+        MovieStyleLevel::Thumbnail,
+        MovieStyleLevel::Info,
+    ] {
+        assert!(complete_style_tracks(&mov, &styled, level)
+            .unwrap()
+            .is_none());
+    }
+
+    let upgraded = complete_style_tracks(&mov, &styled, MovieStyleLevel::Full)
+        .unwrap()
+        .unwrap();
+    let source = moov_of(&mov);
+    let moov = moov_of(&upgraded);
+    let original = traks(source);
+    let tracks = traks(moov);
+    assert_eq!(tracks.len(), original.len() + 1);
+    assert!(upgraded.starts_with(&mov[..mov.len() - source.len()]));
+    for (before, after) in original.iter().zip(&tracks) {
+        assert_eq!(
+            &source[before.offset..before.end()],
+            &moov[after.offset..after.end()]
+        );
+    }
+    let texture = tracks.last().unwrap();
+    assert!(contains(
+        &moov[texture.offset..texture.end()],
+        TEXTURESTYLE_INFO_KEY
+    ));
+    assert_eq!(
+        sample_pts_seconds(moov, &tracks[0]).unwrap(),
+        [0.0, 2.0 / 30.0, 1.0 / 30.0]
+    );
+    assert_eq!(
+        sample_pts_seconds(moov, texture).unwrap(),
+        [0.0, 1.0 / 30.0, 2.0 / 30.0]
+    );
+    for key in ["rendering-version", "preset", "intensity", "grain"] {
+        let name = format!("com.apple.quicktime.texturestyle.{key}");
+        assert!(contains(moov, name.as_bytes()));
+    }
+    assert_eq!(
+        crate::live_photo::read_movie_content_identifier(&upgraded).as_deref(),
+        Some(CID)
+    );
+    assert!(
+        complete_style_tracks(&upgraded, &styled, MovieStyleLevel::Full)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

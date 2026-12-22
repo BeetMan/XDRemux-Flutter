@@ -30,13 +30,14 @@ fn main() {
             s.texture
         ))
     );
-    match xdremux_core::live_photo_styles::attach_style_tracks(&mov, &still, level) {
-        Ok(out) => {
-            std::fs::write(&args[3], &out).unwrap();
+    match xdremux_core::live_photo_styles::complete_style_tracks(&mov, &still, level) {
+        Ok(updated) => {
+            let out = updated.as_deref().unwrap_or(&mov);
+            std::fs::write(&args[3], out).unwrap();
             println!("OK level={level:?} mov={}B -> {}B", mov.len(), out.len());
             println!(
                 "pair valid: {}",
-                xdremux_core::live_photo::existing_pair_is_valid(&still, &out)
+                xdremux_core::live_photo::existing_pair_is_valid(&still, out)
             );
         }
         Err(e) => {
