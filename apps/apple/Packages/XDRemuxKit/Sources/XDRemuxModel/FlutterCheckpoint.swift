@@ -4,8 +4,7 @@ import Foundation
 /// `apps/flutter/lib/models/checkpoint_model.dart`): one JSON object per
 /// line, a `type: header` line first, then `type: item` lines. Read here so
 /// a queue started in the Flutter app can continue in the native one, and
-/// written so the reverse works. Unknown keys are dropped on re-encode
-/// (`huaweiPortrait`, `motionPhoto` maps), which Flutter tolerates.
+/// written so the reverse works.
 public struct FlutterCheckpoint: Equatable, Sendable {
     public struct Header: Codable, Equatable, Sendable {
         public var configHash: String
@@ -23,6 +22,16 @@ public struct FlutterCheckpoint: Equatable, Sendable {
 
     public enum Status: String, Codable, Sendable {
         case pending, converted, skippedExisting, skippedPolicy, failed
+    }
+
+    public struct MotionSummary: Codable, Equatable, Sendable {
+        var kind: String?
+        var streamCount: Int?
+        var hasSeparatePrimaryVideo: Bool?
+        var durationMs: Int?
+        var videoWidth: Int?
+        var videoHeight: Int?
+        var hasAudio: Bool?
     }
 
     public struct Item: Codable, Equatable, Sendable {
@@ -50,6 +59,11 @@ public struct FlutterCheckpoint: Equatable, Sendable {
         public var appleLivePhotoModeOverride: String?
         public var photoOptions: PhotoOptions?
         public var completedPhotoOptions: PhotoOptions?
+        public var completedTarget: OutputTarget?
+        public var completedAppleLivePhotoMode: AppleLivePhotoMode?
+        public var completedMotionPhotoMode: MotionPhotoMode?
+        public var publishedOutputPaths: [String]?
+        public var motionPhoto: MotionSummary?
 
         public init(inputPath: String, outputPath: String, status: Status = .pending, inputSize: Int = 0,
                     inputMtimeMs: Int = 0, error: String? = nil, policyReason: String? = nil, finishedAt: Date? = nil,
@@ -107,8 +121,10 @@ public struct FlutterCheckpoint: Equatable, Sendable {
                   obj["type"] as? String == "item",
                   var item = try? decoder.decode(Item.self, from: data) else { continue }
             if obj["photoOptions"] == nil && obj["appleLivePhotoModeOverride"] == nil && obj["motionPhotoModeOverride"] == nil {
-                if item.appleLiveMoviePath != nil { item.appleLivePhotoModeOverride = item.appleLivePhotoMode?.rawValue }
-                item.motionPhotoModeOverride = item.motionPhotoMode
+                if let path = item.appleLiveMoviePath, !path.isEmpty {
+                    item.appleLivePhotoModeOverride = item.appleLivePhotoMode?.rawValue
+                }
+                if item.motionPhoto != nil { item.motionPhotoModeOverride = item.motionPhotoMode }
             }
             items.append(item)
         }
@@ -221,14 +237,34 @@ public struct FlutterCheckpoint: Equatable, Sendable {
             record.hdrKind = item.hdrKind
             record.sourceStyles = item.sourceStyles
             record.sourcePortrait = item.sourcePortrait
-            record.appleLiveMoviePath = item.appleLiveMoviePath
-            record.appleLivePhotoMode = item.appleLivePhotoMode
+            if let movie = item.appleLiveMoviePath, !movie.isEmpty {
+                record.appleLiveMoviePath = movie
+                record.appleLivePhotoMode = item.isDone
+                    ? item.completedAppleLivePhotoMode ?? item.appleLivePhotoMode : item.appleLivePhotoMode
+            }
+            if let motion = item.motionPhoto {
+                record.motionPhoto = MotionPhotoInfo(sourceKind: motion.kind ?? "unknown",
+                    isDualStream: (motion.streamCount ?? 1) > 1, durationMs: motion.durationMs,
+                    videoWidth: motion.videoWidth, videoHeight: motion.videoHeight, hasAudio: motion.hasAudio)
+            }
             if let mode = item.appleLivePhotoModeOverride {
                 record.appleLivePhotoModeOverride = mode == "followOutputTarget" ? .auto : AppleLivePhotoDefaultPolicy(rawValue: mode)
             }
             record.options = item.photoOptions
-            if let completed = item.completedPhotoOptions {
-                record.config = ConversionConfig().applying(completed)
+            if item.isDone {
+                if let completed = item.completedPhotoOptions {
+                    record.config = ConversionConfig().applying(completed)
+                }
+                if let target = item.completedTarget {
+                    var settings = record.config ?? ConversionConfig().applying(item.photoOptions)
+                    settings.outputTarget = target
+                    record.config = settings
+                }
+                if !item.collectOutputFiles(for: &record) {
+                    record.status = .pending
+                    record.outputPath = nil
+                    record.outcome = nil
+                }
             }
             return record
         }
@@ -248,13 +284,42 @@ public struct FlutterCheckpoint: Equatable, Sendable {
             var item = Item(inputPath: resolve(r.inputPath), outputPath: r.outputPath.map(resolve) ?? "",
                         status: status, error: r.errorMessage, family: r.outcome?.family,
                         motionPhotoMode: r.motionMode?.rawValue)
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: item.inputPath),
+               let size = attrs[.size] as? NSNumber, let modified = attrs[.modificationDate] as? Date {
+                item.inputSize = size.intValue
+                item.inputMtimeMs = Int(modified.timeIntervalSince1970 * 1000)
+            }
             item.hdrKind = r.hdrKind
             item.sourceStyles = r.sourceStyles
             item.sourcePortrait = r.sourcePortrait
             item.appleLiveMoviePath = r.appleLiveMoviePath.map(resolve)
             item.photoOptions = r.options
-            item.completedPhotoOptions = r.config.map(PhotoOptions.init(from:))
             item.motionPhotoModeOverride = r.motionMode?.rawValue
+            let paired = r.pairedVideoPath.map(resolve)
+            let clips = (r.extraVideoPaths ?? []).map(resolve)
+            if item.isDone {
+                item.completedPhotoOptions = r.config.map(PhotoOptions.init(from:))
+                item.completedTarget = r.config?.outputTarget
+                var paths = [item.outputPath]
+                if let paired {
+                    paths.append(paired)
+                    let parent = URL(fileURLWithPath: item.outputPath).deletingLastPathComponent()
+                    if parent.pathExtension.lowercased() == "pvt" {
+                        paths += [parent.path, parent.appendingPathComponent("metadata.plist").path]
+                    }
+                }
+                item.publishedOutputPaths = paths + clips
+            }
+            if r.appleLiveMoviePath == nil && (r.motionPhoto != nil || paired != nil || !clips.isEmpty) {
+                let info = r.motionPhoto
+                let completed: MotionPhotoMode = paired != nil ? .livePhotoPair : clips.isEmpty ? .still : .stillAndVideo
+                item.completedMotionPhotoMode = item.isDone ? completed : nil
+                item.motionPhotoMode = (r.motionMode ?? config.motionPhotoDefaultMode).rawValue
+                item.motionPhoto = MotionSummary(kind: info?.sourceKind, streamCount: info.map { $0.isDualStream ? 2 : 1 },
+                    hasSeparatePrimaryVideo: clips.isEmpty ? nil : clips.count > 1,
+                    durationMs: info?.durationMs, videoWidth: info?.videoWidth,
+                    videoHeight: info?.videoHeight, hasAudio: info?.hasAudio)
+            }
             if r.appleLiveMoviePath != nil {
                 var settings = config.applying(r.options)
                 if let policy = r.appleLivePhotoModeOverride {
@@ -262,10 +327,126 @@ public struct FlutterCheckpoint: Equatable, Sendable {
                     settings.appleLivePhotoDefaultPolicy = policy
                 }
                 item.appleLivePhotoMode = r.appleLivePhotoMode ?? settings.effectiveAppleLivePhotoMode
+                if item.isDone { item.completedAppleLivePhotoMode = item.appleLivePhotoMode }
             }
             return item
         }
         return FlutterCheckpoint(header: Header(configHash: configHash(config), totalJobs: items.count,
                                                 startedAt: startedAt, appVersion: appVersion), items: items)
+    }
+}
+
+private extension FlutterCheckpoint.Item {
+    /// Flutter retains earlier generations in publishedOutputPaths. Select
+    /// only the components of the completed mode at this still's location.
+    func collectOutputFiles(for record: inout QueueJournal.Record) -> Bool {
+        guard !outputPath.isEmpty else { return false }
+        let url = URL(fileURLWithPath: outputPath)
+        let parent = url.deletingLastPathComponent()
+        let stem = url.deletingPathExtension()
+        let paths = Set(publishedOutputPaths ?? [])
+        let mode = completedMotionPhotoMode ?? (motionPhoto == nil ? nil : motionPhotoMode.flatMap(MotionPhotoMode.init))
+        let apple = record.appleLiveMoviePath != nil
+        let pair = apple ? record.appleLivePhotoMode == .appleLivePhoto
+            : mode == .livePhotoPair && !["jpg", "jpeg"].contains(url.pathExtension.lowercased())
+        if pair {
+            let movie = stem.appendingPathExtension("mov").path
+            guard paths.contains(outputPath), paths.contains(movie) else { return false }
+            if parent.pathExtension.lowercased() == "pvt" {
+                guard paths.contains(parent.path), paths.contains(parent.appendingPathComponent("metadata.plist").path)
+                else { return false }
+            }
+            record.pairedVideoPath = movie
+        } else if !apple && mode == .stillAndVideo {
+            guard paths.contains(outputPath) else { return false }
+            // Swift's uniqueURL may have numbered a clip independently.
+            func clip(_ role: String) -> String? {
+                let base = stem.appendingPathExtension(role).path
+                if paths.contains(base + ".mp4") { return base + ".mp4" }
+                let candidates = paths.filter { path in
+                    guard path.hasPrefix(base + " ("), path.hasSuffix(").mp4") else { return false }
+                    return Int(path.dropFirst(base.count + 2).dropLast(5)) != nil
+                }
+                return candidates.count == 1 ? candidates.first : nil
+            }
+            guard let motion = clip("motion") else { return false }
+            var clips = [motion]
+            if motionPhoto?.hasSeparatePrimaryVideo != false {
+                if let primary = clip("primary") { clips.append(primary) }
+                else if motionPhoto?.hasSeparatePrimaryVideo == true { return false }
+            }
+            record.extraVideoPaths = clips
+        }
+        return true
+    }
+}
+
+extension QueueJournal.Record {
+    /// Restore a single generation under one free stem, keeping loose pairs
+    /// and split clips together even if only a companion name is taken.
+    public func copyCheckpointOutput(to root: URL, input: URL, defaults: ConversionConfig) throws -> ConversionProduct {
+        guard status == .succeeded, let outputPath else { throw CocoaError(.fileReadCorruptFile) }
+        let fm = FileManager.default
+        let source = URL(fileURLWithPath: outputPath)
+        let parent = source.deletingLastPathComponent()
+        let movie = pairedVideoPath.map(URL.init(fileURLWithPath:))
+        let clips = (extraVideoPaths ?? []).map(URL.init(fileURLWithPath:))
+        let bundled = movie != nil && parent.pathExtension.lowercased() == "pvt"
+        let google = appleLivePhotoMode == .googleHeic || appleLivePhotoMode == .googleJpeg
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        var written: [URL] = []
+        func copy(_ from: URL, _ to: URL) throws {
+            guard try from.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try fm.copyItem(at: from, to: to)
+            written.append(to)
+        }
+        let still: URL
+        var paired: URL?
+        var extras: [URL] = []
+        do {
+            if bundled, let movie {
+                let directory = OutputPlanner.uniqueURL(root.appendingPathComponent(parent.lastPathComponent)) {
+                    fm.fileExists(atPath: $0.path)
+                }
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+                written.append(directory)
+                still = directory.appendingPathComponent(source.lastPathComponent)
+                let video = directory.appendingPathComponent(movie.lastPathComponent)
+                try copy(source, still)
+                try copy(movie, video)
+                try copy(parent.appendingPathComponent("metadata.plist"), directory.appendingPathComponent("metadata.plist"))
+                paired = video
+            } else {
+                let suffixes = movie != nil ? ["mov"] : Array(["motion.mp4", "primary.mp4"].prefix(clips.count))
+                func companions(_ url: URL) -> [URL] {
+                    suffixes.map { url.deletingPathExtension().appendingPathExtension($0) }
+                }
+                still = OutputPlanner.uniqueURL(root.appendingPathComponent(source.lastPathComponent),
+                    motionPhoto: google && source.deletingPathExtension().lastPathComponent.hasSuffix("_MP")) { candidate in
+                    ([candidate] + companions(candidate)).contains { fm.fileExists(atPath: $0.path) }
+                }
+                try copy(source, still)
+                let targets = companions(still)
+                if let movie {
+                    try copy(movie, targets[0])
+                    paired = targets[0]
+                } else {
+                    for (clip, target) in zip(clips, targets) { try copy(clip, target) }
+                    extras = targets
+                }
+            }
+        } catch {
+            for file in written.reversed() { try? fm.removeItem(at: file) }
+            throw error
+        }
+        var settings = config ?? defaults
+        settings.outputContainer = ["jpg", "jpeg"].contains(still.pathExtension.lowercased()) ? .jpeg : .heic
+        var result = outcome ?? ConversionOutcome(success: true)
+        if appleLivePhotoMode == .googleHeic { result.mode = "google-heic" }
+        if appleLivePhotoMode == .googleJpeg { result.mode = "google-jpeg" }
+        return ConversionProduct(inputURL: input, outputURL: still, outcome: result,
+                                 config: settings, pairedVideoURL: paired, extraVideoURLs: extras)
     }
 }

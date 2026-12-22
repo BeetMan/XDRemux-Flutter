@@ -125,6 +125,7 @@ final class LibraryModel {
             item.originalPaths = record.originalPaths ?? []
             item.savedToPhotos = record.savedToPhotos
             item.motionMode = record.motionMode
+            item.motionPhoto = record.motionPhoto
             item.options = record.options
             item.appleLivePolicy = record.appleLivePhotoModeOverride
             item.appleLiveMovieURL = record.appleLiveMoviePath.map(URL.init(fileURLWithPath:))
@@ -209,6 +210,7 @@ final class LibraryModel {
                                        options: item.options,
                                        errorMessage: error, savedToPhotos: item.savedToPhotos)
             record.originalPaths = item.originalPaths
+            record.motionPhoto = item.motionPhoto
             record.appleLiveMoviePath = item.appleLiveMovieURL?.path
             record.appleLivePhotoModeOverride = item.appleLivePolicy
             if let product = item.product, item.hasAppleLivePair {
@@ -292,13 +294,14 @@ final class LibraryModel {
             var item = PhotoItem(id: record.id, sourceName: record.sourceName, inputURL: copy)
             item.originalPaths = [input.path]
             item.motionMode = record.motionMode
+            item.motionPhoto = record.motionPhoto
             item.options = record.options
             item.appleLivePolicy = record.appleLivePhotoModeOverride
             if let movie = record.appleLiveMoviePath {
                 await attachMovie(URL(fileURLWithPath: movie), to: &item)
             }
             if record.status == .succeeded, let out = record.outputPath,
-               let product = try? restoreOutput(URL(fileURLWithPath: out), item: item, record: record) {
+               let product = try? await restoreOutput(URL(fileURLWithPath: out), item: item, record: record) {
                 item.state = .done(product)
                 restored += 1
             } else if record.status == .failed {
@@ -321,40 +324,24 @@ final class LibraryModel {
         return FlutterCheckpoint.from(journal: journal, config: config, appVersion: "native-\(version)").jsonl()
     }
 
-    private func restoreOutput(_ url: URL, item: PhotoItem, record: QueueJournal.Record) throws -> ConversionProduct {
+    private func restoreOutput(_ url: URL, item: PhotoItem, record: QueueJournal.Record) async throws -> ConversionProduct {
+        let movie = record.pairedVideoPath.map(URL.init(fileURLWithPath:))
         let parent = url.deletingLastPathComponent()
-        var settings = record.config ?? effectiveConfig(for: item)
-        settings.outputContainer = ["jpg", "jpeg"].contains(url.pathExtension.lowercased()) ? .jpeg : .heic
-        let still: URL
-        var video: URL?
-        if parent.pathExtension.lowercased() == "pvt" {
-            let bundle = try copyOutput(parent)
-            still = bundle.appendingPathComponent(url.lastPathComponent)
-            video = still.deletingPathExtension().appendingPathExtension("mov")
-        } else if record.appleLivePhotoMode == .appleLivePhoto {
-            let movie = url.deletingPathExtension().appendingPathExtension("mov")
-            still = try copyOutput(url)
-            video = try copyOutput(movie)
-        } else {
-            still = try copyOutput(url)
+        let sources = movie != nil && parent.pathExtension.lowercased() == "pvt" ? [parent] :
+            [url] + [movie].compactMap { $0 } + (record.extraVideoPaths ?? []).map(URL.init(fileURLWithPath:))
+        let scoped = sources.filter { $0.startAccessingSecurityScopedResource() }
+        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        if let movie {
+            guard try await engine.livePhotoPairValid(still: url.path, video: movie.path) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if record.appleLiveMoviePath != nil {
+                guard try await engine.livePhotoPairValid(still: item.inputURL.path, video: movie.path) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            }
         }
-        var outcome = record.outcome ?? ConversionOutcome(success: true)
-        if record.appleLivePhotoMode == .googleHeic { outcome.mode = "google-heic" }
-        if record.appleLivePhotoMode == .googleJpeg { outcome.mode = "google-jpeg" }
-        return ConversionProduct(inputURL: item.inputURL, outputURL: still,
-                                 outcome: outcome,
-                                 config: settings, pairedVideoURL: video)
-    }
-
-    private func copyOutput(_ url: URL) throws -> URL {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        try FileManager.default.createDirectory(at: outputRoot, withIntermediateDirectories: true)
-        let target = OutputPlanner.uniqueURL(outputRoot.appendingPathComponent(url.lastPathComponent)) {
-            FileManager.default.fileExists(atPath: $0.path)
-        }
-        try FileManager.default.copyItem(at: url, to: target)
-        return target
+        return try record.copyCheckpointOutput(to: outputRoot, input: item.inputURL, defaults: effectiveConfig(for: item))
     }
 
     /// Imports what the Share Extension left in the app-group inbox, then

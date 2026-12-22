@@ -76,12 +76,119 @@ final class FlutterCheckpointTests: XCTestCase {
     func testJournalRecordsMapStatuses() throws {
         let cp = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: flutterJSONL))
         let records = cp.journalRecords()
-        XCTAssertEqual(records.map(\.status), [.succeeded, .pending, .failed])
-        XCTAssertEqual(records[0].outputPath, "/Users/me/Pictures/a_iso.heic")
+        // The old pair has no publication inventory to identify its MOV.
+        XCTAssertEqual(records.map(\.status), [.pending, .pending, .failed])
+        XCTAssertNil(records[0].outputPath)
         XCTAssertEqual(records[0].motionMode, .livePhotoPair)
         XCTAssertEqual(records[0].sourceName, "a.heic")
-        XCTAssertEqual(records[1].motionMode, .still)
+        XCTAssertNil(records[1].motionMode)
+        XCTAssertNil(records[2].motionMode)
         XCTAssertEqual(records[2].errorMessage, "boom")
+    }
+
+    func testSplitJPEGUsesPublishedNumberedClipsAndReservesOneFreeStem() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let input = root.appendingPathComponent("source.heic")
+        let still = root.appendingPathComponent("A.jpg")
+        let motion = root.appendingPathComponent("A.motion (2).mp4")
+        let primary = root.appendingPathComponent("A.primary (3).mp4")
+        let foreign = root.appendingPathComponent("A.motion.mp4")
+        let out = root.appendingPathComponent("restore")
+        try fm.createDirectory(at: out, withIntermediateDirectories: true)
+        let taken = out.appendingPathComponent("A.primary.mp4")
+        for file in [input, still, motion, primary, foreign, taken] {
+            try Data(file.lastPathComponent.utf8).write(to: file)
+        }
+        var config = ConversionConfig()
+        config.outputTarget = .hdrJpeg
+        var original = QueueJournal.Record(sourceName: "source.heic", inputPath: input.path, status: .succeeded,
+            outputPath: still.path, config: config, extraVideoPaths: [motion.path, primary.path])
+        original.motionPhoto = MotionPhotoInfo(sourceKind: "oppoLivePhoto", isDualStream: true)
+        let exported = FlutterCheckpoint.from(journal: .init(records: [original]), config: .init(), appVersion: "test")
+        let parsed = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: exported.jsonl()))
+        let item = try XCTUnwrap(parsed.items.first)
+        XCTAssertEqual(item.publishedOutputPaths, [still.path, motion.path, primary.path])
+        XCTAssertEqual(item.completedMotionPhotoMode, .stillAndVideo)
+        XCTAssertEqual(item.completedTarget, .hdrJpeg)
+        XCTAssertEqual(item.motionPhoto?.hasSeparatePrimaryVideo, true)
+        XCTAssertEqual(item.inputSize, input.lastPathComponent.utf8.count)
+        XCTAssertGreaterThan(item.inputMtimeMs, 0)
+        let record = try XCTUnwrap(parsed.journalRecords().first)
+        XCTAssertNil(record.motionMode)
+        XCTAssertEqual(record.extraVideoPaths, [motion.path, primary.path])
+        let product = try record.copyCheckpointOutput(to: out, input: input, defaults: .init())
+        XCTAssertEqual(product.allFiles.map(\.lastPathComponent), ["A (2).jpg", "A (2).motion.mp4", "A (2).primary.mp4"])
+        XCTAssertEqual(try Data(contentsOf: product.extraVideoURLs[0]), Data(motion.lastPathComponent.utf8))
+        XCTAssertEqual(try Data(contentsOf: product.extraVideoURLs[1]), Data(primary.lastPathComponent.utf8))
+        XCTAssertEqual(try Data(contentsOf: taken), Data(taken.lastPathComponent.utf8))
+        try fm.removeItem(at: primary)
+        XCTAssertThrowsError(try record.copyCheckpointOutput(to: out, input: input, defaults: .init()))
+        XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent("A (3).jpg").path))
+        XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent("A (3).motion.mp4").path))
+        XCTAssertEqual(QueueJournal(records: [record]).restored(fileExists: fm.fileExists(atPath:)).records.first?.status, .failed)
+    }
+
+    func testCompletionFactsExcludeHistoricalOrUnpublishedCompanions() throws {
+        let lines = """
+        {"type":"header","configHash":"","totalJobs":4,"startedAt":"2026-12-22T12:00:00","appVersion":"1.5.0"}
+        {"type":"item","inputPath":"/a.heic","outputPath":"/a_MP.jpg","inputSize":1,"inputMtimeMs":2,"status":"converted","appleLiveMoviePath":"/a.mov","appleLivePhotoMode":"appleLivePhoto","completedAppleLivePhotoMode":"googleJpeg","publishedOutputPaths":["/a_iso.heic","/a_iso.mov","/a_MP.jpg"]}
+        {"type":"item","inputPath":"/b.heic","outputPath":"/b.jpg","inputSize":1,"inputMtimeMs":2,"status":"converted","motionPhoto":{"hasSeparatePrimaryVideo":false},"motionPhotoMode":"stillAndVideo","completedMotionPhotoMode":"still","publishedOutputPaths":["/b.jpg","/b.motion.mp4"]}
+        {"type":"item","inputPath":"/c.heic","outputPath":"/c.jpg","inputSize":1,"inputMtimeMs":2,"status":"converted","motionPhoto":{"hasSeparatePrimaryVideo":true},"completedMotionPhotoMode":"stillAndVideo","publishedOutputPaths":["/c.jpg","/c.motion.mp4","/old/c.primary.mp4"]}
+        {"type":"item","inputPath":"/d.heic","outputPath":"/d.jpg","inputSize":1,"inputMtimeMs":2,"status":"converted","motionPhoto":{"hasSeparatePrimaryVideo":false},"motionPhotoMode":"still","completedMotionPhotoMode":"stillAndVideo","publishedOutputPaths":["/d.jpg","/d.motion.mp4","/d.primary.mp4","/old/d.motion.mp4"]}
+        """
+        let records = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: lines)).journalRecords()
+        XCTAssertEqual(records.map(\.status), [.succeeded, .succeeded, .pending, .succeeded])
+        XCTAssertEqual(records[0].appleLivePhotoMode, .googleJpeg)
+        XCTAssertNil(records[0].pairedVideoPath)
+        XCTAssertNil(records[1].extraVideoPaths)
+        XCTAssertEqual(records[3].extraVideoPaths, ["/d.motion.mp4"])
+    }
+
+    func testRestoresLooseAndBundledPairsWithTheirSharedName() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        for bundled in [false, true] {
+            let dir = bundled ? root.appendingPathComponent("Live.pvt") : root
+            if bundled { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            let url = dir.appendingPathComponent("Live.heic")
+            let video = dir.appendingPathComponent("Live.mov")
+            let plist = dir.appendingPathComponent("metadata.plist")
+            for file in [url, video] + (bundled ? [plist] : []) {
+                try Data(file.lastPathComponent.utf8).write(to: file)
+            }
+            var record = QueueJournal.Record(sourceName: "x.heic", inputPath: "/x.heic", status: .succeeded,
+                outputPath: url.path, pairedVideoPath: video.path)
+            if bundled {
+                record.appleLiveMoviePath = "/x.mov"
+                record.appleLivePhotoMode = .appleLivePhoto
+            } else {
+                record.motionPhoto = MotionPhotoInfo(sourceKind: "oppoLivePhoto")
+            }
+            let exported = FlutterCheckpoint.from(journal: .init(records: [record]), config: .init(), appVersion: "test")
+            let cp = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: exported.jsonl()))
+            if bundled {
+                XCTAssertEqual(cp.items[0].completedAppleLivePhotoMode, .appleLivePhoto)
+                XCTAssertTrue(cp.items[0].publishedOutputPaths?.contains(plist.path) == true)
+            } else {
+                XCTAssertEqual(cp.items[0].completedMotionPhotoMode, .livePhotoPair)
+            }
+            let imported = try XCTUnwrap(cp.journalRecords().first)
+            let product = try imported.copyCheckpointOutput(to: root, input: url, defaults: .init())
+            XCTAssertTrue(product.isLivePhoto)
+            XCTAssertEqual(product.outputURL.deletingPathExtension(), product.pairedVideoURL?.deletingPathExtension())
+            if bundled {
+                let directory = try XCTUnwrap(product.bundleURL)
+                XCTAssertEqual(directory.lastPathComponent, "Live (2).pvt")
+                XCTAssertTrue(fm.fileExists(atPath: directory.appendingPathComponent("metadata.plist").path))
+            } else {
+                XCTAssertEqual(product.outputURL.lastPathComponent, "Live (2).heic")
+            }
+        }
     }
 
     func testExportFromJournal() {
