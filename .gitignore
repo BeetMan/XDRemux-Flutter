@@ -133,6 +133,12 @@ tools/android/*
 !tools/android/hdr_probe/
 # Research corpus generator (Apple-features Rust port reference outputs).
 !tools/golden_corpus.sh
+!tools/hdr-lab/
+tools/hdr-lab/*
+!tools/hdr-lab/*.py
+!tools/hdr-lab/*.swift
+!tools/hdr-lab/README.md
+!tools/hdr-lab/manifest.example.json
 # Codec integration sources (not downloaded dependencies or generated media).
 !tools/native/
 !tools/research/

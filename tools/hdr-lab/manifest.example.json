@@ -1,0 +1,168 @@
+{
+  "$comment": "把清单复制为 tools/hdr-lab/manifest.json，填写样片和输出目录。",
+  "mediaRoot": "/path/to/test-media",
+  "outputRoot": "/path/to/hdr-lab-out",
+  "recipes": {
+    "apple-heic": {
+      "outputMode": "apple"
+    },
+    "oppo-heic": {
+      "outputMode": "oppo",
+      "oppoCompatibility": "tail",
+      "oppoCameraTail": "automatic"
+    },
+    "apple-heic-styles3": {
+      "outputMode": "apple",
+      "applePhotographicStyles3": true
+    },
+    "hdr-jpeg-q95": {
+      "outputContainer": "jpeg",
+      "jpegQuality": 95
+    },
+    "hdr-jpeg-q75": {
+      "outputContainer": "jpeg",
+      "jpegQuality": 75
+    }
+  },
+  "samples": [
+    {
+      "id": "oppo-lhdr",
+      "category": "1 · OPPO LHDR",
+      "path": "sources/oppo-camera-heic/IMG20260802135928.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic",
+        "hdr-jpeg-q95",
+        "hdr-jpeg-q75"
+      ]
+    },
+    {
+      "id": "oppo-uhdr",
+      "category": "2 · OPPO UHDR（强色区）",
+      "path": "sources/oppo-camera-heic/IMG20260807144352.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic",
+        "hdr-jpeg-q95",
+        "hdr-jpeg-q75"
+      ]
+    },
+    {
+      "id": "oppo-uhdr-4k",
+      "category": "2 · OPPO UHDR（横构图）",
+      "path": "sources/oppo-camera-heic/IMG20260814202514.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic"
+      ]
+    },
+    {
+      "id": "iphone-16e",
+      "category": "5 · iPhone 16e 原片（Tag 49 MakerNote）",
+      "path": "conversions/16e-examples/原图/IMG_0015/IMG_0015.HEIC",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic",
+        "hdr-jpeg-q95"
+      ]
+    },
+    {
+      "id": "iphone-18pro-styles3",
+      "category": "7 · iPhone 18 Pro GM Styles 3 原片",
+      "path": "sources/iphone-18-pro-live/IMG_0004/IMG_0004.HEIC",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic"
+      ],
+      "note": "原片已带 Photographic Styles 3，再套 Styles 3 配方会被核心拒绝（source already carries Photographic Styles 3）。"
+    },
+    {
+      "id": "iphone-3715-styles3",
+      "category": "6 · iPhone Styles 2 实况静帧 → Styles 3",
+      "path": "sources/iphone-live-3715/IMG_3715.HEIC",
+      "recipes": [
+        "apple-heic-styles3"
+      ],
+      "note": "Styles 3 纹理后处理需要 xdremux/apple-texture-adapter 的 release 构建。"
+    },
+    {
+      "id": "huawei-hdr-1",
+      "category": "4 · 华为 Pura X View HDR（不支持的转换请求）",
+      "path": "conversions/failed/IMG_20260913_154619.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic"
+      ],
+      "expectFailure": true,
+      "expectError": "Huawei HDR is not an OPPO LHDR/UHDR container"
+    },
+    {
+      "id": "huawei-hdr-2",
+      "category": "4 · 华为 Pura X View HDR（不支持的转换请求）",
+      "path": "conversions/failed/IMG_20260914_113446.heic",
+      "recipes": [
+        "apple-heic"
+      ],
+      "expectFailure": true,
+      "expectError": "Huawei HDR is not an OPPO LHDR/UHDR container"
+    },
+    {
+      "id": "mirror",
+      "category": "8 · HEIC 垂直镜像",
+      "path": "conversions/cd-20261212/inputs/mirror.heic",
+      "recipes": [
+        "apple-heic",
+        "oppo-heic"
+      ]
+    },
+    {
+      "id": "nometa",
+      "category": "8 · 风格元数据关联错误",
+      "path": "conversions/cd-20261212/inputs/nometa.heic",
+      "recipes": [
+        "apple-heic-styles3"
+      ],
+      "expectFailure": true,
+      "expectError": "styles linkage: styleMetadata"
+    }
+  ],
+  "livePairs": [
+    {
+      "id": "live-3715",
+      "category": "6 · iPhone Styles 2 实况",
+      "still": "sources/iphone-live-3715/IMG_3715.HEIC",
+      "movie": "sources/iphone-live-3715/IMG_3715.mov",
+      "stillRecipes": [
+        "apple-heic"
+      ],
+      "motionTargets": [
+        "google-heic",
+        "google-jpeg"
+      ],
+      "pvt": true
+    },
+    {
+      "id": "live-0004",
+      "category": "7 · iPhone 18 Pro GM Styles 3 实况",
+      "still": "sources/iphone-18-pro-live/IMG_0004/IMG_0004.HEIC",
+      "movie": "sources/iphone-18-pro-live/IMG_0004/IMG_0004.MOV",
+      "stillRecipes": [
+        "apple-heic"
+      ],
+      "motionTargets": [
+        "google-heic"
+      ],
+      "pvt": false
+    }
+  ],
+  "unavailable": [
+    {
+      "category": "3 · OPPO 人像 + 动态照片",
+      "reason": "此组原片未收入默认清单。"
+    },
+    {
+      "category": "4 · 华为 XMAGE HDR / 人像",
+      "reason": "Pura X View 样片只验证不适用请求。华为人像原片及可编辑性待测。"
+    }
+  ]
+}
