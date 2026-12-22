@@ -1015,18 +1015,17 @@ pub fn pair_apple_live_movie(still_path: &str, source_movie_path: &str, bundle: 
                     .into(),
             );
         }
-        let mut movie_styles_attached = false;
-        let final_movie = if crate::live_photo_styles::still_has_styles(&still_bytes)
-            && !crate::live_photo_styles::movie_has_style_tracks(&movie_bytes)
-        {
-            let level = crate::live_photo_styles::MovieStyleLevel::from_env();
-            let attached =
-                crate::live_photo_styles::attach_style_tracks(&movie_bytes, &still_bytes, level)?;
-            movie_styles_attached = level != crate::live_photo_styles::MovieStyleLevel::Off;
-            attached
+        let styled = if crate::live_photo_styles::still_has_styles(&still_bytes) {
+            crate::live_photo_styles::complete_style_tracks(
+                &movie_bytes,
+                &still_bytes,
+                crate::live_photo_styles::MovieStyleLevel::from_env(),
+            )?
         } else {
-            movie_bytes
+            None
         };
+        let movie_styles_attached = styled.is_some();
+        let final_movie = styled.unwrap_or(movie_bytes);
         if !crate::live_photo::existing_pair_is_valid(&still_bytes, &final_movie) {
             return Err("styled MOV lost Apple Live Photo ContentIdentifier pairing".into());
         }

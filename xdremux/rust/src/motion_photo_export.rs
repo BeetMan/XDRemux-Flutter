@@ -490,14 +490,34 @@ fn sample_metadata_boxes(sample: &[u8]) -> Result<Vec<(u32, &[u8])>, String> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct EditListEntry {
-    segment_duration: u64,
-    media_time: i64,
-    rate_integer: i16,
-    rate_fraction: i16,
+pub(crate) struct EditListEntry {
+    pub(crate) segment_duration: u64,
+    pub(crate) media_time: i64,
+    /// Signed 16.16 playback rate.
+    pub(crate) rate: i32,
 }
 
-fn parse_edit_list(moov: &[u8], track: &MovBox) -> Result<Vec<EditListEntry>, String> {
+impl EditListEntry {
+    /// Position within a nonempty edit, in media ticks. Test the end
+    /// boundary before rounding between the movie and media clocks.
+    fn media_delta(
+        &self,
+        pts: i128,
+        movie_ts: i128,
+        media_ts: i128,
+    ) -> Result<Option<i128>, String> {
+        if self.rate != 1 << 16 {
+            return Err("unsupported metadata edit-list playback rate".into());
+        }
+        let delta = pts - self.media_time as i128;
+        Ok(
+            (delta >= 0 && delta * movie_ts < self.segment_duration as i128 * media_ts)
+                .then_some(delta),
+        )
+    }
+}
+
+pub(crate) fn parse_edit_list(moov: &[u8], track: &MovBox) -> Result<Vec<EditListEntry>, String> {
     let Ok(edts) = direct_child(moov, track, b"edts") else {
         return Ok(Vec::new());
     };
@@ -534,30 +554,18 @@ fn parse_edit_list(moov: &[u8], track: &MovBox) -> Result<Vec<EditListEntry>, St
             cursor += 8;
             (duration, media_time)
         };
-        let rate_integer = i16::from_be_bytes(
-            moov.get(cursor..cursor + 2)
-                .ok_or("truncated elst media rate")?
-                .try_into()
-                .unwrap(),
-        );
-        let rate_fraction = i16::from_be_bytes(
-            moov.get(cursor + 2..cursor + 4)
-                .ok_or("truncated elst media rate")?
-                .try_into()
-                .unwrap(),
-        );
+        let rate = read_u32_at(moov, cursor, "elst media rate")? as i32;
         cursor += 4;
         out.push(EditListEntry {
             segment_duration,
             media_time,
-            rate_integer,
-            rate_fraction,
+            rate,
         });
     }
     Ok(out)
 }
 
-fn round_ratio_to_i64(numerator: i128, denominator: i128) -> Result<i64, String> {
+pub(crate) fn round_ratio_to_i64(numerator: i128, denominator: i128) -> Result<i64, String> {
     if denominator <= 0 {
         return Err("invalid timescale denominator".into());
     }
@@ -576,7 +584,7 @@ fn round_ratio_to_i64(numerator: i128, denominator: i128) -> Result<i64, String>
 /// microseconds, honouring the track edit list.  Returns `Ok(None)` when the
 /// sample is outside every normal edit and therefore has no trustworthy movie
 /// timeline position.
-fn media_pts_to_movie_timeline_us(
+pub(crate) fn media_pts_to_movie_timeline_us(
     moov: &[u8],
     track: &MovBox,
     pts_units: i128,
@@ -595,15 +603,7 @@ fn media_pts_to_movie_timeline_us(
             movie_cursor += edit.segment_duration as i128;
             continue;
         }
-        if edit.rate_integer != 1 || edit.rate_fraction != 0 {
-            return Err("unsupported metadata edit-list playback rate".into());
-        }
-        let delta = pts_units - edit.media_time as i128;
-        // For rate 1.0, a movie edit of `segment_duration` covers
-        // segment_duration * media_timescale / movie_timescale media units.
-        // Use exact integer arithmetic so non-integer frame rates and fractional
-        // mappings are not rounded before the containment test.
-        if delta >= 0 && delta * movie_ts < edit.segment_duration as i128 * media_timescale {
+        if let Some(delta) = edit.media_delta(pts_units, movie_ts, media_timescale)? {
             let numerator =
                 movie_cursor * media_timescale * 1_000_000 + delta * movie_ts * 1_000_000;
             let denominator = movie_ts * media_timescale;

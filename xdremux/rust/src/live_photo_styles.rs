@@ -26,8 +26,9 @@
 
 use crate::live_photo::{
     direct_child, full_box, handler_type, make_box, mdhd_timescale, movie_timescale,
-    sample_pts_seconds, scan_boxes, track_id, MovBox, QUICKTIME_EPOCH_OFFSET,
+    sample_pts_units, scan_boxes, track_id, MovBox, QUICKTIME_EPOCH_OFFSET,
 };
+use crate::motion_photo_export::{parse_edit_list, round_ratio_to_i64};
 use crate::styles_attach::{find_item, item_payload_bytes, STYLES_URI};
 use crate::styles_bplist::BplistWriter;
 use crate::texture_styles::TEXTURE_STYLES_URI;
@@ -137,8 +138,26 @@ pub fn read_still_styles(still_heic: &[u8]) -> Option<StillStyles> {
     let h = lookup(&dict, "h")
         .and_then(PlistValue::as_f64)
         .unwrap_or(0.0);
-    let texture = find_item(&meta, TEXTURE_STYLES_URI)
-        .and_then(|id| item_payload_bytes(still_heic, &meta, id))
+    let texture =
+        find_item(&meta, TEXTURE_STYLES_URI).and_then(|id| read_texture(still_heic, &meta, id));
+    if !baseline_exposure.is_finite() || baseline_exposure <= 0.0 {
+        return None;
+    }
+    Some(StillStyles {
+        tone_curve,
+        baseline_exposure,
+        key5,
+        h: h / 4.0,
+        texture,
+    })
+}
+
+fn read_texture(
+    still_heic: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+    id: u32,
+) -> Option<StillTexture> {
+    item_payload_bytes(still_heic, meta, id)
         .and_then(|p| parse_bplist_dict(&p))
         .map(|t| {
             let text = |k: &str, default: &str| match lookup(&t, k) {
@@ -153,17 +172,7 @@ pub fn read_still_styles(still_heic: &[u8]) -> Option<StillStyles> {
                     .and_then(PlistValue::as_f64)
                     .unwrap_or(3.0) as u64,
             }
-        });
-    if !baseline_exposure.is_finite() || baseline_exposure <= 0.0 {
-        return None;
-    }
-    Some(StillStyles {
-        tone_curve,
-        baseline_exposure,
-        key5,
-        h: h / 4.0,
-        texture,
-    })
+        })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -334,7 +343,7 @@ impl VideoTrack {
     }
 }
 
-fn video_track(moov: &[u8]) -> Result<VideoTrack, String> {
+fn video_track(moov: &[u8], movie_scale: u32) -> Result<VideoTrack, String> {
     let root = MovBox {
         offset: 0,
         size: moov.len(),
@@ -385,63 +394,66 @@ fn video_track(moov: &[u8]) -> Result<VideoTrack, String> {
         return Err("video sample description has zero extent".into());
     }
 
-    let media_timescale = mdhd_timescale(moov, &track)?;
-    let mdhd = direct_child(moov, &mdia, b"mdhd")?;
-    let media_duration = if moov[mdhd.payload_offset()] == 1 {
-        let at = mdhd.payload_offset() + 24;
-        u64::from_be_bytes(moov[at..at + 8].try_into().unwrap())
+    let source_scale = mdhd_timescale(moov, &track)?;
+    let edits = parse_edit_list(moov, &track)?;
+    // A speed-up can squeeze distinct frames into one source tick or
+    // round the last frame onto the edit end. Map directly to microseconds
+    // for accelerated tracks, retaining finer source clocks.
+    let media_timescale = if edits.iter().any(|e| e.media_time != -1 && e.rate > 65536) {
+        source_scale.max(1_000_000)
     } else {
-        let at = mdhd.payload_offset() + 16;
-        u32::from_be_bytes(moov[at..at + 4].try_into().unwrap()) as u64
+        source_scale
     };
-    let mut pts: Vec<i64> = sample_pts_seconds(moov, &track)?
-        .into_iter()
-        .map(|s| (s * media_timescale as f64).round() as i64)
-        .collect();
+    let mut pts = sample_pts_units(moov, &track)?;
     pts.sort_unstable();
+    let movie_ts = i128::from(movie_scale);
+    let source_ts = i128::from(source_scale);
+    let media_ts = i128::from(media_timescale);
+    let media_ticks = |ticks: u64| round_ratio_to_i64(i128::from(ticks) * media_ts, movie_ts);
+
+    // Preserve leading empty edits in edts. Flatten the remaining edits into
+    // presentation order so the metadata excludes video preroll and tail cuts.
+    let mut start = 0;
+    if !edits.is_empty() {
+        let mut cursor = 0;
+        let mut visible = Vec::new();
+        for edit in edits {
+            if edit.media_time == -1 {
+                if cursor == start {
+                    start += edit.segment_duration;
+                }
+            } else {
+                let rate = i128::from(edit.rate);
+                if rate <= 0 {
+                    return Err("unsupported video edit-list playback rate".into());
+                }
+                // Compare source PTS with the exact edit end, then round
+                // the movie position once, in the metadata track's clock.
+                let width = i128::from(edit.segment_duration) * source_ts * rate;
+                let offset = i128::from(cursor - start) * source_ts * rate;
+                for &time in &pts {
+                    let delta = (i128::from(time) - i128::from(edit.media_time)) * movie_ts * 65536;
+                    if (0..width).contains(&delta) {
+                        visible.push(round_ratio_to_i64(
+                            (offset + delta) * media_ts,
+                            movie_ts * rate * source_ts,
+                        )?);
+                    }
+                }
+            }
+            cursor += edit.segment_duration;
+        }
+        pts = visible;
+    }
+
+    let first = *pts.first().ok_or("video edits contain no visible frames")?;
+    let first_frame_offset = u32::try_from(first).map_err(|_| "invalid first video PTS")?;
+    let end = media_ticks(duration.saturating_sub(start))?;
     let mut durations: Vec<u32> = pts
         .windows(2)
         .map(|w| (w[1] - w[0]).max(1) as u32)
         .collect();
-    let tail = (media_duration as i64 - pts[pts.len() - 1])
-        .max(durations.last().map(|&d| d as i64).unwrap_or(1))
-        .max(1);
-    durations.push(tail as u32);
-
-    let mut start = 0u64;
-    if let Ok(edts) = direct_child(moov, &track, b"edts") {
-        if let Ok(elst) = direct_child(moov, &edts, b"elst") {
-            let v1 = moov[elst.payload_offset()] == 1;
-            let count = u32::from_be_bytes(
-                moov[elst.payload_offset() + 4..elst.payload_offset() + 8]
-                    .try_into()
-                    .unwrap(),
-            ) as usize;
-            let entry_size = if v1 { 20 } else { 12 };
-            let mut at = elst.payload_offset() + 8;
-            for _ in 0..count {
-                if at + entry_size > elst.end() {
-                    break;
-                }
-                let (dur, media_time) = if v1 {
-                    (
-                        u64::from_be_bytes(moov[at..at + 8].try_into().unwrap()),
-                        i64::from_be_bytes(moov[at + 8..at + 16].try_into().unwrap()),
-                    )
-                } else {
-                    (
-                        u32::from_be_bytes(moov[at..at + 4].try_into().unwrap()) as u64,
-                        i32::from_be_bytes(moov[at + 4..at + 8].try_into().unwrap()) as i64,
-                    )
-                };
-                if media_time != -1 {
-                    break;
-                }
-                start += dur;
-                at += entry_size;
-            }
-        }
-    }
+    durations.push((end - pts[pts.len() - 1]).max(1) as u32);
 
     Ok(VideoTrack {
         id,
@@ -452,7 +464,7 @@ fn video_track(moov: &[u8]) -> Result<VideoTrack, String> {
         media_timescale,
         durations,
         start,
-        first_frame_offset: 0,
+        first_frame_offset,
     })
 }
 
@@ -947,25 +959,32 @@ fn style_movie_items(styles: &StillStyles, level: MovieStyleLevel) -> Vec<MetaIt
     }
     if level >= MovieStyleLevel::Full {
         if let Some(texture) = &styles.texture {
-            items.push((
-                key("texturestyle.rendering-version"),
-                21,
-                1u32.to_be_bytes().to_vec(),
-            ));
-            items.push((
-                key("texturestyle.preset"),
-                21,
-                texture_preset_code(&texture.preset).to_be_bytes().to_vec(),
-            ));
-            items.push((
-                key("texturestyle.intensity"),
-                23,
-                1f32.to_be_bytes().to_vec(),
-            ));
-            items.push((key("texturestyle.grain"), 23, 0f32.to_be_bytes().to_vec()));
+            items.extend(texture_movie_items(texture));
         }
     }
     items
+}
+
+fn texture_movie_items(texture: &StillTexture) -> Vec<MetaItem> {
+    let key = |s: &str| format!("com.apple.quicktime.{s}").into_bytes();
+    vec![
+        (
+            key("texturestyle.rendering-version"),
+            21,
+            1u32.to_be_bytes().to_vec(),
+        ),
+        (
+            key("texturestyle.preset"),
+            21,
+            texture_preset_code(&texture.preset).to_be_bytes().to_vec(),
+        ),
+        (
+            key("texturestyle.intensity"),
+            23,
+            1f32.to_be_bytes().to_vec(),
+        ),
+        (key("texturestyle.grain"), 23, 0f32.to_be_bytes().to_vec()),
+    ]
 }
 
 /// Rebuild `moov/meta` with `extra` appended; existing keys keep their values.
@@ -1052,14 +1071,73 @@ fn merge_movie_meta(moov: &[u8], extra: &[MetaItem]) -> Result<Vec<u8>, String> 
 /// True when the MOV already carries Apple Photographic Styles companion tracks
 /// (`com.apple.quicktime.video-map.smart-style-linear-thumbnail`).
 pub fn movie_has_style_tracks(mov: &[u8]) -> bool {
+    movie_has_track(mov, THUMBNAIL_TAG)
+}
+
+fn movie_has_track(mov: &[u8], key: &[u8]) -> bool {
     let Ok(top) = scan_boxes(mov, 0, mov.len()) else {
         return false;
     };
     top.iter().find(|b| &b.kind == b"moov").is_some_and(|moov| {
-        mov[moov.offset..moov.end()]
-            .windows(THUMBNAIL_TAG.len())
-            .any(|w| w == THUMBNAIL_TAG)
+        scan_boxes(mov, moov.payload_offset(), moov.end()).is_ok_and(|children| {
+            children.iter().any(|b| {
+                &b.kind == b"trak"
+                    && mov[b.payload_offset()..b.end()]
+                        .windows(key.len())
+                        .any(|w| w == key)
+            })
+        })
     })
+}
+
+/// Complete a styled still's companion MOV. A native Styles 2 movie already
+/// has per-frame thumbnails, mattes and tone curves. Preserve those tracks
+/// when adding the texture metadata required by Photos for Styles 3 edits.
+/// None means the caller can publish its original MOV unchanged.
+pub fn complete_style_tracks(
+    mov: &[u8],
+    still_heic: &[u8],
+    level: MovieStyleLevel,
+) -> Result<Option<Vec<u8>>, String> {
+    if level == MovieStyleLevel::Off {
+        return Ok(None);
+    }
+    if !movie_has_style_tracks(mov) {
+        return attach_style_tracks(mov, still_heic, level).map(Some);
+    }
+    if level != MovieStyleLevel::Full || movie_has_track(mov, TEXTURESTYLE_INFO_KEY) {
+        return Ok(None);
+    }
+    let meta = crate::isobmff::parse_source_meta(still_heic)?;
+    let Some(id) = find_item(&meta, TEXTURE_STYLES_URI) else {
+        return Ok(None);
+    };
+    let texture = read_texture(still_heic, &meta, id)
+        .ok_or("paired still has no readable texture styles plist")?;
+    append_companions(
+        mov,
+        &texture_movie_items(&texture),
+        |video, _, id, timestamp| {
+            Ok(vec![texture_track(
+                TrackCommon {
+                    id,
+                    timestamp,
+                    video,
+                },
+                &texture,
+            )])
+        },
+    )
+    .map(Some)
+}
+
+fn texture_track(common: TrackCommon<'_>, texture: &StillTexture) -> Companion {
+    let payload = texturestyle_info_payload(texture);
+    mebx_track(
+        common,
+        &plain_key_body(TEXTURESTYLE_INFO_KEY),
+        TrackSamples::repeated(&mebx_sample(&payload), common.video.durations.len()),
+    )
 }
 
 /// Add the Photographic Styles companion tracks to a paired Live Photo MOV.
@@ -1145,6 +1223,83 @@ fn attach_with(
     if level == MovieStyleLevel::Off {
         return Ok(mov.to_vec());
     }
+    if movie_has_style_tracks(mov) {
+        return Err("movie already carries style companion tracks".into());
+    }
+    let build = |video: &mut VideoTrack, movie_scale, first_id: u32, timestamp| {
+        let mut ids = first_id..;
+        let (tw, th) = crate::linear_thumbnail::fitted_even_dimensions(
+            video.coded_width,
+            video.coded_height,
+            THUMBNAIL_MAX_EDGE,
+        )?;
+        let frames = frames(video, movie_scale, tw, th)?;
+        let mut common = || TrackCommon {
+            id: ids.next().unwrap(),
+            timestamp,
+            video,
+        };
+        let count = video.durations.len();
+        let mut companions: Vec<Companion> = Vec::new();
+        let entry = hvc1_entry(
+            tw,
+            th,
+            &frames.hvcc,
+            (9, 1, frames.matrix),
+            Some(APPLE_LOG_TRANSFER),
+        );
+        companions.push(aux_video_track(
+            common(),
+            THUMBNAIL_TAG,
+            frames.thumbnails,
+            entry,
+            tw,
+            th,
+        ));
+        // photographicStyleLearn also reads faceInfoTimedMetadata from the
+        // asset's livePhotoInfo port (macOS 27.2 assert once the thumbnail
+        // resolved). Every native Live Photo MOV carries this track.
+        companions.push(mebx_track(
+            common(),
+            &live_photo_info_key_body(video.coded_width, video.coded_height),
+            TrackSamples::repeated(&mebx_sample(&LIVE_PHOTO_INFO_RECORD), count),
+        ));
+
+        if level >= MovieStyleLevel::Full {
+            let (mw, mh) = crate::linear_thumbnail::fitted_even_dimensions(
+                video.coded_width,
+                video.coded_height,
+                MATTE_MAX_EDGE,
+            )?;
+            let (matte, hvcc) = empty_matte(mw, mh)?;
+            for tag in MATTE_TAGS {
+                let entry = hvc1_entry(mw, mh, &hvcc, (12, 1, 6), None);
+                let samples = TrackSamples::repeated(&matte, count);
+                companions.push(aux_video_track(common(), tag, samples, entry, mw, mh));
+            }
+        }
+        if let Some(info) = frames.info {
+            companions.push(mebx_track(
+                common(),
+                &plain_key_body(SMARTSTYLE_INFO_KEY),
+                info,
+            ));
+        }
+        if level >= MovieStyleLevel::Full {
+            if let Some(texture) = &styles.texture {
+                companions.push(texture_track(common(), texture));
+            }
+        }
+        Ok(companions)
+    };
+    append_companions(mov, &style_movie_items(styles, level), build)
+}
+
+fn append_companions(
+    mov: &[u8],
+    items: &[MetaItem],
+    build: impl FnOnce(&mut VideoTrack, u32, u32, u64) -> Result<Vec<Companion>, String>,
+) -> Result<Vec<u8>, String> {
     let top = scan_boxes(mov, 0, mov.len())?;
     let moov_boxes: Vec<&MovBox> = top.iter().filter(|b| &b.kind == b"moov").collect();
     if moov_boxes.len() != 1 {
@@ -1152,14 +1307,8 @@ fn attach_with(
     }
     let moov_box = *moov_boxes[0];
     let moov = &mov[moov_box.offset..moov_box.end()];
-    if moov
-        .windows(THUMBNAIL_TAG.len())
-        .any(|w| w == THUMBNAIL_TAG)
-    {
-        return Err("movie already carries style companion tracks".into());
-    }
     let (movie_scale, _) = movie_timescale(moov)?;
-    let mut video = video_track(moov)?;
+    let mut video = video_track(moov, movie_scale)?;
     let root = MovBox {
         offset: 0,
         size: moov.len(),
@@ -1176,79 +1325,12 @@ fn attach_with(
         .max()
         .unwrap_or(0)
         + 1;
-    let mut ids = first_id..;
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
         + QUICKTIME_EPOCH_OFFSET;
-    let (tw, th) = crate::linear_thumbnail::fitted_even_dimensions(
-        video.coded_width,
-        video.coded_height,
-        THUMBNAIL_MAX_EDGE,
-    )?;
-    let frames = frames(&mut video, movie_scale, tw, th)?;
-    let mut common = || TrackCommon {
-        id: ids.next().unwrap(),
-        timestamp,
-        video: &video,
-    };
-    let count = video.durations.len();
-    let mut companions: Vec<Companion> = Vec::new();
-    let entry = hvc1_entry(
-        tw,
-        th,
-        &frames.hvcc,
-        (9, 1, frames.matrix),
-        Some(APPLE_LOG_TRANSFER),
-    );
-    companions.push(aux_video_track(
-        common(),
-        THUMBNAIL_TAG,
-        frames.thumbnails,
-        entry,
-        tw,
-        th,
-    ));
-    // photographicStyleLearn also reads faceInfoTimedMetadata from the
-    // asset's livePhotoInfo port (macOS 27.2 assert once the thumbnail
-    // resolved). Every native Live Photo MOV carries this track.
-    companions.push(mebx_track(
-        common(),
-        &live_photo_info_key_body(video.coded_width, video.coded_height),
-        TrackSamples::repeated(&mebx_sample(&LIVE_PHOTO_INFO_RECORD), count),
-    ));
-
-    if level >= MovieStyleLevel::Full {
-        let (mw, mh) = crate::linear_thumbnail::fitted_even_dimensions(
-            video.coded_width,
-            video.coded_height,
-            MATTE_MAX_EDGE,
-        )?;
-        let (matte, hvcc) = empty_matte(mw, mh)?;
-        for tag in MATTE_TAGS {
-            let entry = hvc1_entry(mw, mh, &hvcc, (12, 1, 6), None);
-            let samples = TrackSamples::repeated(&matte, count);
-            companions.push(aux_video_track(common(), tag, samples, entry, mw, mh));
-        }
-    }
-    if let Some(info) = frames.info {
-        companions.push(mebx_track(
-            common(),
-            &plain_key_body(SMARTSTYLE_INFO_KEY),
-            info,
-        ));
-    }
-    if level >= MovieStyleLevel::Full {
-        if let Some(texture) = &styles.texture {
-            let payload = texturestyle_info_payload(texture);
-            companions.push(mebx_track(
-                common(),
-                &plain_key_body(TEXTURESTYLE_INFO_KEY),
-                TrackSamples::repeated(&mebx_sample(&payload), count),
-            ));
-        }
-    }
+    let companions = build(&mut video, movie_scale, first_id, timestamp)?;
     let next_id = first_id + companions.len() as u32;
 
     // Output: source boxes (old moov dropped when last, else blanked), then
@@ -1303,7 +1385,7 @@ fn attach_with(
         rebuilt.extend_from_slice(&raw);
     }
     rebuilt.extend_from_slice(&traks);
-    rebuilt.extend_from_slice(&merge_movie_meta(moov, &style_movie_items(styles, level))?);
+    rebuilt.extend_from_slice(&merge_movie_meta(moov, items)?);
     out.extend_from_slice(&make_box(b"moov", &rebuilt));
     Ok(out)
 }
