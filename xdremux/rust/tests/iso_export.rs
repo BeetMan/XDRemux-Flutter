@@ -1518,6 +1518,55 @@ fn run_pipeline(source: &Path, target: &Path, config_json: &str) -> serde_json::
     )
 }
 
+const JPEG_REQUEST: &str = r#"{"outputContainer":"jpeg","jpegQuality":90}"#;
+
+#[test]
+fn jpeg_export_rejects_sdr_and_identity_gain_before_publication() {
+    let scratch = Scratch::new("jpeg-admission");
+    let bytes =
+        xdremux_core::jpeg_export::encode_jpeg(128, 96, 3, &vec![128; 128 * 96 * 3]).unwrap();
+    let jpeg = scratch.write("source.jpg", &bytes);
+    let styled = scratch.0.join("styles.heic");
+    let result = convert(&jpeg, &styled, config(0, 1, 0));
+    assert!(result.success, "{:?}", result.error);
+    let target = scratch.write("out.jpg", b"KEEP");
+    for (input, reason) in [(&jpeg, "HEIC"), (&styled, "identity gain map")] {
+        let plan = plan_for(input, JPEG_REQUEST);
+        assert_eq!(plan["convertible"], false, "{plan}");
+        assert_eq!(plan["refusalKind"], "request");
+        assert!(
+            plan["convertError"].as_str().unwrap().contains(reason),
+            "{plan}"
+        );
+        let report = run_pipeline(input, &target, JPEG_REQUEST);
+        assert_eq!(report["success"], false, "{report}");
+        assert_eq!(report["errorMessage"], plan["convertError"]);
+        assert_eq!(std::fs::read(&target).unwrap(), b"KEEP");
+    }
+    assert_eq!(
+        plan_for(&styled, r#"{"outputMode":"apple"}"#)["convertible"],
+        true
+    );
+}
+
+#[test]
+fn jpeg_export_creates_missing_parent_and_preserves_existing_results() {
+    let scratch = Scratch::new("jpeg-output");
+    let (source, _, _) = real_staged(&scratch, "source.heic");
+    let target = scratch.0.join("new/album/photo.jpg");
+    let plan = plan_for(&source, JPEG_REQUEST);
+    assert_eq!(plan["convertible"], true, "{plan}");
+    let report = run_pipeline(&source, &target, JPEG_REQUEST);
+    assert_eq!(report["success"], true, "{report}");
+    assert_eq!(report["jpegQuality"], 90);
+    let bytes = std::fs::read(&target).unwrap();
+    assert!(xdremux_core::pipeline::verify_hdr_jpeg_bytes(&bytes));
+    assert_eq!(plan_for(&target, JPEG_REQUEST)["requestSatisfied"], true);
+    let blocked = run_pipeline(&source, &target.join("blocked.jpg"), JPEG_REQUEST);
+    assert_eq!(blocked["success"], false);
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+}
+
 /// Native iPhone photos that are standard ISO HDR HEICs, met the way a queue
 /// with "skip existing results" on meets them: the photo reads as an output,
 /// so it is skipped when nothing more is requested, and converted when

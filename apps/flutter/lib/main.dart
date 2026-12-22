@@ -1300,13 +1300,11 @@ class HomePageState extends State<HomePage>
   }) {
     final hadAdmissionIssue = item.admissionIssue != null;
     var issue = _admissionIssueFromPlan(plan);
-    // A Google motion export is produced by the dedicated exporter, which
-    // repackages the compressed still instead of running the HEIC pipeline.
-    // A request-level refusal of that pipeline (for example ISO HDR with
-    // OPPO compatibility) therefore cannot block it — while an unusable
-    // source stays unusable for every exporter.
+    // Google HEIC repackages the original still. Google JPEG uses the same
+    // HDR JPEG encoder as a static export, so its input restrictions apply.
     if (issue != null &&
-        resolution.exportsGoogleMotionPhoto &&
+        resolution.hasAppleLivePair &&
+        resolution.appleLivePhotoMode == AppleLivePhotoMode.googleHeic &&
         issue.kind == PhotoAdmissionIssueKind.requestUnsupported) {
       issue = null;
     }

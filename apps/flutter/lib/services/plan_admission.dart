@@ -33,10 +33,8 @@ class PlanRefusal {
 /// Admission shared by every intake path (picker, share, drop, restored queue).
 ///
 /// [plan] is the report of `xdremux_plan_output` for the input under the
-/// settings in force. Only standard HDR (ISO) files are judged here: for
-/// those the core's plan refuses exactly what a run would refuse. Other
-/// families keep the queue's existing admission, because the core's
-/// `convertible` flag does not describe every conversion they support.
+/// settings in force. The core checks standard ISO sources and all requests
+/// for dual-layer JPEG. Other input families keep their own HEIC policies.
 PlanRefusal? planRefusal(Map<String, dynamic>? plan) {
   if (plan == null || plan['success'] != true) return null;
   if (plan['convertible'] == true) return null;
@@ -45,7 +43,17 @@ PlanRefusal? planRefusal(Map<String, dynamic>? plan) {
   final isIso = classification is Map && classification['hdrKind'] == 'iso';
   final isJpegContainer = output is Map && output['container'] == 'jpeg';
   if (!isIso && !isJpegContainer) return null;
-  final reason = plan['convertError']?.toString();
+  final reason = switch (plan['convertError']?.toString()) {
+    'ISO HDR JPEG export requires a HEIC source with an HDR gain map' => t(
+      '请用带 HDR 增益图的 HEIC 原片导出 ISO HDR JPEG，或更改输出格式。',
+      'To export ISO HDR JPEG, select a HEIC original with an HDR gain map or change the output format.',
+    ),
+    'The 1×1 identity gain map contains no HDR detail' => t(
+      '这张照片的增益图没有 HDR 亮度信息，无法导出 ISO HDR JPEG。请改用 HEIC。',
+      'This photo’s gain map contains no HDR detail. Choose HEIC instead of ISO HDR JPEG.',
+    ),
+    final message => message,
+  };
   return PlanRefusal(
     plan['refusalKind'] == 'unusable'
         ? PlanRefusalKind.unusable

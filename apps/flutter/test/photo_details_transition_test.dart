@@ -1066,6 +1066,44 @@ void main() {
     },
   );
 
+  testWidgets('SDR JPEG refusal clears when the photo returns to HEIC', (
+    tester,
+  ) async {
+    final temp = await makeTemp(tester, 'xdremux-jpeg-target-');
+    addTearDown(() => temp.delete(recursive: true));
+    final items = await seedQueue(tester, temp, count: 2);
+    final state = homeState(tester);
+    final item = items.first;
+    Future<void> waitForPlan() async {
+      for (var i = 0; i < 100 && item.admissionCheckInProgress; i++) {
+        await pumpReal(tester);
+      }
+      expect(item.admissionCheckInProgress, isFalse);
+      await tester.pump();
+    }
+
+    expect(
+      state.updatePhotoOptionsForItem(
+        item.id,
+        (options) => options.copyWith(outputTarget: OutputTarget.hdrJpeg),
+      ),
+      isTrue,
+    );
+    await waitForPlan();
+    expect(
+      item.admissionIssue?.kind,
+      PhotoAdmissionIssueKind.requestUnsupported,
+    );
+    expect(item.admissionIssue?.message, contains('带 HDR 增益图的 HEIC 原片'));
+    expect(state.photoExecutionPlanForItem(item.id)!.executable, isFalse);
+    expect(items.last.status, QueueItemStatus.pending);
+    expect(state.resetPhotoSettingsForItem(item.id), isTrue);
+    await waitForPlan();
+    expect(item.admissionIssue, isNull);
+    expect(item.status, QueueItemStatus.pending);
+    expect(state.photoExecutionPlanForItem(item.id)!.executable, isTrue);
+  });
+
   testWidgets(
     'invisible details controls cannot convert or close mid-transition',
     (tester) async {
