@@ -145,14 +145,7 @@ struct FileExportButtons: View {
 
     private func copy(_ files: [URL], to folder: URL, renamingFirstTo firstName: String?) {
         do {
-            for (index, file) in files.enumerated() {
-                var destination = folder.appendingPathComponent(file.lastPathComponent)
-                if index == 0, let firstName { destination = folder.appendingPathComponent(firstName) }
-                if FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
-                }
-                try FileManager.default.copyItem(at: file, to: destination)
-            }
+            try DefaultConversionFileSystem().saveCopies(files, to: folder, primaryName: firstName)
             message = files.count == 1 ? L("已存储到 \(folder.path)") : L("已存储 \(files.count) 个文件到 \(folder.path)")
         } catch {
             message = L("存储失败：\(error.localizedDescription)")

@@ -196,6 +196,33 @@ public struct DefaultConversionFileSystem: ConversionFileSystem {
     public func moveItem(from: URL, to: URL) throws { try FileManager.default.moveItem(at: from, to: to) }
     public func removeItem(_ url: URL) throws { try FileManager.default.removeItem(at: url) }
 
+    /// A save panel confirms replacement of a single item. A folder
+    /// selection for a pair or split videos grants no such confirmation.
+    public func saveCopies(_ files: [URL], to folder: URL, primaryName: String? = nil) throws {
+        let fm = FileManager.default
+        var copies: [(URL, URL)] = []
+        for source in files {
+            let destination = folder.appendingPathComponent(files.count == 1 ? primaryName ?? source.lastPathComponent : source.lastPathComponent)
+            if sameFile(source, destination) { continue }
+            if entryExists(destination) && (files.count > 1 || primaryName == nil) {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: destination.path])
+            }
+            copies.append((source, destination))
+        }
+        for (source, destination) in copies {
+            if entryExists(destination) && files.count == 1 && primaryName != nil {
+                let temp = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                      appropriateFor: destination, create: true)
+                defer { try? fm.removeItem(at: temp) }
+                let staged = temp.appendingPathComponent(destination.lastPathComponent)
+                try fm.copyItem(at: source, to: staged)
+                _ = try fm.replaceItemAt(destination, withItemAt: staged)
+            } else {
+                try fm.copyItem(at: source, to: destination)
+            }
+        }
+    }
+
     private static func sameCaseInsensitiveFile(_ ra: URL, _ rb: URL) -> Bool {
         let dirA = ra.deletingLastPathComponent()
         guard dirA == rb.deletingLastPathComponent() else { return false }

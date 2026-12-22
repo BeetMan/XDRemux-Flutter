@@ -54,7 +54,7 @@ public enum RoundTrip {
     /// Step 2 output: `<stem>.apple-edit.heic` next to the other outputs.
     public static func editCopyConfig(base: ConversionConfig) -> ConversionConfig {
         var c = base
-        c.outputMode = .apple
+        c.outputTarget = .appleHeic
         c.applePhotographicStyles = true
         c.applePhotographicStyles3 = false
         c.applePortrait = false
