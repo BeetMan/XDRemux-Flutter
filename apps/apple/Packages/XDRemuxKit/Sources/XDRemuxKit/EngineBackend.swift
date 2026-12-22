@@ -48,6 +48,7 @@ public struct PhotoDetails: Codable, Equatable, Sendable {
     public var applePortrait: Bool?
     /// Private photo data per brand, folded into `privateVendorBlocks`.
     /// Each is absent when the photo is not identified as that brand.
+    public var apple: ApplePrivateMetadata?
     public var oppo: OppoPrivateTail?
     public var xiaomi: XiaomiPrivateInfo?
 

@@ -22,6 +22,13 @@ public struct QueueJournal: Codable, Equatable, Sendable {
         public var pairedVideoPath: String?
         public var extraVideoPaths: [String]?
         public var motionMode: MotionPhotoMode?
+        public var hdrKind: String?
+        public var sourceStyles: Int?
+        public var sourcePortrait: Bool?
+        public var originalPaths: [String]?
+        public var appleLiveMoviePath: String?
+        public var appleLivePhotoMode: AppleLivePhotoMode?
+        public var appleLivePhotoModeOverride: AppleLivePhotoDefaultPolicy?
         public var options: PhotoOptions?
         public var errorMessage: String?
         public var savedToPhotos: Bool
@@ -121,6 +128,8 @@ extension QueueJournal {
             var r = r
             r.inputPath = transform(r.inputPath)
             r.outputPath = r.outputPath.map(transform)
+            r.originalPaths = r.originalPaths?.map(transform)
+            r.appleLiveMoviePath = r.appleLiveMoviePath.map(transform)
             r.pairedVideoPath = r.pairedVideoPath.map(transform)
             r.extraVideoPaths = r.extraVideoPaths?.map(transform)
             return r

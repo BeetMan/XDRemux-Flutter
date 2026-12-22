@@ -25,6 +25,43 @@ final class FlutterCheckpointTests: XCTestCase {
         XCTAssertNil(FlutterCheckpoint.parse(jsonl: "{\"type\":\"item\"}"))
     }
 
+    func testMixedQueueRestoresOverridesAndKeepsInheritedModes() throws {
+        let lines = """
+        {"type":"header","configHash":"","totalJobs":3,"startedAt":"2026-12-22T12:00:00","appVersion":"1.5.0"}
+        {"type":"item","inputPath":"/A.heic","outputPath":"","inputSize":1,"inputMtimeMs":2,"status":"pending","photoOptions":null,"motionPhotoMode":"livePhotoPair","motionPhotoModeOverride":null}
+        {"type":"item","inputPath":"/B.heic","outputPath":"","inputSize":1,"inputMtimeMs":2,"status":"pending","photoOptions":{"outputTarget":"appleHeic","applePhotographicStyles3":true,"gainMap444":true,"jpegQuality":95}}
+        {"type":"item","inputPath":"/C.HEIC","outputPath":"/C_MP.jpg","inputSize":1,"inputMtimeMs":2,"status":"converted","photoOptions":{"outputTarget":"hdrJpeg","jpegQuality":90},"appleLiveMoviePath":"/C.mov","appleLivePhotoMode":"googleJpeg","appleLivePhotoModeOverride":"followOutputTarget","completedPhotoOptions":{"outputTarget":"hdrJpeg","jpegQuality":90}}
+        """
+        let parsed = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: lines))
+        let journal = QueueJournal(records: parsed.journalRecords())
+        let json = FlutterCheckpoint.from(journal: journal, config: ConversionConfig(), appVersion: "test").jsonl()
+        let restored = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: json))
+        XCTAssertEqual(restored.items.count, 3)
+        XCTAssertEqual(restored.items.last?.appleLivePhotoModeOverride, "followOutputTarget")
+        XCTAssertTrue(json.contains(#""outputTarget":"hdrJpeg""#))
+        for records in [journal.records, restored.journalRecords()] {
+            XCTAssertNil(records[0].options)
+            XCTAssertNil(records[0].motionMode)
+            XCTAssertEqual(records[1].options?.outputTarget, .appleHeic)
+            XCTAssertEqual(records[1].options?.applePhotographicStyles3, true)
+            XCTAssertEqual(records[1].options?.gainMap444, true)
+            XCTAssertEqual(records[2].status, .succeeded)
+            XCTAssertEqual(records[2].config?.jpegQuality, 90)
+            XCTAssertEqual(records[2].appleLivePhotoModeOverride, .auto)
+            XCTAssertEqual(records[2].appleLivePhotoMode, .googleJpeg)
+        }
+    }
+
+    func testLegacyHEICOptionsStayHEICWhenTheDefaultBecomesJPEG() throws {
+        let json = #"{"outputMode":"apple","applePhotographicStyles":true,"applePhotographicStyles3":false,"applePortrait":false}"#
+        let old = try JSONDecoder().decode(PhotoOptions.self, from: Data(json.utf8))
+        var defaults = ConversionConfig()
+        defaults.outputTarget = .hdrJpeg
+        defaults.gainMap444 = true
+        XCTAssertEqual(defaults.applying(old).outputTarget, .appleHeic)
+        XCTAssertTrue(defaults.applying(old).gainMap444)
+    }
+
     func testRoundTripThroughJSONL() throws {
         let cp = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: flutterJSONL))
         let text = cp.jsonl()

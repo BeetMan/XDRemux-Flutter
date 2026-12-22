@@ -5,6 +5,9 @@ import XDRemuxModel
 /// `xdremux_convert_pipeline` report (keys from `xdremux/rust/src/pipeline.rs`).
 public struct PipelineReport: Decodable, Equatable, Sendable {
     public var success: Bool
+    public var container: String?
+    public var lossy: Bool?
+    public var jpegQuality: Int?
     public var stage: String?
     public var cancelled: Bool?
     public var errorMessage: String?
@@ -22,6 +25,27 @@ public struct PipelineReport: Decodable, Equatable, Sendable {
 }
 
 /// `xdremux_plan_output` report.
+/// Each entry is nil when the core accepts that output for this source.
+public struct OutputAdmission: Codable, Equatable, Sendable {
+    public var unusable: String?
+    public var oppo, apple, styles2, styles3, portrait, jpeg: String?
+
+    public func reason(for config: ConversionConfig, liveMode: AppleLivePhotoMode = .stillOnly) -> String? {
+        if let unusable { return unusable }
+        if liveMode == .googleHeic { return nil }
+        if liveMode == .googleJpeg { return jpeg }
+        switch config.outputTarget {
+        case .oppoHeic: return config.oppoCompatibility == .off ? apple : oppo
+        case .hdrJpeg: return jpeg
+        case .appleHeic:
+            if config.applePortrait { return portrait }
+            if config.applePhotographicStyles3 { return styles3 }
+            if config.applePhotographicStyles { return styles2 }
+            return apple
+        }
+    }
+}
+
 public struct OutputPlan: Decodable, Equatable, Sendable {
     public struct ClassificationInfo: Decodable, Equatable, Sendable {
         public var modeKey: String?
@@ -41,6 +65,8 @@ public struct OutputPlan: Decodable, Equatable, Sendable {
         public var reason: String?
     }
     public struct Output: Decodable, Equatable, Sendable {
+        public var container: String?
+        public var lossy: Bool?
         public var fileName: String
         public var captureModeFolder: String?
         public var outputModeFolder: String?
@@ -49,6 +75,8 @@ public struct OutputPlan: Decodable, Equatable, Sendable {
     public var success: Bool
     public var errorMessage: String?
     public var inputName: String?
+    var admissionOptions: OutputAdmission?
+    public var refusalKind: String?
     public var convertible: Bool?
     public var convertError: String?
     public var classification: ClassificationInfo?
@@ -64,7 +92,13 @@ extension XDRemuxEngine {
     static func configJSON(_ config: ConversionConfig, encoders: HEVCEncoders = XDRemuxEngine.hevcEncoders) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(config)
+        var request = config
+        if request.outputTarget != .appleHeic {
+            request.applePhotographicStyles = false
+            request.applePhotographicStyles3 = false
+            request.applePortrait = false
+        }
+        let data = try encoder.encode(request)
         // The core takes the encoder by name (`hevcEncoder`); the setting is
         // a Bool, so translate it here. No key means the core's default.
         guard let name = encoders.name(systemEncoder: config.hardwareEncode),
@@ -115,8 +149,20 @@ extension XDRemuxEngine {
 
     /// `xdremux_plan_output`: read-only plan for one input.
     public func planOutput(path: String, config: ConversionConfig) async throws -> OutputPlan {
-        let json = try Self.configJSON(config)
-        return try await runOnQueue {
+        try await readPlan(path: path, json: Self.configJSON(config))
+    }
+
+    public func outputAdmission(path: String) async throws -> OutputAdmission {
+        let plan = try await readPlan(path: path, json: #"{"includeAdmissionOptions":true}"#)
+        guard plan.success, var options = plan.admissionOptions else {
+            throw XDRemuxError.coreFailure(message: plan.errorMessage)
+        }
+        if plan.refusalKind == "unusable" { options.unusable = plan.convertError }
+        return options
+    }
+
+    private func readPlan(path: String, json: String) async throws -> OutputPlan {
+        try await runOnQueue {
             try withCPath(path) { p in
                 try withCPath(json) { cfg in
                     try JSONReport(consuming: RustString(taking: xdremux_plan_output(p, cfg)))

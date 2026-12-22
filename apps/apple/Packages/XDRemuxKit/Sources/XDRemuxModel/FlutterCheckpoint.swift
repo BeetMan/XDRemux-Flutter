@@ -41,7 +41,15 @@ public struct FlutterCheckpoint: Equatable, Sendable {
         public var family: String?
         public var huaweiHdr: Bool?
         public var huaweiHasXtstyle: Bool?
+        public var sourceStyles: Int?
+        public var sourcePortrait: Bool?
+        public var appleLiveMoviePath: String?
+        public var appleLivePhotoMode: AppleLivePhotoMode?
         public var motionPhotoMode: String?
+        public var motionPhotoModeOverride: String?
+        public var appleLivePhotoModeOverride: String?
+        public var photoOptions: PhotoOptions?
+        public var completedPhotoOptions: PhotoOptions?
 
         public init(inputPath: String, outputPath: String, status: Status = .pending, inputSize: Int = 0,
                     inputMtimeMs: Int = 0, error: String? = nil, policyReason: String? = nil, finishedAt: Date? = nil,
@@ -97,7 +105,11 @@ public struct FlutterCheckpoint: Equatable, Sendable {
             guard let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   obj["type"] as? String == "item",
-                  let item = try? decoder.decode(Item.self, from: data) else { continue }
+                  var item = try? decoder.decode(Item.self, from: data) else { continue }
+            if obj["photoOptions"] == nil && obj["appleLivePhotoModeOverride"] == nil && obj["motionPhotoModeOverride"] == nil {
+                if item.appleLiveMoviePath != nil { item.appleLivePhotoModeOverride = item.appleLivePhotoMode?.rawValue }
+                item.motionPhotoModeOverride = item.motionPhotoMode
+            }
             items.append(item)
         }
         return FlutterCheckpoint(header: header, items: items)
@@ -107,6 +119,15 @@ public struct FlutterCheckpoint: Equatable, Sendable {
         func line<T: Encodable>(_ value: T, type: String) -> String {
             var obj = (try? JSONSerialization.jsonObject(with: Self.encoder.encode(value)) as? [String: Any]) ?? [:]
             obj["type"] = type
+            if let item = value as? Item {
+                // A present null marks inheritance in Flutter's per-photo schema.
+                if item.photoOptions == nil { obj["photoOptions"] = NSNull() }
+                for (key, options) in [("photoOptions", item.photoOptions), ("completedPhotoOptions", item.completedPhotoOptions)] {
+                    guard let options, var fields = obj[key] as? [String: Any] else { continue }
+                    fields["outputTarget"] = options.outputTarget.rawValue
+                    obj[key] = fields
+                }
+            }
             let data = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
             return String(decoding: data, as: UTF8.self)
         }
@@ -160,16 +181,15 @@ public struct FlutterCheckpoint: Equatable, Sendable {
 
     // MARK: Config hash
 
-    /// Flutter hashes `{family, backend, outputMode, oppoCompatibility,
-    /// outputDirectory, fileNameSuffix}` with Dart's `String.hashCode`, which
-    /// is not reproducible here. Flutter only compares the hash with its own
-    /// current one, so a differing value just means "config changed" there;
-    /// this FNV-1a of the same payload gives the native side the same
-    /// change-detection property.
+    /// Flutter stores the settings signature in the header, not on individual items.
     public static func configHash(_ config: ConversionConfig) -> String {
-        let chroma = config.outputMode == .apple && config.gainMap444 ? "\"gainMap444\":true," : ""
+        let chroma = config.outputTarget == .appleHeic && config.gainMap444 ? "\"gainMap444\":true," : ""
         let payload = "{\"family\":\"\(config.family.rawValue)\",\"backend\":\"rust\",\"outputMode\":\"\(config.outputMode.rawValue)\"," +
-            chroma + "\"oppoCompatibility\":\"\(config.oppoCompatibility.rawValue)\",\"outputDirectory\":null,\"fileNameSuffix\":\"\(config.fileNameSuffix)\"}"
+            "\"outputContainer\":\"\(config.outputContainer.rawValue)\",\"jpegQuality\":\(config.jpegQuality)," +
+            "\"oppoCompatibility\":\"\(config.oppoCompatibility.rawValue)\",\"applePhotographicStyles\":\(config.applePhotographicStyles)," +
+            "\"applePhotographicStyles3\":\(config.applePhotographicStyles3),\"applePortrait\":\(config.applePortrait)," +
+            chroma + "\"appleLivePhotoDefaultPolicy\":\"\(config.appleLivePhotoDefaultPolicy.rawValue)\"," +
+            "\"outputDirectory\":\(config.outputDirectory.map { "\"\($0)\"" } ?? "null"),\"fileNameSuffix\":\"\(config.fileNameSuffix)\"}"
         var h: UInt32 = 2_166_136_261
         for byte in payload.utf8 { h ^= UInt32(byte); h = h &* 16_777_619 }
         return String(format: "%08x", h)
@@ -184,19 +204,33 @@ public struct FlutterCheckpoint: Equatable, Sendable {
     public func journalRecords() -> [QueueJournal.Record] {
         items.map { item in
             let name = (item.inputPath as NSString).lastPathComponent
+            var record: QueueJournal.Record
             switch item.status {
             case .converted, .skippedExisting:
-                return QueueJournal.Record(sourceName: name, inputPath: item.inputPath, status: .succeeded,
+                record = QueueJournal.Record(sourceName: name, inputPath: item.inputPath, status: .succeeded,
                                            outputPath: item.outputPath, outcome: ConversionOutcome(success: true, family: item.family),
-                                           motionMode: item.motionPhotoMode.flatMap(MotionPhotoMode.init(rawValue:)))
+                                           motionMode: item.motionPhotoModeOverride.flatMap(MotionPhotoMode.init(rawValue:)))
             case .failed:
-                return QueueJournal.Record(sourceName: name, inputPath: item.inputPath, status: .failed,
-                                           motionMode: item.motionPhotoMode.flatMap(MotionPhotoMode.init(rawValue:)),
+                record = QueueJournal.Record(sourceName: name, inputPath: item.inputPath, status: .failed,
+                                           motionMode: item.motionPhotoModeOverride.flatMap(MotionPhotoMode.init(rawValue:)),
                                            errorMessage: item.error ?? "failed")
             case .pending, .skippedPolicy:
-                return QueueJournal.Record(sourceName: name, inputPath: item.inputPath, status: .pending,
-                                           motionMode: item.motionPhotoMode.flatMap(MotionPhotoMode.init(rawValue:)))
+                record = QueueJournal.Record(sourceName: name, inputPath: item.inputPath, status: .pending,
+                                           motionMode: item.motionPhotoModeOverride.flatMap(MotionPhotoMode.init(rawValue:)))
             }
+            record.hdrKind = item.hdrKind
+            record.sourceStyles = item.sourceStyles
+            record.sourcePortrait = item.sourcePortrait
+            record.appleLiveMoviePath = item.appleLiveMoviePath
+            record.appleLivePhotoMode = item.appleLivePhotoMode
+            if let mode = item.appleLivePhotoModeOverride {
+                record.appleLivePhotoModeOverride = mode == "followOutputTarget" ? .auto : AppleLivePhotoDefaultPolicy(rawValue: mode)
+            }
+            record.options = item.photoOptions
+            if let completed = item.completedPhotoOptions {
+                record.config = ConversionConfig().applying(completed)
+            }
+            return record
         }
     }
 
@@ -211,9 +245,25 @@ public struct FlutterCheckpoint: Equatable, Sendable {
             case .failed: status = .failed
             case .pending, .running: status = .pending
             }
-            return Item(inputPath: resolve(r.inputPath), outputPath: r.outputPath.map(resolve) ?? "",
+            var item = Item(inputPath: resolve(r.inputPath), outputPath: r.outputPath.map(resolve) ?? "",
                         status: status, error: r.errorMessage, family: r.outcome?.family,
                         motionPhotoMode: r.motionMode?.rawValue)
+            item.hdrKind = r.hdrKind
+            item.sourceStyles = r.sourceStyles
+            item.sourcePortrait = r.sourcePortrait
+            item.appleLiveMoviePath = r.appleLiveMoviePath.map(resolve)
+            item.photoOptions = r.options
+            item.completedPhotoOptions = r.config.map(PhotoOptions.init(from:))
+            item.motionPhotoModeOverride = r.motionMode?.rawValue
+            if r.appleLiveMoviePath != nil {
+                var settings = config.applying(r.options)
+                if let policy = r.appleLivePhotoModeOverride {
+                    item.appleLivePhotoModeOverride = policy == .auto ? "followOutputTarget" : policy.rawValue
+                    settings.appleLivePhotoDefaultPolicy = policy
+                }
+                item.appleLivePhotoMode = r.appleLivePhotoMode ?? settings.effectiveAppleLivePhotoMode
+            }
+            return item
         }
         return FlutterCheckpoint(header: Header(configHash: configHash(config), totalJobs: items.count,
                                                 startedAt: startedAt, appVersion: appVersion), items: items)

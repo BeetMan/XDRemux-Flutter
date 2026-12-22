@@ -450,6 +450,22 @@ final class MotionPhotoJobTests: XCTestCase {
     let outRoot = URL(fileURLWithPath: "/out")
     let input = URL(fileURLWithPath: "/in/IMG_M.jpg")
 
+    func testJPEGStillDoesNotEnterLiveCompositionAndCanSplitVideos() async throws {
+        var config = ConversionConfig()
+        config.outputTarget = .hdrJpeg
+        XCTAssertEqual(config.effectiveMotionMode(nil), .still)
+        for mode in [MotionPhotoMode.livePhotoPair, .stillAndVideo] {
+            let fs = FakeFS()
+            let job = ConversionJob(backend: FakeMotionBackend(fs: fs), scratchRoot: scratch, outputRoot: outRoot, fileSystem: fs)
+            let product = try await job.run(input: input, config: config, motionMode: mode)
+            XCTAssertEqual(product.outputURL.path, "/out/IMG_M_iso.jpg")
+            XCTAssertNil(product.pairedVideoURL)
+            XCTAssertEqual(product.extraVideoURLs.count, mode == .stillAndVideo ? 2 : 0)
+        }
+        config.outputTarget = .appleHeic
+        XCTAssertEqual(config.effectiveMotionMode(nil), .livePhotoPair)
+    }
+
     func testLivePhotoPairPublishesStillAndMov() async throws {
         let fs = FakeFS()
         let job = ConversionJob(backend: FakeMotionBackend(fs: fs), scratchRoot: scratch, outputRoot: outRoot, fileSystem: fs)
