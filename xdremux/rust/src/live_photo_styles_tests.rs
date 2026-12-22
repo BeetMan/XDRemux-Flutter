@@ -22,19 +22,24 @@ fn styles(texture: bool) -> StillStyles {
 
 /// Paired MOV with an audio-less 3-frame portrait (90° matrix) video track.
 fn paired_movie() -> Vec<u8> {
-    paired_movie_with_timing(&[], &[])
+    paired_movie_with_timing(&[], &[], 90_000, 60)
 }
 
-fn paired_movie_with_timing(timing: &[u8], edits: &[u8]) -> Vec<u8> {
+fn paired_movie_with_timing(
+    timing: &[u8],
+    edits: &[u8],
+    media_scale: u32,
+    duration: u32,
+) -> Vec<u8> {
     let mut mvhd = Vec::new();
-    for v in [0u32, 0, 600, 60, 0x0001_0000] {
+    for v in [0u32, 0, 600, duration, 0x0001_0000] {
         mvhd.extend_from_slice(&v.to_be_bytes());
     }
     mvhd.extend_from_slice(&[0u8; 76]); // volume..next_track_id
     let mvhd = full_box(b"mvhd", 0, 0, &mvhd);
 
     let mut tkhd = Vec::new();
-    for v in [0u32, 0, 1, 0, 60] {
+    for v in [0u32, 0, 1, 0, duration] {
         tkhd.extend_from_slice(&v.to_be_bytes());
     }
     tkhd.extend_from_slice(&[0u8; 16]);
@@ -45,7 +50,7 @@ fn paired_movie_with_timing(timing: &[u8], edits: &[u8]) -> Vec<u8> {
     tkhd.extend_from_slice(&(1296u32 << 16).to_be_bytes());
     let tkhd = full_box(b"tkhd", 0, 0x0f, &tkhd);
     let mut mdhd = Vec::new();
-    for v in [0u32, 0, 90_000, 9_000] {
+    for v in [0u32, 0, media_scale, media_scale / 10] {
         mdhd.extend_from_slice(&v.to_be_bytes());
     }
     mdhd.extend_from_slice(&[0x55, 0xC4, 0, 0]);
@@ -54,7 +59,7 @@ fn paired_movie_with_timing(timing: &[u8], edits: &[u8]) -> Vec<u8> {
     let entry = hvc1_entry(1728, 1296, &[1, 2, 3], (9, 18, 9), None);
     let mut stts = 1u32.to_be_bytes().to_vec();
     stts.extend_from_slice(&3u32.to_be_bytes());
-    stts.extend_from_slice(&3000u32.to_be_bytes());
+    stts.extend_from_slice(&(media_scale / 30).to_be_bytes());
     let mut stsd = 1u32.to_be_bytes().to_vec();
     stsd.extend_from_slice(&entry);
     let stbl = make_box(
@@ -448,7 +453,7 @@ fn styles3_upgrade_matches_visible_video_pts_after_offset_and_trim() {
     ] {
         let seen = std::cell::Cell::new(None);
         let mov = attach_still(
-            &paired_movie_with_timing(timing, edits),
+            &paired_movie_with_timing(timing, edits, 90_000, 60),
             &styles(false),
             MovieStyleLevel::Info,
             fake_thumbnail(&seen),
@@ -477,14 +482,21 @@ fn styles3_upgrade_matches_visible_video_pts_after_offset_and_trim() {
 fn styles3_texture_track_follows_video_playback_rate() {
     let still = include_bytes!("../tests/fixtures/apple_live_flat_red.heic");
     let styled = crate::texture_styles::inject_texture_styles(still, 42).unwrap();
-    for (rate, expected) in [
-        (0x8000, vec![0, 66_667]),
-        (0x18000, vec![0, 22_222, 44_444]),
+    for (scale, duration, rate, expected) in [
+        (90_000, 60, 0x8000, vec![0, 66_667]),
+        (90_000, 60, 0x18000, vec![0, 22_222, 44_444]),
+        // A 30 Hz clock merges the last two samples at 1.5x. At 600 Hz a
+        // cut at tick 27 can still round frame 3 (26 2/3) out of the edit.
+        (30, 40, 0x18000, vec![0, 22_222, 44_444]),
+        (600, 27, 0x18000, vec![0, 22_222, 44_444]),
     ] {
-        let edits = make_box(b"edts", &full_box(b"elst", 0, 0, &words(&[1, 60, 0, rate])));
+        let edits = make_box(
+            b"edts",
+            &full_box(b"elst", 0, 0, &words(&[1, duration, 0, rate])),
+        );
         let seen = std::cell::Cell::new(None);
         let mov = attach_still(
-            &paired_movie_with_timing(&[], &edits),
+            &paired_movie_with_timing(&[], &edits, scale, duration as u32),
             &styles(false),
             MovieStyleLevel::Info,
             fake_thumbnail(&seen),
@@ -509,7 +521,7 @@ fn styles3_upgrade_preserves_source_tracks_and_adds_texture_only_once() {
     .concat();
     let seen = std::cell::Cell::new(None);
     let mov = attach_still(
-        &paired_movie_with_timing(&timing, &[]),
+        &paired_movie_with_timing(&timing, &[], 90_000, 60),
         &styles(false),
         MovieStyleLevel::Full,
         fake_thumbnail(&seen),

@@ -394,11 +394,20 @@ fn video_track(moov: &[u8], movie_scale: u32) -> Result<VideoTrack, String> {
         return Err("video sample description has zero extent".into());
     }
 
-    let media_timescale = mdhd_timescale(moov, &track)?;
+    let source_scale = mdhd_timescale(moov, &track)?;
     let edits = parse_edit_list(moov, &track)?;
+    // A speed-up can squeeze distinct frames into one source tick or
+    // round the last frame onto the edit end. Map directly to microseconds
+    // for accelerated tracks, retaining finer source clocks.
+    let media_timescale = if edits.iter().any(|e| e.media_time != -1 && e.rate > 65536) {
+        source_scale.max(1_000_000)
+    } else {
+        source_scale
+    };
     let mut pts = sample_pts_units(moov, &track)?;
     pts.sort_unstable();
     let movie_ts = i128::from(movie_scale);
+    let source_ts = i128::from(source_scale);
     let media_ts = i128::from(media_timescale);
     let media_ticks = |ticks: u64| round_ratio_to_i64(i128::from(ticks) * media_ts, movie_ts);
 
@@ -420,12 +429,15 @@ fn video_track(moov: &[u8], movie_scale: u32) -> Result<VideoTrack, String> {
                 }
                 // Compare source PTS with the exact edit end, then round
                 // the movie position once, in the metadata track's clock.
-                let width = i128::from(edit.segment_duration) * media_ts * rate;
-                let offset = i128::from(cursor - start) * media_ts * rate;
+                let width = i128::from(edit.segment_duration) * source_ts * rate;
+                let offset = i128::from(cursor - start) * source_ts * rate;
                 for &time in &pts {
                     let delta = (i128::from(time) - i128::from(edit.media_time)) * movie_ts * 65536;
                     if (0..width).contains(&delta) {
-                        visible.push(round_ratio_to_i64(offset + delta, movie_ts * rate)?);
+                        visible.push(round_ratio_to_i64(
+                            (offset + delta) * media_ts,
+                            movie_ts * rate * source_ts,
+                        )?);
                     }
                 }
             }
