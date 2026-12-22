@@ -3046,12 +3046,19 @@ struct Index {
     if (details.huaweiHdr === true && normalized.outputMode === 'apple' &&
       normalized.outputContainer === 'heic' && !normalized.applePortrait) {
       await convertHuaweiHdr({
-        extractStill: async (source: string, target: string): Promise<string> =>
-          await xdremuxNative.motionExtractStill(source, target),
+        motionExtractStill: xdremuxNative.motionExtractStill,
+        attachStyleLayers: xdremuxNative.attachStyleLayers,
         copy: async (source: string, target: string): Promise<void> =>
           await this.copySandboxPath(source, target),
-        attach: async (path: string, seed: number, flags: number): Promise<string> =>
-          await xdremuxNative.attachStyleLayers(path, path, seed, flags),
+        registerTemporary: async (path: string): Promise<void> => {
+          if (queueItemId.length > 0) {
+            this.getController().registerOwnedPath(queueItemId, path);
+            await this.getController().persist();
+          }
+        },
+        removeTemporary: async (path: string): Promise<void> => {
+          try { await fileIo.unlink(path); } catch (cleanupError) {}
+        },
         inspect: async (path: string): Promise<NativePhotoDetails> => await this.inspectNativePhoto(path)
       }, inputPath, outputPath, details.motionPhoto === true, stableGrainSeed(inputPath),
         normalized.applePhotographicStyles, normalized.applePhotographicStyles3);

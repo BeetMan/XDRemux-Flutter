@@ -28,33 +28,64 @@ for (const [styles, styles3, flags] of [[false, false, 0], [true, false, 1], [fa
 const hdrCalls = [];
 const hdrBridge = {
   copy: async (...paths) => { hdrCalls.push(['copy', ...paths]); },
-  extractStill: async (...paths) => {
-    hdrCalls.push(['still', ...paths]);
+  registerTemporary: async path => { hdrCalls.push(['register', path]); },
+  removeTemporary: async path => { hdrCalls.push(['remove', path]); },
+  motionExtractStill: async (from, to) => {
+    assert.notEqual(from, to);
+    hdrCalls.push(['still', from, to]);
     return '{"success":true,"stillBytes":101}';
   },
-  attach: async (...args) => {
+  attachStyleLayers: async (...args) => {
+    // Mirror the N-API argument contract, including its distinct-path restriction.
+    assert.equal(args.length, 4);
+    const [input, output, seed, flags] = args;
+    assert.notEqual(input, output);
+    assert.equal(seed, 123);
+    assert.ok(flags === 1 || flags === 7);
     hdrCalls.push(['attach', ...args]);
     return '{"status":"attached","added":["styles-native"]}';
   },
-  inspect: async () => ({ success: true, huaweiHdr: true, applePhotographicStyles: true })
+  inspect: async path => {
+    assert.equal(path, '/stage');
+    return { success: true, huaweiHdr: true, applePhotographicStyles: true };
+  }
 };
+const extracted = '/stage.huawei-base.heic';
 for (const motion of [false, true]) {
   for (const flags of [0, 1, 7]) {
     hdrCalls.length = 0;
     await convertHuaweiHdr(hdrBridge, '/original', '/stage', motion, 123, flags !== 0, flags === 7);
-    assert.deepEqual(hdrCalls[0], [motion ? 'still' : 'copy', '/original', '/stage']);
-    assert.deepEqual(hdrCalls.slice(1), flags ? [['attach', '/stage', 123, flags]] : []);
+    if (flags === 0) {
+      assert.deepEqual(hdrCalls, [[motion ? 'still' : 'copy', '/original', '/stage']]);
+    } else if (motion) {
+      assert.deepEqual(hdrCalls, [
+        ['register', extracted], ['still', '/original', extracted],
+        ['attach', extracted, '/stage', 123, flags], ['remove', extracted]
+      ]);
+    } else {
+      assert.deepEqual(hdrCalls, [['attach', '/original', '/stage', 123, flags]]);
+    }
   }
 }
 assert.equal(hasNativeHuaweiStyleGraft('{"status":"already-complete"}'), true);
-await assert.rejects(convertHuaweiHdr({ ...hdrBridge, extractStill: async () => '{"success":false}' },
-  '/original', '/stage', true, 1, false, false), /提取失败/);
-await assert.rejects(convertHuaweiHdr({ ...hdrBridge, attach: async () => '{"status":"error","message":"graft failed"}' },
-  '/original', '/stage', false, 1, true, false), /graft failed/);
-for (const bad of [{ huaweiHdr: false }, { applePhotographicStyles: false }, { motionPhoto: true }]) {
-  await assert.rejects(convertHuaweiHdr({ ...hdrBridge, inspect: async () => ({ ...await hdrBridge.inspect(), ...bad }) },
-    '/original', '/stage', false, 1, true, false), /静帧校验失败/);
+for (const [override, expected] of [
+  [{ motionExtractStill: async () => '{"success":false}' }, /提取失败/],
+  [{ attachStyleLayers: async () => '{"status":"error","message":"graft failed"}' }, /graft failed/],
+  [{ attachStyleLayers: async () => { throw new Error('bridge failed'); } }, /bridge failed/],
+  ...[{ huaweiHdr: false }, { applePhotographicStyles: false }, { motionPhoto: true }].map(bad => [
+    { inspect: async path => ({ ...await hdrBridge.inspect(path), ...bad }) }, /静帧校验失败/
+  ])
+]) {
+  hdrCalls.length = 0;
+  await assert.rejects(convertHuaweiHdr({ ...hdrBridge, ...override }, '/original', '/stage', true, 123, true, false),
+    expected);
+  assert.deepEqual(hdrCalls[0], ['register', extracted]);
+  assert.deepEqual(hdrCalls.at(-1), ['remove', extracted]);
 }
+hdrCalls.length = 0;
+await assert.rejects(convertHuaweiHdr(hdrBridge, '/original', '/original', false, 123, true, false), /独立输出/);
+await assert.rejects(convertHuaweiHdr(hdrBridge, extracted, '/stage', true, 123, true, false), /独立输出/);
+assert.deepEqual(hdrCalls, []);
 verifyStillExtraction('{"success":true,"stillBytes":1234}');
 assert.throws(() => verifyStillExtraction('{"success":false,"errorMessage":"bad range"}'), /bad range/);
 assert.throws(() => verifyStillExtraction('{"success":true,"stillBytes":0}'), /提取失败/);
