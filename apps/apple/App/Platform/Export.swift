@@ -2,6 +2,7 @@ import SwiftUI
 import XDRemuxModel
 #if os(macOS)
 import AppKit
+import UniformTypeIdentifiers
 #endif
 
 /// Platform export controls for a finished conversion.
@@ -123,7 +124,11 @@ struct FileExportButtons: View {
         if files.count == 1 {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = primary.lastPathComponent
-            panel.allowedContentTypes = [.heic]
+            switch primary.pathExtension.lowercased() {
+            case "jpg", "jpeg": panel.allowedContentTypes = [.jpeg]
+            case "pvt": panel.allowedContentTypes = [UTType(filenameExtension: "pvt") ?? .package]
+            default: panel.allowedContentTypes = [.heic]
+            }
             panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             copy(files, to: destination.deletingLastPathComponent(), renamingFirstTo: destination.lastPathComponent)

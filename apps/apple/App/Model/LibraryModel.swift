@@ -18,24 +18,30 @@ final class LibraryModel {
             engine.setMaxConcurrency(config.maxConcurrentJobs)
             XDRemuxEngine.applyEncoderChoice(config)
             L10n.apply(config.language)
-            applyPolicies()
+            if oldValue.outputTarget != config.outputTarget ||
+                oldValue.appleLivePhotoDefaultPolicy != config.appleLivePhotoDefaultPolicy ||
+                oldValue.applePhotographicStyles != config.applePhotographicStyles ||
+                oldValue.applePhotographicStyles3 != config.applePhotographicStyles3 ||
+                oldValue.applePortrait != config.applePortrait ||
+                oldValue.oppoCompatibility != config.oppoCompatibility ||
+                oldValue.oppoCameraTail != config.oppoCameraTail || oldValue.family != config.family {
+                applyPolicies()
+            }
         }
     }
 
-    /// Re-evaluates the Huawei admission policy and plain-source Styles
-    /// rescue for every idle photo against its effective config (global
-    /// defaults overlaid with any per-photo option overrides).
     private func applyPolicies() {
-        for index in items.indices where items[index].state == .ready {
-            let effective = effectiveConfig(for: items[index])
-            items[index].policyReason = Self.policyReason(for: items[index], config: effective)
-            items[index].stylesRescue = items[index].plainSource && Self.stylesPathAvailable(effective)
+        let defaults = config
+        var updated = items
+        for index in updated.indices where !updated[index].state.isBusy && updated[index].product == nil {
+            updated[index].applyPolicy(defaults)
         }
+        items = updated
     }
 
     /// Global `config` overlaid with `item.options` (if set on the detail card).
     func effectiveConfig(for item: PhotoItem) -> ConversionConfig {
-        config.applying(item.options)
+        item.effectiveConfig(config)
     }
 
     /// The options shown on `item`'s detail card: its override, or the global defaults.
@@ -43,17 +49,6 @@ final class LibraryModel {
         item.options ?? PhotoOptions(from: config)
     }
 
-    /// The core's SDR synthesis runs only for Apple output with Styles on.
-    private static func stylesPathAvailable(_ config: ConversionConfig) -> Bool {
-        config.outputMode == .apple && (config.applePhotographicStyles || config.applePhotographicStyles3)
-    }
-
-    private static func policyReason(for item: PhotoItem, config: ConversionConfig) -> String? {
-        if case .skipped(let reason) = HuaweiPhotoPolicy.admission(item.huawei, config: config, motionPhoto: item.isMotionPhoto) {
-            return reason
-        }
-        return nil
-    }
     var selectedID: PhotoItem.ID?
     var lastError: String?
     /// Non-error message for the user (checkpoint import summary).
@@ -75,6 +70,7 @@ final class LibraryModel {
     private var convertAllTask: Task<Void, Never>?
     /// Running single-photo conversions, so each can be cancelled.
     private var conversionTasks: [PhotoItem.ID: Task<Void, Never>] = [:]
+    private var reservedOutputs = Set<String>()
     private var restoring = false
 
     init(engine: XDRemuxEngine = .shared,
@@ -126,9 +122,15 @@ final class LibraryModel {
         items = restored.records.map { record in
             var item = PhotoItem(id: record.id, sourceName: record.sourceName,
                                  inputURL: URL(fileURLWithPath: record.inputPath))
+            item.originalPaths = record.originalPaths ?? []
             item.savedToPhotos = record.savedToPhotos
             item.motionMode = record.motionMode
             item.options = record.options
+            item.appleLivePolicy = record.appleLivePhotoModeOverride
+            item.appleLiveMovieURL = record.appleLiveMoviePath.map(URL.init(fileURLWithPath:))
+            if let movie = item.appleLiveMovieURL, !FileManager.default.fileExists(atPath: movie.path) {
+                item.appleLivePairError = L("实况视频不可用，已导入静帧。")
+            }
             switch record.status {
             case .pending, .running:
                 item.state = .inspecting
@@ -169,19 +171,17 @@ final class LibraryModel {
     private var inspectionCache: InspectionCache { InspectionCache(root: directories.inspections) }
 
     private func apply(_ snapshot: InspectionSnapshot, thumbnail: CGImage?, to id: PhotoItem.ID, keepState: Bool) {
-        let baseConfig = self.config
+        let defaults = config
         update(id) { item in
-            let effective = baseConfig.applying(item.options)
+            item.admission = snapshot.admission
             item.classification = snapshot.classification
-            item.inspection = snapshot.inspection
+            item.sourceStyles = snapshot.sourceStyles
             item.details = snapshot.details
             item.motionPhoto = snapshot.motionPhoto
             item.huawei = snapshot.huawei
-            item.plainSource = snapshot.plainSource ?? false
-            item.stylesRescue = item.plainSource && Self.stylesPathAvailable(effective)
             item.thumbnail = thumbnail
+            item.applyPolicy(defaults)
             if !keepState || item.state == .inspecting { item.state = .ready }
-            item.policyReason = Self.policyReason(for: item, config: effective)
         }
     }
 
@@ -203,11 +203,25 @@ final class LibraryModel {
                 paired = p.pairedVideoURL?.path; extras = p.extraVideoURLs.map(\.path)
             case .failed(let m): status = .failed; error = m
             }
-            return QueueJournal.Record(id: item.id, sourceName: item.sourceName, inputPath: item.inputURL.path,
+            var record = QueueJournal.Record(id: item.id, sourceName: item.sourceName, inputPath: item.inputURL.path,
                                        status: status, outputPath: output, outcome: outcome, config: config,
                                        pairedVideoPath: paired, extraVideoPaths: extras, motionMode: item.motionMode,
                                        options: item.options,
                                        errorMessage: error, savedToPhotos: item.savedToPhotos)
+            record.originalPaths = item.originalPaths
+            record.appleLiveMoviePath = item.appleLiveMovieURL?.path
+            record.appleLivePhotoModeOverride = item.appleLivePolicy
+            if let product = item.product, item.hasAppleLivePair {
+                switch product.outcome.mode {
+                case "google-heic": record.appleLivePhotoMode = .googleHeic
+                case "google-jpeg": record.appleLivePhotoMode = .googleJpeg
+                default: record.appleLivePhotoMode = product.isLivePhoto ? .appleLivePhoto : .stillOnly
+                }
+            }
+            record.hdrKind = item.hdrKind
+            record.sourceStyles = item.sourceStyles
+            record.sourcePortrait = item.sourcePortrait
+            return record
         })
         do { try journalStore.save(journal.portable(home: NSHomeDirectory())) } catch { lastError = L("无法保存队列状态：\(error.localizedDescription)") }
     }
@@ -233,8 +247,10 @@ final class LibraryModel {
         items.filter { $0.isConvertible && $0.state == .ready }.count
     }
 
+    var isBatchRunning: Bool { convertAllTask != nil }
+
     var isConverting: Bool {
-        items.contains { if case .converting = $0.state { return true } else { return false } }
+        convertAllTask != nil || items.contains { if case .converting = $0.state { return true } else { return false } }
     }
 
     /// Photos with a finished output, whatever happened to it since.
@@ -274,11 +290,16 @@ final class LibraryModel {
                 continue
             }
             var item = PhotoItem(id: record.id, sourceName: record.sourceName, inputURL: copy)
+            item.originalPaths = [input.path]
             item.motionMode = record.motionMode
+            item.options = record.options
+            item.appleLivePolicy = record.appleLivePhotoModeOverride
+            if let movie = record.appleLiveMoviePath {
+                await attachMovie(URL(fileURLWithPath: movie), to: &item)
+            }
             if record.status == .succeeded, let out = record.outputPath,
-               let published = try? copyOutput(URL(fileURLWithPath: out)) {
-                item.state = .done(ConversionProduct(inputURL: copy, outputURL: published,
-                                                     outcome: record.outcome ?? ConversionOutcome(success: true), config: config))
+               let product = try? restoreOutput(URL(fileURLWithPath: out), item: item, record: record) {
+                item.state = .done(product)
                 restored += 1
             } else if record.status == .failed {
                 item.state = .failed(record.errorMessage ?? L("失败"))
@@ -298,6 +319,31 @@ final class LibraryModel {
         let journal = (try? journalStore.load()?.resolved(home: NSHomeDirectory())) ?? QueueJournal()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         return FlutterCheckpoint.from(journal: journal, config: config, appVersion: "native-\(version)").jsonl()
+    }
+
+    private func restoreOutput(_ url: URL, item: PhotoItem, record: QueueJournal.Record) throws -> ConversionProduct {
+        let parent = url.deletingLastPathComponent()
+        var settings = record.config ?? effectiveConfig(for: item)
+        settings.outputContainer = ["jpg", "jpeg"].contains(url.pathExtension.lowercased()) ? .jpeg : .heic
+        let still: URL
+        var video: URL?
+        if parent.pathExtension.lowercased() == "pvt" {
+            let bundle = try copyOutput(parent)
+            still = bundle.appendingPathComponent(url.lastPathComponent)
+            video = still.deletingPathExtension().appendingPathExtension("mov")
+        } else if record.appleLivePhotoMode == .appleLivePhoto {
+            let movie = url.deletingPathExtension().appendingPathExtension("mov")
+            still = try copyOutput(url)
+            video = try copyOutput(movie)
+        } else {
+            still = try copyOutput(url)
+        }
+        var outcome = record.outcome ?? ConversionOutcome(success: true)
+        if record.appleLivePhotoMode == .googleHeic { outcome.mode = "google-heic" }
+        if record.appleLivePhotoMode == .googleJpeg { outcome.mode = "google-jpeg" }
+        return ConversionProduct(inputURL: item.inputURL, outputURL: still,
+                                 outcome: outcome,
+                                 config: settings, pairedVideoURL: video)
     }
 
     private func copyOutput(_ url: URL) throws -> URL {
@@ -340,16 +386,57 @@ final class LibraryModel {
     func importFiles(_ urls: [URL]) async {
         isImporting = true
         defer { isImporting = false }
-        for url in urls {
+        let movies = urls.filter { $0.pathExtension.lowercased() == "mov" }
+        let photos = urls.filter { $0.pathExtension.lowercased() != "mov" }
+        if photos.isEmpty && !movies.isEmpty { notice = L("请同时选择实况照片和 MOV 视频。") }
+        for original in photos {
+            let scoped = original.startAccessingSecurityScopedResource()
+            defer { if scoped { original.stopAccessingSecurityScopedResource() } }
             do {
+                let bundle = original.pathExtension.lowercased() == "pvt"
+                let members = bundle ? try FileManager.default.contentsOfDirectory(at: original, includingPropertiesForKeys: nil) : [original]
+                guard let url = members.first(where: { !bundle || ["heic", "heif"].contains($0.pathExtension.lowercased()) }) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
                 let copy = try copyIntoInputs(url)
-                let item = PhotoItem(sourceName: url.lastPathComponent, inputURL: copy)
+                var item = PhotoItem(sourceName: url.lastPathComponent, inputURL: copy)
+                item.originalPaths = bundle ? [original.path, url.path] : [url.path]
+                if ["heic", "heif"].contains(url.pathExtension.lowercased()) {
+                    let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+                    let matches = movies.filter { $0.deletingPathExtension().lastPathComponent.lowercased() == stem }
+                    var movie = bundle ? members.first { $0.pathExtension.lowercased() == "mov" }
+                        : matches.first { $0.deletingLastPathComponent() == url.deletingLastPathComponent() } ?? matches.first
+                    if movie == nil, let discovery = try? await engine.discoverAppleLiveMovie(still: url.path),
+                       discovery.found, let path = discovery.moviePath { movie = URL(fileURLWithPath: path) }
+                    if let movie {
+                        await attachMovie(movie, to: &item)
+                    } else if bundle {
+                        item.appleLivePairError = L("实况视频不可用，已导入静帧。")
+                    }
+                    if let warning = item.appleLivePairError { notice = warning }
+                }
                 items.append(item)
                 if selectedID == nil { selectedID = item.id }
                 await inspect(item.id)
             } catch {
-                lastError = L("导入 \(url.lastPathComponent) 失败：\(error.localizedDescription)")
+                lastError = L("导入 \(original.lastPathComponent) 失败：\(error.localizedDescription)")
             }
+        }
+    }
+
+    private func attachMovie(_ movie: URL, to item: inout PhotoItem) async {
+        let scoped = movie.startAccessingSecurityScopedResource()
+        defer { if scoped { movie.stopAccessingSecurityScopedResource() } }
+        do {
+            let result = try await engine.verifyAppleLivePair(still: item.inputURL.path, movie: movie.path)
+            guard result.paired else {
+                item.appleLivePairError = result.errorMessage ?? L("实况视频不可用，已导入静帧。")
+                return
+            }
+            item.appleLiveMovieURL = try copyIntoInputs(movie)
+            item.originalPaths.append(movie.path)
+        } catch {
+            item.appleLivePairError = L("实况视频不可用，已导入静帧。")
         }
     }
 
@@ -415,8 +502,8 @@ final class LibraryModel {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let path = items[index].inputURL.path
         let url = items[index].inputURL
+        async let admission = engine.outputAdmission(path: path)
         async let classification = engine.classify(path: path)
-        async let inspection = engine.inspect(path: path)
         async let details = engine.decodedPhotoDetails(path: path)
         async let motion = engine.motionPhotoInfo(path: path)
         async let huawei = engine.huaweiPhotoInfo(path: path)
@@ -424,12 +511,14 @@ final class LibraryModel {
             ImageLoading.thumbnail(at: url, maxPixelSize: 512)
         }.value
         do {
-            let (c, rawInspection, d) = try await (classification, inspection, details)
-            let (i, plain) = await explainInspection(rawInspection, classification: c, path: path)
+            let (c, d) = try await (classification, details)
+            var styles = 0
+            if d.applePhotographicStyles == true {
+                styles = (try? await engine.verifyStyles3Output(path: path)) == true ? 3 : 2
+            }
             let m = try? await motion
             let h = await huawei
-            let snapshot = InspectionSnapshot(classification: c, inspection: i, details: d, motionPhoto: m, huawei: h,
-                                              plainSource: plain)
+            let snapshot = InspectionSnapshot(classification: c, admission: try await admission, sourceStyles: styles, details: d, motionPhoto: m, huawei: h)
             apply(snapshot, thumbnail: thumbnail, to: id, keepState: keepState)
             let cache = inspectionCache
             Task.detached(priority: .utility) { cache.store(id, snapshot: snapshot, thumbnail: thumbnail) }
@@ -443,39 +532,38 @@ final class LibraryModel {
         }
     }
 
-    /// The core answers "Failed to locate LHDR metadata block" for anything
-    /// that is not a ProXDR original: a photo from another phone, a file it
-    /// already converted, an edited copy. Say which, as the Flutter app does
-    /// at import, instead of showing the English core message. Such a photo
-    /// is a "plain source": it still converts through the Styles path.
-    private func explainInspection(_ report: ConversionReport, classification: Classification,
-                                   path: String) async -> (ConversionReport, plain: Bool) {
-        guard !report.success, let raw = report.errorMessage, raw.contains("Failed to locate LHDR") else { return (report, false) }
-        let message: String
-        if (try? await engine.verifyOutput(path: path)) == true {
-            message = L("已是转换后的 HDR 照片；如需应用新设置，请选择原始拍摄照片。")
-        } else if classification.hdrKind == nil {
-            message = L("不是 OPPO ProXDR / Ultra HDR 照片，无法转换。")
-        } else {
-            message = L("没有找到 ProXDR 的 HDR 数据，可能是编辑或再保存过的副本。")
-        }
-        return (ConversionReport(success: false, mode: report.mode, family: report.family,
-                                 edrScale: report.edrScale, gainMapMax: report.gainMapMax, errorMessage: message), true)
-    }
-
     // MARK: - Convert
 
     func convert(_ id: PhotoItem.ID) async {
-        guard let item = items.first(where: { $0.id == id }), !item.state.isBusy,
-              conversionTasks[id] == nil else { return }
-        let config = effectiveConfig(for: item)
-        let job = ConversionJob(backend: engine, scratchRoot: directories.scratch, outputRoot: outputRoot)
+        guard convertAllTask == nil, let item = items.first(where: { $0.id == id }) else { return }
+        await convert(item, config: effectiveConfig(for: item), root: outputRoot)
+    }
+
+    private func convert(_ item: PhotoItem, config: ConversionConfig, root: URL) async {
+        let id = item.id
+        guard !Task.isCancelled, !item.state.isBusy, item.isConvertible, conversionTasks[id] == nil,
+              items.contains(where: { $0.id == id && $0.state == item.state }) else { return }
+        let job = ConversionJob(backend: engine, scratchRoot: directories.scratch, outputRoot: root)
+        var protected = reservedOutputs
+        for photo in items {
+            for path in photo.originalPaths { protected.insert(URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()) }
+            for file in photo.product?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
+        }
+        let motion = item.isMotionPhoto && !item.hasAppleLivePair ? config.effectiveMotionMode(item.motionMode) : nil
+        let destination = OutputPlanner.queueDestination(
+            forInput: item.sourceName, config: config, root: root,
+            live: item.hasAppleLivePair ? config.effectiveAppleLivePhotoMode : .stillOnly,
+            motion: motion, protected: protected, exists: job.fileSystem.entryExists)
+        reservedOutputs.formUnion(destination.paths)
+        defer { reservedOutputs.subtract(destination.paths) }
         update(id) { $0.state = .converting(0); $0.savedToPhotos = false }
         let task = Task { [weak self] in
             do {
-                let mode = item.motionMode ?? config.motionPhotoDefaultMode
                 let product = try await job.run(input: item.inputURL, sourceName: item.sourceName, config: config,
-                                                motionMode: item.isMotionPhoto ? mode : nil) { fraction in
+                                                motionMode: motion,
+                                                appleLiveMovie: item.hasAppleLivePair ? item.appleLiveMovieURL : nil,
+                                                sourceStyles: item.sourceStyles,
+                                                sourcePortrait: item.sourcePortrait, plannedStill: destination.still) { [weak self] fraction in
                     Task { @MainActor [weak self] in
                         self?.update(id) {
                             // Monotonic: the core reports stage 0 between
@@ -487,10 +575,13 @@ final class LibraryModel {
                 }
                 self?.update(id) { $0.state = .done(product) }
                 self?.discardPreview(id)
-                self?.autoSaveAfterConvert(id)
+                if config.autoSaveToGallery { self?.autoSaveAfterConvert(id) }
             } catch is CancellationError {
                 // The core stopped at its next tile; scratch is gone, nothing published.
-                self?.update(id) { $0.state = .ready }
+                if let self {
+                    let defaults = self.config
+                    self.update(id) { $0.state = .ready; $0.applyPolicy(defaults) }
+                }
             } catch let error as ConversionJobError {
                 self?.update(id) { $0.state = .failed(Self.describe(error)) }
             } catch {
@@ -512,47 +603,59 @@ final class LibraryModel {
     /// `config.maxConcurrentJobs` at a time (the engine enforces the same
     /// bound on Rust calls).
     func convertAll() {
-        guard convertAllTask == nil else { return }
-        let ids = items.filter { $0.isConvertible && $0.state == .ready }.map(\.id)
-        let width = max(1, config.maxConcurrentJobs)
+        guard convertAllTask == nil, conversionTasks.isEmpty else { return }
+        let batch = items.filter { $0.isConvertible && $0.state == .ready }
+        guard !batch.isEmpty else { return }
+        let defaults = config
+        let root = outputRoot
+        let width = max(1, defaults.maxConcurrentJobs)
         convertAllTask = Task { [weak self] in
             guard let self else { return }
+            defer { convertAllTask = nil }
             await withTaskGroup(of: Void.self) { group in
-                var next = ids.makeIterator()
-                for _ in 0..<width {
-                    if let id = next.next() { group.addTask { await self.convert(id) } }
-                }
-                while await group.next() != nil {
+                for (index, item) in batch.enumerated() {
+                    if index >= width { await group.next() }
                     if Task.isCancelled { break }
-                    if let id = next.next() { group.addTask { await self.convert(id) } }
+                    let request = item.effectiveConfig(defaults)
+                    group.addTask { await self.convert(item, config: request, root: root) }
                 }
             }
-            convertAllTask = nil
-            if config.autoSaveToGallery { await saveAllToPhotos() }
+            if defaults.autoSaveToGallery {
+                await saveAllToPhotos(only: Set(batch.map(\.id)))
+            }
         }
     }
 
     /// Stops the batch: no further photos start and every running one is cancelled.
     func cancelBatch() {
         convertAllTask?.cancel()
-        convertAllTask = nil
         for task in conversionTasks.values { task.cancel() }
     }
 
     func retry(_ id: PhotoItem.ID) async {
-        update(id) { $0.state = .ready }
+        if items.first(where: { $0.id == id })?.admission == nil {
+            await inspect(id)
+        } else {
+            let defaults = config
+            update(id) { $0.state = .ready; $0.applyPolicy(defaults) }
+        }
         await convert(id)
     }
 
-    /// Back to the options with the old output gone, so the same photo can
-    /// be converted again in another mode without re-importing it.
+    /// Editing a new request leaves the published files intact.
     func reconvert(_ id: PhotoItem.ID) {
-        guard let item = items.first(where: { $0.id == id }), let product = item.product else { return }
-        for url in [product.outputURL] + [product.pairedVideoURL].compactMap({ $0 }) + product.extraVideoURLs {
+        guard items.contains(where: { $0.id == id && $0.product != nil }) else { return }
+        let defaults = config
+        update(id) { $0.state = .ready; $0.savedToPhotos = false; $0.applyPolicy(defaults) }
+        Task { await preparePreview(id) }
+    }
+
+    private func removeInputCopies(_ item: PhotoItem) {
+        // An unreadable checkpoint input can still point at the original.
+        for url in [item.inputURL, item.appleLiveMovieURL].compactMap({ $0 })
+        where url.deletingLastPathComponent().standardizedFileURL.path == directories.inputs.standardizedFileURL.path {
             try? FileManager.default.removeItem(at: url)
         }
-        update(id) { $0.state = .ready; $0.savedToPhotos = false }
-        Task { await preparePreview(id) }
     }
 
     func remove(_ id: PhotoItem.ID) {
@@ -560,7 +663,7 @@ final class LibraryModel {
         discardPreview(id)
         inspectionCache.remove(id)
         items.removeAll { $0.id == id }
-        try? FileManager.default.removeItem(at: item.inputURL)
+        removeInputCopies(item)
         if selectedID == id { selectedID = items.first?.id }
     }
 
@@ -573,7 +676,7 @@ final class LibraryModel {
     /// converts. Idempotent; the detail page calls it on appear.
     func preparePreview(_ id: PhotoItem.ID) async {
         guard let item = items.first(where: { $0.id == id }),
-              item.isConvertible, !item.plainSource, item.product == nil,
+              !item.plainSource, item.product == nil,
               item.previewState == .none, previewTasks[id] == nil else { return }
         let dir = directories.scratch.appendingPathComponent("previews", isDirectory: true)
         let output = dir.appendingPathComponent("\(id.uuidString).heic")
@@ -616,7 +719,7 @@ final class LibraryModel {
 
     func clearFinished() {
         for item in items where item.product != nil {
-            try? FileManager.default.removeItem(at: item.inputURL)
+            removeInputCopies(item)
         }
         items.removeAll { $0.product != nil }
         if let selectedID, !items.contains(where: { $0.id == selectedID }) {
@@ -639,13 +742,17 @@ final class LibraryModel {
         update(id) { $0.motionMode = mode }
     }
 
+    func setAppleLiveMode(_ mode: AppleLivePhotoDefaultPolicy?, for id: PhotoItem.ID) {
+        let defaults = config
+        update(id) { $0.appleLivePolicy = mode; $0.applyPolicy(defaults) }
+    }
+
     func setOptions(_ options: PhotoOptions?, for id: PhotoItem.ID) {
-        let baseConfig = self.config
-        update(id) { item in
-            item.options = options
-            let effective = baseConfig.applying(options)
-            item.policyReason = Self.policyReason(for: item, config: effective)
-            item.stylesRescue = item.plainSource && Self.stylesPathAvailable(effective)
+        let defaults = config
+        update(id) {
+            $0.options = options
+            if options == nil { $0.appleLivePolicy = nil; $0.motionMode = nil }
+            $0.applyPolicy(defaults)
         }
     }
 
@@ -678,8 +785,8 @@ final class LibraryModel {
     /// (like Flutter); a photo converted on its own is saved right away.
     private func autoSaveAfterConvert(_ id: PhotoItem.ID) {
         #if os(iOS)
-        guard config.autoSaveToGallery, convertAllTask == nil else { return }
-        Task { await saveAllToPhotos() }
+        guard convertAllTask == nil else { return }
+        Task { await saveAllToPhotos(only: [id]) }
         #endif
     }
 
@@ -688,12 +795,12 @@ final class LibraryModel {
     /// reported once; the photos already saved keep their mark. Returns
     /// how many were saved this pass (always 0 on macOS).
     @discardableResult
-    func saveAllToPhotos() async -> Int {
+    func saveAllToPhotos(only ids: Set<PhotoItem.ID>? = nil) async -> Int {
         var saved = 0
         #if os(iOS)
         guard !savingToPhotos else { return 0 }
         savingToPhotos = true
-        let pending = unsavedProducts
+        let pending = unsavedProducts.filter { ids?.contains($0.id) ?? true }
         saveProgress = SaveProgress(done: 0, total: pending.count)
         defer { savingToPhotos = false; saveProgress = nil }
         for item in pending {

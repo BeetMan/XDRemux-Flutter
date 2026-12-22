@@ -4,7 +4,7 @@ import XDRemuxModel
 
 /// Detail-first flow (plan §8.3): the preview, the options that apply to
 /// this photo with one "convert" button (or the HDR result and export), and
-/// what the core read about the file folded away at the end.
+/// the source metadata in separate cards.
 struct PhotoDetailView: View {
     @Bindable var model: LibraryModel
     let itemID: PhotoItem.ID
@@ -77,6 +77,7 @@ struct PhotoDetailView: View {
             }
             .navigationTitle(item.sourceName)
             #if os(iOS)
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             #endif
             // HDR before converting: the core renders the same output into
@@ -90,19 +91,24 @@ struct PhotoDetailView: View {
     // MARK: Sections
 
     /// Everything but the preview: status, then the options (the body of
-    /// the page) or the result, then the metadata folded away.
+    /// the page) or the result, then the metadata.
     @ViewBuilder
     private func sections(_ item: PhotoItem) -> some View {
         Group {
             statusSection(item)
             if item.canConfigureOptions, item.product == nil {
-                if item.isMotionPhoto { motionSection(item) }
-                optionsSection(item)
+                if item.isMotionPhoto && !item.hasAppleLivePair {
+                    motionSection(item).disabled(item.state.isBusy || model.isBatchRunning)
+                }
+                optionsSection(item).disabled(item.state.isBusy || model.isBatchRunning)
             }
             if let product = item.product {
                 ResultSection(model: model, item: item, product: product)
             }
             infoSection(item)
+            ForEach(item.details?.privateVendorBlocks ?? []) { block in
+                PrivateVendorPanel(block: block)
+            }
         }
         .groupBoxStyle(PanelGroupBoxStyle())
     }
@@ -121,59 +127,89 @@ struct PhotoDetailView: View {
                 }
             }
         case .failed(let message):
-            PanelCard {
+            PanelCard(horizontalPadding: Layout.detailHorizontalPadding) {
                 HStack {
                     Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     Spacer()
                     Button("重试") { Task { await model.retry(item.id) } }
                 }
             }
-        case .ready where !item.isConvertible:
-            PanelCard {
-                Label(item.statusText, systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
+        case .ready:
+            if !item.canConfigureOptions, let reason = item.policyReason {
+                PanelCard(horizontalPadding: Layout.detailHorizontalPadding) { policyNote(reason) }
             }
         default:
             EmptyView()
         }
     }
 
+    private func policyNote(_ reason: String) -> some View {
+        Label(L(String.LocalizationValue(reason)), systemImage: "info.circle")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func infoSection(_ item: PhotoItem) -> some View {
         GroupBox {
             DisclosureGroup(isExpanded: $showInfo) {
-                VStack(alignment: .leading, spacing: 8) {
-                    infoGrid(item)
-                    ForEach(item.details?.privateVendorBlocks ?? []) { block in
-                        PrivateVendorPanel(block: block)
-                    }
-                }
+                infoGrid(item).padding(.top, 8)
             } label: {
-                Text("照片信息")
+                Text("照片详情")
             }
             // A section header, not a link: keep the accent off the label.
             .tint(.primary)
         }
     }
 
+    private func hdrTitle(_ kind: String?) -> String {
+        switch kind {
+        case "iso": return "ISO HDR (ISO 21496-1)"
+        case "apple": return "Apple HDR Gain Map"
+        case "uhdr-jpeg": return "Ultra HDR JPEG"
+        case "lhdr": return "ProXDR (LHDR)"
+        case "uhdr": return "ProXDR (UHDR)"
+        case "unknown": return L("HDR 解析失败")
+        case nil: return L("无 (SDR)")
+        default: return L("未知 HDR 格式")
+        }
+    }
+
+    private func classificationTitle(_ status: String?) -> String? {
+        switch status {
+        case "categorized": return L("已分类")
+        case "missing-user-comment": return L("缺少拍摄模式信息")
+        case "malformed-user-comment": return L("拍摄模式信息格式错误")
+        case "unknown-flags": return L("未知拍摄模式")
+        case "unreadable-image": return L("无法读取")
+        default: return nil
+        }
+    }
+
     private func infoGrid(_ item: PhotoItem) -> some View {
             InfoGrid {
-                InfoRow("拍摄设备", deviceName(item))
-                InfoRow("尺寸", item.details?.dimensionsText)
+                InfoRow("设备机型", deviceName(item))
+                InfoRow("图像分辨率", item.details?.dimensionsText)
                 InfoRow("拍摄时间", item.details?.dateTime)
-                InfoRow("曝光", item.details?.exposureSummary)
-                InfoRow("HDR 类型", item.classification?.hdrKind?.uppercased())
+                InfoRow("镜头光圈", item.details?.fNumber)
+                InfoRow("快门速度", item.details?.exposureTime)
+                InfoRow("感光度 (ISO)", item.details?.iso)
+                InfoRow("焦距", item.details?.focalLength)
+                InfoRow("等效焦距", item.details?.focalLength35mm)
+                InfoRow("曝光补偿", item.details?.exposureBias)
+                InfoRow("HDR 格式", item.details?.success == false ? L("无法读取") : hdrTitle(item.hdrKind))
+                InfoRow("解析原因", item.details?.hdrParseError)
                 InfoRow("拍摄模式", captureModeName(item.classification?.modeKey))
-                InfoRow("分类状态", item.classification?.status)
-                if let i = item.inspection, i.success {
-                    InfoRow("EDR scale", String(format: "%.3f", i.edrScale))
-                    InfoRow("Gain map 上限", String(format: "%.3f", i.gainMapMax))
-                }
-                if item.details?.applePhotographicStyles == true { InfoRow("Apple 摄影风格", L("已包含")) }
-                if item.details?.applePortrait == true { InfoRow("Apple 人像", L("已包含")) }
+                InfoRow("分类状态", classificationTitle(item.classification?.status))
+                InfoRow("EDR 亮度倍率", item.details?.edrScale.map { String(format: "%.2f×", $0) })
+                InfoRow("最大增益 (GainMap Max)", item.details?.gainMapMax.map { String(format: "%+.2f EV", $0) })
+                if item.hasAppleLivePair { InfoRow("Apple 实况", L("已包含")) }
+                if let error = item.appleLivePairError { InfoRow("Apple 实况", error) }
+                if item.sourceStyles > 0 { InfoRow("摄影风格数据", item.sourceStyles == 3 ? L("摄影风格 3") : L("摄影风格 2")) }
                 if let m = item.motionPhoto {
                     InfoRow("动态照片", [m.sourceKind, m.durationText,
                                        m.videoWidth.flatMap { w in m.videoHeight.map { "\(w) × \($0)" } },
-                                       m.isDualStream ? L("双流") : nil,
+                                       m.isDualStream ? L("双码流") : nil,
                                        m.hasAudio == true ? L("有声音") : nil].compactMap { $0 }.joined(separator: " · "))
                 }
             }
@@ -214,17 +250,21 @@ struct PhotoDetailView: View {
     }
 
     private func motionSection(_ item: PhotoItem) -> some View {
-        GroupBox {
+        let config = model.effectiveConfig(for: item)
+        let mode = config.effectiveMotionMode(item.motionMode)
+        return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Picker("处理方式", selection: Binding(
-                    get: { item.motionMode ?? model.config.motionPhotoDefaultMode },
+                    get: { mode },
                     set: { model.setMotionMode($0, for: item.id) })) {
-                    Text("Live Photo 合成").tag(MotionPhotoMode.livePhotoPair)
+                    if config.outputContainer == .heic {
+                        Text("Live Photo 合成").tag(MotionPhotoMode.livePhotoPair)
+                    }
                     Text("仅静帧").tag(MotionPhotoMode.still)
-                    Text("静帧 + 视频").tag(MotionPhotoMode.stillAndVideo)
+                    Text("拆分静帧 + 视频").tag(MotionPhotoMode.stillAndVideo)
                 }
                 .pickerStyle(.segmented)
-                Text(motionHint(item.motionMode ?? model.config.motionPhotoDefaultMode))
+                Text(motionHint(mode))
                     .font(.caption).foregroundStyle(.secondary)
             }
         } label: {
@@ -240,15 +280,10 @@ struct PhotoDetailView: View {
         }
     }
 
-    /// Same wording as the Flutter app's settings page.
     private func stylesHint(_ options: PhotoOptions) -> LocalizedStringKey {
-        if options.applePhotographicStyles3 {
-            return "摄影风格 3 已包含摄影风格 2：色调、颜色、强度之外，还可在 Apple“照片”中调整质感（如柔肤、光晕、胶片）和颗粒，需要 iOS 27 或更高版本。"
-        }
-        if options.applePhotographicStyles {
-            return "写入摄影风格数据，可在 Apple“照片”中调整色调、颜色和强度。"
-        }
-        return "摄影风格数据让 Apple“照片”能像对 iPhone 照片一样调整色调、颜色和强度。"
+        options.applePhotographicStyles3
+            ? "包含摄影风格 2，还可调整质感（如柔肤、光晕、胶片）和颗粒。需要 iOS 27 或更高版本。"
+            : "可在 Apple“照片”中调整色调、颜色和强度。"
     }
 
     private func optionBinding<Value>(_ item: PhotoItem, _ keyPath: WritableKeyPath<PhotoOptions, Value>) -> Binding<Value> {
@@ -260,26 +295,68 @@ struct PhotoDetailView: View {
 
     private func optionsSection(_ item: PhotoItem) -> some View {
         let options = model.effectiveOptions(for: item)
+        let settings = model.effectiveConfig(for: item)
+        let live = item.hasAppleLivePair ? settings.effectiveAppleLivePhotoMode : .stillOnly
+        let showsAppleOptions = live == .appleLivePhoto || (live == .stillOnly && options.outputTarget == .appleHeic)
+        let portraitBlocked = showsAppleOptions && options.applePortrait && item.state == .ready
+            && item.policyReason != nil && item.policyReason == item.admission?.portrait
+            && item.policyReason != item.admission?.apple
         return GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("输出", selection: optionBinding(item, \.outputMode)) {
-                    Text("OPPO 兼容").tag(OutputMode.oppo)
-                    Text("Apple 标准").tag(OutputMode.apple)
+                LabeledContent("输出目标") {
+                    Picker("输出目标", selection: optionBinding(item, \.outputTarget)) {
+                        ForEach(OutputTarget.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
                 }
-                .pickerStyle(.segmented)
-
-                Text(options.outputMode == .oppo
-                     ? "兼容 OPPO / 一加相册的标准文件格式，恢复原机结构与私有尾部数据，支持后续编辑。"
-                     : "面向 Apple“照片”的兼容文件格式，不写入 OPPO 私有信息，支持继续调节摄影风格。")
-                    .font(.caption).foregroundStyle(.secondary)
-
-                if options.outputMode == .apple {
+                if item.hasAppleLivePair {
+                    LabeledContent("Apple 实况") {
+                        Picker("Apple 实况", selection: Binding(get: { settings.appleLivePhotoDefaultPolicy }, set: { model.setAppleLiveMode($0, for: item.id) })) {
+                            Text("自动（跟随输出目标）").tag(AppleLivePhotoDefaultPolicy.auto)
+                            ForEach(AppleLivePhotoMode.allCases, id: \.self) { mode in
+                                if let policy = AppleLivePhotoDefaultPolicy(rawValue: mode.rawValue) {
+                                    Text(mode.title).tag(policy)
+                                }
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                    }
+                }
+                if live == .googleJpeg || (live == .stillOnly && options.outputTarget == .hdrJpeg) {
+                    JPEGQualityControl(quality: Binding(get: { settings.jpegQuality }, set: { value in
+                        model.updateOptions(for: item.id) { $0.jpegQuality = value }
+                    }))
+                }
+                if showsAppleOptions {
+                    if XDRemuxEngine.hevcEncoders.contains("x265") || XDRemuxEngine.hevcEncoders.contains("ffmpeg") {
+                        Toggle("新建三通道增益图时使用 4:4:4", isOn: Binding(get: { settings.gainMap444 }, set: { value in
+                            model.updateOptions(for: item.id) { $0.gainMap444 = value }
+                        }))
+                    }
                     Toggle("摄影风格 2", isOn: optionBinding(item, \.applePhotographicStyles))
                         .disabled(options.applePhotographicStyles3)
-                    Toggle("摄影风格 3", isOn: optionBinding(item, \.applePhotographicStyles3))
-                    Toggle("Apple 人像数据", isOn: optionBinding(item, \.applePortrait))
-                    Text(stylesHint(options))
-                        .font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("摄影风格 3", isOn: optionBinding(item, \.applePhotographicStyles3))
+                            Text(stylesHint(options))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("人像模式", isOn: optionBinding(item, \.applePortrait))
+                            if portraitBlocked, let reason = item.policyReason {
+                                policyNote(reason)
+                            } else {
+                                Text("保留原片的景深数据，可在 Apple“照片”中调整背景虚化强度。需要带景深数据的人像原图。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                if item.state == .ready, !portraitBlocked, let reason = item.policyReason {
+                    policyNote(reason)
                 }
 
                 Button {
@@ -296,7 +373,7 @@ struct PhotoDetailView: View {
             HStack {
                 Text("转换选项")
                 Spacer()
-                if item.options != nil {
+                if item.options != nil || item.appleLivePolicy != nil || item.motionMode != nil {
                     Button("恢复默认") {
                         model.setOptions(nil, for: item.id)
                     }
@@ -339,7 +416,7 @@ struct PreviewCard: View {
     /// until inspection says what it is): a reduced SDR decode is enough,
     /// and a full decode next to the preview render would cost memory.
     private var sourceIsPlaceholder: Bool {
-        showing == .source && ((item.isConvertible && !item.plainSource) || item.state == .inspecting)
+        showing == .source && (!item.plainSource || item.state == .inspecting)
     }
     /// Whether what is on screen has HDR to show and to compare against.
     private var hasHDR: Bool { showing != .source || sourceHasHDR }
@@ -376,7 +453,7 @@ struct PreviewCard: View {
     /// Stacked layout sizes. The photo keeps its aspect ratio at the full
     /// content width, up to 70% of the visible height (never under 320pt, so
     /// a short landscape phone still shows a usable photo). The card hugs the
-    /// photo; the grey plate only shows around a panorama shorter than 120pt
+    /// photo; the background only shows around a panorama shorter than 120pt
     /// or a strip narrower than 160pt.
     static func stackedLayout(aspect: CGFloat, space: CGSize) -> (card: CGSize, photo: CGSize) {
         let width = max(space.width, 1)
@@ -452,7 +529,7 @@ struct PreviewCard: View {
     static func load(_ item: PhotoItem) async -> PhotoViewer.Loaded? {
         let url = item.product?.outputURL ?? item.previewURL ?? item.inputURL
         let isSource = item.product == nil && item.previewURL == nil
-        if isSource, (item.isConvertible && !item.plainSource) || item.state == .inspecting {
+        if isSource, !item.plainSource || item.state == .inspecting {
             return await reduced(url).map { .init(image: $0, sdrImage: nil, isHDR: false) }
         }
         var isHDR = true
@@ -467,9 +544,9 @@ struct PreviewCard: View {
         let layout = stackedSpace.map { Self.stackedLayout(aspect: aspect, space: $0) }
         ZStack {
             // In the two-column layout the column is far taller than the
-            // photo, so the grey plate would frame mostly empty space.
+            // photo, so the background would frame mostly empty space.
             RoundedRectangle(cornerRadius: Layout.cardCornerRadius)
-                .fill(.quaternary)
+                .fill(Layout.cardBackground)
                 .opacity(fillsHeight && hdrImage != nil ? 0 : 1)
             if let hdrImage {
                 let showSDR = hasHDR && comparingSDR && sdrImage != nil
@@ -633,11 +710,18 @@ struct ResultSection: View {
     let item: PhotoItem
     let product: ConversionProduct
 
+    private var outputTitle: String {
+        if product.outcome.mode == "google-heic" { return AppleLivePhotoMode.googleHeic.title }
+        if product.outcome.mode == "google-jpeg" { return AppleLivePhotoMode.googleJpeg.title }
+        if product.isLivePhoto { return L("Apple 实况") }
+        return product.config.outputTarget.title
+    }
+
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 InfoGrid {
-                    InfoRow("输出模式", product.config.outputMode == .oppo ? L("OPPO 兼容") : L("Apple 标准"))
+                    InfoRow("输出目标", outputTitle)
                     InfoRow("文件", product.outputURL.lastPathComponent, singleLine: true)
                     if let mov = product.pairedVideoURL { InfoRow("Live Photo 视频", mov.lastPathComponent, singleLine: true) }
                     if !product.extraVideoURLs.isEmpty {
@@ -645,7 +729,7 @@ struct ResultSection: View {
                     }
                     // The X6 / X7 family stays in the model for the core; like
                     // the Flutter app, it is not shown (it duplicates the HDR kind).
-                    InfoRow("来源", product.outcome.mode?.uppercased())
+                    InfoRow("来源", item.sourceFormat)
                     InfoRow("校验", L("通过（可解码 + 结构检查）"))
                 }
                 ExportButtons(model: model, item: item, product: product)
@@ -665,38 +749,40 @@ struct ResultSection: View {
     }
 }
 
-/// One brand's private info. Collapsed until the title is tapped; a second
-/// tap collapses it again. Another brand is another one of these.
 private struct PrivateVendorPanel: View {
     let block: PrivateVendorBlock
+    @State private var expanded = true
+
+    private func displayValue(_ value: String) -> String {
+        if block.brand != "apple" {
+            switch value {
+            case "烘焙边框", "有水印条目，类型未识别", "无", "未启用", "未记录名称", "有":
+                return L(String.LocalizationValue(value))
+            default: return value
+            }
+        }
+        switch value {
+        case "true": return L("是")
+        case "false": return L("否")
+        case "已检测到": return L("已检测到")
+        default: return value
+        }
+    }
 
     var body: some View {
-        DisclosureGroup {
-            // A grid rather than a fixed-width label column: the label column
-            // takes the width of the longest label, so a long one cannot
-            // spill out to the left of the others.
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                ForEach(block.rows) { row in
-                    GridRow {
-                        Text(row.label)
-                            .foregroundStyle(.secondary)
-                            .gridColumnAlignment(.trailing)
-                            // Beside a value that wraps to several lines the
-                            // label stays on the first line.
-                            .gridCellAnchor(.top)
-                        Text(row.value)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+        GroupBox {
+            DisclosureGroup(isExpanded: $expanded) {
+                InfoGrid {
+                    ForEach(block.rows) { row in
+                        InfoRow(verbatim: row.label, displayValue(row.value))
                     }
-                    .font(.callout)
                 }
+                .padding(.top, 8)
+            } label: {
+                Text(L(String.LocalizationValue(block.title)))
             }
-            .padding(.top, 4)
-        } label: {
-            Text(block.title)
-                .font(.subheadline.weight(.semibold))
+            .tint(.primary)
         }
-        .tint(.primary)
     }
 }
 

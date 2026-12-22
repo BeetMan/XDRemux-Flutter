@@ -10,17 +10,14 @@ import XDRemuxModel
 /// core and re-decoding every thumbnail. Lives under Caches: a purge just
 /// means the next launch inspects again.
 struct InspectionSnapshot: Codable, Equatable {
-    // 2: inspection failures carry the explained message, not the core's.
-    static let version = 2
+    static let version = 4
     var version = InspectionSnapshot.version
     var classification: Classification?
-    var inspection: ConversionReport?
+    var admission: OutputAdmission
+    var sourceStyles: Int
     var details: PhotoDetails?
     var motionPhoto: MotionPhotoInfo?
     var huawei: HuaweiPhotoInfo?
-    /// Not a ProXDR source (another phone's photo, a plain HEIC, a file the
-    /// app already converted): converts only through the Styles SDR path.
-    var plainSource: Bool?
 }
 
 struct InspectionCache: Sendable {

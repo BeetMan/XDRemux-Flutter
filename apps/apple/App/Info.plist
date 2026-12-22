@@ -23,6 +23,19 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Apple Live Photo</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.apple.private.live-photo-bundle</string>
+				<string>com.apple.quicktime-movie</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>JPEG image</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -63,6 +76,8 @@
 	<string>在同一局域网内与其他设备互传照片需要此权限。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>转换结果写入照片库需要此权限。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>读取所选实况照片的原图和配对视频。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

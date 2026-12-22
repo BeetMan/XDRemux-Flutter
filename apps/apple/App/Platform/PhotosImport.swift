@@ -1,15 +1,9 @@
 #if os(iOS)
+import Photos
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Photos-library import. `PhotosPicker` runs out of process, so no library
-/// permission is needed. We ask for the HEIC representation specifically:
-/// the default "compatible" transfer re-encodes to JPEG and loses the ProXDR
-/// container, which is the whole point of the app.
-///
-/// Presented from a toolbar menu item through `isPresented`, since a
-/// `PhotosPicker` button cannot sit inside a `Menu`.
 struct PhotosImportModifier: ViewModifier {
     @Binding var isPresented: Bool
     @Bindable var model: LibraryModel
@@ -18,7 +12,7 @@ struct PhotosImportModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .photosPicker(isPresented: $isPresented, selection: $selection, maxSelectionCount: 50,
-                          matching: .images, preferredItemEncoding: .current)
+                          matching: .images, preferredItemEncoding: .current, photoLibrary: .shared())
             .onChange(of: selection) { _, items in
                 guard !items.isEmpty else { return }
                 let picked = items
@@ -27,8 +21,37 @@ struct PhotosImportModifier: ViewModifier {
             }
     }
 
+    private func importLivePhoto(_ item: PhotosPickerItem) async throws -> Bool {
+        guard let id = item.itemIdentifier else { return false }
+        let access = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        guard access == .authorized || access == .limited,
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return false }
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let photo = resources.first(where: { $0.type == .photo }),
+              let movie = resources.first(where: { $0.type == .pairedVideo }) else { return false }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let still = directory.appendingPathComponent(photo.originalFilename)
+        guard ["heic", "heif"].contains(still.pathExtension.lowercased()) else { return false }
+        let video = still.deletingPathExtension().appendingPathExtension("mov")
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        let manager = PHAssetResourceManager.default()
+        try await manager.writeData(for: photo, toFile: still, options: options)
+        try await manager.writeData(for: movie, toFile: video, options: options)
+        await model.importFiles([still, video])
+        return true
+    }
+
     private func importPicked(_ items: [PhotosPickerItem]) async {
         for (index, item) in items.enumerated() {
+            if item.supportedContentTypes.contains(where: { $0.conforms(to: .livePhoto) }) {
+                do {
+                    if try await importLivePhoto(item) { continue }
+                } catch {}
+                model.notice = L("实况视频不可用，已导入静帧。")
+            }
             let hasHEIC = item.supportedContentTypes.contains { $0.conforms(to: .heic) || $0.conforms(to: .heif) }
             let hasJPEG = item.supportedContentTypes.contains { $0.conforms(to: .jpeg) }
             guard hasHEIC || hasJPEG else {
