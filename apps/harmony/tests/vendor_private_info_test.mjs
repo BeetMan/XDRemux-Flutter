@@ -76,7 +76,7 @@ const appleRows = appleMetadataRows({
   applePhotographicStyles: true,
   applePortrait: true,
   apple: {
-    version: '15',
+    version: 15,
     colorTemperature: 5200,
     aeStable: true,
     afStable: false,

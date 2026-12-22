@@ -11,7 +11,7 @@ export interface ClassificationResult {
 }
 
 export interface ApplePrivateInfo {
-  version?: string;
+  version?: number;
   colorTemperature?: number;
   aeStable?: boolean;
   afStable?: boolean;

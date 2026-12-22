@@ -108,7 +108,7 @@ export interface XiaomiPrivateReport {
 }
 
 export interface ApplePrivateInfo {
-  version?: string;
+  version?: number;
   colorTemperature?: number;
   aeStable?: boolean;
   afStable?: boolean;
@@ -412,8 +412,8 @@ export function appleMetadataRows(details: VendorPrivateSource | undefined): Ven
   if (apple === undefined) {
     return rows;
   }
-  if (apple.version !== undefined && apple.version.length > 0) {
-    rows.push({ label: 'MakerNote 版本', text: apple.version });
+  if (apple.version !== undefined && Number.isInteger(apple.version)) {
+    rows.push({ label: 'MakerNote 版本', text: String(apple.version) });
   }
   if (apple.colorTemperature !== undefined && Number.isFinite(apple.colorTemperature)) {
     rows.push({ label: '色温', text: plain(apple.colorTemperature) + ' K' });

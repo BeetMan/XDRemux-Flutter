@@ -514,7 +514,7 @@ const testV050JpegAndLivePhotoPersistenceRoundTrip = () => {
     details: {
       success: true,
       hdrKind: 'iso',
-      apple: { version: '15', hdrHeadroom: 2.1, contentIdentifier: 'cid-1' }
+      apple: { version: 15, hdrHeadroom: 2.1, contentIdentifier: 'cid-1' }
     },
     sourceStyles: 3,
     sourcePortrait: true,
@@ -556,6 +556,7 @@ const testV050JpegAndLivePhotoPersistenceRoundTrip = () => {
   assert.equal(restored.modeOverride.outputContainer, 'jpeg');
   assert.equal(restored.modeOverride.jpegQuality, 90);
   assert.equal(restored.result.outputContainer, 'jpeg');
+  assert.equal(restored.details.apple.version, 15);
   assert.equal(restored.details.apple.contentIdentifier, 'cid-1');
 };
 

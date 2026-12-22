@@ -238,7 +238,7 @@ function decodeAppleInfo(value: Object | undefined): ApplePrivateInfo {
     hdrHeadroom?: Object; hdrGain?: Object; photoIdentifier?: Object; contentIdentifier?: Object;
   };
   const apple: ApplePrivateInfo = {};
-  if (raw.version !== undefined) apple.version = requiredString(raw.version, 'details.apple.version', true);
+  if (raw.version !== undefined) apple.version = requiredNumber(raw.version, 'details.apple.version');
   if (raw.colorTemperature !== undefined) apple.colorTemperature = requiredNumber(raw.colorTemperature, 'details.apple.colorTemperature');
   if (raw.aeStable !== undefined) apple.aeStable = requiredBoolean(raw.aeStable, 'details.apple.aeStable');
   if (raw.afStable !== undefined) apple.afStable = requiredBoolean(raw.afStable, 'details.apple.afStable');
