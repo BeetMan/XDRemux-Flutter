@@ -723,6 +723,14 @@ pub(crate) fn mdhd_timescale(moov: &[u8], track: &MovBox) -> Result<u32, String>
 /// Sample presentation times (seconds) of a track from stts+ctts.
 pub(crate) fn sample_pts_seconds(moov: &[u8], track: &MovBox) -> Result<Vec<f64>, String> {
     let timescale = mdhd_timescale(moov, track)?;
+    Ok(sample_pts_units(moov, track)?
+        .into_iter()
+        .map(|pts| pts as f64 / timescale as f64)
+        .collect())
+}
+
+/// Presentation times before edits, in the track's media timescale.
+pub(crate) fn sample_pts_units(moov: &[u8], track: &MovBox) -> Result<Vec<i64>, String> {
     let mdia = direct_child(moov, track, b"mdia")?;
     let minf = direct_child(moov, &mdia, b"minf")?;
     let stbl = direct_child(moov, &minf, b"stbl")?;
@@ -799,7 +807,7 @@ pub(crate) fn sample_pts_seconds(moov: &[u8], track: &MovBox) -> Result<Vec<f64>
     Ok(dts
         .iter()
         .zip(offsets.iter())
-        .map(|(&d, &o)| (d as i64 + o) as f64 / timescale as f64)
+        .map(|(&d, &o)| d as i64 + o)
         .collect())
 }
 

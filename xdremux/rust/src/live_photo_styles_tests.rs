@@ -1,5 +1,7 @@
 use super::*;
 use crate::linear_thumbnail::MovieLinearThumbnail;
+use crate::live_photo::sample_pts_seconds;
+use crate::motion_photo_export::media_pts_to_movie_timeline_us;
 
 const CID: &str = "01234567-89AB-4DEF-8DEF-0123456789AB";
 
@@ -20,10 +22,10 @@ fn styles(texture: bool) -> StillStyles {
 
 /// Paired MOV with an audio-less 3-frame portrait (90° matrix) video track.
 fn paired_movie() -> Vec<u8> {
-    paired_movie_with_timing(&[])
+    paired_movie_with_timing(&[], &[])
 }
 
-fn paired_movie_with_timing(timing: &[u8]) -> Vec<u8> {
+fn paired_movie_with_timing(timing: &[u8], edits: &[u8]) -> Vec<u8> {
     let mut mvhd = Vec::new();
     for v in [0u32, 0, 600, 60, 0x0001_0000] {
         mvhd.extend_from_slice(&v.to_be_bytes());
@@ -66,7 +68,7 @@ fn paired_movie_with_timing(timing: &[u8]) -> Vec<u8> {
     );
     let minf = make_box(b"minf", &stbl);
     let mdia = make_box(b"mdia", &[mdhd, hdlr, minf].concat());
-    let trak = make_box(b"trak", &[tkhd, mdia].concat());
+    let trak = make_box(b"trak", &[tkhd, edits.to_vec(), mdia].concat());
     let moov = make_box(b"moov", &[mvhd, trak].concat());
     let mut source = make_box(b"ftyp", b"qt  \0\0\0\0qt  ");
     source.extend_from_slice(&make_box(b"mdat", b"VIDEO-SAMPLES"));
@@ -416,15 +418,64 @@ fn full_level_without_texture_skips_texture_track() {
     assert!(!contains(moov, b"texturestyle"));
 }
 
+fn words(values: &[i32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_be_bytes()).collect()
+}
+
+fn movie_pts_us(moov: &[u8], track: &MovBox) -> Vec<i64> {
+    let mut pts: Vec<_> = sample_pts_units(moov, track)
+        .unwrap()
+        .into_iter()
+        .filter_map(|time| media_pts_to_movie_timeline_us(moov, track, time.into()).unwrap())
+        .collect();
+    pts.sort_unstable();
+    pts
+}
+
+#[test]
+fn styles3_upgrade_matches_visible_video_pts_after_offset_and_trim() {
+    let still = include_bytes!("../tests/fixtures/apple_live_flat_red.heic");
+    let styled = crate::texture_styles::inject_texture_styles(still, 42).unwrap();
+    let offset = full_box(b"ctts", 0, 0, &words(&[1, 3, 1800]));
+    let trim = make_box(
+        b"edts",
+        &full_box(b"elst", 0, 0, &words(&[2, 20, -1, 65536, 40, 3000, 65536])),
+    );
+    for (timing, edits, expected) in [
+        (&offset[..], &[][..], vec![20_000, 53_333, 86_667]),
+        (&[][..], &trim[..], vec![33_333, 66_667]),
+        (&offset[..], &trim[..], vec![53_333, 86_667]),
+    ] {
+        let seen = std::cell::Cell::new(None);
+        let mov = attach_still(
+            &paired_movie_with_timing(timing, edits),
+            &styles(false),
+            MovieStyleLevel::Info,
+            fake_thumbnail(&seen),
+        )
+        .unwrap();
+        let upgraded = complete_style_tracks(&mov, &styled, MovieStyleLevel::Full)
+            .unwrap()
+            .unwrap();
+        let moov = moov_of(&upgraded);
+        let tracks = traks(moov);
+        let texture = tracks.last().unwrap();
+        assert!(contains(
+            &moov[texture.offset..texture.end()],
+            TEXTURESTYLE_INFO_KEY
+        ));
+        assert_eq!(movie_pts_us(moov, &tracks[0]), expected);
+        assert_eq!(movie_pts_us(moov, texture), expected);
+        assert_eq!(
+            sample_pts_units(moov, texture).unwrap().len(),
+            expected.len()
+        );
+    }
+}
+
 #[test]
 fn styles3_upgrade_preserves_source_tracks_and_adds_texture_only_once() {
     // Native iPhone MOVs use a negative ctts v0 offset for B frames.
-    let words = |values: &[i32]| {
-        values
-            .iter()
-            .flat_map(|v| v.to_be_bytes())
-            .collect::<Vec<_>>()
-    };
     let timing = [
         full_box(b"ctts", 0, 0, &words(&[3, 1, 0, 1, 3000, 1, -3000])),
         full_box(b"cslg", 0, 0, &words(&[3000, -3000, 3000, 0, 9000])),
@@ -432,7 +483,7 @@ fn styles3_upgrade_preserves_source_tracks_and_adds_texture_only_once() {
     .concat();
     let seen = std::cell::Cell::new(None);
     let mov = attach_still(
-        &paired_movie_with_timing(&timing),
+        &paired_movie_with_timing(&timing, &[]),
         &styles(false),
         MovieStyleLevel::Full,
         fake_thumbnail(&seen),

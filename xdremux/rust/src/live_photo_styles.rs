@@ -26,8 +26,9 @@
 
 use crate::live_photo::{
     direct_child, full_box, handler_type, make_box, mdhd_timescale, movie_timescale,
-    sample_pts_seconds, scan_boxes, track_id, MovBox, QUICKTIME_EPOCH_OFFSET,
+    sample_pts_units, scan_boxes, track_id, MovBox, QUICKTIME_EPOCH_OFFSET,
 };
+use crate::motion_photo_export::{parse_edit_list, round_ratio_to_i64};
 use crate::styles_attach::{find_item, item_payload_bytes, STYLES_URI};
 use crate::styles_bplist::BplistWriter;
 use crate::texture_styles::TEXTURE_STYLES_URI;
@@ -342,7 +343,7 @@ impl VideoTrack {
     }
 }
 
-fn video_track(moov: &[u8]) -> Result<VideoTrack, String> {
+fn video_track(moov: &[u8], movie_scale: u32) -> Result<VideoTrack, String> {
     let root = MovBox {
         offset: 0,
         size: moov.len(),
@@ -394,62 +395,45 @@ fn video_track(moov: &[u8]) -> Result<VideoTrack, String> {
     }
 
     let media_timescale = mdhd_timescale(moov, &track)?;
-    let mdhd = direct_child(moov, &mdia, b"mdhd")?;
-    let media_duration = if moov[mdhd.payload_offset()] == 1 {
-        let at = mdhd.payload_offset() + 24;
-        u64::from_be_bytes(moov[at..at + 8].try_into().unwrap())
-    } else {
-        let at = mdhd.payload_offset() + 16;
-        u32::from_be_bytes(moov[at..at + 4].try_into().unwrap()) as u64
-    };
-    let mut pts: Vec<i64> = sample_pts_seconds(moov, &track)?
-        .into_iter()
-        .map(|s| (s * media_timescale as f64).round() as i64)
-        .collect();
+    let edits = parse_edit_list(moov, &track)?;
+    let mut pts = sample_pts_units(moov, &track)?;
     pts.sort_unstable();
+    let movie_ts = i128::from(movie_scale);
+    let media_ts = i128::from(media_timescale);
+    let media_ticks = |ticks: u64| round_ratio_to_i64(i128::from(ticks) * media_ts, movie_ts);
+
+    // Preserve leading empty edits in edts. Flatten the remaining edits into
+    // presentation order so the metadata excludes video preroll and tail cuts.
+    let mut start = 0;
+    if !edits.is_empty() {
+        let mut cursor = 0;
+        let mut visible = Vec::new();
+        for edit in edits {
+            if edit.media_time == -1 {
+                if cursor == start {
+                    start += edit.segment_duration;
+                }
+            } else {
+                let offset = media_ticks(cursor - start)?;
+                for &time in &pts {
+                    if let Some(delta) = edit.media_delta(i128::from(time), movie_ts, media_ts)? {
+                        visible.push(offset + delta as i64);
+                    }
+                }
+            }
+            cursor += edit.segment_duration;
+        }
+        pts = visible;
+    }
+
+    let first = *pts.first().ok_or("video edits contain no visible frames")?;
+    let first_frame_offset = u32::try_from(first).map_err(|_| "invalid first video PTS")?;
+    let end = media_ticks(duration.saturating_sub(start))?;
     let mut durations: Vec<u32> = pts
         .windows(2)
         .map(|w| (w[1] - w[0]).max(1) as u32)
         .collect();
-    let tail = (media_duration as i64 - pts[pts.len() - 1])
-        .max(durations.last().map(|&d| d as i64).unwrap_or(1))
-        .max(1);
-    durations.push(tail as u32);
-
-    let mut start = 0u64;
-    if let Ok(edts) = direct_child(moov, &track, b"edts") {
-        if let Ok(elst) = direct_child(moov, &edts, b"elst") {
-            let v1 = moov[elst.payload_offset()] == 1;
-            let count = u32::from_be_bytes(
-                moov[elst.payload_offset() + 4..elst.payload_offset() + 8]
-                    .try_into()
-                    .unwrap(),
-            ) as usize;
-            let entry_size = if v1 { 20 } else { 12 };
-            let mut at = elst.payload_offset() + 8;
-            for _ in 0..count {
-                if at + entry_size > elst.end() {
-                    break;
-                }
-                let (dur, media_time) = if v1 {
-                    (
-                        u64::from_be_bytes(moov[at..at + 8].try_into().unwrap()),
-                        i64::from_be_bytes(moov[at + 8..at + 16].try_into().unwrap()),
-                    )
-                } else {
-                    (
-                        u32::from_be_bytes(moov[at..at + 4].try_into().unwrap()) as u64,
-                        i32::from_be_bytes(moov[at + 4..at + 8].try_into().unwrap()) as i64,
-                    )
-                };
-                if media_time != -1 {
-                    break;
-                }
-                start += dur;
-                at += entry_size;
-            }
-        }
-    }
+    durations.push((end - pts[pts.len() - 1]).max(1) as u32);
 
     Ok(VideoTrack {
         id,
@@ -460,7 +444,7 @@ fn video_track(moov: &[u8]) -> Result<VideoTrack, String> {
         media_timescale,
         durations,
         start,
-        first_frame_offset: 0,
+        first_frame_offset,
     })
 }
 
@@ -1304,7 +1288,7 @@ fn append_companions(
     let moov_box = *moov_boxes[0];
     let moov = &mov[moov_box.offset..moov_box.end()];
     let (movie_scale, _) = movie_timescale(moov)?;
-    let mut video = video_track(moov)?;
+    let mut video = video_track(moov, movie_scale)?;
     let root = MovBox {
         offset: 0,
         size: moov.len(),
