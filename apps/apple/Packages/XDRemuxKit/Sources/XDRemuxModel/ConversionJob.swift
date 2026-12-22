@@ -363,6 +363,11 @@ public struct ConversionJob: Sendable {
                 throw ConversionJobError.verificationFailed
             }
             outcome = ConversionOutcome(success: true, mode: target)
+        } else if mode == .appleLivePhoto && !config.needsAppleLiveEdits {
+            // Pairing validates the identifiers. A verified SDR Live Photo
+            // can be packaged without creating a synthetic gain map.
+            try FileManager.default.copyItem(at: input, to: temp)
+            outcome = ConversionOutcome(success: true, mode: "apple-live")
         } else if let pipeline = backend as? PipelineBackend {
             // One core call does convert + verify + Styles 3 (pipeline.rs).
             let result = try await pipeline.runPipeline(input: input.path, output: temp.path,

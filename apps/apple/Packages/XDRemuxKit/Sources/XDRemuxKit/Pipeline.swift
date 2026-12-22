@@ -32,7 +32,7 @@ public struct OutputAdmission: Codable, Equatable, Sendable {
 
     public func reason(for config: ConversionConfig, liveMode: AppleLivePhotoMode = .stillOnly) -> String? {
         if let unusable { return unusable }
-        if liveMode == .googleHeic { return nil }
+        if liveMode == .googleHeic || (liveMode == .appleLivePhoto && !config.needsAppleLiveEdits) { return nil }
         if liveMode == .googleJpeg { return jpeg }
         switch config.outputTarget {
         case .oppoHeic: return config.oppoCompatibility == .off ? apple : oppo

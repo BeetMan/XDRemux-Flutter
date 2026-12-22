@@ -83,6 +83,29 @@ final class AppleOutputTests: XCTestCase {
         }
     }
 
+    func testUneditedLivePhotoUsesOriginalStill() async throws {
+        let admission = try JSONDecoder().decode(OutputAdmission.self, from: Data(#"{"apple":"no gain map","styles3":"no style support"}"#.utf8))
+        var settings = ConversionConfig()
+        settings.outputTarget = .appleHeic
+        XCTAssertNil(admission.reason(for: settings, liveMode: .appleLivePhoto))
+        XCTAssertNotNil(admission.reason(for: settings))
+        settings.applePhotographicStyles3 = true
+        XCTAssertNotNil(admission.reason(for: settings, liveMode: .appleLivePhoto))
+        settings.applePhotographicStyles3 = false
+        settings.livePhotoBundle = false
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = XDRemuxEngine()
+        let still = try sample("IMG_3715.HEIC")
+        let movie = try sample("IMG_3715.mov")
+        let job = ConversionJob(backend: engine, scratchRoot: root, outputRoot: root)
+        let product = try await job.run(input: still, config: settings, appleLiveMovie: movie)
+        XCTAssertEqual(try Data(contentsOf: product.outputURL), try Data(contentsOf: still))
+        let paired = try XCTUnwrap(product.pairedVideoURL)
+        let result = try await engine.verifyAppleLivePair(still: product.outputURL.path, movie: paired.path)
+        XCTAssertTrue(result.paired)
+    }
+
     func testJPEGQuality() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

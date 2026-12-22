@@ -195,6 +195,11 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         }
     }
 
+    /// Check after removing the layers already present on the source.
+    public var needsAppleLiveEdits: Bool {
+        applePhotographicStyles || applePhotographicStyles3 || applePortrait
+    }
+
     public func livePhotoRequest(mode: AppleLivePhotoMode, sourceStyles: Int, sourcePortrait: Bool) -> Self {
         var request = self
         switch mode {
