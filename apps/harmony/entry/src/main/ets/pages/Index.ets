@@ -1,4 +1,4 @@
-import { Available, zlib } from '@kit.BasicServicesKit';
+import { Available } from '@kit.BasicServicesKit';
 import {
   ChipGroup, ChipSize, ColorMetrics, FrameCallback, LengthMetrics, SymbolGlyphModifier, UIContext, uiMaterial, window
 } from '@kit.ArkUI';
@@ -165,13 +165,13 @@ import {
 } from '../queue/LivePhotoBundleZip';
 import type { LivePhotoBundleFile, LivePhotoBundleReport } from '../queue/LivePhotoBundleZip';
 import { TransferPanel } from '../transfer/TransferPanel';
-import { isLivePhotoZipName, validateLivePhotoBundleEntries } from '../transfer/TransferInbox';
+import { isLivePhotoZipName } from '../transfer/TransferInbox';
+import { unpackLivePhotoBundle } from '../transfer/LivePhotoImport';
 import type { LivePhotoBundleParts } from '../transfer/TransferInbox';
 import { LicensePanel } from '../settings/LicensePanel';
 import type { TransferSendRequest, TransferSendSource } from '../transfer/TransferPanel';
-import { ps3OptionsFor, stableGrainSeed } from '../queue/Ps3Model';
-import { convertHuaweiPortrait, hasNativeHuaweiStyleGraft, livePhotoStylesCompatible,
-  mergeHuaweiInspection, verifyStillExtraction } from '../queue/HuaweiPhotoModel';
+import { stableGrainSeed } from '../queue/Ps3Model';
+import { convertHuaweiHdr, convertHuaweiPortrait, livePhotoStylesCompatible, mergeHuaweiInspection } from '../queue/HuaweiPhotoModel';
 import { HarmonyGalleryLibrary } from '../gallery/HarmonyGalleryLibrary';
 import {
   GALLERY_LIBRARY_DIRECTORY,
@@ -3043,6 +3043,21 @@ struct Index {
         gainMapMax: 0, errorMessage: null };
     }
 
+    if (details.huaweiHdr === true && normalized.outputMode === 'apple' &&
+      normalized.outputContainer === 'heic' && !normalized.applePortrait) {
+      await convertHuaweiHdr({
+        extractStill: async (source: string, target: string): Promise<string> =>
+          await xdremuxNative.motionExtractStill(source, target),
+        copy: async (source: string, target: string): Promise<void> =>
+          await this.copySandboxPath(source, target),
+        attach: async (path: string, seed: number, flags: number): Promise<string> =>
+          await xdremuxNative.attachStyleLayers(path, path, seed, flags),
+        inspect: async (path: string): Promise<NativePhotoDetails> => await this.inspectNativePhoto(path)
+      }, inputPath, outputPath, details.motionPhoto === true, stableGrainSeed(inputPath),
+        normalized.applePhotographicStyles, normalized.applePhotographicStyles3);
+      return { success: true, mode: 'apple', family: 'huawei', edrScale: details.edrScale ?? 0,
+        gainMapMax: details.gainMapMax ?? 0, errorMessage: null };
+    }
     const report: NativePipelineResult = decodePipelineResult(
       await xdremuxNative.convertPipeline(
         inputPath,
@@ -3232,10 +3247,7 @@ struct Index {
       await fileIo.copyFile(sourceFd, zipPath);
       await fileIo.close(sourceFd);
       sourceFd = -1;
-      await zlib.decompressFile(zipPath, extractDir, {});
-      const entries: Array<string> = fileIo.listFileSync(extractDir, { recursion: true })
-        .map((entry: string): string => entry.startsWith('/') ? entry.substring(1) : entry);
-      const parts: LivePhotoBundleParts = validateLivePhotoBundleEntries(zipDisplayName, entries);
+      const parts: LivePhotoBundleParts = await unpackLivePhotoBundle(zipPath, zipDisplayName, extractDir);
       const bundleName: string = parts.directory;
       const stillPath: string = extractDir + '/' + bundleName + '/' + parts.still;
       const moviePath: string = extractDir + '/' + bundleName + '/' + parts.movie;
@@ -3360,7 +3372,6 @@ struct Index {
   ): Promise<QueueResult> {
     let temporaryPath: string = '';
     let finalPath: string = '';
-    let intermediatePath: string = '';
     let tempCacheDir: string = '';
     let handle: number = 0;
     let timer: number = -1;
@@ -3435,32 +3446,10 @@ struct Index {
 
       if (effectiveLiveMode === 'googleHeic' || effectiveLiveMode === 'googleJpeg') {
         const googleTarget: string = effectiveLiveMode === 'googleJpeg' ? 'google-jpeg' : 'google-heic';
-        let stillForExport: string = item.inputPath;
-        if (admission.stillNeedsConversion) {
-          const stagePaths: Array<string> = this.nextOutputPaths(item.id + '-base', '.heic');
-          intermediatePath = stagePaths[1];
-          controller.registerOwnedPath(item.id, intermediatePath);
-          await controller.persist();
-          const baseSettings: NativeSettings = normalizeSettings({
-            outputMode: 'apple',
-            oppoCompat: 0,
-            oppoCameraTail: 0,
-            applePhotographicStyles: false,
-            applePhotographicStyles3: false,
-            applePortrait: false,
-            outputContainer: 'heic',
-            jpegQuality: effectiveSettings.jpegQuality,
-            appleLivePhotoDefaultPolicy: effectiveSettings.appleLivePhotoDefaultPolicy
-          });
-          await this.convertPhotoWithCapabilities(
-            item.inputPath, intermediatePath, baseSettings, handle, details, item.id
-          );
-          stillForExport = intermediatePath;
-        }
         controller.checkCancellation(item.id);
         const googleExport: NativeGoogleMotionExportResult = decodeGoogleMotionExportResult(
           await xdremuxNative.exportGoogleMotionPhoto(
-            stillForExport,
+            item.inputPath,
             moviePath,
             temporaryPath,
             googleTarget,
@@ -3556,7 +3545,7 @@ struct Index {
         conversion: conversion
       };
     } catch (error) {
-      const cleanupPaths: Array<string> = [temporaryPath, finalPath, intermediatePath].filter(
+      const cleanupPaths: Array<string> = [temporaryPath, finalPath].filter(
         (path: string): boolean => path.length > 0
       );
       if (this.queueSandbox !== undefined && cleanupPaths.length > 0) {
@@ -3568,9 +3557,6 @@ struct Index {
     } finally {
       if (timer >= 0) {
         clearInterval(timer);
-      }
-      if (intermediatePath.length > 0) {
-        try { await fileIo.unlink(intermediatePath); } catch (cleanupError) {}
       }
       if (tempCacheDir.length > 0) {
         try {
@@ -7141,7 +7127,7 @@ struct Index {
           Text(this.galleryDetails?.huaweiPortraitReady === true
             ? '华为人像 → Apple 人像；可在同一张照片上附加摄影风格。'
             : this.galleryDetails?.huaweiHdr === true
-            ? '华为 HDR 已兼容 Apple；可保存新图或附加摄影风格。'
+            ? '华为 HDR 可直接在 Apple 照片中显示，可提取动态照片静帧或附加摄影风格。'
             : this.gallerySupportsApplePhotoData()
             ? (this.gallerySupportsNativeConversion()
               ? '本图可使用 Apple 标准 HEIC 输出及摄影数据选项。'

@@ -10,6 +10,14 @@
 export const PVT_METADATA_FILE: string = 'metadata.plist';
 export const PVT_ZIP_MAX_BYTES: number = 0xFFFFFFFE;
 
+export function checkLivePhotoExtractSize(originalBytes: number, freeBytes: number): void {
+  if (!Number.isSafeInteger(originalBytes) || originalBytes <= 0 || originalBytes > PVT_ZIP_MAX_BYTES) {
+    throw new Error('.pvt 包解压大小无效或超过 4 GiB');
+  }
+  // The extracted pair and its imported copy may coexist until import completes.
+  if (originalBytes * 2 > freeBytes) throw new Error('空间不足，无法解压并导入实况照片');
+}
+
 export interface StoredZipEntry {
   name: string;
   data: Uint8Array;

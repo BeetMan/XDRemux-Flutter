@@ -85,17 +85,6 @@ export function evaluatePlanAdmission(
     };
   }
 
-  if (plan.policy !== undefined && plan.policy.admitted === false) {
-    return {
-      admitted: false,
-      refusalKind: 'request',
-      reason: plan.policy.reason !== undefined && plan.policy.reason !== null && plan.policy.reason.length > 0
-        ? plan.policy.reason
-        : '华为 HDR 原生兼容 Apple 照片，无需转换',
-      stillNeedsConversion: false
-    };
-  }
-
   const paired: boolean = options?.hasVerifiedAppleLivePair === true;
   const effectiveLiveMode: AppleLivePhotoMode = effectiveAppleLivePhotoMode(
     settings,
@@ -112,19 +101,33 @@ export function evaluatePlanAdmission(
     };
   }
 
-  // Huawei portrait uses the dedicated portrait remuxer rather than the generic HDR pipeline.
-  if (plan.huawei?.portraitReady === true && settings.outputMode === 'apple' && settings.applePortrait) {
-    return { admitted: true, reason: '', stillNeedsConversion: true };
+  const heic = settings.outputContainer === 'heic';
+  const wantsLayers = settings.applePhotographicStyles || settings.applePhotographicStyles3 ||
+    settings.applePortrait;
+  // Both Google exporters take the original, verified pair. JPEG also needs a real HDR gain map.
+  if (paired && (effectiveLiveMode === 'googleHeic' ||
+    (effectiveLiveMode === 'googleJpeg' && convertible) ||
+    (effectiveLiveMode === 'appleLivePhoto' && (plan.requestSatisfied === true || !wantsLayers)))) {
+    return { admitted: true, reason: '', stillNeedsConversion: false };
   }
 
-  if (paired && hdrKind === 'iso' && effectiveLiveMode !== 'stillOnly') {
-    // Google HEIC can encapsulate the original still. JPEG always requires a usable gain map.
-    if (effectiveLiveMode === 'googleHeic' || (effectiveLiveMode === 'googleJpeg' && convertible)) {
-      return { admitted: true, reason: '', stillNeedsConversion: false };
-    }
-    if (effectiveLiveMode === 'appleLivePhoto' && plan.requestSatisfied === true) {
-      return { admitted: true, reason: '', stillNeedsConversion: false };
-    }
+  if (plan.policy !== undefined && plan.policy.admitted === false) {
+    return {
+      admitted: false,
+      refusalKind: 'request',
+      reason: plan.policy.reason !== undefined && plan.policy.reason !== null && plan.policy.reason.length > 0
+        ? plan.policy.reason
+        : '华为 HDR 原生兼容 Apple 照片，无需转换',
+      stillNeedsConversion: false
+    };
+  }
+
+  // Huawei portraits and HDR stills have dedicated lossless paths.
+  if (heic && settings.outputMode === 'apple' &&
+    ((plan.huawei?.portraitReady === true && settings.applePortrait) ||
+      (plan.huawei?.isHdr === true && !settings.applePortrait &&
+        (plan.isMotionPhoto === true || settings.applePhotographicStyles || settings.applePhotographicStyles3)))) {
+    return { admitted: true, reason: '', stillNeedsConversion: true };
   }
 
   if (!convertible) {

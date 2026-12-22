@@ -5,7 +5,7 @@
 // runs, inbox previews, Live Photo pairing (.pvt.zip unpack, loose HEIC + MOV),
 // and saving to the local gallery or the system Photos library.
 import { common } from '@kit.AbilityKit';
-import { deviceInfo, zlib } from '@kit.BasicServicesKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences, uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -23,9 +23,9 @@ import {
   cleanTransferDeviceName,
   groupTransferInbox,
   parseTransferAddress,
-  transferScanTargets,
-  validateLivePhotoBundleEntries
+  transferScanTargets
 } from './TransferInbox';
+import { unpackLivePhotoBundle } from './LivePhotoImport';
 import type { LivePhotoBundleParts, TransferInboxEntry, TransferScanTarget } from './TransferInbox';
 
 export interface TransferSendSource {
@@ -647,18 +647,21 @@ export struct TransferPanel {
 
   private async unpackLiveZip(receipt: TransferReceipt): Promise<NamedFile[]> {
     const directory: string = this.workDirectory('unpack');
-    const zipPath: string = await this.copyReceipt(receipt, directory);
-    const out: string = directory + '/out';
-    await this.ensureDirectory(out);
-    await zlib.decompressFile(zipPath, out, {});
-    const entries: Array<string> = fileIo.listFileSync(out, { recursion: true })
-      .map((entry: string): string => entry.replace(/^\/+/, ''));
-    const parts: LivePhotoBundleParts = validateLivePhotoBundleEntries(receipt.name, entries);
-    const bundle: string = out + '/' + parts.directory;
-    return [
-      { path: bundle + '/' + parts.still, name: parts.still },
-      { path: bundle + '/' + parts.movie, name: parts.movie }
-    ];
+    try {
+      const zipPath: string = await this.copyReceipt(receipt, directory);
+      const out: string = directory + '/out';
+      await this.ensureDirectory(out);
+      const parts: LivePhotoBundleParts = await unpackLivePhotoBundle(zipPath, receipt.name, out);
+      const bundle: string = out + '/' + parts.directory;
+      await fileIo.unlink(zipPath);
+      return [
+        { path: bundle + '/' + parts.still, name: parts.still },
+        { path: bundle + '/' + parts.movie, name: parts.movie }
+      ];
+    } catch (error) {
+      try { await fileIo.rmdir(directory); } catch (cleanupError) {}
+      throw new Error(this.errorText(error));
+    }
   }
 
   /** Files that make up an inbox row, copied out of the inbox: still first. */

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mergeHuaweiInspection, convertHuaweiPortrait, hasNativeHuaweiStyleGraft, livePhotoStylesCompatible, verifyStillExtraction } from '../entry/src/main/ets/queue/HuaweiPhotoModel.ts';
+import { mergeHuaweiInspection, convertHuaweiHdr, convertHuaweiPortrait, hasNativeHuaweiStyleGraft, livePhotoStylesCompatible, verifyStillExtraction } from '../entry/src/main/ets/queue/HuaweiPhotoModel.ts';
 import { QueueController } from '../entry/src/main/ets/queue/QueueController.ts';
 import { serializeQueueSnapshot, decodeQueueSnapshot } from '../entry/src/main/ets/queue/QueuePersistence.ts';
 
@@ -24,6 +24,36 @@ for (const [styles, styles3, flags] of [[false, false, 0], [true, false, 1], [fa
   assert.deepEqual(calls.slice(0, 2), [['remux', '/original', '/base'], ['verify', '/base']]);
   if (flags) assert.deepEqual(calls.slice(2), [['attach', '/base', '/styled', 123, flags], ['verify', '/styled']]);
   else assert.equal(calls.length, 2);
+}
+const hdrCalls = [];
+const hdrBridge = {
+  copy: async (...paths) => { hdrCalls.push(['copy', ...paths]); },
+  extractStill: async (...paths) => {
+    hdrCalls.push(['still', ...paths]);
+    return '{"success":true,"stillBytes":101}';
+  },
+  attach: async (...args) => {
+    hdrCalls.push(['attach', ...args]);
+    return '{"status":"attached","added":["styles-native"]}';
+  },
+  inspect: async () => ({ success: true, huaweiHdr: true, applePhotographicStyles: true })
+};
+for (const motion of [false, true]) {
+  for (const flags of [0, 1, 7]) {
+    hdrCalls.length = 0;
+    await convertHuaweiHdr(hdrBridge, '/original', '/stage', motion, 123, flags !== 0, flags === 7);
+    assert.deepEqual(hdrCalls[0], [motion ? 'still' : 'copy', '/original', '/stage']);
+    assert.deepEqual(hdrCalls.slice(1), flags ? [['attach', '/stage', 123, flags]] : []);
+  }
+}
+assert.equal(hasNativeHuaweiStyleGraft('{"status":"already-complete"}'), true);
+await assert.rejects(convertHuaweiHdr({ ...hdrBridge, extractStill: async () => '{"success":false}' },
+  '/original', '/stage', true, 1, false, false), /提取失败/);
+await assert.rejects(convertHuaweiHdr({ ...hdrBridge, attach: async () => '{"status":"error","message":"graft failed"}' },
+  '/original', '/stage', false, 1, true, false), /graft failed/);
+for (const bad of [{ huaweiHdr: false }, { applePhotographicStyles: false }, { motionPhoto: true }]) {
+  await assert.rejects(convertHuaweiHdr({ ...hdrBridge, inspect: async () => ({ ...await hdrBridge.inspect(), ...bad }) },
+    '/original', '/stage', false, 1, true, false), /静帧校验失败/);
 }
 verifyStillExtraction('{"success":true,"stillBytes":1234}');
 assert.throws(() => verifyStillExtraction('{"success":false,"errorMessage":"bad range"}'), /bad range/);

@@ -26,6 +26,7 @@ interface StyleLayerReport {
 export function hasNativeHuaweiStyleGraft(json: string): boolean {
   const report: StyleLayerReport = JSON.parse(json) as StyleLayerReport;
   const added: Array<string> = Array.isArray(report?.added) ? report.added : [];
+  if (report?.status === 'already-complete') return true;
   return report !== null && report.status === 'attached' &&
     (added.includes('styles-native') ||
       (!added.includes('styles') && !added.includes('maker-note-skipped') &&
@@ -43,6 +44,39 @@ export function verifyStillExtraction(json: string): void {
   if (report === null || report.success !== true || !Number.isSafeInteger(report.stillBytes) ||
     (report.stillBytes ?? 0) <= 0) {
     throw new Error(report?.errorMessage ?? 'Motion Photo 静态图提取失败');
+  }
+}
+
+export interface HuaweiHdrBridge {
+  extractStill: (input: string, output: string) => Promise<string>;
+  copy: (input: string, output: string) => Promise<void>;
+  attach: (path: string, seed: number, flags: number) => Promise<string>;
+  inspect: (path: string) => Promise<NativePhotoDetails>;
+}
+
+/** Edit only the staged still. The generic SDR encoder would discard Huawei's original gain map. */
+export async function convertHuaweiHdr(
+  bridge: HuaweiHdrBridge, input: string, output: string, motion: boolean,
+  seed: number, styles: boolean, styles3: boolean
+): Promise<void> {
+  if (input === output) throw new Error('华为 HDR 转换必须使用独立输出文件');
+  if (motion) {
+    verifyStillExtraction(await bridge.extractStill(input, output));
+  } else {
+    await bridge.copy(input, output);
+  }
+  const flags: number = styles3 ? 7 : (styles ? 1 : 0);
+  if (flags !== 0) {
+    const result: string = await bridge.attach(output, seed, flags);
+    if (!hasNativeHuaweiStyleGraft(result)) {
+      const report: StyleLayerReport = JSON.parse(result) as StyleLayerReport;
+      throw new Error('华为 HDR 摄影风格写入失败：' + (report?.message ?? '无法保留原有 HDR 增益图'));
+    }
+  }
+  const details: NativePhotoDetails = await bridge.inspect(output);
+  if (details.huaweiHdr !== true || details.motionPhoto === true ||
+    (flags !== 0 && details.applePhotographicStyles !== true)) {
+    throw new Error('华为 HDR 静帧校验失败');
   }
 }
 

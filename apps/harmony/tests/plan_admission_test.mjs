@@ -109,6 +109,38 @@ assert.equal(
   false
 );
 
+// An unedited, verified SDR pair can be packaged as-is. No static or JPEG exemption.
+const sdr = { success: true, convertible: false, classification: { hdrKind: null },
+  policy: { admitted: true }, requestSatisfied: false, refusalKind: null, convertError: 'No gain map' };
+const apple = applyOutputTarget(DEFAULT_SETTINGS, 'appleHeic');
+for (const mode of ['appleLivePhoto', 'googleHeic', 'googleJpeg', 'stillOnly']) {
+  const output = settingsForLiveStill(apple, mode);
+  const options = { ...livePhoto, appleLivePhotoModeOverride: mode };
+  const result = evaluatePlanAdmission(sdr, output, options);
+  assert.equal(result.admitted, ['appleLivePhoto', 'googleHeic'].includes(mode), mode);
+  assert.equal(result.stillNeedsConversion, false);
+  assert.equal(evaluatePlanAdmission(sdr, output).admitted, false);
+  assert.equal(evaluatePlanAdmission(damagedPlan, output, options).admitted, false);
+}
+assert.equal(evaluatePlanAdmission(sdr, appleStyles, livePhoto).admitted, false);
+assert.equal(evaluatePlanAdmission(sdr, { ...apple, applePortrait: true }, livePhoto).admitted, false);
+assert.equal(evaluatePlanAdmission({ ...sdr, convertible: true }, appleStyles, livePhoto).stillNeedsConversion, true);
+
+// A plain JPEG with a core-generated identity gain map can receive Styles 2/3.
+for (const styles3 of [false, true]) {
+  const jpeg = { success: true, convertible: true, classification: { hdrKind: 'uhdr' } };
+  assert.deepEqual(evaluatePlanAdmission(jpeg, { ...appleStyles, applePhotographicStyles3: styles3 }),
+    { admitted: true, reason: '', stillNeedsConversion: true });
+}
+
+const huaweiMotion = { ...sdr, huawei: { isHdr: true }, isMotionPhoto: true };
+assert.equal(evaluatePlanAdmission(huaweiMotion, apple).admitted, true);
+assert.equal(evaluatePlanAdmission({ ...huaweiMotion, isMotionPhoto: false }, appleStyles).admitted, true);
+assert.equal(evaluatePlanAdmission({ ...huaweiMotion, refusalKind: 'unusable' }, appleStyles).admitted, false);
+assert.equal(evaluatePlanAdmission(huaweiBlockedPlan, apple).admitted, false);
+assert.equal(evaluatePlanAdmission(huaweiMotion, googleSettings).admitted, false);
+assert.equal(evaluatePlanAdmission(huaweiMotion, { ...apple, applePortrait: true }).admitted, false);
+
 // Styles level helper + JSON report decoders
 assert.equal(detectSourceStylesLevel(false, false), 0);
 assert.equal(detectSourceStylesLevel(true, false), 2);
