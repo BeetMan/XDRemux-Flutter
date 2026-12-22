@@ -1,4 +1,5 @@
 import type { QueueItem } from './QueueController';
+import type { AppleLivePhotoMode } from '../settings/SettingsModel';
 
 /** A batch export only runs in the foreground page session. */
 export type BatchExportStatus = 'waiting' | 'copying' | 'succeeded' | 'failed' | 'journal-failed' | 'canceled';
@@ -145,6 +146,29 @@ export function batchExportUriLeaf(uri: string): string {
   }
 }
 
+/** The Rust exporter and Android readers require MP immediately before the extension. */
+export function queueOutputNames(stem: string, extension: string, mode?: AppleLivePhotoMode): Array<string> {
+  if (mode === 'googleHeic' || mode === 'googleJpeg') {
+    const suffix: string = mode === 'googleJpeg' ? '_MP.jpg' : '_MP.heic';
+    return [stem + '-tmp' + suffix, stem + suffix];
+  }
+  const suffix: string = mode === 'appleLivePhoto' ? '.pvt.zip' : extension;
+  return [stem + suffix + '.tmp', stem + suffix];
+}
+
+export function batchExportExtensionForPath(outputPath: string): string {
+  const lower: string = outputPath.toLowerCase();
+  if (lower.endsWith('_mp.jpg')) return '_MP.jpg';
+  if (lower.endsWith('_mp.heic')) return '_MP.heic';
+  if (lower.endsWith('.pvt.zip')) {
+    return '.pvt.zip';
+  }
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    return '.jpg';
+  }
+  return '.heic';
+}
+
 /**
  * Snapshot only currently usable successful outputs. A failed reconversion
  * may still expose its prior result, so status alone is deliberately not a
@@ -162,13 +186,14 @@ export function buildBatchExportPlan(items: Array<QueueItem>, batchToken: string
     ordinal += 1;
     const modeKey: string = safeToken(item.result.modeKey, 'result');
     const id: string = safeToken(item.id, 'job');
+    const extension: string = batchExportExtensionForPath(item.result.outputPath);
     plan.push({
       id: item.id,
       displayName: item.displayName,
       sourceUri: item.sourceUri,
       outputPath: item.result.outputPath,
       ownedPaths: item.ownedPaths.slice(),
-      fileName: 'xdremux-batch-' + id + '-' + modeKey + '-' + token + '-' + String(ordinal) + '.heic',
+      fileName: 'xdremux-batch-' + id + '-' + modeKey + '-' + token + '-' + String(ordinal) + extension,
       targetUri: '',
       status: 'waiting',
       copySucceeded: false,

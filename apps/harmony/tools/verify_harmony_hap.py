@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import re
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -14,6 +15,49 @@ from typing import Any
 
 
 CORE_ENTRY = "libs/arm64-v8a/libxdremux_core.so"
+ENTRY_LIB = "libs/arm64-v8a/libentry.so"
+TRANSFER_ENTRY = "libs/arm64-v8a/libxdremux_transfer.so"
+REQUIRED_CORE_SYMBOLS = (
+    "xdremux_version",
+    "xdremux_free_string",
+    "xdremux_classify",
+    "xdremux_inspect_photo_details",
+    "xdremux_huawei_inspect",
+    "xdremux_diagnose_portrait",
+    "xdremux_remux_huawei_portrait",
+    "xdremux_verify_huawei_portrait_output",
+    "xdremux_attach_style_layers",
+    "xdremux_motion_photo_inspect",
+    "xdremux_motion_photo_split",
+    "xdremux_motion_photo_extract_still",
+    "xdremux_make_live_photo",
+    "xdremux_live_photo_pair_valid",
+    "xdremux_make_live_photo_bundle",
+    "xdremux_live_photo_bundle_valid",
+    "xdremux_plan_output",
+    "xdremux_convert_pipeline",
+    "xdremux_verify_output",
+    "xdremux_verify_hdr_jpeg_output",
+    "xdremux_verify_styles_output",
+    "xdremux_verify_styles3_output",
+    "xdremux_verify_portrait_output",
+    "xdremux_discover_apple_live_movie",
+    "xdremux_verify_apple_live_pair",
+    "xdremux_export_google_motion_photo_with_quality",
+    "xdremux_verify_google_motion_photo_output",
+    "xdremux_pair_apple_live_movie",
+    "xdremux_convert_with_progress",
+    "xdremux_progress_begin",
+    "xdremux_progress_end",
+    "xdremux_progress_cancel",
+    "xdremux_read_progress_for",
+)
+ELF_HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
+ELF_SECTION_HEADER = struct.Struct("<IIQQQQIIQQ")
+ELF_SYM = struct.Struct("<IBBHQQ")
+SHT_DYNSYM = 11
+STB_GLOBAL = 1
+STB_WEAK = 2
 REQUIRED_ENTRIES = (
     "module.json",
     "pack.info",
@@ -46,6 +90,70 @@ def _require_equal(label: str, actual: Any, expected: Any) -> None:
         raise VerificationError(f"{label} mismatch: expected {expected!r}, got {actual!r}")
 
 
+def parse_elf64_dynsym(elf_bytes: bytes, label: str) -> tuple[set[str], set[str]]:
+    """Return `(defined, undefined)` global/weak dynamic symbol names from an ELF64 LE object."""
+    if len(elf_bytes) < ELF_HEADER.size or elf_bytes[:4] != b"\x7fELF":
+        raise VerificationError(f"{label} is not a valid ELF binary")
+    if elf_bytes[4] != 2 or elf_bytes[5] != 1:
+        raise VerificationError(f"{label} is not an ELF64 little-endian binary")
+    (
+        _e_ident,
+        _e_type,
+        _e_machine,
+        _e_version,
+        _e_entry,
+        _e_phoff,
+        e_shoff,
+        _e_flags,
+        _e_ehsize,
+        _e_phentsize,
+        _e_phnum,
+        e_shentsize,
+        e_shnum,
+        _e_shstrndx,
+    ) = ELF_HEADER.unpack_from(elf_bytes, 0)
+    if e_shoff == 0 or e_shnum == 0 or e_shentsize < ELF_SECTION_HEADER.size:
+        raise VerificationError(f"{label} lacks ELF section headers for dynamic symbols")
+    sh_table_end = e_shoff + e_shentsize * e_shnum
+    if sh_table_end > len(elf_bytes):
+        raise VerificationError(f"{label} has truncated ELF section headers")
+
+    sections = [
+        ELF_SECTION_HEADER.unpack_from(elf_bytes, e_shoff + index * e_shentsize)
+        for index in range(e_shnum)
+    ]
+    defined: set[str] = set()
+    undefined: set[str] = set()
+    for section in sections:
+        _sh_name, sh_type, _flags, _addr, sh_offset, sh_size, sh_link, _info, _align, sh_entsize = section
+        if sh_type != SHT_DYNSYM:
+            continue
+        if sh_link >= len(sections):
+            raise VerificationError(f"{label} has invalid .dynsym string table index {sh_link}")
+        str_sec = sections[sh_link]
+        str_off, str_size = str_sec[4], str_sec[5]
+        if sh_offset + sh_size > len(elf_bytes) or str_off + str_size > len(elf_bytes):
+            raise VerificationError(f"{label} has truncated dynamic symbol or string table")
+        dynstr = elf_bytes[str_off : str_off + str_size]
+        entry_size = sh_entsize if sh_entsize >= ELF_SYM.size else ELF_SYM.size
+        for pos in range(sh_offset, sh_offset + sh_size - entry_size + 1, entry_size):
+            st_name, st_info, _st_other, st_shndx, _st_value, _st_size = ELF_SYM.unpack_from(elf_bytes, pos)
+            binding = st_info >> 4
+            if st_name == 0 or binding not in (STB_GLOBAL, STB_WEAK) or st_name >= len(dynstr):
+                continue
+            end = dynstr.find(b"\x00", st_name)
+            if end == -1:
+                end = len(dynstr)
+            name = dynstr[st_name:end].decode("utf-8", errors="replace")
+            if not name:
+                continue
+            if st_shndx == 0:
+                undefined.add(name)
+            else:
+                defined.add(name)
+    return defined, undefined
+
+
 def verify_hap(
     hap_path: Path,
     *,
@@ -66,6 +174,10 @@ def verify_hap(
 
     try:
         with zipfile.ZipFile(hap_path, "r") as archive:
+            bad_entry = archive.testzip()
+            if bad_entry is not None:
+                raise VerificationError(f"corrupt ZIP CRC entry: {bad_entry}")
+
             entries = {entry.filename for entry in archive.infolist()}
             missing = [name for name in REQUIRED_ENTRIES if name not in entries]
             if missing:
@@ -112,6 +224,29 @@ def verify_hap(
             core_hash = hashlib.sha256(core_bytes).hexdigest().upper()
             if expected_core_sha256 is not None:
                 _require_equal("packaged core SHA-256", core_hash, expected_core_sha256.upper())
+
+            core_defined, _core_undefined = parse_elf64_dynsym(core_bytes, CORE_ENTRY)
+            missing_symbols = [sym for sym in REQUIRED_CORE_SYMBOLS if sym not in core_defined]
+            if missing_symbols:
+                raise VerificationError(
+                    "packaged core library is missing required Rust symbols: " + ", ".join(missing_symbols)
+                )
+
+            provided_xdremux = set(core_defined)
+            if TRANSFER_ENTRY in entries:
+                transfer_defined, _ = parse_elf64_dynsym(archive.read(TRANSFER_ENTRY), TRANSFER_ENTRY)
+                provided_xdremux |= transfer_defined
+
+            entry_bytes = archive.read(ENTRY_LIB)
+            _entry_defined, entry_undefined = parse_elf64_dynsym(entry_bytes, ENTRY_LIB)
+            unresolved_xdremux = sorted(
+                sym for sym in entry_undefined if sym.startswith("xdremux_") and sym not in provided_xdremux
+            )
+            if unresolved_xdremux:
+                raise VerificationError(
+                    "libentry.so references unresolved xdremux symbols: " + ", ".join(unresolved_xdremux)
+                )
+
             package_bytes = hap_path.read_bytes()
     except (OSError, zipfile.BadZipFile, RuntimeError) as error:
         if isinstance(error, VerificationError):
@@ -127,10 +262,12 @@ def verify_hap(
         "versionCode": version_code,
         "compatibleApi": compatible_api,
         "unsigned": True,
+        "crcVerified": True,
         "signatureEntries": [],
         "packagedCorePath": CORE_ENTRY,
         "packagedCoreBytes": len(core_bytes),
         "packagedCoreSha256": core_hash,
+        "verifiedCoreSymbols": len(REQUIRED_CORE_SYMBOLS),
     }
 
 

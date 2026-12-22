@@ -1,5 +1,6 @@
 import { QueuePersistenceError } from './QueuePersistence.ts';
 import type { QueuePersistenceSnapshot } from './QueuePersistence.ts';
+import type { AppleLivePhotoMode, SettingsOutputContainer } from '../settings/SettingsModel.ts';
 import type {
   NativeClassificationResult,
   NativeConversionResult,
@@ -7,6 +8,14 @@ import type {
   NativePhotoDetails,
   NativeProgress
 } from './NativeTypes';
+
+export interface AppleLivePairUpdate {
+  moviePath?: string;
+  pairError?: string;
+  timestampUs?: number;
+  timestampSource?: string;
+  ownedMoviePath?: string;
+}
 
 export type QueueItemStatus = 'pending' | 'running' | 'succeeded' | 'failed';
 export type QueueAttemptStatus = 'idle' | 'pending' | 'running' | 'succeeded' | 'failed';
@@ -17,6 +26,10 @@ export interface QueueModeSnapshot {
   config: NativeConvertConfig;
   /** PS3 is a bridge-only option and therefore stays outside five-byte Rust config. */
   applePhotographicStyles3?: boolean;
+  /** Defaults to 'heic' when omitted in legacy records. */
+  outputContainer?: SettingsOutputContainer;
+  /** Integer 50..100; defaults to 95 when omitted in legacy records. */
+  jpegQuality?: number;
 }
 
 export interface QueueResult {
@@ -28,6 +41,8 @@ export interface QueueResult {
   sourceInputPath?: string;
   applePhotographicStyles?: boolean;
   applePhotographicStyles3?: boolean;
+  outputContainer?: SettingsOutputContainer;
+  appleLivePhotoMode?: AppleLivePhotoMode;
 }
 
 export interface QueueItemInput {
@@ -38,6 +53,14 @@ export interface QueueItemInput {
   inputPath?: string;
   details?: NativePhotoDetails;
   classification?: NativeClassificationResult;
+  sourceStyles?: number;
+  sourcePortrait?: boolean;
+  appleLiveMoviePath?: string;
+  appleLivePairError?: string;
+  appleLiveTimestampUs?: number;
+  appleLiveTimestampSource?: string;
+  appleLivePhotoMode?: AppleLivePhotoMode;
+  extraOwnedPaths?: Array<string>;
   /** Optional per-item conversion settings, captured by this queue record. */
   modeOverride?: QueueModeSnapshot;
 }
@@ -56,6 +79,13 @@ export interface QueueItem {
   externalBusy: boolean;
   details?: NativePhotoDetails;
   classification?: NativeClassificationResult;
+  sourceStyles?: number;
+  sourcePortrait?: boolean;
+  appleLiveMoviePath?: string;
+  appleLivePairError?: string;
+  appleLiveTimestampUs?: number;
+  appleLiveTimestampSource?: string;
+  appleLivePhotoMode?: AppleLivePhotoMode;
   progress: NativeProgress;
   result?: QueueResult;
   modeOverride?: QueueModeSnapshot;
@@ -97,6 +127,7 @@ export interface QueueControllerOptions {
   execute: QueueExecute;
   prepare?: QueuePrepare;
   cleanup?: QueueCleanup;
+  cancelActive?: (itemId: string) => void;
   onChanged?: QueueChanged;
   persistence?: QueuePersist;
   errorMessage?: (error: Object) => string;
@@ -113,6 +144,7 @@ export class QueueController {
   private readonly execute: QueueExecute;
   private readonly prepare?: QueuePrepare;
   private readonly cleanup?: QueueCleanup;
+  private readonly cancelActive?: (itemId: string) => void;
   private readonly formatError: (error: Object) => string;
   private readonly persistence: QueuePersist | undefined;
   private persistenceError: Object | undefined;
@@ -131,6 +163,7 @@ export class QueueController {
   private nextId: number = 1;
   private activeId: string = '';
   private stopRequested: boolean = false;
+  private cancelCurrentRequested: boolean = false;
   private runnerTask: Promise<void> | undefined;
 
   constructor(options: QueueControllerOptions) {
@@ -138,6 +171,7 @@ export class QueueController {
     this.execute = options.execute;
     this.prepare = options.prepare;
     this.cleanup = options.cleanup;
+    this.cancelActive = options.cancelActive;
     this.listener = options.onChanged;
     this.persistence = options.persistence;
     this.formatError = options.errorMessage === undefined
@@ -154,8 +188,7 @@ export class QueueController {
   public detach(): void {
     this.attached = false;
     this.listener = undefined;
-    // A running native operation has no cancellation ABI. Let it settle, then
-    // leave later pending work for an explicit foreground resume.
+    // Leaving the foreground pauses scheduling without cancelling the current conversion.
     this.stop();
   }
 
@@ -257,6 +290,13 @@ export class QueueController {
       modeOverride: input.modeOverride === undefined ? undefined : this.copyMode(input.modeOverride),
       details: input.details,
       classification: input.classification,
+      sourceStyles: input.sourceStyles,
+      sourcePortrait: input.sourcePortrait,
+      appleLiveMoviePath: input.appleLiveMoviePath,
+      appleLivePairError: input.appleLivePairError,
+      appleLiveTimestampUs: input.appleLiveTimestampUs,
+      appleLiveTimestampSource: input.appleLiveTimestampSource,
+      appleLivePhotoMode: input.appleLivePhotoMode,
       progress: { stage: 0, current: 0, total: 0 },
       errorMessage: '',
       exportedUri: '',
@@ -264,10 +304,18 @@ export class QueueController {
       lastAttemptModeLabel: '',
       cleanupStatus: 'none',
       cleanupErrorMessage: '',
-      ownedPaths: input.inputPath === undefined || input.inputPath.length === 0
-        ? []
-        : [input.inputPath]
+      ownedPaths: []
     };
+    if (input.inputPath !== undefined && input.inputPath.length > 0) {
+      this.addOwnedPath(item, input.inputPath);
+    }
+    if (input.extraOwnedPaths !== undefined) {
+      for (const extraPath of input.extraOwnedPaths) {
+        if (extraPath.length > 0) {
+          this.addOwnedPath(item, extraPath);
+        }
+      }
+    }
     this.nextId += 1;
     this.itemList.push(item);
     this.notify(item, true);
@@ -372,6 +420,39 @@ export class QueueController {
     this.assertEditable(item);
     this.assertCleanupUsable(item);
     item.modeOverride = this.copyMode(mode);
+    this.notify(item, true);
+  }
+
+  public setAppleLivePhotoMode(id: string, mode: AppleLivePhotoMode | undefined): void {
+    const item = this.require(id);
+    this.assertEditable(item);
+    this.assertCleanupUsable(item);
+    item.appleLivePhotoMode = mode;
+    this.notify(item, true);
+  }
+
+  public setAppleLivePair(id: string, pair: AppleLivePairUpdate): void {
+    const item = this.require(id);
+    // The picker holds an external lock while it copies and verifies the movie.
+    // A deferred preparation can also discover a sibling before its still is ready.
+    if (this.activeId === id && item.inputPath.length > 0) {
+      throw new Error('active item cannot be changed');
+    }
+    this.assertCleanupUsable(item);
+    item.appleLiveMoviePath = pair.moviePath;
+    item.appleLivePairError = pair.pairError;
+    item.appleLiveTimestampUs = pair.timestampUs;
+    item.appleLiveTimestampSource = pair.timestampSource;
+    if (pair.ownedMoviePath !== undefined && pair.ownedMoviePath.length > 0) {
+      this.addOwnedPath(item, pair.ownedMoviePath);
+    }
+    this.notify(item, true);
+  }
+
+  public updateSourceTraits(id: string, sourceStyles: number, sourcePortrait: boolean): void {
+    const item = this.require(id);
+    item.sourceStyles = sourceStyles;
+    item.sourcePortrait = sourcePortrait;
     this.notify(item, true);
   }
 
@@ -558,11 +639,20 @@ export class QueueController {
     }
   }
 
-  public stop(): void {
+  public stop(cancelCurrent: boolean = false): void {
     if (this.runnerTask !== undefined) {
       this.stopRequested = true;
+      if (cancelCurrent && this.activeId.length > 0) {
+        this.cancelCurrentRequested = true;
+        this.cancelActive?.(this.activeId);
+      }
       this.notify(undefined, true);
     }
+  }
+
+  /** Also covers preparation and packaging, which have no native progress handle. */
+  public checkCancellation(id: string): void {
+    if (this.cancelCurrentRequested && this.activeId === id) throw new Error('已取消转换');
   }
 
   public start(): Promise<void> {
@@ -624,6 +714,7 @@ export class QueueController {
         return;
       }
 
+      this.cancelCurrentRequested = false;
       this.activeId = item.id;
       item.status = 'running';
       item.attemptStatus = 'running';
@@ -653,6 +744,7 @@ export class QueueController {
         item.lastAttemptModeLabel = mode.modeLabel;
         this.notify(item, true);
         await this.persist();
+        this.checkCancellation(item.id);
         const conversionInputPath: string = item.inputPath;
         const executedResult: QueueResult = await this.execute(
           item,
@@ -734,7 +826,7 @@ export class QueueController {
   }
 
   private copyMode(captured: QueueModeSnapshot): QueueModeSnapshot {
-    return {
+    const copy: QueueModeSnapshot = {
       modeKey: captured.modeKey,
       modeLabel: captured.modeLabel,
       applePhotographicStyles3: captured.applePhotographicStyles3 === true,
@@ -746,6 +838,13 @@ export class QueueController {
         applePortrait: captured.config.applePortrait
       }
     };
+    if (captured.outputContainer !== undefined) {
+      copy.outputContainer = captured.outputContainer;
+    }
+    if (captured.jpegQuality !== undefined) {
+      copy.jpegQuality = captured.jpegQuality;
+    }
+    return copy;
   }
 
   private copyItem(item: QueueItem): QueueItem {
@@ -760,6 +859,13 @@ export class QueueController {
       status: item.status,
       attemptStatus: item.attemptStatus,
       externalBusy: item.externalBusy,
+      sourceStyles: item.sourceStyles,
+      sourcePortrait: item.sourcePortrait,
+      appleLiveMoviePath: item.appleLiveMoviePath,
+      appleLivePairError: item.appleLivePairError,
+      appleLiveTimestampUs: item.appleLiveTimestampUs,
+      appleLiveTimestampSource: item.appleLiveTimestampSource,
+      appleLivePhotoMode: item.appleLivePhotoMode,
       modeOverride: item.modeOverride === undefined ? undefined : this.copyMode(item.modeOverride),
       progress: {
         stage: item.progress.stage,
@@ -773,6 +879,8 @@ export class QueueController {
         sourceInputPath: item.result.sourceInputPath,
         applePhotographicStyles: item.result.applePhotographicStyles,
         applePhotographicStyles3: item.result.applePhotographicStyles3,
+        outputContainer: item.result.outputContainer,
+        appleLivePhotoMode: item.result.appleLivePhotoMode,
         conversion: {
           success: item.result.conversion.success,
           mode: item.result.conversion.mode,

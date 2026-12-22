@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   attachBatchExportTargets,
   batchExportUriLeaf,
+  queueOutputNames,
   buildBatchExportPlan,
   markBatchExportNotStarted,
   runBatchExport,
@@ -486,7 +487,35 @@ const testUnstartedBatchFactsAreExplicit = () => {
   assert.equal(entries.every((item) => item.status === 'waiting' && item.errorMessage === ''), true);
 };
 
+const testJpegAndPvtZipBatchPlanExtensions = () => {
+  const plan = buildBatchExportPlan([
+    queueItem('job-1', {
+      result: result('job-1', { outputPath: '/sandbox/outputs/job-1.jpg', modeKey: 'jpeg', outputContainer: 'jpeg' })
+    }),
+    queueItem('job-2', {
+      result: result('job-2', { outputPath: '/sandbox/outputs/job-2.pvt.zip', modeKey: 'apple', appleLivePhotoMode: 'appleLivePhoto' })
+    })
+  ], 'ext1');
+  assert.equal(plan.length, 2);
+  assert.equal(plan[0].fileName, 'xdremux-batch-job-1-jpeg-ext1-1.jpg');
+  assert.equal(plan[1].fileName, 'xdremux-batch-job-2-apple-ext1-2.pvt.zip');
+};
+
+for (const [mode, extension] of [['googleJpeg', '.jpg'], ['googleHeic', '.heic']]) {
+  const [stage, published] = queueOutputNames('xdremux-job-1', extension, mode);
+  assert.notEqual(stage, published);
+  assert.ok(stage.endsWith('_MP' + extension));
+  assert.ok(published.endsWith('_MP' + extension));
+  const [entry] = buildBatchExportPlan([queueItem('job-1', {
+    result: result('job-1', { outputPath: '/sandbox/outputs/' + published, appleLivePhotoMode: mode })
+  })], 'motion');
+  assert.ok(entry.fileName.endsWith('_MP' + extension));
+}
+assert.deepEqual(queueOutputNames('test', '.heic', 'appleLivePhoto'), ['test.pvt.zip.tmp', 'test.pvt.zip']);
+assert.deepEqual(queueOutputNames('test', '.jpg', 'stillOnly'), ['test.jpg.tmp', 'test.jpg']);
+
 testPlanFilteringAndDefensiveSnapshot();
+testJpegAndPvtZipBatchPlanExtensions();
 testUriLeafDecoding();
 testOutOfOrderAndEncodedTargetMapping();
 testTargetCardinalityDuplicatesUnknownAndProtectedPaths();

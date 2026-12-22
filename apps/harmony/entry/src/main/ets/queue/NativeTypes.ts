@@ -1,4 +1,4 @@
-import type { OppoPrivateTail, XiaomiPrivateReport } from './VendorPrivateInfo';
+import type { ApplePrivateInfo, OppoPrivateTail, XiaomiPrivateReport } from './VendorPrivateInfo';
 
 export interface NativeClassificationResult {
   modeKey: string | null;
@@ -33,12 +33,14 @@ export interface NativePhotoDetails {
   huaweiPortraitReady?: boolean;
   motionPhoto?: boolean;
   hdrKind?: string;
+  hdrParseError?: string;
   edrScale?: number;
   gainMapMax?: number;
   /** Private photo data per brand, folded into `vendorPrivateBlocks`.
    *  Each is absent when the photo is not identified as that brand. */
   oppo?: OppoPrivateTail;
   xiaomi?: XiaomiPrivateReport;
+  apple?: ApplePrivateInfo;
 }
 
 export interface NativeConversionResult {
@@ -101,4 +103,104 @@ export interface NativeMotionPhotoReport {
   secondaryWidth?: number;
   secondaryHeight?: number;
   secondaryFps?: number;
+}
+
+export interface NativePlanClassification {
+  modeKey: string | null;
+  folderName: string | null;
+  status: string | null;
+  hdrKind: string | null;
+  family: string | null;
+}
+
+export interface NativePlanHuawei {
+  isHdr?: boolean;
+  portraitReady?: boolean;
+}
+
+export interface NativePlanPolicy {
+  admitted: boolean;
+  reason?: string | null;
+}
+
+export interface NativePlanOutput {
+  fileName?: string;
+  container?: 'heic' | 'jpeg';
+  lossy?: boolean;
+  captureModeFolder?: string | null;
+  outputModeFolder?: string | null;
+}
+
+export interface NativeOutputPlan {
+  success: boolean;
+  errorMessage?: string;
+  inputName?: string;
+  convertible?: boolean;
+  requestSatisfied?: boolean;
+  convertError?: string | null;
+  refusalKind?: 'unusable' | 'request' | null;
+  classification?: NativePlanClassification;
+  huawei?: NativePlanHuawei | null;
+  isMotionPhoto?: boolean;
+  policy?: NativePlanPolicy;
+  output?: NativePlanOutput;
+}
+
+export interface NativePipelineResult {
+  success: boolean;
+  stage?: string;
+  cancelled?: boolean;
+  container?: 'heic' | 'jpeg';
+  lossy?: boolean;
+  jpegQuality?: number;
+  mode?: string | null;
+  family?: string | null;
+  edrScale?: number;
+  gainMapMax?: number;
+  outputValid?: boolean;
+  verified?: Array<string>;
+  styles3Applied?: boolean;
+  grainSeed?: number;
+  errorMessage?: string | null;
+}
+
+export interface NativeAppleLiveDiscoverResult {
+  found: boolean;
+  moviePath?: string;
+  presentationTimestampUs?: number | null;
+  presentationTimestampSource?: string;
+  conflict?: boolean;
+  mismatch?: boolean;
+  candidatePath?: string;
+  errorMessage?: string;
+}
+
+export interface NativeAppleLivePairResult {
+  paired: boolean;
+  presentationTimestampUs?: number | null;
+  presentationTimestampSource?: string;
+  errorMessage?: string;
+}
+
+export interface NativeGoogleMotionExportResult {
+  success: boolean;
+  outputPath?: string;
+  container?: 'heic' | 'jpeg';
+  lossy?: boolean;
+  jpegQuality?: number;
+  videoMime?: string;
+  videoStart?: number;
+  videoEnd?: number;
+  presentationTimestampUs?: number | null;
+  presentationTimestampSource?: string;
+  errorMessage?: string;
+}
+
+export interface NativeAppleLivePairExportResult {
+  success: boolean;
+  bundlePath?: string;
+  stillPath?: string;
+  videoPath?: string;
+  movieStylesAttached?: boolean;
+  errorMessage?: string;
 }

@@ -113,9 +113,9 @@ export struct TransferPanel {
   /** Copies a received photo into the app's local gallery. */
   importToGallery: (path: string, name: string) => Promise<void> =
     async (path: string, name: string): Promise<void> => {};
-  /** Adds a received photo to the conversion queue (via the local gallery). */
-  addToQueue: (path: string, name: string) => Promise<void> =
-    async (path: string, name: string): Promise<void> => {};
+  /** Adds a received photo (and optional paired Live Photo MOV) to the conversion queue. */
+  addToQueue: (path: string, name: string, moviePath?: string, movieName?: string) => Promise<void> =
+    async (path: string, name: string, moviePath?: string, movieName?: string): Promise<void> => {};
 
   /** 0 = Send, 1 = Receive; owned by the host so its title-bar chips can switch it. */
   @Link tab: number;
@@ -654,7 +654,7 @@ export struct TransferPanel {
     const entries: Array<string> = fileIo.listFileSync(out, { recursion: true })
       .map((entry: string): string => entry.replace(/^\/+/, ''));
     const parts: LivePhotoBundleParts = validateLivePhotoBundleEntries(receipt.name, entries);
-    const bundle: string = out + '/' + receipt.name.substring(0, receipt.name.length - '.zip'.length);
+    const bundle: string = out + '/' + parts.directory;
     return [
       { path: bundle + '/' + parts.still, name: parts.still },
       { path: bundle + '/' + parts.movie, name: parts.movie }
@@ -672,10 +672,11 @@ export struct TransferPanel {
     return files;
   }
 
-  /** Photos and Live Photo stills go to the queue; plain files cannot convert. */
+  /** Photos and Live Photo pairs go to the queue; plain files cannot convert. */
   private async queueEntry(entry: TransferInboxEntry): Promise<void> {
     const files: Array<NamedFile> = await this.entryFiles(entry);
-    await this.addToQueue(files[0].path, files[0].name);
+    const movie: NamedFile | undefined = files.length > 1 ? files[1] : undefined;
+    await this.addToQueue(files[0].path, files[0].name, movie?.path, movie?.name);
   }
 
   private async queueAll(): Promise<string> {

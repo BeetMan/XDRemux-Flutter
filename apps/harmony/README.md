@@ -56,7 +56,9 @@ XDRemux 鸿蒙原生版是一款面向 HarmonyOS 的照片格式转换工具，�
 
 批量转换采用串行处理。一张照片转换失败后，后续待处理任务仍可继续；失败项目可以重新加入处理，已完成项目也可以调整设置后重新转换。如果重新转换失败，应用会保留上一次成功结果，便于继续导出。
 
-任务记录会保存到本地，重启后可以恢复队列中的项目及已有结果。当前转换需要应用保持前台；停止操作会在当前任务结束后阻止后续任务启动，重启应用后也需要手动开始后续处理。
+应用会在本地保存每张照片的输出设置、实况配对和上次成功的结果。点击「停止/取消」会请求取消当前转换，后面的照片保持待处理。取消的照片可以单独重试。切到后台后，当前转换结束时队列暂停，回到前台或重启后需要手动继续。
+
+同时选入同名的 HEIC 和 MOV，或导入 `.pvt.zip`，即可在队列详情中选择保留 Apple 实况、转为 Google 动态照片（HEIC 或 JPEG），或只转换静帧。配对通过校验后，Google HEIC 可以直接封装原有的 ISO HEIC。Google JPEG 和静态 ISO HDR JPEG 都需要有效的 HDR 增益图。
 
 完成的照片支持单独导出，也可以批量导出尚未导出的结果。队列管理区域还提供存储查看、缓存清理与最近批量导出记录，方便管理应用内的处理文件。
 
@@ -80,12 +82,13 @@ Live Photo 的实际导入、播放和声音表现仍需在目标设备上验证
 
 设置页用于调整后续任务默认使用的转换选项。你可以先编辑设置，再明确保存，也可以取消修改或恢复默认值。保存后的设置会在应用重启后保留；正在转换的任务继续使用启动时的参数。
 
-应用提供两种主要输出模式：
+应用支持三种输出目标。
 
 | 输出模式 | 适用场景 |
 |---|---|
-| **OPPO 兼容** | 面向 OPPO、一加、realme 图库使用，可配置兼容策略及相机附加信息的保留方式。 |
-| **Apple 标准** | 面向 Apple 照片及标准 HDR 工作流，并可按照片条件写入摄影风格或人像编辑数据。 |
+| **OPPO 兼容 HEIC** | 面向 OPPO、一加、realme 图库使用，可配置兼容策略及相机附加信息的保留方式。 |
+| **Apple 标准 HEIC** | 面向 Apple 照片及标准 HDR 工作流，并可按照片条件写入摄影风格或人像编辑数据。 |
+| **ISO HDR JPEG** | 使用带有效 HDR 增益图的 HEIC 原片，质量可调范围为 50–100，默认 95。 |
 
 Apple 相关选项包括：
 
@@ -219,7 +222,7 @@ The queue journal is `filesDir/queue.json`; writes go to a sibling `.tmp`, verif
 
 On startup the app validates the schema, stable IDs, decimal-string `u64` values, mode/config snapshots, input/result ownership, and sandbox file status before restoring the queue. A running or cleanup-pending item never resumes native work automatically: it becomes a visible manual-retry or cleanup record. A pending item whose sandbox input is missing becomes a visible failed item that must be re-imported. A malformed or unsafe journal is retained for an explicit quarantine/recovery action, and no orphan cleanup runs while recovery is required. The journal is sized for the bounded picker selection rather than split across Preferences keys.
 
-The UI offers OPPO and Apple output modes plus the Rust-backed OPPO compatibility, camera-tail, strict ISO, Apple Photographic Styles, Apple Photographic Styles 3, and Apple Portrait data options. The gallery's conversion settings are scoped to the selected photo and show only formats/features supported by its inspected ProXDR data; queue records preserve that photo-specific mode through restart and reconversion. “Convert single” runs only that photo and leaves other pending queue items untouched, while “Add to queue” stores it without starting the queue. Photographic Styles 3 automatically enables the 2023 styles graph and uses a stable per-input seed for its texture metadata; switching back to OPPO clears all Apple feature flags. The values are captured as the exact five `ConvertConfig` bytes plus a separate bridge-only PS3 option for each item. Apple output and any Apple feature use `oppoCompat=0` and `oppoCameraTail=0`; the default OPPO output uses `oppoCompat=2` and `oppoCameraTail=255`. Each item receives a stable ID and moves through pending, running, succeeded, or failed states. Conversion is serial; a failed item does not block later pending items, and stop requests take effect after the active native call settles. Retry of an import failure repeats URI materialization, details, and classification before conversion. Queue items without a photo-specific override capture the current committed settings when conversion starts; all reconversions retain the last successful result if a Rust or PS3 post-process attempt fails.
+The UI offers OPPO HEIC, Apple HEIC and ISO HDR JPEG output modes plus the Rust-backed OPPO compatibility, camera-tail, strict ISO, Apple Photographic Styles, Apple Photographic Styles 3, and Apple Portrait data options. Gallery and queue details request an output plan for the selected photo. Queue records preserve the output settings and validated Live Photo pairing through restart and reconversion. “Convert single” runs only that photo and leaves other pending queue items untouched, while “Add to queue” stores it without starting the queue. Photographic Styles 3 automatically enables the 2023 styles graph and uses a stable per-input seed for its texture metadata; switching back to OPPO clears all Apple feature flags. The values are captured as the exact five `ConvertConfig` bytes plus a separate bridge-only PS3 option for each item. Apple output and any Apple feature use `oppoCompat=0` and `oppoCameraTail=0`; the default OPPO output uses `oppoCompat=2` and `oppoCameraTail=255`. Each item receives a stable ID and moves through pending, running, succeeded, or failed states. Conversion is serial. A failed item does not block later pending items. Stopping the queue requests cancellation of the active conversion and leaves later items pending. Retry of an import failure repeats URI materialization, details, and classification before conversion. Queue items without a photo-specific override capture the current committed settings when conversion starts; all reconversions retain the last successful result if a Rust or PS3 post-process attempt fails.
 
 The restored session is foreground-only. `onPageHide` detaches the UI and requests stop-after-current; `onPageShow` reattaches without automatically resuming. Queue records are not background work and are not automatically resumed after process restart. Removing an item persists deletion intent before cleaning its owned sandbox paths, then removes the record only after cleanup succeeds. Cleanup covers old outputs and temporary files from previous attempts, never the picker source URI or a successfully exported destination. A cleanup failure remains a retryable removal record. The explicit cache maintenance action validates the root and `inputs`/`outputs` directories, refuses symlinks or unsafe paths, and deletes only recognized unreferenced app artifacts; it is disabled during any import, conversion, export, settings save, recovery, or journal write.
 
@@ -229,7 +232,7 @@ Motion Photo inspection is an explicit action for the currently selected, alread
 
 ## Persistent settings
 
-`SettingsStore` uses the documented `@kit.ArkData` Preferences API with one JSON record (`schema=1`) under the native app's sandbox. The record stores the output mode, Rust OPPO compatibility value, camera-tail value, strict ISO flag, and all three Apple feature flags. A schema 1 record from before Photographic Styles 3 may omit that field; it migrates to `false`, while a present non-boolean value is rejected. Missing data uses the documented defaults: OPPO compatibility `2`, camera tail `255`, and all three flags `false`. Stored schema, enum ranges, and boolean types are checked before any value reaches N-API. Malformed data produces a visible warning and leaves the original record untouched.
+`SettingsStore` uses the documented `@kit.ArkData` Preferences API with one JSON record (`schema=1`) under the native app's sandbox. The record stores the output mode, Rust OPPO compatibility value, camera-tail value, strict ISO flag, all three Apple feature flags, output container, JPEG quality and default Live Photo policy. A schema 1 record from before Photographic Styles 3 may omit that field; it migrates to `false`, while a present non-boolean value is rejected. Missing data uses the documented defaults: OPPO compatibility `2`, camera tail `255`, and all three flags `false`. Stored schema, enum ranges, and boolean types are checked before any value reaches N-API. Malformed data produces a visible warning and leaves the original record untouched.
 
 Settings are edited as a draft. A successful `flush()` publishes the committed snapshot used by future queue items; failed saves restore the previous raw Preferences value, retain the draft for retry, and leave running items unchanged. Writes are serialized so an older asynchronous save cannot finish after a newer save. Restore defaults changes the draft and requires an explicit save. Each conversion retains its mode/config summary, so later settings changes cannot relabel an old result.
 
@@ -244,6 +247,7 @@ The N-API bridge declarations mirror `xdremux/rust/src/lib.rs`: `xdremux_version
 The controller tests exercise serialization, same-tick and double-start guards, single-item execution, photo-specific mode overrides, failure continuation, stop-after-current, defensive mode snapshots, retry/reconversion, missing-input rematerialization, detach/resume, cleanup failure boundaries, and remove/export locks. The persistence regression tests also cover photo-specific mode snapshots, immutable records, first-write failure latching and explicit retry, native-result retention when a result checkpoint fails, deletion intent ordering, progress-only updates, and restore waiting for an in-flight write. Run them from the repository root with Node 24 or newer:
 
 ```powershell
+node --experimental-strip-types apps/harmony/tests/plan_admission_test.mjs
 node --experimental-strip-types apps/harmony/tests/p2_queue_controller_test.mjs
 node --experimental-strip-types apps/harmony/tests/p2_queue_controller_persistence_test.mjs
 node --experimental-strip-types apps/harmony/tests/queue_persistence_test.mjs

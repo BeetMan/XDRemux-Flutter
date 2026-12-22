@@ -356,5 +356,88 @@ await testSerialFailureContinuation();
 await testDoubleStartSameRunner();
 await testStopAfterCurrent();
 await testModeSnapshotAtEachStart();
+async function testCancelActiveAndAppleLiveMetadata() {
+  let cancelledId = '';
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const controller = new QueueController({
+    captureMode: () => mode('oppo'),
+    cancelActive: (id) => {
+      cancelledId = id;
+      release();
+    },
+    execute: async (job, snapshot) => {
+      if (job.displayName === 'cancel-me') {
+        await gate;
+        throw new Error('conversion cancelled');
+      }
+      return successfulResult(job, snapshot);
+    }
+  });
+  controller.attach();
+  const job = controller.add({
+    ...item('cancel-me'),
+    appleLiveMoviePath: '/sandbox/inputs/cancel-me.mov',
+    appleLivePhotoMode: 'googleJpeg',
+    extraOwnedPaths: ['/sandbox/inputs/cancel-me.mov']
+  });
+  controller.add(item('never-started'));
+  assert.ok(job.ownedPaths.includes('/sandbox/inputs/cancel-me.mov'));
+  controller.setAppleLivePhotoMode(job.id, 'appleLivePhoto');
+  controller.beginExternal(job.id);
+  controller.setAppleLivePair(job.id, {
+    moviePath: '/sandbox/inputs/updated.mov',
+    timestampUs: 1200000,
+    timestampSource: 'QuickTime still-image-time',
+    ownedMoviePath: '/sandbox/inputs/updated.mov'
+  });
+  controller.endExternal(job.id);
+  assert.equal(controller.snapshot().items[0].appleLiveMoviePath, '/sandbox/inputs/updated.mov');
+  const runner = controller.start();
+  await waitFor(() => controller.activeItemId === job.id, 'cancel active job');
+  controller.stop(true);
+  await runner;
+  assert.equal(cancelledId, job.id);
+  assert.equal(job.status, 'failed');
+  assert.equal(controller.get('job-2').status, 'pending');
+}
+
 await testRetryReconvertAndRemoveBoundaries();
-console.log('P2 queue controller tests passed: serial/single-item/overrides/failure/empty-start/double-start/stop/mode/copy/cleanup/detach/prepare/retry/reconvert/remove');
+await testCancelActiveAndAppleLiveMetadata();
+
+for (const phase of ['prepare', 'package']) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let blocked = false;
+  let conversions = 0;
+  const controller = makeController(async (job, captured) => {
+    conversions++;
+    if (phase === 'package') {
+      blocked = true;
+      await gate;
+      controller.checkCancellation(job.id);
+    }
+    return successfulResult(job, captured);
+  }, undefined, undefined, async () => {
+    blocked = true;
+    await gate;
+    return { inputPath: '/input/prepared.heic' };
+  });
+  const first = controller.add({ ...item('first'), inputPath: phase === 'prepare' ? '' : '/input/prepared.heic' });
+  const second = controller.add(item('second'));
+  const batch = controller.start();
+  await waitFor(() => blocked, phase);
+  controller.stop(true);
+  release();
+  await batch;
+  assert.equal(first.status, 'failed');
+  assert.match(first.errorMessage, /取消/);
+  assert.equal(first.result, undefined);
+  assert.equal(second.status, 'pending');
+  assert.equal(conversions, phase === 'prepare' ? 0 : 1);
+  controller.retry(first.id);
+  await controller.startSingle(first.id);
+  assert.equal(first.status, 'succeeded');
+  assert.equal(second.status, 'pending');
+}
+console.log('P2 queue controller tests passed: serial/single-item/overrides/failure/empty-start/double-start/stop/cancel/mode/copy/cleanup/detach/prepare/retry/reconvert/remove');

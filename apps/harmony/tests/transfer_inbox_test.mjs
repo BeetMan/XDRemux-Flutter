@@ -30,7 +30,11 @@ assert.equal(isLivePhotoZipName('.pvt.zip'), false);
 assert.equal(isLivePhotoZipName('IMG.zip'), false);
 
 assert.deepEqual(validateLivePhotoBundleEntries('IMG.pvt.zip', ['IMG.pvt/', 'IMG.pvt/IMG.heic', 'IMG.pvt/IMG.mov', 'IMG.pvt/metadata.plist']),
-  { still: 'IMG.heic', movie: 'IMG.mov' });
+  { directory: 'IMG.pvt', still: 'IMG.heic', movie: 'IMG.mov' });
+assert.deepEqual(validateLivePhotoBundleEntries('xdremux-batch-job-2-apple-ext1-2.pvt.zip',
+  ['IMG.pvt', 'IMG.pvt/IMG.heic', 'IMG.pvt/IMG.mov', 'IMG.pvt/metadata.plist']),
+  { directory: 'IMG.pvt', still: 'IMG.heic', movie: 'IMG.mov' });
+assert.throws(() => validateLivePhotoBundleEntries('IMG.pvt.zip', ['A.pvt/a.heic', 'B.pvt/b.mov']), /结构无效/);
 assert.throws(() => validateLivePhotoBundleEntries('IMG.pvt.zip', ['other/IMG.heic', 'IMG.pvt/IMG.mov']), /结构无效/);
 assert.throws(() => validateLivePhotoBundleEntries('IMG.pvt.zip', ['IMG.pvt/sub/IMG.heic', 'IMG.pvt/IMG.mov']), /结构无效/);
 assert.throws(() => validateLivePhotoBundleEntries('IMG.pvt.zip', ['IMG.pvt/.hidden', 'IMG.pvt/IMG.mov']), /结构无效/);

@@ -1,9 +1,14 @@
 import type {
+  ApplePrivateInfo,
+  VendorPrivateSource
+} from './VendorPrivateInfo';
+import type {
   NativeClassificationResult,
   NativeConversionResult,
   NativePhotoDetails,
   NativeProgress
 } from './NativeTypes';
+import type { AppleLivePhotoMode, SettingsOutputContainer } from '../settings/SettingsModel.ts';
 import type {
   QueueAttemptStatus,
   QueueItem,
@@ -55,6 +60,8 @@ export interface PersistedResult {
   sourceInputPath?: string;
   applePhotographicStyles?: boolean;
   applePhotographicStyles3?: boolean;
+  outputContainer?: SettingsOutputContainer;
+  appleLivePhotoMode?: AppleLivePhotoMode;
   conversion: PersistedConversion;
 }
 
@@ -70,6 +77,13 @@ export interface PersistedQueueItem {
   externalBusy: boolean;
   details?: NativePhotoDetails;
   classification?: PersistedClassification;
+  sourceStyles?: number;
+  sourcePortrait?: boolean;
+  appleLiveMoviePath?: string;
+  appleLivePairError?: string;
+  appleLiveTimestampUs?: number;
+  appleLiveTimestampSource?: string;
+  appleLivePhotoMode?: AppleLivePhotoMode;
   progress: NativeProgress;
   result?: PersistedResult;
   /** Optional photo-specific settings; absent for older queue records. */
@@ -198,6 +212,46 @@ function decodeU64(value: Object | undefined, field: string): bigint {
   }
 }
 
+function cloneAppleInfo(apple: ApplePrivateInfo): ApplePrivateInfo {
+  const copy: ApplePrivateInfo = {};
+  if (apple.version !== undefined) copy.version = apple.version;
+  if (apple.colorTemperature !== undefined) copy.colorTemperature = apple.colorTemperature;
+  if (apple.aeStable !== undefined) copy.aeStable = apple.aeStable;
+  if (apple.afStable !== undefined) copy.afStable = apple.afStable;
+  if (apple.focusPosition !== undefined) copy.focusPosition = apple.focusPosition;
+  if (apple.afConfidence !== undefined) copy.afConfidence = apple.afConfidence;
+  if (apple.signalToNoiseRatio !== undefined) copy.signalToNoiseRatio = apple.signalToNoiseRatio;
+  if (apple.hdrHeadroom !== undefined) copy.hdrHeadroom = apple.hdrHeadroom;
+  if (apple.hdrGain !== undefined) copy.hdrGain = apple.hdrGain;
+  if (apple.photoIdentifier !== undefined) copy.photoIdentifier = apple.photoIdentifier;
+  if (apple.contentIdentifier !== undefined) copy.contentIdentifier = apple.contentIdentifier;
+  return copy;
+}
+
+function decodeAppleInfo(value: Object | undefined): ApplePrivateInfo {
+  if (!isRecord(value)) {
+    throw new Error('details.apple 必须是对象');
+  }
+  const raw = value as {
+    version?: Object; colorTemperature?: Object; aeStable?: Object; afStable?: Object;
+    focusPosition?: Object; afConfidence?: Object; signalToNoiseRatio?: Object;
+    hdrHeadroom?: Object; hdrGain?: Object; photoIdentifier?: Object; contentIdentifier?: Object;
+  };
+  const apple: ApplePrivateInfo = {};
+  if (raw.version !== undefined) apple.version = requiredString(raw.version, 'details.apple.version', true);
+  if (raw.colorTemperature !== undefined) apple.colorTemperature = requiredNumber(raw.colorTemperature, 'details.apple.colorTemperature');
+  if (raw.aeStable !== undefined) apple.aeStable = requiredBoolean(raw.aeStable, 'details.apple.aeStable');
+  if (raw.afStable !== undefined) apple.afStable = requiredBoolean(raw.afStable, 'details.apple.afStable');
+  if (raw.focusPosition !== undefined) apple.focusPosition = requiredNumber(raw.focusPosition, 'details.apple.focusPosition');
+  if (raw.afConfidence !== undefined) apple.afConfidence = requiredNumber(raw.afConfidence, 'details.apple.afConfidence');
+  if (raw.signalToNoiseRatio !== undefined) apple.signalToNoiseRatio = requiredNumber(raw.signalToNoiseRatio, 'details.apple.signalToNoiseRatio');
+  if (raw.hdrHeadroom !== undefined) apple.hdrHeadroom = requiredNumber(raw.hdrHeadroom, 'details.apple.hdrHeadroom');
+  if (raw.hdrGain !== undefined) apple.hdrGain = requiredNumber(raw.hdrGain, 'details.apple.hdrGain');
+  if (raw.photoIdentifier !== undefined) apple.photoIdentifier = requiredString(raw.photoIdentifier, 'details.apple.photoIdentifier', true);
+  if (raw.contentIdentifier !== undefined) apple.contentIdentifier = requiredString(raw.contentIdentifier, 'details.apple.contentIdentifier', true);
+  return apple;
+}
+
 function cloneDetails(details: NativePhotoDetails): NativePhotoDetails {
   const copy: NativePhotoDetails = { success: details.success };
   if (details.errorMessage !== undefined) copy.errorMessage = details.errorMessage;
@@ -213,6 +267,7 @@ function cloneDetails(details: NativePhotoDetails): NativePhotoDetails {
   if (details.width !== undefined) copy.width = details.width;
   if (details.height !== undefined) copy.height = details.height;
   if (details.hdrKind !== undefined) copy.hdrKind = details.hdrKind;
+  if (details.hdrParseError !== undefined) copy.hdrParseError = details.hdrParseError;
   if (details.edrScale !== undefined) copy.edrScale = details.edrScale;
   if (details.gainMapMax !== undefined) copy.gainMapMax = details.gainMapMax;
   if (details.applePhotographicStyles !== undefined) copy.applePhotographicStyles = details.applePhotographicStyles;
@@ -221,6 +276,7 @@ function cloneDetails(details: NativePhotoDetails): NativePhotoDetails {
   if (details.huaweiPortrait !== undefined) copy.huaweiPortrait = details.huaweiPortrait;
   if (details.huaweiPortraitReady !== undefined) copy.huaweiPortraitReady = details.huaweiPortraitReady;
   if (details.motionPhoto !== undefined) copy.motionPhoto = details.motionPhoto;
+  if (details.apple !== undefined) copy.apple = cloneAppleInfo(details.apple);
   return copy;
 }
 
@@ -244,9 +300,10 @@ function decodeDetails(value: Object | undefined): NativePhotoDetails {
   }
   const raw = value as { success?: Object; errorMessage?: Object; make?: Object; model?: Object; dateTime?: Object;
     exposureTime?: Object; fNumber?: Object; iso?: Object; focalLength?: Object; focalLength35mm?: Object;
-    exposureBias?: Object; width?: Object; height?: Object; hdrKind?: Object; edrScale?: Object; gainMapMax?: Object;
+    exposureBias?: Object; width?: Object; height?: Object; hdrKind?: Object; hdrParseError?: Object;
+    edrScale?: Object; gainMapMax?: Object;
     applePhotographicStyles?: Object; applePortrait?: Object; huaweiHdr?: Object;
-    huaweiPortrait?: Object; huaweiPortraitReady?: Object; motionPhoto?: Object };
+    huaweiPortrait?: Object; huaweiPortraitReady?: Object; motionPhoto?: Object; apple?: Object };
   const details: NativePhotoDetails = { success: requiredBoolean(raw.success, 'details.success') };
   if (raw.errorMessage !== undefined) details.errorMessage = requiredString(raw.errorMessage, 'details.errorMessage', true);
   if (raw.make !== undefined) details.make = requiredString(raw.make, 'details.make', true);
@@ -259,6 +316,7 @@ function decodeDetails(value: Object | undefined): NativePhotoDetails {
   if (raw.focalLength35mm !== undefined) details.focalLength35mm = requiredString(raw.focalLength35mm, 'details.focalLength35mm', true);
   if (raw.exposureBias !== undefined) details.exposureBias = requiredString(raw.exposureBias, 'details.exposureBias', true);
   if (raw.hdrKind !== undefined) details.hdrKind = requiredString(raw.hdrKind, 'details.hdrKind', true);
+  if (raw.hdrParseError !== undefined) details.hdrParseError = requiredString(raw.hdrParseError, 'details.hdrParseError', true);
   if (raw.width !== undefined) details.width = requiredNumber(raw.width, 'details.width');
   if (raw.height !== undefined) details.height = requiredNumber(raw.height, 'details.height');
   if (raw.edrScale !== undefined) details.edrScale = requiredNumber(raw.edrScale, 'details.edrScale');
@@ -269,6 +327,7 @@ function decodeDetails(value: Object | undefined): NativePhotoDetails {
   if (raw.huaweiPortrait !== undefined) details.huaweiPortrait = requiredBoolean(raw.huaweiPortrait, 'details.huaweiPortrait');
   if (raw.huaweiPortraitReady !== undefined) details.huaweiPortraitReady = requiredBoolean(raw.huaweiPortraitReady, 'details.huaweiPortraitReady');
   if (raw.motionPhoto !== undefined) details.motionPhoto = requiredBoolean(raw.motionPhoto, 'details.motionPhoto');
+  if (raw.apple !== undefined) details.apple = decodeAppleInfo(raw.apple);
   return details;
 }
 
@@ -292,9 +351,26 @@ function decodeClassification(value: Object | undefined): NativeClassificationRe
 function copyModeOverride(value: QueueModeSnapshot): QueueModeSnapshot {
   if (!isRecord(value as Object)) throw new Error('modeOverride 必须是对象');
   const raw = value as unknown as { modeKey?: Object; modeLabel?: Object; config?: Object;
-    applePhotographicStyles3?: Object };
-  if (raw.modeKey !== 'oppo' && raw.modeKey !== 'apple') throw new Error('modeOverride.modeKey 无效');
-  const modeKey: 'oppo' | 'apple' = raw.modeKey === 'apple' ? 'apple' : 'oppo';
+    applePhotographicStyles3?: Object; outputContainer?: Object; jpegQuality?: Object };
+  if (raw.modeKey !== 'oppo' && raw.modeKey !== 'apple' && raw.modeKey !== 'jpeg') {
+    throw new Error('modeOverride.modeKey 无效');
+  }
+  const modeKey: 'oppo' | 'apple' | 'jpeg' = raw.modeKey as 'oppo' | 'apple' | 'jpeg';
+  let outputContainer: SettingsOutputContainer | undefined;
+  if (raw.outputContainer !== undefined) {
+    if (raw.outputContainer !== 'heic' && raw.outputContainer !== 'jpeg') {
+      throw new Error('modeOverride.outputContainer 无效');
+    }
+    outputContainer = raw.outputContainer as SettingsOutputContainer;
+  }
+  const effectiveContainer: SettingsOutputContainer = outputContainer ?? (modeKey === 'jpeg' ? 'jpeg' : 'heic');
+  let jpegQuality: number | undefined;
+  if (raw.jpegQuality !== undefined) {
+    jpegQuality = requiredCounter(raw.jpegQuality, 'modeOverride.jpegQuality');
+    if (jpegQuality < 50 || jpegQuality > 100) {
+      throw new Error('modeOverride.jpegQuality 超出支持范围');
+    }
+  }
   const configValue: Object | undefined = raw.config;
   if (!isRecord(configValue)) throw new Error('modeOverride.config 必须是对象');
   const config = configValue as { oppoCompat?: Object; oppoCameraTail?: Object; strictTmap?: Object;
@@ -315,6 +391,10 @@ function copyModeOverride(value: QueueModeSnapshot): QueueModeSnapshot {
     applePhotographicStyles > 1 || applePortrait > 1) {
     throw new Error('modeOverride.config 超出支持范围');
   }
+  if (effectiveContainer === 'jpeg' && (oppoCompat !== 0 || oppoCameraTail !== 0 ||
+    applePhotographicStyles !== 0 || applePortrait !== 0 || applePhotographicStyles3)) {
+    throw new Error('JPEG modeOverride 不能包含 HEIC 专属配置');
+  }
   if (modeKey === 'oppo' && (applePhotographicStyles !== 0 || applePortrait !== 0 ||
     applePhotographicStyles3)) {
     throw new Error('OPPO modeOverride 不能包含 Apple 功能');
@@ -325,7 +405,7 @@ function copyModeOverride(value: QueueModeSnapshot): QueueModeSnapshot {
   if (applePhotographicStyles3 && (modeKey !== 'apple' || applePhotographicStyles !== 1)) {
     throw new Error('摄影风格 3 必须同时启用 Apple 标准与摄影风格');
   }
-  return {
+  const copy: QueueModeSnapshot = {
     modeKey: modeKey,
     modeLabel: requiredString(raw.modeLabel, 'modeOverride.modeLabel', true),
     applePhotographicStyles3: applePhotographicStyles3,
@@ -338,6 +418,13 @@ function copyModeOverride(value: QueueModeSnapshot): QueueModeSnapshot {
       applePortrait: applePortrait
     }
   };
+  if (outputContainer !== undefined) {
+    copy.outputContainer = outputContainer;
+  }
+  if (jpegQuality !== undefined) {
+    copy.jpegQuality = jpegQuality;
+  }
+  return copy;
 }
 
 function encodeConversion(conversion: NativeConversionResult): PersistedConversion {
@@ -375,8 +462,16 @@ function decodeConversion(value: Object | undefined): NativeConversionResult {
   };
 }
 
+function appleLiveModeValue(value: Object | undefined, field: string): AppleLivePhotoMode {
+  if (value !== 'appleLivePhoto' && value !== 'googleHeic' &&
+    value !== 'googleJpeg' && value !== 'stillOnly') {
+    throw new Error(field + ' 无效');
+  }
+  return value as AppleLivePhotoMode;
+}
+
 function encodeResult(result: QueueResult): PersistedResult {
-  if (result.modeKey !== 'oppo' && result.modeKey !== 'apple') {
+  if (result.modeKey !== 'oppo' && result.modeKey !== 'apple' && result.modeKey !== 'jpeg') {
     throw new Error('result.modeKey 无效');
   }
   if (result.outputPath.length === 0 || result.outputPath.endsWith('.tmp') ||
@@ -391,6 +486,12 @@ function encodeResult(result: QueueResult): PersistedResult {
     applePhotographicStyles3: result.applePhotographicStyles3,
     conversion: encodeConversion(result.conversion)
   };
+  if (result.outputContainer !== undefined) {
+    encoded.outputContainer = result.outputContainer;
+  }
+  if (result.appleLivePhotoMode !== undefined) {
+    encoded.appleLivePhotoMode = result.appleLivePhotoMode;
+  }
   if (result.sourceInputPath !== undefined) {
     if (result.sourceInputPath.length === 0 || result.sourceInputPath.includes('\u0000')) {
       throw new Error('result.sourceInputPath 无效');
@@ -404,10 +505,11 @@ function decodeResult(value: Object | undefined): QueueResult {
   if (!isRecord(value)) throw new Error('result 必须是对象');
   const raw = value as { outputPath?: Object; modeKey?: Object; modeLabel?: Object; sourceInputPath?: Object;
     applePhotographicStyles?: Object; applePhotographicStyles3?: Object;
+    outputContainer?: Object; appleLivePhotoMode?: Object;
     conversion?: Object };
   const outputPath: string = requiredString(raw.outputPath, 'result.outputPath');
   const modeKey: string = requiredString(raw.modeKey, 'result.modeKey');
-  if (modeKey !== 'oppo' && modeKey !== 'apple') {
+  if (modeKey !== 'oppo' && modeKey !== 'apple' && modeKey !== 'jpeg') {
     throw new Error('result.modeKey 无效');
   }
   if (outputPath.endsWith('.tmp') || outputPath.includes('.apple-features-base-')) {
@@ -429,6 +531,15 @@ function decodeResult(value: Object | undefined): QueueResult {
   if (raw.applePhotographicStyles3 !== undefined) {
     if (typeof raw.applePhotographicStyles3 !== 'boolean') throw new Error('result.applePhotographicStyles3 无效');
     decoded.applePhotographicStyles3 = raw.applePhotographicStyles3;
+  }
+  if (raw.outputContainer !== undefined) {
+    if (raw.outputContainer !== 'heic' && raw.outputContainer !== 'jpeg') {
+      throw new Error('result.outputContainer 无效');
+    }
+    decoded.outputContainer = raw.outputContainer as SettingsOutputContainer;
+  }
+  if (raw.appleLivePhotoMode !== undefined) {
+    decoded.appleLivePhotoMode = appleLiveModeValue(raw.appleLivePhotoMode, 'result.appleLivePhotoMode');
   }
   return decoded;
 }
@@ -509,6 +620,16 @@ function encodeItem(item: QueueItem): PersistedQueueItem {
   }
   if (item.details !== undefined) encoded.details = cloneDetails(item.details);
   if (item.classification !== undefined) encoded.classification = encodeClassification(item.classification);
+  if (item.sourceStyles !== undefined) encoded.sourceStyles = item.sourceStyles;
+  if (item.sourcePortrait !== undefined) encoded.sourcePortrait = item.sourcePortrait;
+  if (item.appleLiveMoviePath !== undefined) {
+    if (item.appleLiveMoviePath.includes('\u0000')) throw new Error('appleLiveMoviePath 无效');
+    encoded.appleLiveMoviePath = item.appleLiveMoviePath;
+  }
+  if (item.appleLivePairError !== undefined) encoded.appleLivePairError = item.appleLivePairError;
+  if (item.appleLiveTimestampUs !== undefined) encoded.appleLiveTimestampUs = item.appleLiveTimestampUs;
+  if (item.appleLiveTimestampSource !== undefined) encoded.appleLiveTimestampSource = item.appleLiveTimestampSource;
+  if (item.appleLivePhotoMode !== undefined) encoded.appleLivePhotoMode = item.appleLivePhotoMode;
   if (item.modeOverride !== undefined) encoded.modeOverride = copyModeOverride(item.modeOverride);
   if (item.result !== undefined) encoded.result = encodeResult(item.result);
   return encoded;
@@ -519,7 +640,11 @@ function decodeItem(value: Object | undefined, index: number): QueueItem {
   const raw = value as { id?: Object; displayName?: Object; sourceUri?: Object; sourceKind?: Object;
     sourceToken?: Object;
     inputPath?: Object; status?: Object;
-    attemptStatus?: Object; externalBusy?: Object; details?: Object; classification?: Object; progress?: Object;
+    attemptStatus?: Object; externalBusy?: Object; details?: Object; classification?: Object;
+    sourceStyles?: Object; sourcePortrait?: Object;
+    appleLiveMoviePath?: Object; appleLivePairError?: Object;
+    appleLiveTimestampUs?: Object; appleLiveTimestampSource?: Object; appleLivePhotoMode?: Object;
+    progress?: Object;
     result?: Object; modeOverride?: Object; exportedUri?: Object; errorMessage?: Object; lastAttemptModeKey?: Object;
     lastAttemptModeLabel?: Object; cleanupStatus?: Object; cleanupErrorMessage?: Object; ownedPaths?: Object };
   const id: string = requiredString(raw.id, 'items[' + String(index) + '].id');
@@ -565,6 +690,13 @@ function decodeItem(value: Object | undefined, index: number): QueueItem {
     externalBusy: requiredBoolean(raw.externalBusy, 'externalBusy'),
     details: raw.details === undefined ? undefined : decodeDetails(raw.details),
     classification: raw.classification === undefined ? undefined : decodeClassification(raw.classification),
+    sourceStyles: raw.sourceStyles === undefined ? undefined : requiredCounter(raw.sourceStyles, 'sourceStyles'),
+    sourcePortrait: raw.sourcePortrait === undefined ? undefined : requiredBoolean(raw.sourcePortrait, 'sourcePortrait'),
+    appleLiveMoviePath: raw.appleLiveMoviePath === undefined ? undefined : requiredString(raw.appleLiveMoviePath, 'appleLiveMoviePath', true),
+    appleLivePairError: raw.appleLivePairError === undefined ? undefined : requiredString(raw.appleLivePairError, 'appleLivePairError', true),
+    appleLiveTimestampUs: raw.appleLiveTimestampUs === undefined ? undefined : requiredNumber(raw.appleLiveTimestampUs, 'appleLiveTimestampUs'),
+    appleLiveTimestampSource: raw.appleLiveTimestampSource === undefined ? undefined : requiredString(raw.appleLiveTimestampSource, 'appleLiveTimestampSource', true),
+    appleLivePhotoMode: raw.appleLivePhotoMode === undefined ? undefined : appleLiveModeValue(raw.appleLivePhotoMode, 'appleLivePhotoMode'),
     modeOverride: raw.modeOverride === undefined ? undefined : copyModeOverride(raw.modeOverride as QueueModeSnapshot),
     progress: {
       stage: requiredCounter(progressRaw.stage, 'progress.stage'),
@@ -687,6 +819,8 @@ function restoreItem(item: QueueItem, probe: QueuePathProbe, warnings: Array<str
       sourceInputPath: item.result.sourceInputPath,
       applePhotographicStyles: item.result.applePhotographicStyles,
       applePhotographicStyles3: item.result.applePhotographicStyles3,
+      outputContainer: item.result.outputContainer,
+      appleLivePhotoMode: item.result.appleLivePhotoMode,
       conversion: { ...item.result.conversion }
     };
   }
