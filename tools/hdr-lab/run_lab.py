@@ -409,7 +409,7 @@ def main():
     pixel_samples = list(dict.fromkeys(
         record["path"] for record in records
         if record["role"] == "source" and not record.get("expectFailure")
-        and source_readback[record["sample"]].get("items", {}).get("hvc1")
+        and any(source_readback[record["sample"]].get("items", {}).get(kind) for kind in ("hvc1", "hev1"))
     ))
 
     android_json = out_dir / "android-report.json"

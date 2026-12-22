@@ -130,10 +130,12 @@ class ReportTests(unittest.TestCase):
         sample = {"id": "jpeg", "path": jpeg.name, "recipes": ["apple-heic"]}
         extras = {"jpeg::source": {"success": True, "readback": {"hdrJpegValid": True}},
                   "jpeg::apple-heic": self.result}
-        with patch.object(run_lab, "pixel_stage", return_value=(True, None)) as stage:
-            self.assertEqual(self.render("--no-android", "--no-macos",
-                                         samples=[self.sample, sample], extra_results=extras), 0)
-            stage.assert_called_once_with([str(self.source)], self.root / "batch", False)
+        for kind in ("hvc1", "hev1"):
+            extras["x::source"] = {"success": True, "readback": {"items": {kind: 1}}}
+            with self.subTest(kind=kind), patch.object(run_lab, "pixel_stage", return_value=(True, None)) as stage:
+                self.assertEqual(self.render("--no-android", "--no-macos",
+                                             samples=[self.sample, sample], extra_results=extras), 0)
+                stage.assert_called_once_with([str(self.source)], self.root / "batch", False)
 
     def test_full_mode_requires_cached_source_decodes_but_not_source_gainmaps(self):
         opts = ["--no-macos", "--no-pixels", "--reuse", "--reuse-android"]
