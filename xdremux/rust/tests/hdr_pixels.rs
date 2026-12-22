@@ -5,8 +5,8 @@
 //!   cargo test -p xdremux-core --test hdr_pixels -- --ignored --nocapture
 //! ```
 //!
-//! 每张原片先经公开管线生成输出（OPPO 的 LHDR、UHDR 原片各生成 Apple 与 OPPO 两种，
-//! 并追加七份只改 Exif 方向的副本，Exif 2 至 8；标准 ISO 原片生成普通导出），然后比较
+//! 每张原片经公开管线生成 Apple 和 OPPO 两种输出。OPPO 的 LHDR、UHDR 原片
+//! 还会追加七份只改 Exif 方向的副本（Exif 2 至 8）。验证时比较
 //! 原片与成品。两侧都按阅读器的方式转到显示方向：图像项自带 `irot`、`imir` 时以容器
 //! 为准，否则用 Exif 方向，两者不叠加。
 //!
@@ -996,45 +996,26 @@ fn yuv_to_rgb(yuv: &Plane, matrix: Matrix) -> Plane {
     out
 }
 
-fn rgb_709_full(yuv: &[f32; 3]) -> [f32; 3] {
-    let (y, u, v) = (yuv[0], yuv[1] - 128.0 / 255.0, yuv[2] - 128.0 / 255.0);
-    let r = y + 1.5748 * v;
-    let b = y + 1.8556 * u;
-    [(y - 0.2126 * r - 0.0722 * b) / 0.7152, r, b]
+fn rgb(yuv: &[f32; 3], kr: f32, kb: f32, full_range: bool) -> [f32; 3] {
+    let (mut y, mut u, mut v) = (yuv[0], yuv[1] - 128.0 / 255.0, yuv[2] - 128.0 / 255.0);
+    if !full_range {
+        y = (y - 16.0 / 255.0) / (219.0 / 255.0);
+        u /= 224.0 / 255.0;
+        v /= 224.0 / 255.0;
+    }
+    let r = y + 2.0 * (1.0 - kr) * v;
+    let b = y + 2.0 * (1.0 - kb) * u;
+    let g = (y - kr * r - kb * b) / (1.0 - kr - kb);
+    [r, g, b]
 }
 
-fn rgb_601_limited(yuv: &[f32; 3]) -> [f32; 3] {
-    let y = (yuv[0] - 16.0 / 255.0) / (219.0 / 255.0);
-    let u = (yuv[1] - 128.0 / 255.0) / (224.0 / 255.0);
-    let v = (yuv[2] - 128.0 / 255.0) / (224.0 / 255.0);
-    [
-        y + 1.402 * v,
-        y - 0.344136 * u - 0.714136 * v,
-        y + 1.8556 * u,
-    ]
-}
-
-fn rgb_709_limited(yuv: &[f32; 3]) -> [f32; 3] {
-    let y = (yuv[0] - 16.0 / 255.0) / (219.0 / 255.0);
-    let u = (yuv[1] - 128.0 / 255.0) / (224.0 / 255.0);
-    let v = (yuv[2] - 128.0 / 255.0) / (224.0 / 255.0);
-    [y + 1.5748 * v, y - 0.1873 * u - 0.4681 * v, y + 1.8556 * u]
-}
-
-fn rgb_601_full(yuv: &[f32; 3]) -> [f32; 3] {
-    let (y, u, v) = (yuv[0], yuv[1] - 128.0 / 255.0, yuv[2] - 128.0 / 255.0);
-    [
-        y + 1.402 * v,
-        y - 0.344136 * u - 0.714136 * v,
-        y + 1.772 * u,
-    ]
-}
-
-const MATRICES: [(&'static str, Matrix); 4] = [
-    ("BT.601 full", rgb_601_full),
-    ("BT.709 full", rgb_709_full),
-    ("BT.601 limited", rgb_601_limited),
-    ("BT.709 limited", rgb_709_limited),
+const MATRICES: [(&'static str, Matrix); 6] = [
+    ("BT.601 full", |v| rgb(v, 0.299, 0.114, true)),
+    ("BT.709 full", |v| rgb(v, 0.2126, 0.0722, true)),
+    ("BT.601 limited", |v| rgb(v, 0.299, 0.114, false)),
+    ("BT.709 limited", |v| rgb(v, 0.2126, 0.0722, false)),
+    ("BT.2020 full", |v| rgb(v, 0.2627, 0.0593, true)),
+    ("BT.2020 limited", |v| rgb(v, 0.2627, 0.0593, false)),
 ];
 
 fn matrix_by_name(name: &str) -> Matrix {
@@ -1046,9 +1027,21 @@ fn matrix_by_name(name: &str) -> Matrix {
 }
 
 /// The `colr` box of a gain map (or of its first tile).
+#[derive(Debug, PartialEq, Eq)]
 struct DeclaredColour {
     matrix: u16,
     full_range: bool,
+}
+
+/// Parse a complete ISOBMFF `colr` (`nclx`) box:
+/// `[0..4]` size, `[4..8]` `"colr"`, `[8..12]` `"nclx"`,
+/// `[12..14]` primaries, `[14..16]` transfer, `[16..18]` matrix,
+/// `[18]` full_range flag (`0x80`).
+fn parse_colr_nclx(raw: &[u8]) -> Option<DeclaredColour> {
+    (raw.len() >= 19 && raw[4..8] == *b"colr" && raw[8..12] == *b"nclx").then(|| DeclaredColour {
+        matrix: u16::from_be_bytes([raw[16], raw[17]]),
+        full_range: raw[18] & 0x80 != 0,
+    })
 }
 
 fn declared_colour(meta: &ParsedMeta, gain_id: u32) -> Option<DeclaredColour> {
@@ -1063,23 +1056,21 @@ fn declared_colour(meta: &ParsedMeta, gain_id: u32) -> Option<DeclaredColour> {
         }
     }
     ids.iter().find_map(|item| {
-        properties(meta, *item).iter().find_map(|(ptype, raw)| {
-            (*ptype == "colr" && raw.len() >= 15 && raw[4..8] == *b"nclx").then(|| DeclaredColour {
-                matrix: u16::from_be_bytes([raw[12], raw[13]]),
-                full_range: raw[14] & 0x80 != 0,
-            })
-        })
+        properties(meta, *item)
+            .iter()
+            .find_map(|(_, raw)| parse_colr_nclx(raw))
     })
 }
 
 /// The name of the conversion a reader that follows `colr` applies. An
-/// unspecified matrix (2) is read as BT.601, BT.2020 non-constant luminance
-/// (9) shares the BT.709 matrix.
+/// unspecified matrix (2) is read as BT.601.
 fn conversion_name(declared: &DeclaredColour) -> Option<&'static str> {
     Some(match (declared.matrix, declared.full_range) {
         (0, _) => "G/B/R planes",
-        (1 | 9, true) => "BT.709 full",
-        (1 | 9, false) => "BT.709 limited",
+        (1, true) => "BT.709 full",
+        (1, false) => "BT.709 limited",
+        (9, true) => "BT.2020 full",
+        (9, false) => "BT.2020 limited",
         (2 | 5 | 6, true) => "BT.601 full",
         (2 | 5 | 6, false) => "BT.601 limited",
         _ => return None,
@@ -1200,7 +1191,9 @@ fn iso_gain(
             matrix: "G/B/R planes",
         });
     }
-    // The matrix whose result tracks the original best.
+    // The matrix whose result matches the original best (lowest MAE; Pearson
+    // correlation alone is scale/offset invariant and cannot tell full from
+    // limited range).
     let best_fit = |reference: &Gain| -> &'static str {
         let size = (
             256usize,
@@ -1208,13 +1201,21 @@ fn iso_gain(
         );
         let other = resample(&reference.plane, size.0, size.1.max(1));
         let mut best = MATRICES[0].0;
-        let mut best_score = f64::MIN;
+        let mut best_mae = f64::MAX;
         for (candidate, matrix) in MATRICES {
             let plane = resample(&yuv_to_rgb(&oriented, matrix), size.0, size.1.max(1));
-            let correlation = correlation(&other, &plane);
-            let score: f64 = (0..3).map(|c| correlation[c % other.c][c]).sum();
-            if score > best_score {
-                best_score = score;
+            let n = (plane.w * plane.h * 3).max(1) as f64;
+            let mut sum = 0.0f64;
+            for i in 0..plane.w * plane.h {
+                for c in 0..3 {
+                    let a = other.data[i * other.c + (c % other.c)] as f64;
+                    let b = plane.data[i * 3 + c] as f64;
+                    sum += (a - b).abs();
+                }
+            }
+            let mae = sum / n;
+            if mae < best_mae {
+                best_mae = mae;
                 best = candidate;
             }
         }
@@ -1436,11 +1437,23 @@ fn gain_comparison(reference: &Gain, output: &Gain) -> GainDiff {
         .copied()
         .unwrap_or(0.0);
     // Brightest area: everything above half the gain that 99% of the pixels
-    // stay below. A threshold tied to the single brightest pixel moves with
-    // every lossy coding change.
+    // stay below. Use luma across RGB channels when `plane.c == 3` so a
+    // 3-channel RGB source and a 1-channel luma output are measured on the
+    // same luminance field (comparing source Red alone against output Luma
+    // shifts the centroid on coloured highlights without any spatial offset).
     let centre = |plane: &Plane, meta: &IsoMeta| -> [f64; 2] {
-        let mut levels: Vec<f32> = (0..width * height)
-            .map(|i| gain_log2(plane.data[i * plane.c], 0, meta))
+        let luma_at = |x: usize, y: usize| -> f32 {
+            if plane.c >= 3 {
+                let r = gain_log2(plane.at(x, y, 0), 0, meta);
+                let g = gain_log2(plane.at(x, y, 1), 1, meta);
+                let b = gain_log2(plane.at(x, y, 2), 2, meta);
+                0.299 * r + 0.587 * g + 0.114 * b
+            } else {
+                gain_log2(plane.at(x, y, 0), 0, meta)
+            }
+        };
+        let mut levels: Vec<f32> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| luma_at(x, y)))
             .collect();
         levels.sort_by(|x, y| x.partial_cmp(y).unwrap());
         let level = levels[(levels.len() - 1) * 99 / 100] * 0.5;
@@ -1451,7 +1464,7 @@ fn gain_comparison(reference: &Gain, output: &Gain) -> GainDiff {
         }
         for y in 0..height {
             for x in 0..width {
-                if gain_log2(plane.at(x, y, 0), 0, meta) >= level {
+                if luma_at(x, y) >= level {
                     sum[0] += x as f64;
                     sum[1] += y as f64;
                     n += 1;
@@ -2285,4 +2298,74 @@ fn plane_transforms_match_their_definitions() {
         rows(&apply_chain(source.clone(), &vec![(1u8, 0u8), (0, 0)])),
         rows(&apply_exif(source.clone(), 4))
     );
+}
+
+#[test]
+fn parse_colr_nclx_reads_full_isobmff_box() {
+    let bt601 = parse_colr_nclx(xdremux_core::isobmff::COLR_UNSPECIFIED_BT601_BOX).unwrap();
+    assert_eq!(
+        bt601,
+        DeclaredColour {
+            matrix: 6,
+            full_range: true,
+        }
+    );
+    assert_eq!(conversion_name(&bt601), Some("BT.601 full"));
+
+    let srgb = parse_colr_nclx(xdremux_core::isobmff::COLR_SRGB_BOX).unwrap();
+    assert_eq!(
+        srgb,
+        DeclaredColour {
+            matrix: 2,
+            full_range: true,
+        }
+    );
+    assert_eq!(conversion_name(&srgb), Some("BT.601 full"));
+
+    let pq = parse_colr_nclx(xdremux_core::isobmff::COLR_BT2020_PQ_BOX).unwrap();
+    assert_eq!(
+        pq,
+        DeclaredColour {
+            matrix: 9,
+            full_range: true,
+        }
+    );
+    assert_eq!(conversion_name(&pq), Some("BT.2020 full"));
+
+    let limited_709: &[u8] = &[
+        0x00, 0x00, 0x00, 0x13, b'c', b'o', b'l', b'r', b'n', b'c', b'l', b'x', 0x00, 0x01, 0x00,
+        0x01, 0x00, 0x01, 0x00,
+    ];
+    let parsed_limited = parse_colr_nclx(limited_709).unwrap();
+    assert_eq!(
+        parsed_limited,
+        DeclaredColour {
+            matrix: 1,
+            full_range: false,
+        }
+    );
+    assert_eq!(conversion_name(&parsed_limited), Some("BT.709 limited"));
+
+    // Non-nclx (e.g. prof/rICC) or truncated boxes return None.
+    assert_eq!(parse_colr_nclx(&limited_709[..18]), None);
+    let mut prof = limited_709.to_vec();
+    prof[8..12].copy_from_slice(b"prof");
+    assert_eq!(parse_colr_nclx(&prof), None);
+}
+
+#[test]
+fn gain_matrices_preserve_channel_order_and_range() {
+    // Eight-bit Y, Cb, Cr triplets for saturated primaries.
+    for (matrix, full_range, codes, primary) in [
+        (1, true, [54, 99, 255], 0),
+        (6, false, [41, 240, 110], 2),
+        (9, true, [67, 92, 255], 0),
+    ] {
+        let name = conversion_name(&DeclaredColour { matrix, full_range }).unwrap();
+        let rgb = matrix_by_name(name)(&codes.map(|v| v as f32 / 255.0));
+        for (channel, value) in rgb.into_iter().enumerate() {
+            let expected = if channel == primary { 1.0 } else { 0.0 };
+            assert!((value - expected).abs() < 0.01, "{name}: {rgb:?}");
+        }
+    }
 }
