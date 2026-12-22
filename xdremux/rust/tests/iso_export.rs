@@ -1521,6 +1521,52 @@ fn run_pipeline(source: &Path, target: &Path, config_json: &str) -> serde_json::
 const JPEG_REQUEST: &str = r#"{"outputContainer":"jpeg","jpegQuality":90}"#;
 
 #[test]
+fn admission_options_match_individual_requests() {
+    let scratch = Scratch::new("admission-options");
+    let (source, _, _) = real_staged(&scratch, "source.heic");
+    let styled = scratch.0.join("styles.heic");
+    let report = convert(&source, &styled, config(0, 1, 0));
+    assert!(report.success, "{:?}", report.error);
+    let jpeg = scratch.write(
+        "source.jpg",
+        &xdremux_core::jpeg_export::encode_jpeg(128, 96, 3, &vec![128; 128 * 96 * 3]).unwrap(),
+    );
+    for input in [&source, &styled, &jpeg] {
+        let default_plan = plan_for(input, "{}");
+        assert!(default_plan.get("admissionOptions").is_none());
+        let mut combined = plan_for(input, r#"{"includeAdmissionOptions":true}"#);
+        let options = combined
+            .as_object_mut()
+            .unwrap()
+            .remove("admissionOptions")
+            .unwrap();
+        assert_eq!(combined, default_plan);
+        for (key, config) in [
+            ("oppo", "{}"),
+            ("apple", r#"{"outputMode":"apple"}"#),
+            (
+                "styles2",
+                r#"{"outputMode":"apple","applePhotographicStyles":true}"#,
+            ),
+            (
+                "styles3",
+                r#"{"outputMode":"apple","applePhotographicStyles3":true}"#,
+            ),
+            ("portrait", r#"{"outputMode":"apple","applePortrait":true}"#),
+            ("jpeg", JPEG_REQUEST),
+        ] {
+            let plan = plan_for(input, config);
+            let reason = if plan["policy"]["admitted"] == false {
+                &plan["policy"]["reason"]
+            } else {
+                &plan["convertError"]
+            };
+            assert_eq!(options.get(key), Some(reason), "{input:?} {key}");
+        }
+    }
+}
+
+#[test]
 fn jpeg_export_rejects_sdr_and_identity_gain_before_publication() {
     let scratch = Scratch::new("jpeg-admission");
     let bytes =
@@ -1532,6 +1578,8 @@ fn jpeg_export_rejects_sdr_and_identity_gain_before_publication() {
     let target = scratch.write("out.jpg", b"KEEP");
     for (input, reason) in [(&jpeg, "HEIC"), (&styled, "identity gain map")] {
         let plan = plan_for(input, JPEG_REQUEST);
+        let combined = plan_for(input, r#"{"includeAdmissionOptions":true}"#);
+        assert_eq!(combined["admissionOptions"]["jpeg"], plan["convertError"]);
         assert_eq!(plan["convertible"], false, "{plan}");
         assert_eq!(plan["refusalKind"], "request");
         assert!(
