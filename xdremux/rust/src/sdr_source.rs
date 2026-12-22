@@ -178,12 +178,76 @@ fn heif_pixels_to_rgb8(image: &heif_oxide::DecodedImage) -> Result<(Vec<u8>, u32
     Ok((rgb[..expected].to_vec(), w, h))
 }
 
-fn decode_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+/// Plain SDR sources only reach the converter when Styles needs a base.
+/// Probe ordinary HEIC layouts without decoding tiles. For PNG, consume
+/// rows to catch an incomplete IDAT without making an RGB copy.
+pub(crate) fn probe_styles_input(data: &[u8]) -> Result<(), String> {
+    if data.starts_with(b"\x89PNG") {
+        let mut reader = png_reader(data)?;
+        while reader
+            .next_row()
+            .map_err(|e| format!("PNG decode: {e}"))?
+            .is_some()
+        {}
+        return Ok(());
+    }
+    match primary_heic_chroma(data) {
+        Some(chroma @ (2 | 3)) if !cfg!(feature = "libheif-decoder") => {
+            let sampling = if chroma == 2 { "4:2:2" } else { "4:4:4" };
+            Err(format!(
+                "This build cannot decode {sampling} HEIC for Photographic Styles"
+            ))
+        }
+        Some(_) => Ok(()),
+        // The decoder resolves open-ended extents and all ipma boxes. Use
+        // its own interpretation when the ISO metadata view is incomplete.
+        None => decode_to_rgb(data).map(drop),
+    }
+}
+
+fn primary_heic_chroma(data: &[u8]) -> Option<u8> {
+    use crate::isobmff::{
+        hvcc_chroma_format_idc, item_property, parse_source_meta, primary_image_dimensions,
+    };
+    let meta = parse_source_meta(data).ok()?;
+    primary_image_dimensions(&meta)?;
+    let primary = meta.primary_id;
+    let kind = |id| {
+        meta.items
+            .iter()
+            .find(|item| item.item_id == id)
+            .map(|item| item.itype.as_str())
+    };
+    let tiles = if kind(primary) == Some("grid") {
+        let grid = crate::iso_validate::read_item_payload(data, &meta, primary).ok()?;
+        let (rows, cols, _, _) = crate::iso_validate::parse_grid_payload(&grid).ok()?;
+        let tiles = crate::isobmff::gain_map_tiles(&meta.refs, primary);
+        if tiles.len() != (rows * cols) as usize {
+            return None;
+        }
+        tiles
+    } else {
+        vec![primary]
+    };
+    let mut chroma = 0;
+    for id in tiles {
+        if kind(id) != Some("hvc1") {
+            return None;
+        }
+        let config = item_property(&meta, id, "hvcC")?;
+        chroma = chroma.max(hvcc_chroma_format_idc(&config.raw)?);
+    }
+    Some(chroma)
+}
+
+fn png_reader(data: &[u8]) -> Result<png::Reader<std::io::Cursor<&[u8]>>, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| format!("PNG header: {e}"))?;
+    decoder.read_info().map_err(|e| format!("PNG header: {e}"))
+}
+
+fn decode_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let mut reader = png_reader(data)?;
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader
         .next_frame(&mut buf)

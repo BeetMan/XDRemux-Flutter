@@ -1520,6 +1520,206 @@ fn run_pipeline(source: &Path, target: &Path, config_json: &str) -> serde_json::
 
 const JPEG_REQUEST: &str = r#"{"outputContainer":"jpeg","jpegQuality":90}"#;
 
+fn sdr_grid() -> Vec<u8> {
+    xdremux_core::uhdr_jpeg::synthesize_source_container_from_rgb(
+        &vec![128; 128 * 96 * 3],
+        128,
+        96,
+        Some(minimal_exif_tiff()),
+        true,
+    )
+    .unwrap()
+}
+
+#[test]
+fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
+    let scratch = Scratch::new("sdr-styles");
+    let bytes = sdr_grid();
+    let source = scratch.write("plain.heic", &bytes);
+    let options = &plan_for(&source, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+    assert!(
+        options["apple"].is_string() && options["jpeg"].is_string(),
+        "{options}"
+    );
+    assert!(
+        options["styles2"].is_null() && options["styles3"].is_null(),
+        "{options}"
+    );
+    let request = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+    assert_eq!(plan_for(&source, request)["convertible"], true);
+    let run = run_pipeline(&source, &scratch.0.join("styled.heic"), request);
+    assert_eq!(run["success"], true, "{run}");
+    // A grid's chroma layout is declared on its coded tiles, not the grid.
+    let mut coded = bytes;
+    let position = coded.windows(4).position(|w| w == b"hvcC").unwrap() + 4 + 16;
+    for (chroma, name) in [(2, "4:2:2"), (3, "4:4:4")] {
+        coded[position] = (coded[position] & !3) | chroma;
+        let input = scratch.write("extended.heic", &coded);
+        let plan = plan_for(&input, request);
+        let options = &plan_for(&input, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+        assert_eq!(
+            plan["convertible"],
+            cfg!(feature = "libheif-decoder"),
+            "{plan}"
+        );
+        if !cfg!(feature = "libheif-decoder") {
+            assert!(plan["convertError"].as_str().unwrap().contains(name));
+            assert_eq!(options["styles2"], plan["convertError"]);
+            assert_eq!(options["styles3"], plan["convertError"]);
+        }
+    }
+    let invalid = scratch.write("not-an-image.heic", b"not an image");
+    assert_eq!(plan_for(&invalid, request)["convertible"], false);
+}
+
+fn check_sdr_grid_styles(tag: &str, bytes: &[u8]) {
+    let scratch = Scratch::new(tag);
+    let input = scratch.write("source.heic", bytes);
+    let request =
+        r#"{"outputMode":"apple","applePhotographicStyles":true,"includeAdmissionOptions":true}"#;
+    let plan = plan_for(&input, request);
+    let run = run_pipeline(&input, &scratch.0.join("styled.heic"), request);
+    assert_eq!(run["success"], true, "{run}");
+    assert_eq!(plan["convertible"], true, "{plan}");
+    for key in ["styles2", "styles3"] {
+        assert!(plan["admissionOptions"][key].is_null(), "{plan}");
+    }
+}
+
+#[test]
+fn styles_admission_accepts_grid_extent_through_end_of_idat() {
+    let mut bytes = sdr_grid();
+    let iloc = iloc_box(&bytes);
+    let mut entries = xdremux_core::isobmff::parse_iloc(&bytes, &iloc).unwrap();
+    assert_eq!(entries[0].construction_method, 1);
+    entries[0].extents[0].1 = 0;
+    bytes[iloc.box_start..iloc.data_end].copy_from_slice(&make_iloc_box(&entries));
+    check_sdr_grid_styles("grid-open-extent", &bytes);
+}
+
+#[test]
+fn styles_admission_accepts_tile_properties_in_a_second_ipma() {
+    use xdremux_core::isobmff::{parse_boxes, parse_source_meta};
+    let mut bytes = sdr_grid();
+    let mut parsed = parse_source_meta(&bytes).unwrap();
+    let top = parse_boxes(&bytes, 0, bytes.len());
+    let meta = top.iter().find(|b| &b.btype == b"meta").unwrap();
+    let children = parse_boxes(&bytes, meta.data_start + 4, meta.data_end);
+    let iprp = children.iter().find(|b| &b.btype == b"iprp").unwrap();
+    let props = parse_boxes(&bytes, iprp.data_start, iprp.data_end);
+    let ipma = props.iter().find(|b| &b.btype == b"ipma").unwrap();
+
+    // Grid in v0 with 7-bit indices, coded tile in v1 with 15-bit indices.
+    let mut split = Vec::new();
+    for (i, entry) in parsed.ipma_entries.iter().enumerate() {
+        let mut body = vec![i as u8, 0, 0, i as u8, 0, 0, 0, 1];
+        body.extend(make_ipma_entry(
+            entry.item_id,
+            &entry.associations,
+            i as u32,
+        ));
+        split.extend(make_box(b"ipma", &body));
+    }
+    let delta = split.len() - ipma.size;
+    bytes.splice(ipma.box_start..ipma.data_end, split);
+    for parent in [meta, iprp] {
+        write_be_u32(&mut bytes, parent.box_start, (parent.size + delta) as u32);
+    }
+    for entry in &mut parsed.iloc_entries {
+        if entry.construction_method == 0 {
+            entry.extents[0].0 += delta as u64;
+        }
+    }
+    let iloc = iloc_box(&bytes);
+    bytes[iloc.box_start..iloc.data_end].copy_from_slice(&make_iloc_box(&parsed.iloc_entries));
+    check_sdr_grid_styles("grid-split-ipma", &bytes);
+}
+
+#[test]
+fn styles_admission_requires_readable_png_pixels() {
+    let scratch = Scratch::new("png-styles");
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 128, 96);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&vec![128; 128 * 96 * 3]).unwrap();
+    }
+    let request = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+    let source = scratch.write("plain.png", &bytes);
+    let options = &plan_for(&source, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+    assert!(
+        options["styles2"].is_null() && options["styles3"].is_null(),
+        "{options}"
+    );
+    assert!(options["jpeg"].is_string());
+    assert_eq!(plan_for(&source, request)["convertible"], true);
+    let run = run_pipeline(&source, &scratch.0.join("styled.heic"), request);
+    assert_eq!(run["success"], true, "{run}");
+
+    let idat = bytes.windows(4).position(|w| w == b"IDAT").unwrap();
+    for end in [33, idat + 6] {
+        let source = scratch.write("truncated.png", &bytes[..end]);
+        let options = &plan_for(&source, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+        let plan = plan_for(&source, request);
+        assert_eq!(plan["convertible"], false);
+        assert_eq!(options["styles2"], plan["convertError"]);
+        assert_eq!(options["styles3"], plan["convertError"]);
+        assert!(plan["convertError"].as_str().unwrap().contains("PNG"));
+        assert_eq!(
+            run_pipeline(&source, &scratch.0.join("bad.heic"), request)["success"],
+            false
+        );
+    }
+}
+
+#[test]
+fn admission_options_match_individual_requests() {
+    let scratch = Scratch::new("admission-options");
+    let (source, _, _) = real_staged(&scratch, "source.heic");
+    let styled = scratch.0.join("styles.heic");
+    let report = convert(&source, &styled, config(0, 1, 0));
+    assert!(report.success, "{:?}", report.error);
+    let jpeg = scratch.write(
+        "source.jpg",
+        &xdremux_core::jpeg_export::encode_jpeg(128, 96, 3, &vec![128; 128 * 96 * 3]).unwrap(),
+    );
+    for input in [&source, &styled, &jpeg] {
+        let default_plan = plan_for(input, "{}");
+        assert!(default_plan.get("admissionOptions").is_none());
+        let mut combined = plan_for(input, r#"{"includeAdmissionOptions":true}"#);
+        let options = combined
+            .as_object_mut()
+            .unwrap()
+            .remove("admissionOptions")
+            .unwrap();
+        assert_eq!(combined, default_plan);
+        for (key, config) in [
+            ("oppo", "{}"),
+            ("apple", r#"{"outputMode":"apple"}"#),
+            (
+                "styles2",
+                r#"{"outputMode":"apple","applePhotographicStyles":true}"#,
+            ),
+            (
+                "styles3",
+                r#"{"outputMode":"apple","applePhotographicStyles3":true}"#,
+            ),
+            ("portrait", r#"{"outputMode":"apple","applePortrait":true}"#),
+            ("jpeg", JPEG_REQUEST),
+        ] {
+            let plan = plan_for(input, config);
+            let reason = if plan["policy"]["admitted"] == false {
+                &plan["policy"]["reason"]
+            } else {
+                &plan["convertError"]
+            };
+            assert_eq!(options.get(key), Some(reason), "{input:?} {key}");
+        }
+    }
+}
+
 #[test]
 fn jpeg_export_rejects_sdr_and_identity_gain_before_publication() {
     let scratch = Scratch::new("jpeg-admission");
@@ -1532,6 +1732,8 @@ fn jpeg_export_rejects_sdr_and_identity_gain_before_publication() {
     let target = scratch.write("out.jpg", b"KEEP");
     for (input, reason) in [(&jpeg, "HEIC"), (&styled, "identity gain map")] {
         let plan = plan_for(input, JPEG_REQUEST);
+        let combined = plan_for(input, r#"{"includeAdmissionOptions":true}"#);
+        assert_eq!(combined["admissionOptions"]["jpeg"], plan["convertError"]);
         assert_eq!(plan["convertible"], false, "{plan}");
         assert_eq!(plan["refusalKind"], "request");
         assert!(
