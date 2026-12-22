@@ -1545,8 +1545,66 @@ fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
     assert_eq!(plan_for(&source, request)["convertible"], true);
     let run = run_pipeline(&source, &scratch.0.join("styled.heic"), request);
     assert_eq!(run["success"], true, "{run}");
+    // A grid's chroma layout is declared on its coded tiles, not the grid.
+    let mut coded = bytes;
+    let position = coded.windows(4).position(|w| w == b"hvcC").unwrap() + 4 + 16;
+    for (chroma, name) in [(2, "4:2:2"), (3, "4:4:4")] {
+        coded[position] = (coded[position] & !3) | chroma;
+        let input = scratch.write("extended.heic", &coded);
+        let plan = plan_for(&input, request);
+        let options = &plan_for(&input, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+        assert_eq!(
+            plan["convertible"],
+            cfg!(feature = "libheif-decoder"),
+            "{plan}"
+        );
+        if !cfg!(feature = "libheif-decoder") {
+            assert!(plan["convertError"].as_str().unwrap().contains(name));
+            assert_eq!(options["styles2"], plan["convertError"]);
+            assert_eq!(options["styles3"], plan["convertError"]);
+        }
+    }
     let invalid = scratch.write("not-an-image.heic", b"not an image");
     assert_eq!(plan_for(&invalid, request)["convertible"], false);
+}
+
+#[test]
+fn styles_admission_requires_readable_png_pixels() {
+    let scratch = Scratch::new("png-styles");
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 128, 96);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&vec![128; 128 * 96 * 3]).unwrap();
+    }
+    let request = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+    let source = scratch.write("plain.png", &bytes);
+    let options = &plan_for(&source, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+    assert!(
+        options["styles2"].is_null() && options["styles3"].is_null(),
+        "{options}"
+    );
+    assert!(options["jpeg"].is_string());
+    assert_eq!(plan_for(&source, request)["convertible"], true);
+    let run = run_pipeline(&source, &scratch.0.join("styled.heic"), request);
+    assert_eq!(run["success"], true, "{run}");
+
+    let idat = bytes.windows(4).position(|w| w == b"IDAT").unwrap();
+    for end in [33, idat + 6] {
+        let source = scratch.write("truncated.png", &bytes[..end]);
+        let options = &plan_for(&source, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+        let plan = plan_for(&source, request);
+        assert_eq!(plan["convertible"], false);
+        assert_eq!(options["styles2"], plan["convertError"]);
+        assert_eq!(options["styles3"], plan["convertError"]);
+        assert!(plan["convertError"].as_str().unwrap().contains("PNG"));
+        assert_eq!(
+            run_pipeline(&source, &scratch.0.join("bad.heic"), request)["success"],
+            false
+        );
+    }
 }
 
 #[test]

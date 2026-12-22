@@ -3,7 +3,7 @@
 use heif_oxide::HeifError;
 
 pub(crate) fn is_chroma_gap(error: &HeifError) -> bool {
-    matches!(error, HeifError::Codec(message) if message.contains("only 4:2:0 (chroma_format_idc=1) supported"))
+    matches!(error, HeifError::Codec(message) if message.contains("only 4:2:0 (chroma_format_idc=1)"))
 }
 
 #[cfg(feature = "libheif-decoder")]
@@ -111,6 +111,9 @@ mod tests {
     fn only_the_chroma_gap_can_trigger_native_retry() {
         assert!(is_chroma_gap(&HeifError::Codec(
             "Unsupported(\"only 4:2:0 (chroma_format_idc=1) supported\")".into()
+        )));
+        assert!(is_chroma_gap(&HeifError::Codec(
+            "Unsupported(\"only 4:2:0 (chroma_format_idc=1), monochrome (0) or 4:4:4 (3) supported\")".into()
         )));
         assert!(!is_chroma_gap(&HeifError::Codec(
             "invalid HEVC bitstream".into()
