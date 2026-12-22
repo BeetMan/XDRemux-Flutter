@@ -3,14 +3,41 @@ import XCTest
 @testable import XDRemuxModel
 
 final class ConversionConfigTests: XCTestCase {
+    func testOutputReservationsProtectInputsPairsAndOtherResults() {
+        var config = ConversionConfig()
+        config.fileNameSuffix = ""
+        config.livePhotoBundle = false
+        let root = URL(fileURLWithPath: "/photos", isDirectory: true)
+        func plan(_ mode: AppleLivePhotoMode, protecting paths: Set<String>) -> (still: URL, paths: Set<String>) {
+            OutputPlanner.queueDestination(forInput: "A.HEIC", config: config, root: root,
+                                           live: mode, motion: nil, protected: paths,
+                                           exists: { $0.lastPathComponent == "A (2).mov" })
+        }
+        let source = plan(.stillOnly, protecting: ["/photos/a.heic"])
+        XCTAssertEqual(source.still.lastPathComponent, "A (2).heic")
+        let loose = plan(.appleLivePhoto, protecting: ["/photos/a.mov"])
+        XCTAssertEqual(loose.paths, ["/photos/a (3).mov", "/photos/a (3).heic"])
+        let google = plan(.googleJpeg, protecting: [])
+        XCTAssertEqual(google.still.lastPathComponent, "A_MP.jpg")
+        XCTAssertEqual(plan(.googleJpeg, protecting: google.paths).still.lastPathComponent, "A (2)_MP.jpg")
+        #if os(macOS)
+        config.livePhotoBundle = true
+        let package = URL(fileURLWithPath: "/photos/A.pvt", isDirectory: true)
+        XCTAssertEqual(plan(.appleLivePhoto, protecting: [package.standardizedFileURL.path.lowercased()]).paths,
+                       ["/photos/a (2).pvt"])
+        #endif
+    }
+
     func testGainMap444RequiresAppleHEIC() throws {
         var config = try JSONDecoder().decode(ConversionConfig.self, from: Data("{}".utf8))
         XCTAssertFalse(config.gainMap444)
         config.gainMap444 = true
         XCTAssertEqual(config.rustConfig.strictTmap, 0)
-        config.outputMode = .apple
+        config.outputTarget = .appleHeic
         let restored = try JSONDecoder().decode(ConversionConfig.self, from: JSONEncoder().encode(config))
         XCTAssertEqual(restored.rustConfig.strictTmap, 0x80)
+        config.outputTarget = .hdrJpeg
+        XCTAssertEqual(config.rustConfig.strictTmap, 0)
     }
 
     func testDefaultsMatchDart() {

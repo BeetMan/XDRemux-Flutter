@@ -450,6 +450,22 @@ final class MotionPhotoJobTests: XCTestCase {
     let outRoot = URL(fileURLWithPath: "/out")
     let input = URL(fileURLWithPath: "/in/IMG_M.jpg")
 
+    func testJPEGStillDoesNotEnterLiveCompositionAndCanSplitVideos() async throws {
+        var config = ConversionConfig()
+        config.outputTarget = .hdrJpeg
+        XCTAssertEqual(config.effectiveMotionMode(nil), .still)
+        for mode in [MotionPhotoMode.livePhotoPair, .stillAndVideo] {
+            let fs = FakeFS()
+            let job = ConversionJob(backend: FakeMotionBackend(fs: fs), scratchRoot: scratch, outputRoot: outRoot, fileSystem: fs)
+            let product = try await job.run(input: input, config: config, motionMode: mode)
+            XCTAssertEqual(product.outputURL.path, "/out/IMG_M_iso.jpg")
+            XCTAssertNil(product.pairedVideoURL)
+            XCTAssertEqual(product.extraVideoURLs.count, mode == .stillAndVideo ? 2 : 0)
+        }
+        config.outputTarget = .appleHeic
+        XCTAssertEqual(config.effectiveMotionMode(nil), .livePhotoPair)
+    }
+
     func testLivePhotoPairPublishesStillAndMov() async throws {
         let fs = FakeFS()
         let job = ConversionJob(backend: FakeMotionBackend(fs: fs), scratchRoot: scratch, outputRoot: outRoot, fileSystem: fs)
@@ -671,14 +687,55 @@ private struct FakeWriteback: WritebackBackend {
     }
 }
 
+final class ExportCopyTests: XCTestCase {
+    func testSaveOverSamePackageAndReplaceOtherPackage() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let package = folder.appendingPathComponent("A.pvt", isDirectory: true)
+        try fm.createDirectory(at: package, withIntermediateDirectories: true)
+        let movie = package.appendingPathComponent("A.mov")
+        let fs = DefaultConversionFileSystem()
+        try Data([1]).write(to: movie)
+        try fs.saveCopies([package], to: folder, primaryName: "A.pvt")
+        XCTAssertEqual(try Data(contentsOf: movie), Data([1]))
+        try fs.saveCopies([package], to: folder, primaryName: "B.pvt")
+        try Data([2]).write(to: movie)
+        try fs.saveCopies([package], to: folder, primaryName: "B.pvt")
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("B.pvt/A.mov")), Data([2]))
+        XCTAssertEqual(try Data(contentsOf: movie), Data([2]))
+    }
+
+    func testFolderSelectionDoesNotOverwriteOneMemberOfPair() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let target = folder.appendingPathComponent("out")
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        let pair = ["A.heic", "A.mov"].map { folder.appendingPathComponent($0) }
+        for file in pair { try Data([1]).write(to: file) }
+        let movie = target.appendingPathComponent("A.mov")
+        try Data([2]).write(to: movie)
+        let fs = DefaultConversionFileSystem()
+        try fs.saveCopies(pair, to: folder)
+        XCTAssertThrowsError(try fs.saveCopies(pair, to: target))
+        XCTAssertEqual(try Data(contentsOf: movie), Data([2]))
+        XCTAssertFalse(fm.fileExists(atPath: target.appendingPathComponent("A.heic").path))
+        for file in pair { XCTAssertEqual(try Data(contentsOf: file), Data([1])) }
+    }
+}
+
 final class RoundTripTests: XCTestCase {
     let out = URL(fileURLWithPath: "/out"), scratch = URL(fileURLWithPath: "/scratch")
     let returned = URL(fileURLWithPath: "/in/IMG_1234.HEIC"), donor = URL(fileURLWithPath: "/in/IMG20260802.heic")
 
     func testEditCopyConfigForcesAppleStyles() {
-        var base = ConversionConfig(); base.outputMode = .oppo; base.applePortrait = true; base.fileNameSuffix = "_x"
+        var base = ConversionConfig()
+        base.outputTarget = .hdrJpeg
+        base.applePortrait = true
+        base.fileNameSuffix = "_x"
         let c = RoundTrip.editCopyConfig(base: base)
-        XCTAssertEqual(c.outputMode, .apple)
+        XCTAssertEqual(c.outputTarget, .appleHeic)
         XCTAssertEqual(c.rustConfig, RustConvertConfig(oppoCompat: 0, oppoCameraTail: 0, strictTmap: 0, applePhotographicStyles: 1, applePortrait: 0))
         XCTAssertEqual(OutputPlanner.publishedFileName(forInput: "IMG20260802.heic", config: c), "IMG20260802.apple-edit.heic")
     }

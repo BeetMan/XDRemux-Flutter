@@ -57,7 +57,7 @@ struct SplitReport: Decodable {
 extension XDRemuxEngine {
     /// `xdremux_motion_photo_inspect`.
     public func motionPhotoReport(path: String) async throws -> MotionPhotoReport {
-        try await photoReport(path: path, xdremux_motion_photo_inspect).decode()
+        try await photoReport(path: path) { xdremux_motion_photo_inspect($0) }.decode()
     }
 
     /// `xdremux_make_live_photo`: `<stem>.heic` + `<stem>.mov` into `outputDirectory`.
@@ -160,5 +160,73 @@ extension XDRemuxEngine: MotionPhotoBackend {
         } catch XDRemuxError.coreFailure(let message) {
             throw ConversionJobError.coreFailed(message)
         }
+    }
+}
+
+public struct AppleMovieDiscovery: Decodable, Sendable {
+    public let found: Bool
+    public let moviePath: String?
+    public let presentationTimestampUs: Int?
+    public let presentationTimestampSource: String?
+}
+
+public struct ApplePairVerification: Decodable, Sendable {
+    public let paired: Bool
+    public let errorMessage: String?
+}
+
+extension XDRemuxEngine: AppleLiveBackend {
+    public func discoverAppleLiveMovie(still: String) async throws -> AppleMovieDiscovery {
+        try await photoReport(path: still) { xdremux_discover_apple_live_movie($0) }.decode()
+    }
+
+    public func verifyAppleLivePair(still: String, movie: String) async throws -> ApplePairVerification {
+        try await runOnQueue {
+            try withCPath(still) { s in
+                try withCPath(movie) { m in
+                    try JSONReport(consuming: RustString(taking: xdremux_verify_apple_live_pair(s, m)))
+                }
+            }
+        }.decode()
+    }
+
+    public func pairAppleLiveMovie(still: String, sourceMovie: String, bundle: Bool) async throws -> LivePhotoFiles {
+        let report: LivePhotoReport = try await runOnQueue {
+            try withCPath(still) { s in
+                try withCPath(sourceMovie) { m in
+                    try JSONReport(consuming: RustString(taking: xdremux_pair_apple_live_movie(s, m, bundle ? 1 : 0)))
+                }
+            }
+        }.decode()
+        guard report.success, let photo = report.stillPath, let video = report.videoPath else {
+            throw ConversionJobError.livePhotoFailed(report.errorMessage)
+        }
+        return LivePhotoFiles(stillPath: photo, videoPath: video)
+    }
+
+    public func exportGoogleMotionPhoto(still: String, movie: String, output: String, target: String,
+                                         jpegQuality: Int) async throws {
+        let report: LivePhotoReport = try await withCPaths(still, movie, output) { s, m, o in
+            try withCPath(target) { t in
+                let quality = UInt8(min(100, max(1, jpegQuality)))
+                return try JSONReport(consuming: RustString(taking:
+                    xdremux_export_google_motion_photo_with_quality(s, m, o, t, quality)))
+            }
+        }.decode()
+        guard report.success else { throw ConversionJobError.livePhotoFailed(report.errorMessage) }
+    }
+
+    public func verifyGoogleMotionPhotoOutput(path: String, target: String) async throws -> Bool {
+        try await runOnQueue {
+            withCPath(path) { p in withCPath(target) { xdremux_verify_google_motion_photo_output(p, $0) } }
+        }
+    }
+
+    public func verifyHDRJPEGOutput(path: String) async throws -> Bool {
+        try await runOnQueue { withCPath(path) { xdremux_verify_hdr_jpeg_output($0) } }
+    }
+
+    public func verifyStyles3Output(path: String) async throws -> Bool {
+        try await runOnQueue { withCPath(path) { xdremux_verify_styles3_output($0) } }
     }
 }

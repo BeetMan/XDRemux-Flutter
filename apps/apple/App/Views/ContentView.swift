@@ -35,7 +35,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
-    static let importTypes: [UTType] = [.heic, .heif, .jpeg]
+    static let importTypes: [UTType] = [.heic, .heif, .jpeg, .quickTimeMovie, UTType(filenameExtension: "pvt") ?? .package]
 
     /// The Photos picker exists on iOS only.
     private var photosImportAction: (() -> Void)? {
@@ -542,9 +542,9 @@ struct EmptyLibraryView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("让 ProXDR HEIC 更容易分享", systemImage: "sparkles")
+            Label("转换 HDR 照片", systemImage: "sparkles")
         } description: {
-            Text("导入 OPPO 原始照片，转换为通用 HDR 格式后可在 Apple 照片中继续编辑。")
+            Text("导入 HEIC、JPEG 或 Apple 实况照片，选择 HEIC 或 ISO HDR JPEG 输出。")
         } actions: {
             if let onImportPhotos {
                 VStack(spacing: 12) {
@@ -610,7 +610,7 @@ struct PhotoListView: View {
 
     @ViewBuilder
     private func rowMenu(_ item: PhotoItem) -> some View {
-        if item.isConvertible, item.state == .ready {
+        if item.isConvertible, item.state == .ready, !model.isBatchRunning {
             Button("转换这张") { Task { await model.convert(item.id) } }
         }
         if case .converting = item.state {

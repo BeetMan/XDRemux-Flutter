@@ -31,7 +31,18 @@ struct PhotoItem: Identifiable {
         self.inputURL = inputURL
     }
     var classification: Classification?
-    var inspection: ConversionReport?
+    var sourceStyles = 0
+    var sourcePortrait: Bool { details?.applePortrait == true }
+    var hdrKind: String? {
+        if details?.hdrKind == nil, details?.hdrParseError != nil { return "unknown" }
+        return details?.hdrKind
+    }
+    var originalPaths: [String] = []
+    var appleLiveMovieURL: URL?
+    var appleLivePairError: String?
+    var appleLivePolicy: AppleLivePhotoDefaultPolicy?
+    var hasAppleLivePair: Bool { appleLiveMovieURL != nil && appleLivePairError == nil }
+    var admission: OutputAdmission?
     var details: PhotoDetails?
     var thumbnail: CGImage?
     var motionPhoto: MotionPhotoInfo?
@@ -42,16 +53,8 @@ struct PhotoItem: Identifiable {
     var options: PhotoOptions?
     /// Huawei HDR / portrait inspection; `nil` for everything else.
     var huawei: HuaweiPhotoInfo?
-    /// Set when `HuaweiPhotoPolicy` keeps the photo out of the queue
-    /// (recomputed whenever the config changes).
     var policyReason: String?
-    /// Not a ProXDR source. With Apple 标准 + 摄影风格 the core decodes it
-    /// and rebuilds a standard container (`sdr_source`), so it converts;
-    /// otherwise there is nothing to convert.
-    var plainSource = false
-    /// `plainSource` and the config allows the Styles path (set by the model
-    /// whenever the config changes).
-    var stylesRescue = false
+    var plainSource: Bool { hdrKind != "lhdr" && hdrKind != "uhdr" }
     var state: State = .inspecting
     var savedToPhotos = false
 
@@ -68,17 +71,22 @@ struct PhotoItem: Identifiable {
         return nil
     }
 
-    /// True when the core recognised a source it can convert and no policy
-    /// keeps it out of the queue.
-    var isConvertible: Bool {
-        (inspection?.success == true || stylesRescue) && policyReason == nil
+    var isConvertible: Bool { admission != nil && policyReason == nil }
+    var canConfigureOptions: Bool { details != nil && admission?.unusable == nil }
+
+    func effectiveConfig(_ defaults: ConversionConfig) -> ConversionConfig {
+        var request = defaults.applying(options)
+        if let appleLivePolicy { request.appleLivePhotoDefaultPolicy = appleLivePolicy }
+        return request
     }
 
-    /// True when the detail page should show the conversion options card:
-    /// a ProXDR source, or a plain / Huawei photo that becomes convertible
-    /// once Apple 标准 + 摄影风格 is switched on for it.
-    var canConfigureOptions: Bool {
-        inspection?.success == true || plainSource || huawei != nil
+    mutating func applyPolicy(_ defaults: ConversionConfig) {
+        var request = effectiveConfig(defaults)
+        let mode = hasAppleLivePair ? request.effectiveAppleLivePhotoMode : .stillOnly
+        if hasAppleLivePair {
+            request = request.livePhotoRequest(mode: mode, sourceStyles: sourceStyles, sourcePortrait: sourcePortrait)
+        }
+        policyReason = admission?.reason(for: request, liveMode: mode)
     }
 
     var statusText: String {
@@ -86,16 +94,14 @@ struct PhotoItem: Identifiable {
         case .inspecting: return L("正在读取…")
         case .ready:
             if let policyReason { return L(String.LocalizationValue(policyReason)) }
-            if isConvertible { return stylesRescue ? L("可转换（摄影风格）") : L("可转换") }
-            let message = inspection?.errorMessage ?? L("不支持")
-            return plainSource ? L("\(message)选 Apple 标准并开启摄影风格后可以转换。") : message
+            return isConvertible ? L("可转换") : ""
         case .converting(let p):
             // The fraction is banded by stage in the kit, so the label can
             // name the stage the way the Flutter app does.
             switch ConversionProgress.Phase(fraction: p) {
             case .extract: return L("解析元数据…")
-            case .decode: return L("解码增益图…")
-            case .encode: return L("编码 HEVC \(Int(p * 100))%")
+            case .decode: return L("解码增益映射…")
+            case .encode: return L("转换进度 \(Int(p * 100))%")
             case .assemble: return L("组装输出…")
             }
         case .done: return L("已完成")
@@ -103,32 +109,32 @@ struct PhotoItem: Identifiable {
         }
     }
 
-    /// Short line for the list row: "x7 · lhdr · 4096 × 3072".
-    /// One line under the file name in the list. The device family (X6 /
-    /// X7) stays in the detail page's photo info; it says nothing a user
-    /// picking a photo to convert needs here.
+    var sourceFormat: String? {
+        let jpeg = ["jpg", "jpeg"].contains((sourceName as NSString).pathExtension.lowercased())
+        switch hdrKind {
+        case "iso": return "ISO HDR HEIC"
+        case "apple": return "Apple HDR"
+        case "uhdr-jpeg": return "Ultra HDR JPEG"
+        case "uhdr": return jpeg ? "Ultra HDR JPEG" : "ProXDR UHDR"
+        case "lhdr": return "ProXDR LHDR"
+        case "unknown": return L("HDR 解析失败")
+        default: return details?.width == nil ? nil : (jpeg ? "SDR JPEG" : "SDR HEIC")
+        }
+    }
+
     var summaryText: String {
         var parts: [String] = []
-        if let k = classification?.hdrKind { parts.append(k.uppercased()) }
+        if huawei?.isHdr == true { parts.append(L("华为 HDR")) }
+        else if let sourceFormat { parts.append(sourceFormat) }
+        if hasAppleLivePair { parts.append(L("Apple 实况")) }
+        else if isMotionPhoto { parts.append(L("动态照片")) }
+        if motionPhoto?.isDualStream == true { parts.append(L("双码流")) }
+        if sourcePortrait || classification?.modeKey == "portrait" || huawei?.portraitReady == true {
+            parts.append(L("人像"))
+        }
+        if sourceStyles == 3 { parts.append(L("摄影风格 3")) }
+        if sourceStyles == 2 { parts.append(L("摄影风格 2")) }
         if let mp = details?.megapixelsText { parts.append(mp) }
-        if isMotionPhoto { parts.append(L("动态照片")) }
-        if let huawei {
-            parts.append(huawei.portraitReady ? L("华为人像 → Apple 人像") : L("华为 HDR"))
-        }
-        if let options {
-            switch options.outputMode {
-            case .oppo:
-                parts.append(L("OPPO 兼容"))
-            case .apple:
-                if options.applePhotographicStyles3 {
-                    parts.append(L("摄影风格 3"))
-                } else if options.applePhotographicStyles {
-                    parts.append(L("摄影风格 2"))
-                } else {
-                    parts.append(L("Apple 标准"))
-                }
-            }
-        }
         return parts.joined(separator: " · ")
     }
 }

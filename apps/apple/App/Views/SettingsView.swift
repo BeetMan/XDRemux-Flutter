@@ -2,6 +2,35 @@ import SwiftUI
 import XDRemuxKit
 import XDRemuxModel
 
+extension OutputTarget {
+    var explanation: String {
+        switch self {
+        case .oppoHeic: return L("HEIC 输出：兼容 OPPO/一加相册，保留兼容标记与相机附加信息以便继续编辑。")
+        case .appleHeic: return L("HEIC 输出：面向 Apple 照片的标准格式，支持继续调节摄影风格与人像模式。")
+        case .hdrJpeg: return L("双层 ISO 21496-1 HDR JPEG（8 位有损，质量可调）：跨平台通用，同时兼容 Apple 与 Android/OPPO 相册；不支持摄影风格、人像图层与 OPPO 私有尾部。")
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .oppoHeic: return L("OPPO 兼容 HEIC")
+        case .appleHeic: return L("Apple 标准 HEIC")
+        case .hdrJpeg: return "ISO HDR JPEG"
+        }
+    }
+}
+
+extension AppleLivePhotoMode {
+    var title: String {
+        switch self {
+        case .appleLivePhoto: return L("Apple 实况（保留）")
+        case .googleHeic: return L("Google HEIC（无损）")
+        case .googleJpeg: return L("Google JPEG（HDR 有损）")
+        case .stillOnly: return L("仅静帧")
+        }
+    }
+}
+
 /// Global defaults. Changes apply to conversions started afterwards; a running
 /// conversion keeps the snapshot it started with (ConversionJob copies config).
 struct SettingsView: View {
@@ -26,10 +55,25 @@ struct SettingsView: View {
                     }
                 }
                 Section("输出") {
-                    Picker("输出模式", selection: $model.config.outputMode) {
-                        Text("OPPO 兼容").tag(OutputMode.oppo)
-                        Text("Apple 标准").tag(OutputMode.apple)
+                    Picker("输出目标", selection: $model.config.outputTarget) {
+                        ForEach(OutputTarget.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
+                    Text(model.config.outputTarget.explanation)
+                        .font(.caption).foregroundStyle(.secondary)
+                    Picker("Apple 实况默认处理", selection: $model.config.appleLivePhotoDefaultPolicy) {
+                        Text("自动（跟随输出目标）").tag(AppleLivePhotoDefaultPolicy.auto)
+                        ForEach(AppleLivePhotoMode.allCases, id: \.self) { mode in
+                            if let policy = AppleLivePhotoDefaultPolicy(rawValue: mode.rawValue) {
+                                Text(mode.title).tag(policy)
+                            }
+                        }
+                    }
+                    if model.config.outputTarget == .hdrJpeg || model.config.effectiveAppleLivePhotoMode == .googleJpeg {
+                        JPEGQualityControl(quality: $model.config.jpegQuality)
+                    }
+                    #if os(macOS)
+                    Toggle("Live Photo 打包为 .pvt", isOn: $model.config.livePhotoBundle)
+                    #endif
                     #if os(macOS)
                     LabeledContent("输出目录") {
                         HStack {
@@ -43,7 +87,7 @@ struct SettingsView: View {
                     }
                     #endif
                     Stepper("同时转换 \(model.config.maxConcurrentJobs) 张", value: $model.config.maxConcurrentJobs, in: 1...8)
-                    LabeledContent("文件名后缀") {
+                    LabeledContent("输出文件名后缀") {
                         // Empty title: a bare TextField in a Form shows only
                         // the value, so "_iso" sat there without its label.
                         TextField("", text: $model.config.fileNameSuffix)
@@ -58,16 +102,16 @@ struct SettingsView: View {
                     Toggle("按输出模式分目录", isOn: $model.config.categorizeOutputByMode)
                 }
 
-                if model.config.outputMode == .oppo {
-                    Section("OPPO 兼容") {
-                        Picker("兼容策略", selection: $model.config.oppoCompatibility) {
+                if model.config.outputTarget == .oppoHeic {
+                    Section("OPPO 兼容 HEIC") {
+                        Picker("OPPO 兼容模式", selection: $model.config.oppoCompatibility) {
                             ForEach(OppoCompatMode.allCases, id: \.self) { Text(Self.title($0)).tag($0) }
                         }
-                        Picker("相机尾部数据", selection: $model.config.oppoCameraTail) {
+                        Picker("保留 OPPO 相机附加信息", selection: $model.config.oppoCameraTail) {
                             ForEach(OppoCameraTailMode.allCases, id: \.self) { Text(Self.title($0)).tag($0) }
                         }
                     }
-                } else {
+                } else if model.config.outputTarget == .appleHeic {
                     if encoders.contains("x265") || encoders.contains("ffmpeg") {
                         Section {
                             Toggle("新建三通道增益图时使用 4:4:4", isOn: $model.config.gainMap444)
@@ -79,22 +123,22 @@ struct SettingsView: View {
                         Toggle(isOn: $model.config.applePhotographicStyles) {
                             Text("摄影风格 2")
                             Text(model.config.applePhotographicStyles3
-                                 ? "摄影风格 3 已包含摄影风格 2；如需单独调整，请先关闭摄影风格 3。"
-                                 : "写入摄影风格数据，可在 Apple“照片”中调整色调、颜色和强度。")
+                                 ? "摄影风格 3 已包含摄影风格 2。如需单独调整，请先关闭摄影风格 3。"
+                                 : "可在 Apple“照片”中调整色调、颜色和强度。")
                         }
                         .disabled(model.config.applePhotographicStyles3)
                         Toggle(isOn: $model.config.applePhotographicStyles3) {
                             Text("摄影风格 3")
-                            Text("在摄影风格 2 的基础上，还可在 Apple“照片”中调整质感（如柔肤、光晕、胶片）和颗粒，需要 iOS 27 或更高版本。")
+                            Text("包含摄影风格 2，还可调整质感（如柔肤、光晕、胶片）和颗粒。需要 iOS 27 或更高版本。")
                         }
                         Toggle(isOn: $model.config.applePortrait) {
-                            Text("Apple 人像数据")
-                            Text("写入人像深度与蒙版，Apple“照片”可继续调整景深与焦点。")
+                            Text("人像模式")
+                            Text("保留原片的景深数据，可在 Apple“照片”中调整背景虚化强度。需要带景深数据的人像原图。")
                         }
                     } header: {
-                        Text("Apple 标准")
+                        Text("Apple 照片功能（实验性）")
                     } footer: {
-                        Text("Apple 标准输出不写入 OPPO 私有信息，文件可在 Apple“照片”里继续编辑。")
+                        Text("转换后可在 Apple“照片”中继续调整这些效果。")
                     }
                 }
 
@@ -113,7 +157,7 @@ struct SettingsView: View {
 
                 #if os(iOS)
                 Section {
-                    Toggle("转换完成后自动存入照片", isOn: $model.config.autoSaveToGallery)
+                    Toggle("转换完成后自动保存到图库", isOn: $model.config.autoSaveToGallery)
                 } header: {
                     Text("照片")
                 } footer: {
@@ -172,11 +216,11 @@ struct SettingsView: View {
     static func title(_ mode: OppoCompatMode) -> String {
         switch mode {
         case .auto: return L("自动")
-        case .on: return L("开启")
-        case .tail: return L("仅尾部")
-        case .iso: return L("ISO")
-        case .isoNoLocal: return L("ISO（无本地）")
-        case .isoGraph: return L("ISO 图")
+        case .on: return L("OPPO 兼容")
+        case .tail: return L("OPPO 兼容 + 完整附加信息")
+        case .iso: return L("标准 ISO")
+        case .isoNoLocal: return L("标准 ISO（无本地标记）")
+        case .isoGraph: return L("标准 ISO（保留元数据图）")
         case .off: return L("关闭")
         }
     }
@@ -186,14 +230,31 @@ struct SettingsView: View {
         case .automatic: return L("自动")
         case .off: return L("不保留")
         case .watermark: return L("仅水印")
-        case .compact: return L("精简")
+        case .compact: return L("紧凑（含人像编辑）")
         case .preserve: return L("完整保留")
-        case .preserveWithoutPortrait: return L("保留（去人像）")
-        case .preserveWithoutPortraitOrPrivateHdr: return L("保留（去人像与私有 HDR）")
-        case .preserveWithoutPrivateUhdr: return L("保留（去私有 UHDR）")
-        case .preserveWithoutPrivateHdr: return L("保留（去私有 HDR）")
-        case .preserveNoUhdr: return L("保留（无 UHDR）")
-        case .preserveNoHdr: return L("保留（无 HDR）")
+        case .preserveWithoutPortrait: return L("保留（移除人像编辑）")
+        case .preserveWithoutPortraitOrPrivateHdr: return L("保留（移除人像/私有 HDR）")
+        case .preserveWithoutPrivateUhdr: return L("保留（移除私有 UHDR）")
+        case .preserveWithoutPrivateHdr: return L("保留（移除私有 HDR）")
+        case .preserveNoUhdr: return L("保留并中和 UHDR")
+        case .preserveNoHdr: return L("保留并中和 HDR")
+        }
+    }
+}
+
+struct JPEGQualityControl: View {
+    @Binding var quality: Int
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text("JPEG 质量")
+                Slider(value: Binding(get: { Double(max(50, quality)) }, set: { quality = Int($0) }),
+                       in: 50...100, step: 1)
+                Text(verbatim: String(quality)).monospacedDigit()
+            }
+            Text("控制主图 JPEG 压缩质量（默认 95）；增益映射保持高质量以防高光色带。")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

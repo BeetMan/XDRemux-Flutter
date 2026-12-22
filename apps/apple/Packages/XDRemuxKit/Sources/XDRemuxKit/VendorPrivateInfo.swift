@@ -27,6 +27,13 @@ public struct PrivateVendorRow: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct ApplePrivateMetadata: Codable, Equatable, Sendable {
+    public var version, colorTemperature, focusPosition, afConfidence: Int?
+    public var aeStable, afStable: Bool?
+    public var signalToNoiseRatio, hdrHeadroom, hdrGain: Double?
+    public var photoIdentifier, contentIdentifier: String?
+}
+
 extension PhotoDetails {
     /// Private-data sections in display order, one per recognized brand.
     /// Empty when the file has none.
@@ -43,6 +50,27 @@ extension PhotoDetails {
             if !rows.isEmpty {
                 blocks.append(PrivateVendorBlock(brand: "xiaomi", title: "小米私有数据", rows: rows))
             }
+        }
+        if apple != nil || applePhotographicStyles == true || applePortrait == true {
+            var rows: [PrivateVendorRow] = []
+            func add(_ label: String, _ value: String?) {
+                if let value { rows.append(.init(label: label, value: value)) }
+            }
+            func decimal(_ value: Double?) -> String? { value.map { String(format: "%.3f", $0) } }
+            add("MakerNote 版本", apple?.version.map(String.init))
+            add("色温", apple?.colorTemperature.map { "\($0) K" })
+            add("自动曝光稳定", apple?.aeStable.map(String.init))
+            add("自动对焦稳定", apple?.afStable.map(String.init))
+            add("对焦位置", apple?.focusPosition.map(String.init))
+            add("对焦置信度", apple?.afConfidence.map(String.init))
+            add("信噪比", decimal(apple?.signalToNoiseRatio))
+            add("HDRHeadroom (33)", decimal(apple?.hdrHeadroom))
+            add("HDRGain (48)", decimal(apple?.hdrGain))
+            add("照片标识", apple?.photoIdentifier)
+            add("内容标识", apple?.contentIdentifier)
+            if applePhotographicStyles == true { add("摄影风格数据", "已检测到") }
+            if applePortrait == true { add("人像数据", "已检测到") }
+            if !rows.isEmpty { blocks.append(.init(brand: "apple", title: "苹果私有数据", rows: rows)) }
         }
         return blocks
     }

@@ -58,6 +58,13 @@ public protocol Styles3Backend: Sendable {
 }
 
 /// Motion Photo support the model needs from the core; optional on a backend.
+public protocol AppleLiveBackend: Sendable {
+    func pairAppleLiveMovie(still: String, sourceMovie: String, bundle: Bool) async throws -> LivePhotoFiles
+    func exportGoogleMotionPhoto(still: String, movie: String, output: String, target: String,
+                                 jpegQuality: Int) async throws
+    func verifyGoogleMotionPhotoOutput(path: String, target: String) async throws -> Bool
+}
+
 public protocol MotionPhotoBackend: Sendable {
     /// `nil` when the file is not a Motion Photo.
     func motionPhotoInfo(path: String) async throws -> MotionPhotoInfo?
@@ -189,6 +196,33 @@ public struct DefaultConversionFileSystem: ConversionFileSystem {
     public func moveItem(from: URL, to: URL) throws { try FileManager.default.moveItem(at: from, to: to) }
     public func removeItem(_ url: URL) throws { try FileManager.default.removeItem(at: url) }
 
+    /// A save panel confirms replacement of a single item. A folder
+    /// selection for a pair or split videos grants no such confirmation.
+    public func saveCopies(_ files: [URL], to folder: URL, primaryName: String? = nil) throws {
+        let fm = FileManager.default
+        var copies: [(URL, URL)] = []
+        for source in files {
+            let destination = folder.appendingPathComponent(files.count == 1 ? primaryName ?? source.lastPathComponent : source.lastPathComponent)
+            if sameFile(source, destination) { continue }
+            if entryExists(destination) && (files.count > 1 || primaryName == nil) {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: destination.path])
+            }
+            copies.append((source, destination))
+        }
+        for (source, destination) in copies {
+            if entryExists(destination) && files.count == 1 && primaryName != nil {
+                let temp = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                      appropriateFor: destination, create: true)
+                defer { try? fm.removeItem(at: temp) }
+                let staged = temp.appendingPathComponent(destination.lastPathComponent)
+                try fm.copyItem(at: source, to: staged)
+                _ = try fm.replaceItemAt(destination, withItemAt: staged)
+            } else {
+                try fm.copyItem(at: source, to: destination)
+            }
+        }
+    }
+
     private static func sameCaseInsensitiveFile(_ ra: URL, _ rb: URL) -> Bool {
         let dirA = ra.deletingLastPathComponent()
         guard dirA == rb.deletingLastPathComponent() else { return false }
@@ -262,7 +296,15 @@ public struct ConversionProduct: Codable, Equatable, Sendable {
     public var isLivePhoto: Bool { pairedVideoURL != nil }
 
     /// Every file the user should receive together.
-    public var allFiles: [URL] { [outputURL] + (pairedVideoURL.map { [$0] } ?? []) + extraVideoURLs }
+    public var bundleURL: URL? {
+        let parent = outputURL.deletingLastPathComponent()
+        return isLivePhoto && parent.pathExtension.lowercased() == "pvt" ? parent : nil
+    }
+
+    public var allFiles: [URL] {
+        if let bundleURL { return [bundleURL] }
+        return [outputURL] + (pairedVideoURL.map { [$0] } ?? []) + extraVideoURLs
+    }
 }
 
 /// One input → one verified output. The output is written to a task-private
@@ -290,18 +332,43 @@ public struct ConversionJob: Sendable {
     /// `.stillAndVideo` exports the clip(s) next to the still.
     public func run(input: URL, sourceName: String? = nil, config: ConversionConfig,
                     motionMode: MotionPhotoMode? = nil,
+                    appleLiveMovie: URL? = nil, appleLiveMode: AppleLivePhotoMode? = nil,
+                    sourceStyles: Int = 0, sourcePortrait: Bool = false,
+                    plannedStill: URL? = nil,
                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ConversionProduct {
+        var config = config
+        let mode = appleLiveMovie == nil ? .stillOnly : appleLiveMode ?? config.effectiveAppleLivePhotoMode
+        if appleLiveMovie != nil {
+            config = config.livePhotoRequest(mode: mode, sourceStyles: sourceStyles, sourcePortrait: sourcePortrait)
+        }
+        let google = mode == .googleHeic || mode == .googleJpeg
+        var naming = config
+        if google { naming.fileNameSuffix = "_MP" }
         let name = sourceName ?? input.lastPathComponent
-        let temp = OutputPlanner.temporaryURL(forInput: name, config: config, scratchRoot: scratchRoot)
-        let scratchDir = temp.deletingLastPathComponent()
-        var published = OutputPlanner.publishedURL(forInput: name, config: config, outputRoot: outputRoot)
+        var published = plannedStill ?? OutputPlanner.publishedURL(forInput: name, config: naming, outputRoot: outputRoot)
+        let scratchDir = scratchRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let temp = scratchDir.appendingPathComponent(published.lastPathComponent)
         if fileSystem.sameFile(published, input) { throw ConversionJobError.samePath }
 
         try fileSystem.createDirectory(scratchDir)
         defer { try? fileSystem.removeItem(scratchDir) }
 
         let outcome: ConversionOutcome
-        if let pipeline = backend as? PipelineBackend {
+        if let appleLiveMovie, google {
+            guard let live = backend as? AppleLiveBackend else { throw ConversionJobError.livePhotoFailed(nil) }
+            let target = mode == .googleJpeg ? "google-jpeg" : "google-heic"
+            try await live.exportGoogleMotionPhoto(still: input.path, movie: appleLiveMovie.path,
+                                                   output: temp.path, target: target, jpegQuality: config.jpegQuality)
+            guard try await live.verifyGoogleMotionPhotoOutput(path: temp.path, target: target) else {
+                throw ConversionJobError.verificationFailed
+            }
+            outcome = ConversionOutcome(success: true, mode: target)
+        } else if mode == .appleLivePhoto && !config.needsAppleLiveEdits {
+            // Pairing validates the identifiers. A verified SDR Live Photo
+            // can be packaged without creating a synthetic gain map.
+            try FileManager.default.copyItem(at: input, to: temp)
+            outcome = ConversionOutcome(success: true, mode: "apple-live")
+        } else if let pipeline = backend as? PipelineBackend {
             // One core call does convert + verify + Styles 3 (pipeline.rs).
             let result = try await pipeline.runPipeline(input: input.path, output: temp.path,
                                                         config: config, progress: progress)
@@ -346,9 +413,43 @@ public struct ConversionJob: Sendable {
         var still = temp
         var pairedVideo: URL?
         var extraVideos: [URL] = []
-        if let motion = backend as? MotionPhotoBackend, let mode = motionMode,
+        try Task.checkCancellation()
+        if let appleLiveMovie, mode == .appleLivePhoto {
+            guard let live = backend as? AppleLiveBackend else { throw ConversionJobError.livePhotoFailed(nil) }
+            #if os(macOS)
+            let bundle = config.livePhotoBundle
+            #else
+            let bundle = false
+            #endif
+            if !bundle, config.skipExisting,
+               fileSystem.sameFile(published.deletingPathExtension().appendingPathExtension("mov"), appleLiveMovie) {
+                throw ConversionJobError.samePath
+            }
+            let pair = try await live.pairAppleLiveMovie(still: temp.path, sourceMovie: appleLiveMovie.path, bundle: bundle)
+            still = URL(fileURLWithPath: pair.stillPath)
+            pairedVideo = URL(fileURLWithPath: pair.videoPath)
+            try Task.checkCancellation()
+            if bundle, let video = pairedVideo {
+                try fileSystem.createDirectory(published.deletingLastPathComponent())
+                let planned = published.deletingPathExtension().appendingPathExtension("pvt")
+                let destination = config.skipExisting ? planned : OutputPlanner.uniqueURL(planned, exists: fileSystem.entryExists)
+                let staged = still.deletingLastPathComponent()
+                if fileSystem.entryExists(destination) {
+                    guard !fileSystem.sameFile(destination, input.deletingLastPathComponent()) else {
+                        throw ConversionJobError.samePath
+                    }
+                    _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
+                } else {
+                    try fileSystem.moveItem(from: staged, to: destination)
+                }
+                progress(1)
+                return ConversionProduct(inputURL: input, outputURL: destination.appendingPathComponent(still.lastPathComponent),
+                                         outcome: outcome, config: config,
+                                         pairedVideoURL: destination.appendingPathComponent(video.lastPathComponent))
+            }
+        } else if appleLiveMovie == nil, let motion = backend as? MotionPhotoBackend, let mode = motionMode,
            try await motion.motionPhotoInfo(path: input.path) != nil {
-            switch mode {
+            switch config.effectiveMotionMode(mode) {
             case .still:
                 break
             case .livePhotoPair:
@@ -378,7 +479,7 @@ public struct ConversionJob: Sendable {
                 motion, still: still, video: pairedVideo, planned: published, replace: config.skipExisting)
         } else {
             if !config.skipExisting {
-                published = OutputPlanner.uniqueURL(published, exists: fileSystem.entryExists)
+                published = OutputPlanner.uniqueURL(published, motionPhoto: google, exists: fileSystem.entryExists)
             } else if fileSystem.entryExists(published) {
                 if fileSystem.sameFile(published, input) { throw ConversionJobError.samePath }
                 try fileSystem.removeItem(published)

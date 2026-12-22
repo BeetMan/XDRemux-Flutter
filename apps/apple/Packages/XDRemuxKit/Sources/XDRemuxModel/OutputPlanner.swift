@@ -10,7 +10,7 @@ import Foundation
 public enum OutputPlanner {
     public static func publishedFileName(forInput inputName: String, config: ConversionConfig) -> String {
         let stem = (inputName as NSString).deletingPathExtension
-        return "\(stem)\(config.fileNameSuffix).heic"
+        return "\(stem)\(config.fileNameSuffix).\(config.outputContainer == .jpeg ? "jpg" : "heic")"
     }
 
     public static func modeFolderName(_ mode: OutputMode) -> String {
@@ -25,7 +25,7 @@ public enum OutputPlanner {
     public static func publishedURL(forInput inputName: String, config: ConversionConfig, outputRoot: URL) -> URL {
         var dir = outputRoot
         if config.categorizeOutputByMode {
-            dir.appendPathComponent(modeFolderName(config.outputMode), isDirectory: true)
+            dir.appendPathComponent(config.outputContainer == .jpeg ? "HDR JPEG" : modeFolderName(config.outputMode), isDirectory: true)
         }
         return dir.appendingPathComponent(publishedFileName(forInput: inputName, config: config))
     }
@@ -38,15 +38,47 @@ public enum OutputPlanner {
             .appendingPathComponent(publishedFileName(forInput: inputName, config: config))
     }
 
+    /// A queue reserves a complete pair (or the package) before the job
+    /// starts. Overwrite applies to existing output names, never to a source
+    /// or a different queue item's result.
+    public static func queueDestination(forInput name: String, config: ConversionConfig, root: URL,
+                                        live: AppleLivePhotoMode, motion: MotionPhotoMode?,
+                                        protected: Set<String>, exists: (URL) -> Bool) -> (still: URL, paths: Set<String>) {
+        var naming = config.livePhotoRequest(mode: live, sourceStyles: 0, sourcePortrait: false)
+        let google = live == .googleHeic || live == .googleJpeg
+        if google { naming.fileNameSuffix = "_MP" }
+        let planned = publishedURL(forInput: name, config: naming, outputRoot: root)
+        func files(_ still: URL) -> [URL] {
+            let stem = still.deletingPathExtension()
+            #if os(macOS)
+            if live == .appleLivePhoto && config.livePhotoBundle {
+                return [stem.appendingPathExtension("pvt")]
+            }
+            #endif
+            if live == .appleLivePhoto || motion == .livePhotoPair {
+                return [still, stem.appendingPathExtension("mov")]
+            }
+            return [still]
+        }
+        let target = uniqueURL(planned, motionPhoto: google) { candidate in
+            files(candidate).contains { file in
+                protected.contains(file.standardizedFileURL.path.lowercased())
+                    || ((!config.skipExisting || candidate != planned) && exists(file))
+            }
+        }
+        return (target, Set(files(target).map { $0.standardizedFileURL.path.lowercased() }))
+    }
+
     /// Appends ` (2)`, ` (3)`, … before the extension until `exists` is false.
-    public static func uniqueURL(_ url: URL, exists: (URL) -> Bool) -> URL {
+    public static func uniqueURL(_ url: URL, motionPhoto: Bool = false, exists: (URL) -> Bool) -> URL {
         guard exists(url) else { return url }
         let dir = url.deletingLastPathComponent()
-        let stem = url.deletingPathExtension().lastPathComponent
+        let base = url.deletingPathExtension().lastPathComponent
+        let stem = motionPhoto ? String(base.dropLast(3)) : base
         let ext = url.pathExtension
         var n = 2
         while true {
-            let candidate = dir.appendingPathComponent("\(stem) (\(n))").appendingPathExtension(ext)
+            let candidate = dir.appendingPathComponent("\(stem) (\(n))\(motionPhoto ? "_MP" : "")").appendingPathExtension(ext)
             if !exists(candidate) { return candidate }
             n += 1
         }

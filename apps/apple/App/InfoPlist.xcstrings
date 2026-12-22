@@ -54,6 +54,22 @@
           }
         }
       }
+    },
+    "NSPhotoLibraryUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "XDRemux reads the original photo and paired video of selected Live Photos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取所选实况照片的原图和配对视频。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

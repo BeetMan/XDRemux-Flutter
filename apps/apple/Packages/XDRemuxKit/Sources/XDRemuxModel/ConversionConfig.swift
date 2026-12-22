@@ -78,27 +78,72 @@ public enum MotionPhotoMode: String, Codable, CaseIterable, Sendable {
     case livePhotoPair, still, stillAndVideo
 }
 
+public enum OutputContainer: String, Codable, Sendable { case heic, jpeg }
+public enum OutputTarget: String, Codable, CaseIterable, Sendable { case oppoHeic, appleHeic, hdrJpeg }
+public enum AppleLivePhotoMode: String, Codable, CaseIterable, Sendable {
+    case appleLivePhoto, googleHeic, googleJpeg, stillOnly
+}
+public enum AppleLivePhotoDefaultPolicy: String, Codable, CaseIterable, Sendable {
+    case auto, appleLivePhoto, googleHeic, googleJpeg, stillOnly
+}
+
 /// Per-photo override of the conversion options shown on the detail page.
 /// When `nil` on a queue item, the item follows the global `ConversionConfig`;
 /// once set on an item, changes to the global config or to other items leave
 /// this item's choice intact until reset.
 public struct PhotoOptions: Codable, Equatable, Sendable {
     public var outputMode: OutputMode
+    public var outputContainer: OutputContainer? = .heic
+    public var jpegQuality: Int? = 95
+    public var gainMap444: Bool?
+
+    public var outputTarget: OutputTarget {
+        get { outputContainer == .jpeg ? .hdrJpeg : outputMode == .apple ? .appleHeic : .oppoHeic }
+        set {
+            outputContainer = newValue == .hdrJpeg ? .jpeg : .heic
+            outputMode = newValue == .oppoHeic ? .oppo : .apple
+        }
+    }
     public var applePhotographicStyles: Bool
     public var applePhotographicStyles3: Bool
     public var applePortrait: Bool
 
-    public init(outputMode: OutputMode = .oppo,
+    public init(outputMode: OutputMode = .oppo, outputContainer: OutputContainer? = .heic,
+                jpegQuality: Int? = 95, gainMap444: Bool? = false,
                 applePhotographicStyles: Bool = false,
                 applePhotographicStyles3: Bool = false,
                 applePortrait: Bool = false) {
         self.outputMode = outputMode
+        self.outputContainer = outputContainer
+        self.jpegQuality = jpegQuality
+        self.gainMap444 = gainMap444
         self.applePhotographicStyles = applePhotographicStyles
         self.applePhotographicStyles3 = applePhotographicStyles3
         self.applePortrait = applePortrait
     }
 
+    // Flutter checkpoints store a single outputTarget. Native journals
+    // retain the separate outputMode and outputContainer fields.
+    private enum TargetKey: String, CodingKey { case outputTarget }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            outputMode: try fields.decodeIfPresent(OutputMode.self, forKey: .outputMode) ?? .oppo,
+            outputContainer: try fields.decodeIfPresent(OutputContainer.self, forKey: .outputContainer) ?? .heic,
+            jpegQuality: try fields.decodeIfPresent(Int.self, forKey: .jpegQuality),
+            gainMap444: try fields.decodeIfPresent(Bool.self, forKey: .gainMap444),
+            applePhotographicStyles: try fields.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles) ?? false,
+            applePhotographicStyles3: try fields.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles3) ?? false,
+            applePortrait: try fields.decodeIfPresent(Bool.self, forKey: .applePortrait) ?? false)
+        let target = try decoder.container(keyedBy: TargetKey.self)
+        if let value = try target.decodeIfPresent(OutputTarget.self, forKey: .outputTarget) { outputTarget = value }
+    }
+
     public init(from config: ConversionConfig) {
+        self.outputContainer = config.outputContainer
+        self.jpegQuality = config.jpegQuality
+        self.gainMap444 = config.gainMap444
         self.outputMode = config.outputMode
         self.applePhotographicStyles = config.applePhotographicStyles
         self.applePhotographicStyles3 = config.applePhotographicStyles3
@@ -127,6 +172,52 @@ public struct RustConvertConfig: Equatable, Sendable {
 
 /// Persistent conversion settings. Defaults match the Dart constructor.
 public struct ConversionConfig: Codable, Equatable, Sendable {
+
+    public var outputTarget: OutputTarget {
+        get { outputContainer == .jpeg ? .hdrJpeg : outputMode == .apple ? .appleHeic : .oppoHeic }
+        set {
+            outputContainer = newValue == .hdrJpeg ? .jpeg : .heic
+            outputMode = newValue == .oppoHeic ? .oppo : .apple
+        }
+    }
+
+    public var outputContainer: OutputContainer = .heic
+    public var jpegQuality = 95
+    public var livePhotoBundle = true
+    public var appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy = .auto
+
+    public var effectiveAppleLivePhotoMode: AppleLivePhotoMode {
+        if let mode = AppleLivePhotoMode(rawValue: appleLivePhotoDefaultPolicy.rawValue) { return mode }
+        switch outputTarget {
+        case .oppoHeic: return .googleHeic
+        case .appleHeic: return .appleLivePhoto
+        case .hdrJpeg: return .googleJpeg
+        }
+    }
+
+    /// Check after removing the layers already present on the source.
+    public var needsAppleLiveEdits: Bool {
+        applePhotographicStyles || applePhotographicStyles3 || applePortrait
+    }
+
+    public func livePhotoRequest(mode: AppleLivePhotoMode, sourceStyles: Int, sourcePortrait: Bool) -> Self {
+        var request = self
+        switch mode {
+        case .appleLivePhoto: request.outputTarget = .appleHeic
+        case .googleHeic: request.outputTarget = .oppoHeic
+        case .googleJpeg: request.outputTarget = .hdrJpeg
+        case .stillOnly: break
+        }
+        if request.outputTarget == .appleHeic {
+            if sourceStyles >= (applePhotographicStyles3 ? 3 : 2) {
+                request.applePhotographicStyles = false
+                request.applePhotographicStyles3 = false
+            }
+            if sourcePortrait { request.applePortrait = false }
+        }
+        return request
+    }
+
     public var language: AppLanguage = .system
     public var family: Family = .auto
     public var outputMode: OutputMode = .oppo
@@ -155,12 +246,20 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public static let currentEncoderChoiceVersion = 1
     public var motionPhotoDefaultMode: MotionPhotoMode = .livePhotoPair
 
+    /// Apple Live Photo composition needs a HEIC still. A split video
+    /// remains available when the requested still is a JPEG.
+    public func effectiveMotionMode(_ override: MotionPhotoMode?) -> MotionPhotoMode {
+        let mode = override ?? motionPhotoDefaultMode
+        return outputContainer == .jpeg && mode == .livePhotoPair ? .still : mode
+    }
+
     public init() {}
 
     /// Dart writes `backend` too; it is always "rust" for product builds and
     /// is not modelled here. Unknown keys (including deprecated `strictTmap`)
     /// are ignored on decode.
     enum CodingKeys: String, CodingKey {
+        case outputContainer, jpegQuality, livePhotoBundle, appleLivePhotoDefaultPolicy
         case language, family, outputMode, outputDirectory, oppoCompatibility, oppoCameraTail
         case applePhotographicStyles, applePortrait, applePhotographicStyles3, gainMap444
         case skipExisting, maxConcurrentJobs, fileNameSuffix, categorizeOutputByMode
@@ -170,6 +269,10 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = ConversionConfig()
+        outputContainer = try c.decodeIfPresent(OutputContainer.self, forKey: .outputContainer) ?? .heic
+        jpegQuality = try c.decodeIfPresent(Int.self, forKey: .jpegQuality) ?? 95
+        livePhotoBundle = try c.decodeIfPresent(Bool.self, forKey: .livePhotoBundle) ?? true
+        appleLivePhotoDefaultPolicy = try c.decodeIfPresent(AppleLivePhotoDefaultPolicy.self, forKey: .appleLivePhotoDefaultPolicy) ?? .auto
         language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? d.language
         family = try c.decodeIfPresent(Family.self, forKey: .family) ?? d.family
         outputMode = try c.decodeIfPresent(OutputMode.self, forKey: .outputMode) ?? d.outputMode
@@ -177,8 +280,8 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         oppoCompatibility = try c.decodeIfPresent(OppoCompatMode.self, forKey: .oppoCompatibility) ?? d.oppoCompatibility
         oppoCameraTail = try c.decodeIfPresent(OppoCameraTailMode.self, forKey: .oppoCameraTail) ?? d.oppoCameraTail
         applePhotographicStyles = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles) ?? d.applePhotographicStyles
-        applePortrait = try c.decodeIfPresent(Bool.self, forKey: .applePortrait) ?? d.applePortrait
         gainMap444 = try c.decodeIfPresent(Bool.self, forKey: .gainMap444) ?? false
+        applePortrait = try c.decodeIfPresent(Bool.self, forKey: .applePortrait) ?? d.applePortrait
         applePhotographicStyles3 = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles3) ?? d.applePhotographicStyles3
         skipExisting = try c.decodeIfPresent(Bool.self, forKey: .skipExisting) ?? d.skipExisting
         maxConcurrentJobs = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentJobs) ?? d.maxConcurrentJobs
@@ -214,7 +317,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
             return RustConvertConfig(
                 oppoCompat: 0,
                 oppoCameraTail: 0,
-                strictTmap: gainMap444 ? 0x80 : 0,
+                strictTmap: gainMap444 && outputContainer == .heic ? 0x80 : 0,
                 applePhotographicStyles: (applePhotographicStyles || applePhotographicStyles3) ? 1 : 0,
                 applePortrait: applePortrait ? 1 : 0)
         }
@@ -224,6 +327,9 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public func applying(_ options: PhotoOptions?) -> ConversionConfig {
         guard let options else { return self }
         var copy = self
+        copy.outputContainer = options.outputContainer ?? .heic
+        copy.gainMap444 = options.gainMap444 ?? gainMap444
+        copy.jpegQuality = min(100, max(50, options.jpegQuality ?? jpegQuality))
         copy.outputMode = options.outputMode
         copy.applePhotographicStyles = options.applePhotographicStyles
         copy.applePhotographicStyles3 = options.applePhotographicStyles3

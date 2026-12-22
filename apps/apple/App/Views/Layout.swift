@@ -90,8 +90,30 @@ enum Layout {
     /// are drawn with this one, so a page reads as a single set.
     static let cardCornerRadius: CGFloat = 12
 
+    static var cardBackground: some ShapeStyle {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        HierarchicalShapeStyle.quaternary
+        #endif
+    }
+
     /// Inset of a panel's content from the panel's own edge.
+    #if os(iOS)
+    @MainActor static let phoneLayout = UIDevice.current.userInterfaceIdiom == .phone
+    @MainActor static let panelPadding: CGFloat = phoneLayout ? 20 : 12
+    @MainActor static let panelSpacing: CGFloat = phoneLayout ? 16 : 8
+    #else
     static let panelPadding: CGFloat = 12
+    static let panelSpacing: CGFloat = 8
+    #endif
+
+    @MainActor static var detailHorizontalPadding: CGFloat? {
+        #if os(iOS)
+        if phoneLayout { return nil }
+        #endif
+        return panelPadding
+    }
 
     /// Round button of the full-screen viewer (close, paging arrows).
     static var viewerButtonSize: CGFloat {
@@ -106,13 +128,15 @@ enum Layout {
 /// The card a panel of a page is drawn in: one corner radius and one inset
 /// for all of them.
 struct PanelCard<Content: View>: View {
+    var horizontalPadding: CGFloat? = Layout.panelPadding
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Layout.panelPadding)
-            .background(RoundedRectangle(cornerRadius: Layout.cardCornerRadius).fill(.quaternary))
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, Layout.panelPadding)
+            .background(RoundedRectangle(cornerRadius: Layout.cardCornerRadius).fill(Layout.cardBackground))
     }
 }
 
@@ -120,8 +144,8 @@ struct PanelCard<Content: View>: View {
 /// the preview's; the panels use this style to share `PanelCard`.
 struct PanelGroupBoxStyle: GroupBoxStyle {
     func makeBody(configuration: Configuration) -> some View {
-        PanelCard {
-            VStack(alignment: .leading, spacing: 8) {
+        PanelCard(horizontalPadding: Layout.detailHorizontalPadding) {
+            VStack(alignment: .leading, spacing: Layout.panelSpacing) {
                 configuration.label.font(.headline)
                 configuration.content
             }

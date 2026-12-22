@@ -24,9 +24,12 @@ final class QueueJournalTests: XCTestCase {
                                      outputPath: "/out/b_iso.heic",
                                      outcome: ConversionOutcome(success: true, mode: "lhdr", family: "x6", edrScale: 1.2, gainMapMax: 0.3),
                                      config: ConversionConfig(), savedToPhotos: true))
+        journal.records[0].originalPaths = ["/source/a.heic", "/source/a.mov"]
         try store.save(journal)
         let loaded = try XCTUnwrap(try store.load())
         XCTAssertEqual(loaded.records.count, 2)
+        XCTAssertEqual(loaded.records[0].originalPaths, ["/source/a.heic", "/source/a.mov"])
+        XCTAssertNil(loaded.records[1].originalPaths)
         XCTAssertEqual(loaded.records[0].options, opts)
         XCTAssertNil(loaded.records[1].options)
         XCTAssertEqual(loaded.records[1].outcome?.family, "x6")
