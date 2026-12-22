@@ -414,10 +414,18 @@ fn video_track(moov: &[u8], movie_scale: u32) -> Result<VideoTrack, String> {
                     start += edit.segment_duration;
                 }
             } else {
-                let offset = media_ticks(cursor - start)?;
+                let rate = i128::from(edit.rate);
+                if rate <= 0 {
+                    return Err("unsupported video edit-list playback rate".into());
+                }
+                // Compare source PTS with the exact edit end, then round
+                // the movie position once, in the metadata track's clock.
+                let width = i128::from(edit.segment_duration) * media_ts * rate;
+                let offset = i128::from(cursor - start) * media_ts * rate;
                 for &time in &pts {
-                    if let Some(delta) = edit.media_delta(i128::from(time), movie_ts, media_ts)? {
-                        visible.push(offset + delta as i64);
+                    let delta = (i128::from(time) - i128::from(edit.media_time)) * movie_ts * 65536;
+                    if (0..width).contains(&delta) {
+                        visible.push(round_ratio_to_i64(offset + delta, movie_ts * rate)?);
                     }
                 }
             }

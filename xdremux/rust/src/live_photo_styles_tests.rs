@@ -474,6 +474,32 @@ fn styles3_upgrade_matches_visible_video_pts_after_offset_and_trim() {
 }
 
 #[test]
+fn styles3_texture_track_follows_video_playback_rate() {
+    let still = include_bytes!("../tests/fixtures/apple_live_flat_red.heic");
+    let styled = crate::texture_styles::inject_texture_styles(still, 42).unwrap();
+    for (rate, expected) in [
+        (0x8000, vec![0, 66_667]),
+        (0x18000, vec![0, 22_222, 44_444]),
+    ] {
+        let edits = make_box(b"edts", &full_box(b"elst", 0, 0, &words(&[1, 60, 0, rate])));
+        let seen = std::cell::Cell::new(None);
+        let mov = attach_still(
+            &paired_movie_with_timing(&[], &edits),
+            &styles(false),
+            MovieStyleLevel::Info,
+            fake_thumbnail(&seen),
+        )
+        .unwrap();
+        let upgraded = complete_style_tracks(&mov, &styled, MovieStyleLevel::Full)
+            .unwrap()
+            .unwrap();
+        let moov = moov_of(&upgraded);
+        let tracks = traks(moov);
+        assert_eq!(movie_pts_us(moov, tracks.last().unwrap()), expected);
+    }
+}
+
+#[test]
 fn styles3_upgrade_preserves_source_tracks_and_adds_texture_only_once() {
     // Native iPhone MOVs use a negative ctts v0 offset for B frames.
     let timing = [

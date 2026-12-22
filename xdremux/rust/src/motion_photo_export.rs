@@ -493,20 +493,20 @@ fn sample_metadata_boxes(sample: &[u8]) -> Result<Vec<(u32, &[u8])>, String> {
 pub(crate) struct EditListEntry {
     pub(crate) segment_duration: u64,
     pub(crate) media_time: i64,
-    rate_integer: i16,
-    rate_fraction: i16,
+    /// Signed 16.16 playback rate.
+    pub(crate) rate: i32,
 }
 
 impl EditListEntry {
     /// Position within a nonempty edit, in media ticks. Test the end
     /// boundary before rounding between the movie and media clocks.
-    pub(crate) fn media_delta(
+    fn media_delta(
         &self,
         pts: i128,
         movie_ts: i128,
         media_ts: i128,
     ) -> Result<Option<i128>, String> {
-        if self.rate_integer != 1 || self.rate_fraction != 0 {
+        if self.rate != 1 << 16 {
             return Err("unsupported metadata edit-list playback rate".into());
         }
         let delta = pts - self.media_time as i128;
@@ -554,24 +554,12 @@ pub(crate) fn parse_edit_list(moov: &[u8], track: &MovBox) -> Result<Vec<EditLis
             cursor += 8;
             (duration, media_time)
         };
-        let rate_integer = i16::from_be_bytes(
-            moov.get(cursor..cursor + 2)
-                .ok_or("truncated elst media rate")?
-                .try_into()
-                .unwrap(),
-        );
-        let rate_fraction = i16::from_be_bytes(
-            moov.get(cursor + 2..cursor + 4)
-                .ok_or("truncated elst media rate")?
-                .try_into()
-                .unwrap(),
-        );
+        let rate = read_u32_at(moov, cursor, "elst media rate")? as i32;
         cursor += 4;
         out.push(EditListEntry {
             segment_duration,
             media_time,
-            rate_integer,
-            rate_fraction,
+            rate,
         });
     }
     Ok(out)
