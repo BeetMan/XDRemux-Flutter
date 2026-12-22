@@ -1521,6 +1521,35 @@ fn run_pipeline(source: &Path, target: &Path, config_json: &str) -> serde_json::
 const JPEG_REQUEST: &str = r#"{"outputContainer":"jpeg","jpegQuality":90}"#;
 
 #[test]
+fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
+    let scratch = Scratch::new("sdr-styles");
+    let bytes = xdremux_core::uhdr_jpeg::synthesize_source_container_from_rgb(
+        &vec![128; 128 * 96 * 3],
+        128,
+        96,
+        Some(minimal_exif_tiff()),
+        true,
+    )
+    .unwrap();
+    let source = scratch.write("plain.heic", &bytes);
+    let options = &plan_for(&source, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
+    assert!(
+        options["apple"].is_string() && options["jpeg"].is_string(),
+        "{options}"
+    );
+    assert!(
+        options["styles2"].is_null() && options["styles3"].is_null(),
+        "{options}"
+    );
+    let request = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+    assert_eq!(plan_for(&source, request)["convertible"], true);
+    let run = run_pipeline(&source, &scratch.0.join("styled.heic"), request);
+    assert_eq!(run["success"], true, "{run}");
+    let invalid = scratch.write("not-an-image.heic", b"not an image");
+    assert_eq!(plan_for(&invalid, request)["convertible"], false);
+}
+
+#[test]
 fn admission_options_match_individual_requests() {
     let scratch = Scratch::new("admission-options");
     let (source, _, _) = real_staged(&scratch, "source.heic");

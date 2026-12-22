@@ -1094,6 +1094,19 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
     // input restriction does not need a vendor probe for a single request.
     let source = crate::iso_source::classify(&data);
     let vendor = std::cell::LazyCell::new(|| crate::extract_lhdr_or_uhdr_from_bytes(&data));
+    // A plain HEIC or PNG can acquire a neutral base for Apple Styles.
+    // JPEG parsing already handles ordinary SDR and rejects broken HDR data.
+    let styles_source = std::cell::LazyCell::new(|| {
+        if data.starts_with(b"\x89PNG") {
+            crate::portrait_depth::image_dimensions(&data).is_some()
+        } else {
+            !data.starts_with(&[0xff, 0xd8])
+                && crate::isobmff::parse_source_meta(&data)
+                    .ok()
+                    .and_then(|meta| crate::isobmff::primary_image_dimensions(&meta))
+                    .is_some()
+        }
+    });
     // `refusal_kind` tells a front-end whether a refused plan is a damaged
     // file ("unusable") or a request the file cannot serve ("request").
     let evaluate = |cfg: &PipelineConfig| {
@@ -1248,6 +1261,9 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                             refusal.map(|reason| reason.message.to_string()),
                             None,
                         )
+                    }
+                    Err(_) if cfg.wants_styles() && !cfg.wants_portrait() && *styles_source => {
+                        (None, None, true, None, None)
                     }
                     Err(e) => (
                         None,
