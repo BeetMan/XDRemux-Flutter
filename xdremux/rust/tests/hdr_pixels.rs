@@ -5,6 +5,8 @@
 //!   cargo test -p xdremux-core --test hdr_pixels -- --ignored --nocapture
 //! ```
 //!
+//! 实验室通过 `XDREMUX_HDR_PIXEL_SAMPLES_JSON` 传入 JSON 路径数组。单独运行时，
+//! `XDREMUX_HDR_PIXEL_SAMPLES` 使用系统路径分隔符（Windows 为分号）。
 //! 每张原片经公开管线生成 Apple 和 OPPO 两种输出。OPPO 的 LHDR、UHDR 原片
 //! 还会追加七份只改 Exif 方向的副本（Exif 2 至 8）。验证时比较
 //! 原片与成品。两侧都按阅读器的方式转到显示方向：图像项自带 `irot`、`imir` 时以容器
@@ -2118,12 +2120,17 @@ fn join_f64(values: &[f64]) -> String {
 #[test]
 #[ignore = "needs XDREMUX_HDR_PIXEL_SAMPLES and FFmpeg"]
 fn converted_files_reconstruct_the_same_hdr() {
-    let samples: Vec<PathBuf> = std::env::var("XDREMUX_HDR_PIXEL_SAMPLES")
-        .expect("set XDREMUX_HDR_PIXEL_SAMPLES to the HEIC files to compare, separated by colons")
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect();
+    let samples: Vec<PathBuf> = match std::env::var("XDREMUX_HDR_PIXEL_SAMPLES_JSON") {
+        Ok(paths) => serde_json::from_str(&paths).expect("expected a JSON array of HEIC paths"),
+        Err(_) => {
+            let paths = std::env::var_os("XDREMUX_HDR_PIXEL_SAMPLES")
+                .expect("set XDREMUX_HDR_PIXEL_SAMPLES to the HEIC files to compare");
+            std::env::split_paths(&paths)
+                .filter(|path| !path.as_os_str().is_empty())
+                .collect()
+        }
+    };
+    assert!(!samples.is_empty(), "no HEIC samples supplied");
     let ff = Ffmpeg {
         exe: PathBuf::from(std::env::var("XDREMUX_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())),
     };

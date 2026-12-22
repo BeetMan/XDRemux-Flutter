@@ -20,6 +20,7 @@
 """
 import argparse
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -67,15 +68,15 @@ def parse_manifest(tail: bytes):
 
 def neutralize(tail: bytes, names) -> bytes:
     """清单里把条目名首字节改成 `x`，载荷与偏移保持不变。"""
-    _, json_start, json_end = parse_manifest(tail)
+    entries, json_start, json_end = parse_manifest(tail)
     result = bytearray(tail)
+    available = {entry["name"] for entry in entries}
     for name in names:
-        needle = name.encode("utf-8")
-        window = tail[json_start:json_end]
-        relative = window.find(needle)
-        if relative < 0:
+        if name not in available:
             raise SystemExit(f"entry not found in manifest: {name}")
-        result[json_start + relative] = ord("x")
+        field = re.compile(rb'"name"\s*:\s*"(' + re.escape(name.encode("utf-8")) + rb')"')
+        for match in field.finditer(tail, json_start, json_end):
+            result[match.start(1)] = ord("x")
     return bytes(result)
 
 

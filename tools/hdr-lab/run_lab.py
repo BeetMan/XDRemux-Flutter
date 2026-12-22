@@ -22,20 +22,17 @@ EXIF_TO_CONTAINER = {
     5: (1, 1), 6: (None, 3), 7: (1, 3), 8: (None, 1),
 }
 
-# Apple 标准 HEIC 在部分 Android 设备上不显示 HDR，单独记录。
-ANDROID_GAINMAP_EXPECTED = {"oppo-heic", "google-jpeg", "google-heic"}
-
 
 def log(message):
     print(f"[hdr-lab] {message}", flush=True)
 
 
 def run(command, **kwargs):
-    return subprocess.run([str(part) for part in command], capture_output=True, text=True, **kwargs)
+    return subprocess.run([str(part) for part in command], capture_output=True, encoding="utf-8", **kwargs)
 
 
 def load_manifest(path):
-    manifest = json.loads(Path(path).read_text())
+    manifest = json.loads(Path(path).read_text(encoding="utf-8"))
     manifest.setdefault("recipes", {})
     manifest.setdefault("samples", [])
     manifest.setdefault("livePairs", [])
@@ -55,6 +52,13 @@ def index_android_entries(report):
 
 def extension_for(config):
     return ".jpg" if config.get("outputContainer") in ("jpeg", "jpg") else ".heic"
+
+
+def android_gainmap_expected(config):
+    # Match PipelineConfig defaults and OppoCompat::wants_oppo_compat.
+    return extension_for(config) == ".jpg" or (
+        config.get("outputMode", "oppo") == "oppo" and config.get("oppoCompatibility", "on") != "off"
+    )
 
 
 def build_jobs(manifest, out_dir, only):
@@ -83,7 +87,8 @@ def build_jobs(manifest, out_dir, only):
             records.append({"id": f"{sample['id']}::{recipe_name}", "role": "output", "sample": sample["id"],
                             "category": category, "recipe": recipe_name, "source": str(source),
                             "path": str(output), "expectFailure": bool(sample.get("expectFailure")),
-                            "expectError": sample.get("expectError")})
+                            "expectError": sample.get("expectError"),
+                            "androidGainMap": android_gainmap_expected(config)})
 
     for pair in manifest["livePairs"]:
         if not wanted(pair["id"]):
@@ -102,7 +107,8 @@ def build_jobs(manifest, out_dir, only):
                          "input": str(still), "output": str(still_out), "config": config})
             records.append({"id": f"{pair['id']}::{recipe_name}::still", "role": "output", "sample": pair["id"],
                             "category": category, "recipe": recipe_name, "source": str(still),
-                            "path": str(still_out), "expectFailure": False})
+                            "path": str(still_out), "expectFailure": False,
+                            "androidGainMap": android_gainmap_expected(config)})
             for target in pair.get("motionTargets", []):
                 suffix = ".heic" if target == "google-heic" else ".jpg"
                 # Google Motion Photo 的输出文件名必须在扩展名前以 `MP` 结尾。
@@ -117,7 +123,7 @@ def build_jobs(manifest, out_dir, only):
                                 "sample": pair["id"], "category": category,
                                 "recipe": f"{recipe_name} → {target}", "source": str(still),
                                 "path": str(motion_out), "expectFailure": False,
-                                "motionTarget": target})
+                                "motionTarget": target, "androidGainMap": True})
         if pair.get("pvt") and still_recipes:
             recipe_name = still_recipes[0]
             config = recipes[recipe_name]
@@ -138,14 +144,15 @@ def build_jobs(manifest, out_dir, only):
             jobs.append({"id": f"{pair['id']}::pvt::still", "kind": "inspect", "path": str(inner)})
             records.append({"id": f"{pair['id']}::pvt::still", "role": "output", "sample": pair["id"],
                             "category": category, "recipe": f"{recipe_name} → .pvt（静帧）",
-                            "source": str(still), "path": str(inner), "expectFailure": False})
+                            "source": str(still), "path": str(inner), "expectFailure": False,
+                            "androidGainMap": android_gainmap_expected(config)})
     return jobs, records
 
 
 def run_rust(jobs, work_dir):
     jobs_path = work_dir / "jobs.json"
     results_path = work_dir / "rust-results.json"
-    jobs_path.write_text(json.dumps({"jobs": jobs}, ensure_ascii=False, indent=1))
+    jobs_path.write_text(json.dumps({"jobs": jobs}, ensure_ascii=False, indent=1), encoding="utf-8")
     started = time.time()
     result = run(["cargo", "run", "--locked", "--release", "-p", "xdremux-core",
                   "--example", "hdr_lab", "--", jobs_path, results_path], cwd=REPO)
@@ -153,7 +160,7 @@ def run_rust(jobs, work_dir):
     if result.returncode != 0:
         raise SystemExit("hdr_lab driver failed:\n" + result.stderr[-4000:])
     log(f"Rust stage finished in {time.time() - started:.1f}s")
-    return {entry["id"]: entry for entry in json.loads(results_path.read_text())["results"]}
+    return {entry["id"]: entry for entry in json.loads(results_path.read_text(encoding="utf-8"))["results"]}
 
 
 def macos_probe(paths, work_dir):
@@ -174,7 +181,7 @@ def android_probe(paths, work_dir, skip_install=False):
     md_path = work_dir / "android-report.md"
     # 设备休眠时 `adb install` 会一直挂着；android_stage.py 会先唤醒，并且逐文件带超时，
     # 某个文件卡住也不会拖垮整批。
-    command = [sys.executable, HERE / "android_stage.py",
+    command = [sys.executable, "-X", "utf8", HERE / "android_stage.py",
                "--samples", *[str(p) for p in paths], "--json", json_path, "--out", md_path]
     if skip_install:
         command.append("--skip-install")
@@ -182,14 +189,14 @@ def android_probe(paths, work_dir, skip_install=False):
     if result.returncode != 0:
         log("Android probe failed:\n" + (result.stderr or result.stdout)[-4000:])
         return None
-    report = json.loads(json_path.read_text())
+    report = json.loads(json_path.read_text(encoding="utf-8"))
     return index_android_entries(report), report
 
 
 def pixel_stage(samples, work_dir, exif_variants):
     report_path = work_dir / "hdr-pixels.md"
     environment = dict(os.environ)
-    environment["XDREMUX_HDR_PIXEL_SAMPLES"] = ":".join(str(p) for p in samples)
+    environment["XDREMUX_HDR_PIXEL_SAMPLES_JSON"] = json.dumps([str(p) for p in samples])
     environment["XDREMUX_HDR_PIXEL_REPORT"] = str(report_path)
     environment["XDREMUX_HDR_PIXEL_EXIF_VARIANTS"] = "1" if exif_variants else "0"
     log("running the P0-1 pixel stage (cargo test --test hdr_pixels -- --ignored)")
@@ -294,6 +301,18 @@ def macos_text(entry):
     return "，".join(parts)
 
 
+def android_problem(entry, expect_gainmap=False):
+    if entry is None:
+        return "Android 探针缺少结果"
+    if entry.get("error"):
+        return "Android 探针失败 " + str(entry["error"])[:60]
+    if entry.get("decodeError"):
+        return "Android 解码失败 " + str(entry["decodeError"])[:60]
+    if expect_gainmap and (entry.get("gainMap") or {}).get("present") is not True:
+        return "Android 未识别增益映射"
+    return None
+
+
 def android_text(entry):
     if entry is None:
         return "—"
@@ -363,11 +382,11 @@ def main():
     if arguments.reuse:
         if not results_path.exists():
             raise SystemExit(f"--reuse needs {results_path}")
-        saved = {job["id"]: job for job in json.loads((out_dir / "jobs.json").read_text())["jobs"]}
+        saved = {job["id"]: job for job in json.loads((out_dir / "jobs.json").read_text(encoding="utf-8"))["jobs"]}
         if any(saved.get(job["id"]) != job for job in jobs):
             parser.error("清单任务有变化，请重新生成产物")
         log(f"reusing {results_path}")
-        results = {entry["id"]: entry for entry in json.loads(results_path.read_text())["results"]}
+        results = {entry["id"]: entry for entry in json.loads(results_path.read_text(encoding="utf-8"))["results"]}
     else:
         rust_started = time.time()
         results = run_rust(jobs, out_dir)
@@ -384,10 +403,14 @@ def main():
     probe_sources = arguments.mode == "full" or arguments.android_include_sources
     android_paths = paths if probe_sources else [p for p in paths if p in output_paths]
 
-    pixel_samples = []
-    for record in records:
-        if record["role"] == "source" and not record.get("expectFailure") and record["path"] not in pixel_samples:
-            pixel_samples.append(record["path"])
+    source_readback = {record["sample"]: results.get(record["id"], {}).get("readback") or {}
+                       for record in records if record["role"] == "source"}
+    # Only HEVC stills have the HEIF items the pixel comparator reconstructs.
+    pixel_samples = list(dict.fromkeys(
+        record["path"] for record in records
+        if record["role"] == "source" and not record.get("expectFailure")
+        and source_readback[record["sample"]].get("items", {}).get("hvc1")
+    ))
 
     android_json = out_dir / "android-report.json"
     android, android_report = ({}, None)
@@ -395,7 +418,7 @@ def main():
         if not android_json.is_file():
             parser.error(f"--reuse-android needs {android_json}")
         log(f"reusing {android_json}")
-        android_report = json.loads(android_json.read_text())
+        android_report = json.loads(android_json.read_text(encoding="utf-8"))
         android = index_android_entries(android_report)
 
     stages = []
@@ -434,9 +457,6 @@ def main():
             elif name == "P0-1 像素":
                 pixel_ok, pixel_report = value
     wall_total = time.time() - wall_started
-
-    source_readback = {record["sample"]: results.get(record["id"], {}).get("readback")
-                       for record in records if record["role"] == "source"}
 
     lines = ["# 跨系统 HDR 回归矩阵", "",
              f"- 运行：`{arguments.run_id}`，清单 `{manifest_path.name}`",
@@ -512,19 +532,10 @@ def main():
 
         android_entry = android.get(record["path"])
         recipe = record.get("recipe", "")
-        if probe_file and android_report:
-            if android_entry is None:
-                problems.append("Android 探针缺少产物结果")
-            elif android_entry.get("error"):
-                problems.append("Android 探针失败：" + str(android_entry["error"])[:60])
-            elif android_entry.get("decodeError"):
-                problems.append("Android 解码失败：" + str(android_entry["decodeError"])[:60])
-            else:
-                present = (android_entry.get("gainMap") or {}).get("present")
-                expected = (record.get("motionTarget", recipe) in ANDROID_GAINMAP_EXPECTED
-                            or "hdrJpegValid" in readback)
-                if expected and present is not True:
-                    problems.append("Android 未识别增益映射")
+        if probe_file and android_report is not None:
+            problem = android_problem(android_entry, record["androidGainMap"])
+            if problem:
+                problems.append(problem)
 
         for problem in problems:
             flags.append((record["id"], problem))
@@ -546,19 +557,30 @@ def main():
     for record in records:
         if record["role"] != "source":
             continue
-        readback = results.get(record["id"], {}).get("readback") or {}
+        readback = source_readback[record["sample"]]
+        if not readback or readback.get("error"):
+            flags.append((record["id"], "原片回读失败 " + str(readback.get("error", "缺少结果"))))
+        macos_entry = macos.get(record["path"])
+        if macos_system != "未运行" and (
+                not macos_entry or macos_entry.get("error") or macos_entry.get("coreImageError")):
+            flags.append((record["id"], "macOS 未能回读原片"))
         size = display_size(readback)
         details = readback.get("details") or {}
         android_entry = android.get(record["path"])
         android_cell = android_text(android_entry)
-        if android_report and android_entry is None and not probe_sources:
-            android_cell = "未探测（回归模式）"
+        if android_report is not None:
+            if probe_sources:
+                problem = android_problem(android_entry)
+                if problem:
+                    flags.append((record["id"], problem))
+            elif android_entry is None:
+                android_cell = "未探测（回归模式）"
         lines.append("| " + " | ".join([
             record["category"], Path(record["path"]).name,
             f"{size[0]}×{size[1]}" if size else "—",
             f"Exif {readback.get('exifOrientation', '—')} → {transform_text(effective_transform(readback))}",
-            details.get("hdrKind", "—"), gain_text(readback),
-            macos_text(macos.get(str(Path(record["path"]).resolve()))),
+            details.get("hdrKind") or "—", gain_text(readback),
+            macos_text(macos_entry),
             android_cell,
         ]) + " |")
 
@@ -582,7 +604,7 @@ def main():
     lines.append(f"- 总墙钟：{wall_total:.0f}s（门槛 300s）")
 
     report_path = Path(arguments.out) if arguments.out else out_dir / "report.md"
-    report_path.write_text("\n".join(lines) + "\n")
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     log(f"report → {report_path}")
     log(f"{len(flags)} structural or platform failure(s), pixel stage "
         + ("skipped" if pixel_ok is None else "passed" if pixel_ok else "FAILED"))
