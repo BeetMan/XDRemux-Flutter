@@ -179,13 +179,9 @@ fn heif_pixels_to_rgb8(image: &heif_oxide::DecodedImage) -> Result<(Vec<u8>, u32
 }
 
 /// Plain SDR sources only reach the converter when Styles needs a base.
-/// Check the primary HEVC layout without decoding tiles or inspecting auxiliary
-/// layers. For PNG, consume rows to catch an incomplete IDAT without an RGB copy.
+/// Probe ordinary HEIC layouts without decoding tiles. For PNG, consume
+/// rows to catch an incomplete IDAT without making an RGB copy.
 pub(crate) fn probe_styles_input(data: &[u8]) -> Result<(), String> {
-    use crate::isobmff::{
-        hvcc_chroma_format_idc, item_property, parse_source_meta, primary_image_dimensions,
-    };
-
     if data.starts_with(b"\x89PNG") {
         let mut reader = png_reader(data)?;
         while reader
@@ -195,8 +191,26 @@ pub(crate) fn probe_styles_input(data: &[u8]) -> Result<(), String> {
         {}
         return Ok(());
     }
-    let meta = parse_source_meta(data)?;
-    primary_image_dimensions(&meta).ok_or("HEIF primary image has no dimensions")?;
+    match primary_heic_chroma(data) {
+        Some(chroma @ (2 | 3)) if !cfg!(feature = "libheif-decoder") => {
+            let sampling = if chroma == 2 { "4:2:2" } else { "4:4:4" };
+            Err(format!(
+                "This build cannot decode {sampling} HEIC for Photographic Styles"
+            ))
+        }
+        Some(_) => Ok(()),
+        // The decoder resolves open-ended extents and all ipma boxes. Use
+        // its own interpretation when the ISO metadata view is incomplete.
+        None => decode_to_rgb(data).map(drop),
+    }
+}
+
+fn primary_heic_chroma(data: &[u8]) -> Option<u8> {
+    use crate::isobmff::{
+        hvcc_chroma_format_idc, item_property, parse_source_meta, primary_image_dimensions,
+    };
+    let meta = parse_source_meta(data).ok()?;
+    primary_image_dimensions(&meta)?;
     let primary = meta.primary_id;
     let kind = |id| {
         meta.items
@@ -205,31 +219,25 @@ pub(crate) fn probe_styles_input(data: &[u8]) -> Result<(), String> {
             .map(|item| item.itype.as_str())
     };
     let tiles = if kind(primary) == Some("grid") {
-        let grid = crate::iso_validate::read_item_payload(data, &meta, primary)?;
-        let (rows, cols, _, _) = crate::iso_validate::parse_grid_payload(&grid)?;
+        let grid = crate::iso_validate::read_item_payload(data, &meta, primary).ok()?;
+        let (rows, cols, _, _) = crate::iso_validate::parse_grid_payload(&grid).ok()?;
         let tiles = crate::isobmff::gain_map_tiles(&meta.refs, primary);
         if tiles.len() != (rows * cols) as usize {
-            return Err("HEIF primary grid tile count mismatch".into());
+            return None;
         }
         tiles
     } else {
         vec![primary]
     };
+    let mut chroma = 0;
     for id in tiles {
         if kind(id) != Some("hvc1") {
-            return Err(format!("HEIF primary item {id} is not an HEVC image"));
+            return None;
         }
-        let chroma = item_property(&meta, id, "hvcC")
-            .and_then(|p| hvcc_chroma_format_idc(&p.raw))
-            .ok_or_else(|| format!("HEIF primary item {id} has no readable hvcC"))?;
-        if !cfg!(feature = "libheif-decoder") && matches!(chroma, 2 | 3) {
-            let sampling = if chroma == 2 { "4:2:2" } else { "4:4:4" };
-            return Err(format!(
-                "This build cannot decode {sampling} HEIC for Photographic Styles"
-            ));
-        }
+        let config = item_property(&meta, id, "hvcC")?;
+        chroma = chroma.max(hvcc_chroma_format_idc(&config.raw)?);
     }
-    Ok(())
+    Some(chroma)
 }
 
 fn png_reader(data: &[u8]) -> Result<png::Reader<std::io::Cursor<&[u8]>>, String> {
