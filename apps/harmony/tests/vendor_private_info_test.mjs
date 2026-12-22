@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { vendorPrivateBlocks } from '../entry/src/main/ets/queue/VendorPrivateInfo.ts';
+import {
+  appleMetadataRows,
+  formatEdrScale,
+  formatGainMapMax,
+  formatHdrKindLabel,
+  vendorPrivateBlocks
+} from '../entry/src/main/ets/queue/VendorPrivateInfo.ts';
 
 const oppo = {
   device: 'OPPO Find X8 Ultra',
@@ -64,3 +70,52 @@ assert.equal(xrows['水印开关'], 'device 开\ntime 关');
 assert.equal(xrows['madrid 开关'], 'location_enabled 关\ntime_enabled 开\ndark 关');
 assert.equal(xrows['MakerNote'], '88 B');
 assert.deepEqual(vendorPrivateBlocks({ xiaomi: {} }), []);
+
+// Apple MakerNote + Styles/Portrait metadata + HDR labels
+const appleRows = appleMetadataRows({
+  applePhotographicStyles: true,
+  applePortrait: true,
+  apple: {
+    version: 15,
+    colorTemperature: 5200,
+    aeStable: true,
+    afStable: false,
+    focusPosition: 142,
+    afConfidence: 98,
+    signalToNoiseRatio: 23.45,
+    hdrHeadroom: 2.3456,
+    hdrGain: 0.1234,
+    photoIdentifier: 'photo-uuid-1',
+    contentIdentifier: 'pair-uuid-1'
+  }
+});
+assert.deepEqual(
+  appleRows.map((row) => [row.label, row.text]),
+  [
+    ['摄影风格数据', '已检测到'],
+    ['人像数据', '已检测到'],
+    ['MakerNote 版本', '15'],
+    ['色温', '5200 K'],
+    ['自动曝光稳定', '是'],
+    ['自动对焦稳定', '否'],
+    ['对焦位置', '142'],
+    ['对焦置信度', '98'],
+    ['信噪比', '23.45'],
+    ['HDRHeadroom (33)', '2.346'],
+    ['HDRGain (48)', '0.123'],
+    ['照片标识', 'photo-uuid-1'],
+    ['内容标识', 'pair-uuid-1']
+  ]
+);
+assert.equal(formatHdrKindLabel(undefined, 'truncated'), 'HDR 解析失败');
+assert.equal(formatHdrKindLabel(undefined, undefined), '无 (SDR)');
+assert.equal(formatHdrKindLabel('iso'), 'ISO HDR (ISO 21496-1)');
+assert.equal(formatHdrKindLabel('apple'), 'Apple HDR Gain Map');
+assert.equal(formatHdrKindLabel('uhdr-jpeg'), 'Ultra HDR JPEG');
+assert.equal(formatHdrKindLabel('lhdr'), 'ProXDR (LHDR)');
+assert.equal(formatHdrKindLabel('uhdr'), 'ProXDR (UHDR)');
+assert.equal(formatHdrKindLabel('custom'), '未知 HDR 格式');
+assert.equal(formatEdrScale(2.5), '2.50×');
+assert.equal(formatEdrScale(undefined), '-');
+assert.equal(formatGainMapMax(1.25), '+1.25 EV');
+assert.equal(formatGainMapMax(-0.5), '-0.50 EV');

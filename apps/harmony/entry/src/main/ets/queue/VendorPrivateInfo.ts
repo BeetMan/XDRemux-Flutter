@@ -107,9 +107,26 @@ export interface XiaomiPrivateReport {
   entries?: XiaomiNamedValue[];
 }
 
+export interface ApplePrivateInfo {
+  version?: number;
+  colorTemperature?: number;
+  aeStable?: boolean;
+  afStable?: boolean;
+  focusPosition?: number;
+  afConfidence?: number;
+  signalToNoiseRatio?: number;
+  hdrHeadroom?: number;
+  hdrGain?: number;
+  photoIdentifier?: string;
+  contentIdentifier?: string;
+}
+
 export interface VendorPrivateSource {
   oppo?: OppoPrivateTail;
   xiaomi?: XiaomiPrivateReport;
+  apple?: ApplePrivateInfo;
+  applePhotographicStyles?: boolean;
+  applePortrait?: boolean;
 }
 
 function plain(value: number): string {
@@ -378,4 +395,87 @@ export function vendorPrivateBlocks(details: VendorPrivateSource | undefined): V
     }
   }
   return blocks;
+}
+
+export function appleMetadataRows(details: VendorPrivateSource | undefined): VendorPrivateRow[] {
+  const rows: VendorPrivateRow[] = [];
+  if (details === undefined) {
+    return rows;
+  }
+  if (details.applePhotographicStyles === true) {
+    rows.push({ label: '摄影风格数据', text: '已检测到' });
+  }
+  if (details.applePortrait === true) {
+    rows.push({ label: '人像数据', text: '已检测到' });
+  }
+  const apple = details.apple;
+  if (apple === undefined) {
+    return rows;
+  }
+  if (apple.version !== undefined && Number.isInteger(apple.version)) {
+    rows.push({ label: 'MakerNote 版本', text: String(apple.version) });
+  }
+  if (apple.colorTemperature !== undefined && Number.isFinite(apple.colorTemperature)) {
+    rows.push({ label: '色温', text: plain(apple.colorTemperature) + ' K' });
+  }
+  if (apple.aeStable !== undefined) {
+    rows.push({ label: '自动曝光稳定', text: apple.aeStable ? '是' : '否' });
+  }
+  if (apple.afStable !== undefined) {
+    rows.push({ label: '自动对焦稳定', text: apple.afStable ? '是' : '否' });
+  }
+  if (apple.focusPosition !== undefined && Number.isFinite(apple.focusPosition)) {
+    rows.push({ label: '对焦位置', text: plain(apple.focusPosition) });
+  }
+  if (apple.afConfidence !== undefined && Number.isFinite(apple.afConfidence)) {
+    rows.push({ label: '对焦置信度', text: plain(apple.afConfidence) });
+  }
+  if (apple.signalToNoiseRatio !== undefined && Number.isFinite(apple.signalToNoiseRatio)) {
+    rows.push({ label: '信噪比', text: trimNumber(apple.signalToNoiseRatio) });
+  }
+  if (apple.hdrHeadroom !== undefined && Number.isFinite(apple.hdrHeadroom)) {
+    rows.push({ label: 'HDRHeadroom (33)', text: apple.hdrHeadroom.toFixed(3) });
+  }
+  if (apple.hdrGain !== undefined && Number.isFinite(apple.hdrGain)) {
+    rows.push({ label: 'HDRGain (48)', text: apple.hdrGain.toFixed(3) });
+  }
+  if (apple.photoIdentifier !== undefined && apple.photoIdentifier.length > 0) {
+    rows.push({ label: '照片标识', text: apple.photoIdentifier });
+  }
+  if (apple.contentIdentifier !== undefined && apple.contentIdentifier.length > 0) {
+    rows.push({ label: '内容标识', text: apple.contentIdentifier });
+  }
+  return rows;
+}
+
+export function formatHdrKindLabel(hdrKind?: string, hdrParseError?: string): string {
+  if (hdrParseError !== undefined && hdrParseError.length > 0 && (hdrKind === undefined || hdrKind.length === 0)) {
+    return 'HDR 解析失败';
+  }
+  if (hdrKind === undefined || hdrKind.length === 0) {
+    return '无 (SDR)';
+  }
+  switch (hdrKind) {
+    case 'iso': return 'ISO HDR (ISO 21496-1)';
+    case 'apple': return 'Apple HDR Gain Map';
+    case 'uhdr-jpeg': return 'Ultra HDR JPEG';
+    case 'lhdr': return 'ProXDR (LHDR)';
+    case 'uhdr': return 'ProXDR (UHDR)';
+    default: return '未知 HDR 格式';
+  }
+}
+
+export function formatEdrScale(edrScale?: number): string {
+  if (edrScale === undefined || !Number.isFinite(edrScale)) {
+    return '-';
+  }
+  return edrScale.toFixed(2) + '×';
+}
+
+export function formatGainMapMax(gainMapMax?: number): string {
+  if (gainMapMax === undefined || !Number.isFinite(gainMapMax)) {
+    return '-';
+  }
+  const prefix: string = gainMapMax >= 0 ? '+' : '';
+  return prefix + gainMapMax.toFixed(2) + ' EV';
 }

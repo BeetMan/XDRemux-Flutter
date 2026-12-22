@@ -24,29 +24,74 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { systemShare } from '@kit.ShareKit';
 import xdremuxNative from 'libentry.so';
 import {
+  APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS,
+  APPLE_LIVE_PHOTO_MODE_OPTIONS,
+  AppleLivePhotoDefaultPolicy,
+  AppleLivePhotoMode,
+  DEFAULT_JPEG_QUALITY,
   DEFAULT_SETTINGS,
+  MAX_JPEG_QUALITY,
+  MIN_JPEG_QUALITY,
   NativeSettings,
   OPPO_CAMERA_TAIL_OPTIONS,
   OPPO_COMPAT_OPTIONS,
   SettingsOption,
+  SettingsOutputContainer,
   SettingsOutputMode,
+  SettingsOutputTarget,
+  SettingsStringOption,
+  appleLivePhotoDefaultPolicyLabel,
+  appleLivePhotoModeLabel,
+  applyOutputTarget,
   cameraTailLabel,
   cloneSettings,
   compatLabel,
+  effectiveAppleLivePhotoMode,
+  modeKeyForSettings,
   modeLabel,
   normalizeSettings,
-  settingsEqual
+  outputTargetOf,
+  settingsEqual,
+  settingsForLiveStill,
+  settingsToPipelineConfigJson,
+  usesJpegQuality
 } from '../settings/SettingsModel';
 import { SettingsLoadResult, SettingsStore } from '../settings/SettingsStore';
 import {
+  NativeAppleLiveDiscoverResult,
+  NativeAppleLivePairExportResult,
+  NativeAppleLivePairResult,
   NativeClassificationResult,
   NativeConversionResult,
   NativeConvertConfig,
+  NativeGoogleMotionExportResult,
+  NativeOutputPlan,
   NativePhotoDetails,
+  NativePipelineResult,
   NativeProgress
 } from '../queue/NativeTypes';
-import { VendorPrivateBlock, VendorPrivateRow, vendorPrivateBlocks } from '../queue/VendorPrivateInfo';
 import {
+  PlanAdmissionDecision,
+  decodeAppleLiveDiscoverResult,
+  decodeAppleLivePairExportResult,
+  decodeAppleLivePairResult,
+  decodeGoogleMotionExportResult,
+  decodeOutputPlan,
+  decodePipelineResult,
+  detectSourceStylesLevel,
+  evaluatePlanAdmission
+} from '../queue/PlanAdmission';
+import {
+  VendorPrivateBlock,
+  VendorPrivateRow,
+  appleMetadataRows,
+  formatEdrScale,
+  formatGainMapMax,
+  formatHdrKindLabel,
+  vendorPrivateBlocks
+} from '../queue/VendorPrivateInfo';
+import {
+  AppleLivePairUpdate,
   QueueController,
   QueueItem,
   QueueItemInput,
@@ -64,6 +109,8 @@ import type { ShareInboxItem } from '../queue/ShareImportModel';
 import { QueuePersistenceError, QueueStateStore, emptyQueueSnapshot, restoreQueueSnapshot } from '../queue/QueuePersistence';
 import {
   BatchExportEntry,
+  batchExportExtensionForPath,
+  queueOutputNames,
   attachBatchExportTargets,
   markBatchExportNotStarted,
   markBatchExportWaiting,
@@ -118,11 +165,13 @@ import {
 } from '../queue/LivePhotoBundleZip';
 import type { LivePhotoBundleFile, LivePhotoBundleReport } from '../queue/LivePhotoBundleZip';
 import { TransferPanel } from '../transfer/TransferPanel';
+import { isLivePhotoZipName } from '../transfer/TransferInbox';
+import { unpackLivePhotoBundle } from '../transfer/LivePhotoImport';
+import type { LivePhotoBundleParts } from '../transfer/TransferInbox';
 import { LicensePanel } from '../settings/LicensePanel';
 import type { TransferSendRequest, TransferSendSource } from '../transfer/TransferPanel';
-import { ps3OptionsFor, stableGrainSeed } from '../queue/Ps3Model';
-import { convertHuaweiPortrait, hasNativeHuaweiStyleGraft, livePhotoStylesCompatible,
-  mergeHuaweiInspection, verifyStillExtraction } from '../queue/HuaweiPhotoModel';
+import { stableGrainSeed } from '../queue/Ps3Model';
+import { convertHuaweiHdr, convertHuaweiPortrait, livePhotoStylesCompatible, mergeHuaweiInspection } from '../queue/HuaweiPhotoModel';
 import { HarmonyGalleryLibrary } from '../gallery/HarmonyGalleryLibrary';
 import {
   GALLERY_LIBRARY_DIRECTORY,
@@ -179,6 +228,8 @@ interface GalleryPhotoInspection {
   classification: NativeClassificationResult;
   displayImageWidth: number;
   displayImageHeight: number;
+  sourceStyles?: number;
+  sourcePortrait?: boolean;
 }
 
 const TRANSPARENT_SYSTEM_BAR_COLOR: string = '#00000000';
@@ -260,6 +311,9 @@ struct Index {
   @State private draftApplePhotographicStyles: boolean = DEFAULT_SETTINGS.applePhotographicStyles;
   @State private draftApplePhotographicStyles3: boolean = DEFAULT_SETTINGS.applePhotographicStyles3;
   @State private draftApplePortrait: boolean = DEFAULT_SETTINGS.applePortrait;
+  @State private draftOutputContainer: SettingsOutputContainer = DEFAULT_SETTINGS.outputContainer;
+  @State private draftJpegQuality: number = DEFAULT_SETTINGS.jpegQuality;
+  @State private draftAppleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy = DEFAULT_SETTINGS.appleLivePhotoDefaultPolicy;
   @State private queueItems: Array<QueueItem> = [];
   @State private selectedItemId: string = '';
   @State private queueFilter: 'all' | 'pending' | 'succeeded' | 'failed' = 'all';
@@ -331,6 +385,8 @@ struct Index {
   @State private galleryPanelMode: 'info' | 'settings' = 'info';
   @State private galleryPhotoSettingsId: string = '';
   @State private galleryPhotoSettingsView: NativeSettings = cloneSettings(DEFAULT_SETTINGS);
+  @State private galleryPlan?: NativeOutputPlan = undefined;
+  private activeProgressHandle: number = 0;
   @State private galleryPhotos: Array<GalleryPhotoTile> = [];
   @State private galleryLoadedPreviewIds: Array<string> = [];
   @State private galleryDetailLoadedImageId: string = '';
@@ -575,6 +631,9 @@ struct Index {
     this.draftApplePhotographicStyles = snapshot.applePhotographicStyles;
     this.draftApplePhotographicStyles3 = snapshot.applePhotographicStyles3;
     this.draftApplePortrait = snapshot.applePortrait;
+    this.draftOutputContainer = snapshot.outputContainer;
+    this.draftJpegQuality = snapshot.jpegQuality;
+    this.draftAppleLivePhotoDefaultPolicy = snapshot.appleLivePhotoDefaultPolicy;
   }
 
   private draftSettings(): NativeSettings {
@@ -584,7 +643,10 @@ struct Index {
       oppoCameraTail: this.draftOppoCameraTail,
       applePhotographicStyles: this.draftApplePhotographicStyles,
       applePhotographicStyles3: this.draftApplePhotographicStyles3,
-      applePortrait: this.draftApplePortrait
+      applePortrait: this.draftApplePortrait,
+      outputContainer: this.draftOutputContainer,
+      jpegQuality: this.draftJpegQuality,
+      appleLivePhotoDefaultPolicy: this.draftAppleLivePhotoDefaultPolicy
     };
   }
 
@@ -654,25 +716,37 @@ struct Index {
     }
   }
 
-  private setDraftOutputMode(mode: SettingsOutputMode): void {
+  private setDraftOutputTarget(target: SettingsOutputTarget): void {
     if (!this.settingsLoaded || this.settingsSaving) {
       return;
     }
-    this.draftOutputMode = mode;
-    if (mode === 'apple') {
-      this.draftOppoCompat = 0;
-      this.draftOppoCameraTail = 0;
-    } else {
-      this.draftApplePhotographicStyles = false;
-      this.draftApplePhotographicStyles3 = false;
-      this.draftApplePortrait = false;
-      if (this.draftOppoCompat === 0) {
-        this.draftOppoCompat = DEFAULT_SETTINGS.oppoCompat;
-      }
-      if (this.draftOppoCameraTail === 0) {
-        this.draftOppoCameraTail = DEFAULT_SETTINGS.oppoCameraTail;
-      }
+    try {
+      this.applyDraft(applyOutputTarget(this.draftSettings(), target));
+    } catch (error) {
+      this.settingsError = '切换输出目标失败：' + this.errorMessage(error);
+      return;
     }
+    this.settingsError = '';
+  }
+
+  private setDraftOutputMode(mode: SettingsOutputMode): void {
+    this.setDraftOutputTarget(mode === 'apple' ? 'appleHeic' : 'oppoHeic');
+  }
+
+  private setDraftJpegQuality(quality: number): void {
+    if (!this.settingsLoaded || this.settingsSaving) {
+      return;
+    }
+    const clamped: number = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(quality)));
+    this.draftJpegQuality = clamped;
+    this.settingsError = '';
+  }
+
+  private setDraftAppleLivePolicy(policy: AppleLivePhotoDefaultPolicy): void {
+    if (!this.settingsLoaded || this.settingsSaving) {
+      return;
+    }
+    this.draftAppleLivePhotoDefaultPolicy = policy;
     this.settingsError = '';
   }
 
@@ -681,6 +755,7 @@ struct Index {
       return;
     }
     this.draftOppoCompat = value;
+    this.draftOutputContainer = 'heic';
     this.draftOutputMode = 'oppo';
     if (value !== 0) {
       this.draftApplePhotographicStyles = false;
@@ -699,6 +774,7 @@ struct Index {
       return;
     }
     this.draftOppoCameraTail = value;
+    this.draftOutputContainer = 'heic';
     this.draftOutputMode = 'oppo';
     this.draftApplePhotographicStyles = false;
     this.draftApplePhotographicStyles3 = false;
@@ -711,12 +787,11 @@ struct Index {
       return;
     }
     this.draftApplePhotographicStyles = enabled;
-    // PS3 depends on the 2023 styles graph. Keeping the base toggle on avoids
-    // a draft that visually disagrees with the normalized native snapshot.
     if (!enabled && this.draftApplePhotographicStyles3) {
       this.draftApplePhotographicStyles = true;
     }
     if (enabled) {
+      this.draftOutputContainer = 'heic';
       this.draftOutputMode = 'apple';
       this.draftOppoCompat = 0;
       this.draftOppoCameraTail = 0;
@@ -730,6 +805,7 @@ struct Index {
     }
     this.draftApplePhotographicStyles3 = enabled;
     if (enabled) {
+      this.draftOutputContainer = 'heic';
       this.draftOutputMode = 'apple';
       this.draftOppoCompat = 0;
       this.draftOppoCameraTail = 0;
@@ -744,6 +820,7 @@ struct Index {
     }
     this.draftApplePortrait = enabled;
     if (enabled) {
+      this.draftOutputContainer = 'heic';
       this.draftOutputMode = 'apple';
       this.draftOppoCompat = 0;
       this.draftOppoCameraTail = 0;
@@ -1135,6 +1212,7 @@ struct Index {
           reportProgress: (progress: NativeProgress) => void
         ): Promise<QueueResult> => this.executeQueueItem(item, mode, reportProgress),
         cleanup: (item: QueueItem): Promise<void> => this.cleanupQueueItem(item),
+        cancelActive: (_itemId: string): void => this.cancelActiveConversion(),
         persistence: async (snapshot: QueuePersistenceSnapshot): Promise<void> => {
           if (this.queueStore === undefined) {
             throw new Error('队列存储尚未加载');
@@ -1227,7 +1305,8 @@ struct Index {
   private livePhotoPairCacheKey(item: QueueItem): string {
     const result: QueueResult | undefined = item.result;
     if (item.inputPath.length === 0 || result === undefined || result.modeKey !== 'apple' ||
-      result.sourceInputPath !== item.inputPath || !result.outputPath.endsWith('.heic')) {
+      result.sourceInputPath !== item.inputPath ||
+      (!result.outputPath.endsWith('.heic') && !result.outputPath.endsWith('.pvt.zip'))) {
       return '';
     }
     return item.id + '\u0000' + item.inputPath + '\u0000' + result.outputPath;
@@ -1408,7 +1487,7 @@ struct Index {
       let selected: Array<string> = [];
       if (reselectingShare || !usePhotoLibraryPicker) {
         const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
-        options.fileSuffixFilters = ['Images|.heic,.heif,.jpg,.jpeg,.png'];
+        options.fileSuffixFilters = ['Images & Live Photos|.heic,.heif,.jpg,.jpeg,.png,.mov,.mp4,.zip'];
         options.maxSelectNumber = reselectingShare ? 1 : 500;
         const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
         selected = await documentPicker.select(options);
@@ -1430,13 +1509,45 @@ struct Index {
         return;
       }
 
+      const movByStem: Map<string, string> = new Map<string, string>();
+      const importUris: Array<string> = [];
+      for (let i: number = 0; i < selected.length; i += 1) {
+        const uri: string = selected[i];
+        const nameLower: string = this.displayNameFromUri(uri, i).toLowerCase();
+        if (nameLower.endsWith('.mov') || nameLower.endsWith('.mp4')) {
+          const stem: string = this.fileStemLower(nameLower);
+          if (stem.length > 0 && !movByStem.has(stem)) {
+            movByStem.set(stem, uri);
+          }
+        } else {
+          importUris.push(uri);
+        }
+      }
+
       let imported: number = 0;
       let failed: number = 0;
       const controller: QueueController = this.getController();
-      for (let index: number = 0; index < selected.length; index += 1) {
-        const sourceUri: string = selected[index];
+      for (let index: number = 0; index < importUris.length; index += 1) {
+        const sourceUri: string = importUris[index];
+        const displayName: string = this.displayNameFromUri(sourceUri, index);
+        if (isLivePhotoZipName(displayName)) {
+          this.operationStatus = '正在解包实况 .pvt.zip（' + String(index + 1) + ' / ' +
+            String(importUris.length) + '）…';
+          try {
+            await this.importPvtZipUriToQueue(sourceUri, displayName, controller);
+            imported += 1;
+          } catch (zipError) {
+            if (controller.hasPersistenceError || zipError instanceof QueuePersistenceError) {
+              throw new Error('队列记录保存失败：' + this.errorMessage(zipError));
+            }
+            failed += 1;
+            this.operationStatus = '.pvt.zip 导入失败：' + this.errorMessage(zipError);
+          }
+          continue;
+        }
+        const pairedMovUri: string | undefined = movByStem.get(this.fileStemLower(displayName));
         const input: QueueItemInput = {
-          displayName: this.displayNameFromUri(sourceUri, index),
+          displayName: displayName,
           sourceUri: sourceUri
         };
         const added: QueueItem = controller.add(input);
@@ -1448,9 +1559,14 @@ struct Index {
           // Lock and source ownership are journaled before opening the URI.
           await controller.persist();
           this.operationStatus = '正在准备第 ' + String(index + 1) + ' / ' +
-            String(selected.length) + ' 个文件…';
+            String(importUris.length) + ' 个文件…';
           const prepared: QueuePrepared = await this.prepareQueueItem(added);
           controller.setPrepared(added.id, prepared.inputPath, prepared.details, prepared.classification);
+          const stylesLevel: number = await this.detectInputStylesLevel(prepared.inputPath, prepared.details);
+          controller.updateSourceTraits(added.id, stylesLevel, prepared.details.applePortrait === true);
+          if (pairedMovUri !== undefined) {
+            await this.attachMovieSourceToQueueItem(controller, added.id, prepared.inputPath, pairedMovUri);
+          }
           await controller.persist();
           imported += 1;
         } catch (error) {
@@ -1467,8 +1583,12 @@ struct Index {
           controller.endExternal(added.id);
         }
       }
-      this.operationStatus = '已导入 ' + String(imported) + ' 个文件；失败 ' + String(failed) +
-        ' 个，失败项目可单独重试';
+      if (importUris.length === 0 && movByStem.size > 0) {
+        this.operationStatus = '仅选择了视频文件；请同时选择同名 .heic/.jpg 照片，或到队列项目内配对 .mov';
+      } else {
+        this.operationStatus = '已导入 ' + String(imported) + ' 个文件；失败 ' + String(failed) +
+          ' 个，失败项目可单独重试';
+      }
     } catch (error) {
       this.operationStatus = '导入失败：' + this.errorMessage(error);
     } finally {
@@ -1543,6 +1663,16 @@ struct Index {
       }
       const classification: NativeClassificationResult =
         await xdremuxNative.classify(newPath) as NativeClassificationResult;
+      if (item.sourceUri.startsWith('/') && (item.appleLiveMoviePath === undefined || item.appleLiveMoviePath.length === 0)) {
+        try {
+          const discovered: NativeAppleLiveDiscoverResult = decodeAppleLiveDiscoverResult(
+            await xdremuxNative.discoverAppleLiveMovie(item.sourceUri)
+          );
+          if (discovered.found && discovered.moviePath !== undefined && discovered.moviePath.length > 0) {
+            await this.attachMovieSourceToQueueItem(this.getController(), item.id, newPath, discovered.moviePath);
+          }
+        } catch (discoverError) {}
+      }
       return { inputPath: newPath, details: details, classification: classification };
     } catch (error) {
       if (newPath.length > 0 && this.queueSandbox !== undefined) {
@@ -1668,7 +1798,7 @@ struct Index {
     try {
       await controller.start();
       if (controller.isStopRequested) {
-        this.operationStatus = '已停止接收新项目；当前结果已完成，可点击开始/继续';
+        this.operationStatus = '队列已停止，可重试取消的项目或继续处理其余照片';
       } else {
         this.operationStatus = '队列处理完成';
       }
@@ -1720,6 +1850,16 @@ struct Index {
     }
   }
 
+  private cancelActiveConversion(): void {
+    if (this.activeProgressHandle !== 0) {
+      try {
+        xdremuxNative.progressCancel(this.activeProgressHandle);
+      } catch (error) {
+        // Ignore stale progress cancel failures.
+      }
+    }
+  }
+
   private stopQueue(): void {
     if (!this.queueRunning) {
       this.operationStatus = '队列当前未运行';
@@ -1729,8 +1869,8 @@ struct Index {
       this.operationStatus = '队列尚未加载';
       return;
     }
-    this.queueController.stop();
-    this.operationStatus = '已请求停止：当前项目完成后暂停';
+    this.queueController.stop(true);
+    this.operationStatus = '正在取消当前转换并停止队列';
     this.syncQueue();
   }
 
@@ -1798,8 +1938,9 @@ struct Index {
     }
     const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
     const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
-    options.newFileNames = [this.exportFileName(item)];
-    options.fileSuffixChoices = ['HEIF 图像|.heic'];
+    const outName: string = this.exportFileName(item);
+    options.newFileNames = [outName];
+    options.fileSuffixChoices = [this.fileSuffixChoiceForName(outName)];
     const saved: Array<string> = await documentPicker.save(options);
     if (saved.length === 0) {
       return undefined;
@@ -2583,7 +2724,7 @@ struct Index {
     if (item === undefined || result === undefined) return;
     const output: string = result.outputPath;
     const outputLeaf: string = output.substring(output.lastIndexOf('/') + 1);
-    const extension: string = outputLeaf.lastIndexOf('.') > 0 ? outputLeaf.substring(outputLeaf.lastIndexOf('.')) : '.heic';
+    const extension: string = batchExportExtensionForPath(output);
     const stem: string = livePhotoExportStem(item.displayName, outputLeaf.substring(0, outputLeaf.length - extension.length));
     const key: string = this.livePhotoPairCacheKey(item);
     const pair: LivePhotoPairResult | undefined = key.length === 0 ? undefined : this.livePhotoPairCache.get(key);
@@ -2616,13 +2757,27 @@ struct Index {
    * copy is the durable original (as for gallery imports); the queue then
    * makes its own sandbox input and classifies it.
    */
-  private async addTransferPhotoToQueue(path: string, name: string): Promise<void> {
+  private async addTransferPhotoToQueue(
+    path: string,
+    name: string,
+    moviePath?: string,
+    _movieName?: string
+  ): Promise<void> {
     if (!this.queueLoaded || !this.queueReady || this.queueRecoveryRequired || !this.settingsLoaded ||
       this.queueRunning || this.pageBusy) {
       throw new Error('队列正在运行或尚未就绪，请稍后再加入');
     }
     const queue: QueueController = this.getController();
     if (queue.hasPersistenceError || queue.isPersistenceBusy) throw new Error('队列仍在保存，请稍后再加入');
+    await this.enqueueLocalPhoto(queue, path, name, moviePath);
+  }
+
+  private async enqueueLocalPhoto(
+    queue: QueueController,
+    path: string,
+    name: string,
+    moviePath?: string
+  ): Promise<void> {
     const tile: GalleryPhotoTile = await this.importTransferPhoto(path, name);
     const item: QueueItem = queue.add({ displayName: tile.item.displayName, sourceUri: tile.path });
     queue.beginExternal(item.id);
@@ -2631,6 +2786,11 @@ struct Index {
       try {
         const prepared: QueuePrepared = await this.prepareQueueItem(item);
         queue.setPrepared(item.id, prepared.inputPath, prepared.details, prepared.classification);
+        const stylesLevel: number = await this.detectInputStylesLevel(prepared.inputPath, prepared.details);
+        queue.updateSourceTraits(item.id, stylesLevel, prepared.details.applePortrait === true);
+        if (moviePath !== undefined && moviePath.length > 0) {
+          await this.attachMovieSourceToQueueItem(queue, item.id, prepared.inputPath, moviePath);
+        }
       } catch (error) {
         if (queue.hasPersistenceError || error instanceof QueuePersistenceError) throw new Error(this.errorMessage(error));
         queue.markPreparationFailed(item.id, this.errorMessage(error));
@@ -2665,8 +2825,8 @@ struct Index {
       importToGallery: async (path: string, name: string): Promise<void> => {
         await this.importTransferPhoto(path, name);
       },
-      addToQueue: async (path: string, name: string): Promise<void> => {
-        await this.addTransferPhotoToQueue(path, name);
+      addToQueue: async (path: string, name: string, moviePath?: string, movieName?: string): Promise<void> => {
+        await this.addTransferPhotoToQueue(path, name, moviePath, movieName);
       }
     });
   }
@@ -2720,7 +2880,7 @@ struct Index {
       }
       const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
       options.newFileNames = plan.map((entry: BatchExportEntry): string => entry.fileName);
-      options.fileSuffixChoices = ['HEIF 图像|.heic'];
+      options.fileSuffixChoices = this.batchSuffixChoices(plan);
       const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
       this.operationStatus = '正在选择 ' + String(plan.length) + ' 个导出位置…';
       this.batchPickerActive = true;
@@ -2837,10 +2997,15 @@ struct Index {
   }
 
   private async convertPhotoWithCapabilities(
-    inputPath: string, outputPath: string, mode: QueueModeSnapshot, handle: number,
-    details: NativePhotoDetails, queueItemId: string = ''
+    inputPath: string,
+    outputPath: string,
+    settings: NativeSettings,
+    handle: number,
+    details: NativePhotoDetails,
+    queueItemId: string = ''
   ): Promise<NativeConversionResult> {
-    if (details.huaweiPortraitReady === true) {
+    const normalized: NativeSettings = normalizeSettings(settings);
+    if (details.huaweiPortraitReady === true && normalized.outputContainer !== 'jpeg') {
       const basePath: string = outputPath + '.portrait.heic';
       if (queueItemId.length > 0) {
         this.getController().registerOwnedPath(queueItemId, basePath);
@@ -2854,7 +3019,7 @@ struct Index {
           attach: async (source: string, target: string, seed: number, flags: number): Promise<string> =>
             await xdremuxNative.attachStyleLayers(source, target, seed, flags)
         }, inputPath, basePath, outputPath, stableGrainSeed(inputPath),
-          mode.config.applePhotographicStyles === 1, mode.applePhotographicStyles3 === true);
+          normalized.applePhotographicStyles, normalized.applePhotographicStyles3);
         if (resultPath === basePath) await fileIo.rename(basePath, outputPath);
         else await fileIo.unlink(basePath);
       } catch (error) {
@@ -2877,50 +3042,334 @@ struct Index {
       return { success: true, mode: 'apple', family: 'huawei', edrScale: 0,
         gainMapMax: 0, errorMessage: null };
     }
-    if (details.huaweiHdr === true && mode.modeKey === 'apple') {
-      const wantsStyles: boolean = mode.config.applePhotographicStyles === 1 ||
-        mode.applePhotographicStyles3 === true;
-      const basePath: string = wantsStyles ? outputPath + '.huawei-base.heic' : outputPath;
-      if (wantsStyles && queueItemId.length > 0) {
-        this.getController().registerOwnedPath(queueItemId, basePath);
-        await this.getController().persist();
+
+    if (details.huaweiHdr === true && normalized.outputMode === 'apple' &&
+      normalized.outputContainer === 'heic' && !normalized.applePortrait) {
+      await convertHuaweiHdr({
+        motionExtractStill: xdremuxNative.motionExtractStill,
+        attachStyleLayers: xdremuxNative.attachStyleLayers,
+        copy: async (source: string, target: string): Promise<void> =>
+          await this.copySandboxPath(source, target),
+        registerTemporary: async (path: string): Promise<void> => {
+          if (queueItemId.length > 0) {
+            this.getController().registerOwnedPath(queueItemId, path);
+            await this.getController().persist();
+          }
+        },
+        removeTemporary: async (path: string): Promise<void> => {
+          try { await fileIo.unlink(path); } catch (cleanupError) {}
+        },
+        inspect: async (path: string): Promise<NativePhotoDetails> => await this.inspectNativePhoto(path)
+      }, inputPath, outputPath, details.motionPhoto === true, stableGrainSeed(inputPath),
+        normalized.applePhotographicStyles, normalized.applePhotographicStyles3);
+      return { success: true, mode: 'apple', family: 'huawei', edrScale: details.edrScale ?? 0,
+        gainMapMax: details.gainMapMax ?? 0, errorMessage: null };
+    }
+    const report: NativePipelineResult = decodePipelineResult(
+      await xdremuxNative.convertPipeline(
+        inputPath,
+        outputPath,
+        settingsToPipelineConfigJson(normalized),
+        handle
+      )
+    );
+    if (report.success !== true) {
+      if (report.cancelled === true || report.errorMessage === 'conversion cancelled') {
+        throw new Error('已取消转换');
       }
-      try {
-        // Preserve the source HEVC/gain map. Motion Photos must first shed
-        // their appended video before either grafting or a fallback convert.
-        if (details.motionPhoto === true) {
-          verifyStillExtraction(await xdremuxNative.motionExtractStill(inputPath, basePath) as string);
-        } else {
-          await this.copySandboxPath(inputPath, basePath);
-        }
-        if (wantsStyles) {
-          let grafted: boolean = false;
-          try {
-            const flags: number = mode.applePhotographicStyles3 === true ? 7 : 1;
-            const report: string = await xdremuxNative.attachStyleLayers(
-              basePath, outputPath, stableGrainSeed(inputPath), flags) as string;
-            const styledDetails: NativePhotoDetails = JSON.parse(
-              await xdremuxNative.inspect(outputPath) as string) as NativePhotoDetails;
-            grafted = hasNativeHuaweiStyleGraft(report) &&
-              styledDetails.success === true && styledDetails.applePhotographicStyles === true;
-          } catch (graftError) {
-            // An unsupported graph can still use the generic Apple path.
-          }
-          if (!grafted) {
-            return await xdremuxNative.convert(basePath, outputPath, mode.config, handle,
-              ps3OptionsFor(inputPath, mode.applePhotographicStyles3 === true)) as NativeConversionResult;
-          }
-        }
-        return { success: true, mode: 'apple', family: 'huawei', edrScale: 0,
-          gainMapMax: 0, errorMessage: null };
-      } finally {
-        if (wantsStyles) {
-          try { await fileIo.unlink(basePath); } catch (cleanupError) {}
-        }
+      const message: string = this.display(report.errorMessage);
+      throw new Error(message === '—' ? 'Rust 转换失败' : message);
+    }
+    const outputValid: boolean = normalized.outputContainer === 'jpeg'
+      ? await xdremuxNative.verifyHdrJpegOutput(outputPath)
+      : await xdremuxNative.verifyOutput(outputPath);
+    if (!outputValid) {
+      throw new Error(normalized.outputContainer === 'jpeg'
+        ? 'ISO HDR JPEG 输出结构校验失败'
+        : 'ISO HEIC 输出结构校验失败');
+    }
+    return {
+      success: true,
+      mode: report.mode ?? modeKeyForSettings(normalized),
+      family: report.family ?? null,
+      edrScale: report.edrScale ?? 0,
+      gainMapMax: report.gainMapMax ?? 0,
+      errorMessage: null
+    };
+  }
+
+  private fileStemLower(nameOrPath: string): string {
+    const slash: number = Math.max(nameOrPath.lastIndexOf('/'), nameOrPath.lastIndexOf('\\'));
+    const base: string = slash < 0 ? nameOrPath : nameOrPath.substring(slash + 1);
+    const dot: number = base.lastIndexOf('.');
+    const stem: string = dot > 0 ? base.substring(0, dot) : base;
+    return stem.toLowerCase();
+  }
+
+  private safePvtStem(displayName: string, fallback: string): string {
+    const base: string = livePhotoExportStem(displayName, fallback);
+    let cleaned: string = '';
+    for (let i: number = 0; i < base.length; i += 1) {
+      const ch: string = base.charAt(i);
+      const code: number = base.charCodeAt(i);
+      const isAlphaNum: boolean = (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122);
+      cleaned += (isAlphaNum || ch === '_' || ch === '-') ? ch : '_';
+    }
+    return cleaned.length > 0 ? cleaned : fallback;
+  }
+
+  private fileSuffixChoiceForName(fileName: string): string {
+    const lower: string = fileName.toLowerCase();
+    if (lower.endsWith('.zip')) return '压缩包|.zip';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'JPEG 图像|.jpg';
+    return 'HEIF 图像|.heic';
+  }
+
+  private batchSuffixChoices(plan: Array<BatchExportEntry>): Array<string> {
+    const choices: Array<string> = [];
+    for (const entry of plan) {
+      const choice: string = this.fileSuffixChoiceForName(entry.fileName);
+      if (choices.indexOf(choice) < 0) {
+        choices.push(choice);
       }
     }
-    return await xdremuxNative.convert(inputPath, outputPath, mode.config, handle,
-      ps3OptionsFor(inputPath, mode.applePhotographicStyles3 === true)) as NativeConversionResult;
+    return choices.length > 0 ? choices : ['HEIF 图像|.heic'];
+  }
+
+  private async detectInputStylesLevel(inputPath: string, details: NativePhotoDetails): Promise<number> {
+    if (details.applePhotographicStyles !== true) {
+      return 0;
+    }
+    try {
+      const isStyles3: boolean = await xdremuxNative.verifyStyles3Output(inputPath);
+      return detectSourceStylesLevel(true, isStyles3);
+    } catch (error) {
+      return 2;
+    }
+  }
+
+  private async materializeSandboxFile(sourcePathOrUri: string, itemId: string, extension: string): Promise<string> {
+    const context = this.getUIContext().getHostContext();
+    if (context === undefined) {
+      throw new Error('应用上下文不可用');
+    }
+    this.inputSerial += 1;
+    const inputDirectory: string = context.filesDir + '/inputs';
+    const destination: string = inputDirectory + '/input-' + itemId + '-' + String(Date.now()) + '-' +
+      String(this.inputSerial) + extension;
+    let sourceFd: number = -1;
+    try {
+      const controller: QueueController = this.getController();
+      controller.registerOwnedPath(itemId, destination);
+      await controller.persist();
+      await this.ensureDirectory(inputDirectory);
+      sourceFd = (await fileIo.open(sourcePathOrUri, fileIo.OpenMode.READ_ONLY)).fd;
+      await fileIo.copyFile(sourceFd, destination);
+      const stat: fileIo.Stat = await fileIo.stat(destination);
+      if (stat.size <= 0) {
+        throw new Error('沙盒文件为空');
+      }
+      return destination;
+    } catch (error) {
+      if (this.queueSandbox !== undefined) {
+        try {
+          await this.queueSandbox.cleanupOwned([destination]);
+        } catch (cleanupError) {}
+      }
+      throw new Error(this.errorMessage(error));
+    } finally {
+      if (sourceFd >= 0) {
+        try {
+          await fileIo.close(sourceFd);
+        } catch (closeError) {}
+      }
+    }
+  }
+
+  private async attachMovieSourceToQueueItem(
+    controller: QueueController,
+    itemId: string,
+    stillInputPath: string,
+    movieSourceUriOrPath: string
+  ): Promise<void> {
+    const lower: string = movieSourceUriOrPath.split('?')[0].split('#')[0].toLowerCase();
+    const movieExt: string = lower.endsWith('.mp4') ? '.mp4' : '.mov';
+    const sandboxMoviePath: string = await this.materializeSandboxFile(movieSourceUriOrPath, itemId, movieExt);
+    let pairResult: NativeAppleLivePairResult;
+    try {
+      pairResult = decodeAppleLivePairResult(
+        await xdremuxNative.verifyAppleLivePair(stillInputPath, sandboxMoviePath)
+      );
+    } catch (error) {
+      if (this.queueSandbox !== undefined) {
+        try { await this.queueSandbox.cleanupOwned([sandboxMoviePath]); } catch (cleanupError) {}
+      }
+      throw new Error(this.errorMessage(error));
+    }
+    if (!pairResult.paired) {
+      if (this.queueSandbox !== undefined) {
+        try { await this.queueSandbox.cleanupOwned([sandboxMoviePath]); } catch (cleanupError) {}
+      }
+      if (controller.get(itemId)?.appleLiveMoviePath) {
+        throw new Error(pairResult.errorMessage ?? '实况视频与静帧不匹配，已保留原配对');
+      }
+      const pairUpdate: AppleLivePairUpdate = {
+        moviePath: undefined,
+        pairError: pairResult.errorMessage ?? '实况静态图与视频 ContentIdentifier 不匹配',
+        timestampUs: undefined,
+        timestampSource: undefined
+      };
+      controller.setAppleLivePair(itemId, pairUpdate);
+      return;
+    }
+    const matchedUpdate: AppleLivePairUpdate = {
+      moviePath: sandboxMoviePath,
+      ownedMoviePath: sandboxMoviePath,
+      pairError: undefined,
+      timestampUs: pairResult.presentationTimestampUs ?? undefined,
+      timestampSource: pairResult.presentationTimestampSource
+    };
+    controller.setAppleLivePair(itemId, matchedUpdate);
+  }
+
+  private async importPvtZipUriToQueue(
+    sourceUri: string,
+    zipDisplayName: string,
+    controller: QueueController
+  ): Promise<void> {
+    const context = this.getUIContext().getHostContext();
+    if (context === undefined) {
+      throw new Error('应用上下文不可用');
+    }
+    const workDir: string = context.cacheDir + '/import-pvt-' + String(Date.now()) + '-' +
+      String(Math.floor(Math.random() * 10000));
+    const zipPath: string = workDir + '/bundle.zip';
+    const extractDir: string = workDir + '/out';
+    let sourceFd: number = -1;
+    try {
+      await this.ensureDirectory(extractDir);
+      sourceFd = (await fileIo.open(sourceUri, fileIo.OpenMode.READ_ONLY)).fd;
+      await fileIo.copyFile(sourceFd, zipPath);
+      await fileIo.close(sourceFd);
+      sourceFd = -1;
+      const parts: LivePhotoBundleParts = await unpackLivePhotoBundle(zipPath, zipDisplayName, extractDir);
+      const bundleName: string = parts.directory;
+      const stillPath: string = extractDir + '/' + bundleName + '/' + parts.still;
+      const moviePath: string = extractDir + '/' + bundleName + '/' + parts.movie;
+      await this.enqueueLocalPhoto(controller, stillPath, parts.still, moviePath);
+    } finally {
+      if (sourceFd >= 0) {
+        try { await fileIo.close(sourceFd); } catch (closeError) {}
+      }
+      try {
+        if (await fileIo.access(workDir)) {
+          await fileIo.rmdir(workDir);
+        }
+      } catch (cleanupError) {}
+    }
+  }
+
+  private async pickAndAttachLiveMovieForItem(item: QueueItem): Promise<void> {
+    if (this.queueRunning || this.pageBusy || this.cleanupRunning || item.status === 'running' || item.externalBusy) {
+      this.operationStatus = '当前有操作正在进行，暂不能配对实况视频';
+      return;
+    }
+    if (item.inputPath.length === 0) {
+      this.operationStatus = '请先等待静帧图片导入完成';
+      return;
+    }
+    const context = this.getUIContext().getHostContext();
+    if (context === undefined) {
+      this.operationStatus = '应用上下文不可用';
+      return;
+    }
+    const controller: QueueController = this.getController();
+    this.pageBusy = true;
+    try {
+      const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+      options.fileSuffixFilters = ['实况伴随视频|.mov,.mp4'];
+      options.maxSelectNumber = 1;
+      const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+      const selected: Array<string> = await documentPicker.select(options);
+      if (selected.length === 0) {
+        this.operationStatus = '未选择实况视频';
+        return;
+      }
+      controller.beginExternal(item.id);
+      try {
+        await this.attachMovieSourceToQueueItem(controller, item.id, item.inputPath, selected[0]);
+      } finally {
+        controller.endExternal(item.id);
+      }
+      const refreshed: QueueItem | undefined = controller.get(item.id);
+      if (refreshed?.appleLiveMoviePath !== undefined) {
+        if (item.status === 'succeeded') {
+          controller.reconvert(item.id);
+        } else if (item.status === 'failed' && !this.queueItemNeedsReselection(item)) {
+          controller.retry(item.id);
+        }
+      }
+      await controller.persist();
+      this.operationStatus = refreshed?.appleLiveMoviePath !== undefined
+        ? '已配对 Apple 实况视频，可开始转换'
+        : (refreshed?.appleLivePairError ?? '实况视频与静帧不匹配');
+    } catch (error) {
+      this.operationStatus = '配对实况视频失败：' + this.errorMessage(error);
+    } finally {
+      this.pageBusy = false;
+      this.syncQueue();
+    }
+  }
+
+  private async clearAppleLivePairForItem(item: QueueItem): Promise<void> {
+    if (this.queueRunning || this.pageBusy || this.cleanupRunning || item.status === 'running' || item.externalBusy) {
+      return;
+    }
+    const controller: QueueController = this.getController();
+    try {
+      controller.setAppleLivePair(item.id, { moviePath: undefined });
+      controller.setAppleLivePhotoMode(item.id, undefined);
+      await controller.persist();
+      this.operationStatus = '已清除此项目的 Apple 实况视频配对';
+    } catch (error) {
+      this.operationStatus = '取消配对失败：' + this.errorMessage(error);
+    } finally {
+      this.syncQueue();
+    }
+  }
+
+  private async packPvtBundleDirToZipFile(
+    bundleDir: string,
+    bundleName: string,
+    destinationZipPath: string
+  ): Promise<void> {
+    const files: Array<LivePhotoBundleFile> = [];
+    for (const leaf of await fileIo.listFile(bundleDir)) {
+      files.push({
+        leaf: leaf,
+        data: leaf.startsWith('.') ? new Uint8Array(0) : await this.readLocalFile(bundleDir + '/' + leaf)
+      });
+    }
+    const zip: Uint8Array = buildStoredZip(livePhotoBundleZipEntries(bundleName, files), new Date());
+    const out: fileIo.File = await fileIo.open(
+      destinationZipPath,
+      fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY
+    );
+    try {
+      const buffer: ArrayBuffer = zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength) as ArrayBuffer;
+      let offset: number = 0;
+      while (offset < buffer.byteLength) {
+        const written: number = await fileIo.write(out.fd, buffer, { offset: offset, length: buffer.byteLength - offset });
+        if (written <= 0) {
+          throw new Error('写入 .pvt.zip 提前结束');
+        }
+        offset += written;
+      }
+    } finally {
+      await fileIo.close(out.fd);
+    }
   }
 
   private async executeQueueItem(
@@ -2930,44 +3379,155 @@ struct Index {
   ): Promise<QueueResult> {
     let temporaryPath: string = '';
     let finalPath: string = '';
+    let tempCacheDir: string = '';
     let handle: number = 0;
     let timer: number = -1;
     try {
-      // Reinspect restored records as well: their older metadata did not carry
-      // Huawei capabilities, and must never select the OPPO portrait route.
       const details: NativePhotoDetails = await this.inspectNativePhoto(item.inputPath);
-      this.getController().updatePhotoDetails(item.id, item.inputPath, details);
+      const sourceStyles: number = await this.detectInputStylesLevel(item.inputPath, details);
+      const sourcePortrait: boolean = details.applePortrait === true;
+      const controller: QueueController = this.getController();
+      controller.updatePhotoDetails(item.id, item.inputPath, details);
+      controller.updateSourceTraits(item.id, sourceStyles, sourcePortrait);
       item.details = details;
-      mode = this.modeSnapshotForSettings(this.queuePhotoSettingsForItem(
-        item, this.settingsFromModeSnapshot(mode)));
-      const paths: Array<string> = this.nextOutputPaths(item.id);
+      item.sourceStyles = sourceStyles;
+      item.sourcePortrait = sourcePortrait;
+
+      const photoSettings: NativeSettings = this.queuePhotoSettingsForItem(
+        item, this.settingsFromModeSnapshot(mode)
+      );
+      const moviePath: string = item.appleLiveMoviePath ?? '';
+      let hasLivePair: boolean = false;
+      if (moviePath.length > 0) {
+        if (!await fileIo.access(moviePath)) {
+          throw new Error('已配对的实况视频文件在沙盒中不存在，请重新配对或清除配对');
+        }
+        hasLivePair = true;
+      }
+      const effectiveLiveMode: AppleLivePhotoMode | undefined = hasLivePair
+        ? effectiveAppleLivePhotoMode(photoSettings, item.appleLivePhotoMode)
+        : undefined;
+      const effectiveSettings: NativeSettings = settingsForLiveStill(photoSettings, effectiveLiveMode);
+      mode = this.modeSnapshotForSettings(effectiveSettings);
+      controller.checkCancellation(item.id);
+      const plan: NativeOutputPlan = decodeOutputPlan(
+        await xdremuxNative.planOutput(item.inputPath, settingsToPipelineConfigJson(effectiveSettings))
+      );
+      const admission: PlanAdmissionDecision = evaluatePlanAdmission(plan, effectiveSettings, {
+        hasVerifiedAppleLivePair: hasLivePair,
+        appleLivePhotoModeOverride: item.appleLivePhotoMode
+      });
+      if (!admission.admitted) {
+        throw new Error(admission.reason);
+      }
+
+      const targetExtension: string = effectiveSettings.outputContainer === 'jpeg' ? '.jpg' : '.heic';
+      const paths: Array<string> = this.nextOutputPaths(item.id, targetExtension, effectiveLiveMode);
       temporaryPath = paths[0];
       finalPath = paths[1];
-      const controller: QueueController = this.getController();
       controller.registerOwnedPath(item.id, temporaryPath);
       controller.registerOwnedPath(item.id, finalPath);
-      // Journal both output names before invoking Rust; a crash can then only
-      // leave paths attributed to this task for explicit cleanup.
       await controller.persist();
       if (temporaryPath === item.inputPath || finalPath === item.inputPath) {
         throw new Error('输出路径不能覆盖输入文件');
       }
       await this.ensureDirectory(this.parentDirectory(finalPath));
+
+      controller.checkCancellation(item.id);
       handle = xdremuxNative.progressBegin();
       if (handle === 0) {
         throw new Error('无法创建转换进度句柄');
       }
+      this.activeProgressHandle = handle;
       timer = setInterval(() => {
         try {
           const progress: NativeProgress = xdremuxNative.progressRead(handle) as NativeProgress;
           reportProgress(progress);
-        } catch (error) {
-          // The Rust registry is cleared immediately before the final result;
-          // a late empty poll is expected and does not decide success.
-        }
+        } catch (error) {}
       }, 250);
-      const conversion: NativeConversionResult = await this.convertPhotoWithCapabilities(
-        item.inputPath, temporaryPath, mode, handle, details, item.id);
+
+      let conversion: NativeConversionResult;
+      let resultModeKey: string = mode.modeKey;
+      let resultModeLabel: string = mode.modeLabel;
+      let resultContainer: SettingsOutputContainer = effectiveSettings.outputContainer;
+
+      if (effectiveLiveMode === 'googleHeic' || effectiveLiveMode === 'googleJpeg') {
+        const googleTarget: string = effectiveLiveMode === 'googleJpeg' ? 'google-jpeg' : 'google-heic';
+        controller.checkCancellation(item.id);
+        const googleExport: NativeGoogleMotionExportResult = decodeGoogleMotionExportResult(
+          await xdremuxNative.exportGoogleMotionPhoto(
+            item.inputPath,
+            moviePath,
+            temporaryPath,
+            googleTarget,
+            effectiveSettings.jpegQuality
+          )
+        );
+        if (googleExport.success !== true) {
+          throw new Error(googleExport.errorMessage ?? 'Google 动态照片封装失败');
+        }
+        if (!await xdremuxNative.verifyGoogleMotionPhotoOutput(temporaryPath, googleTarget)) {
+          throw new Error('Google 动态照片输出结构校验失败');
+        }
+        resultContainer = effectiveLiveMode === 'googleJpeg' ? 'jpeg' : 'heic';
+        resultModeKey = resultContainer === 'jpeg' ? 'jpeg' : 'oppo';
+        resultModeLabel = appleLivePhotoModeLabel(effectiveLiveMode) +
+          (resultContainer === 'jpeg' ? ' · 质量 ' + String(effectiveSettings.jpegQuality) + '%' : '');
+        conversion = {
+          success: true,
+          mode: googleTarget,
+          family: details.hdrKind ?? 'iso',
+          edrScale: details.edrScale ?? 0,
+          gainMapMax: details.gainMapMax ?? 0,
+          errorMessage: null
+        };
+      } else if (effectiveLiveMode === 'appleLivePhoto') {
+        const context = this.getUIContext().getHostContext();
+        if (context === undefined) {
+          throw new Error('应用上下文不可用');
+        }
+        const safeStem: string = this.safePvtStem(item.displayName, 'live');
+        const bundleName: string = livePhotoBundleName(safeStem);
+        tempCacheDir = context.cacheDir + '/apple-live-pack-' + item.id + '-' + String(Date.now());
+        await this.ensureDirectory(tempCacheDir);
+        const tempStillPath: string = tempCacheDir + '/' + safeStem + '.heic';
+        if (admission.stillNeedsConversion) {
+          // The pack directory owns the still and its Huawei intermediates. Only the ZIP belongs to the queue.
+          conversion = await this.convertPhotoWithCapabilities(
+            item.inputPath, tempStillPath, effectiveSettings, handle, details
+          );
+        } else {
+          await this.copySandboxPath(item.inputPath, tempStillPath);
+          conversion = {
+            success: true,
+            mode: 'apple',
+            family: details.hdrKind ?? 'iso',
+            edrScale: details.edrScale ?? 0,
+            gainMapMax: details.gainMapMax ?? 0,
+            errorMessage: null
+          };
+        }
+        controller.checkCancellation(item.id);
+        const paired: NativeAppleLivePairExportResult = decodeAppleLivePairExportResult(
+          await xdremuxNative.pairAppleLiveMovie(tempStillPath, moviePath, true)
+        );
+        if (paired.success !== true || paired.bundlePath === undefined || paired.bundlePath.length === 0) {
+          throw new Error(paired.errorMessage ?? 'Apple 实况 .pvt 打包失败');
+        }
+        if (!await xdremuxNative.livePhotoBundleValid(paired.bundlePath)) {
+          throw new Error('Apple 实况 .pvt 包结构校验失败');
+        }
+        await this.packPvtBundleDirToZipFile(paired.bundlePath, bundleName, temporaryPath);
+        resultContainer = 'heic';
+        resultModeKey = 'apple';
+        resultModeLabel = 'Apple 实况（.pvt.zip）';
+      } else {
+        conversion = await this.convertPhotoWithCapabilities(
+          item.inputPath, temporaryPath, effectiveSettings, handle, details, item.id
+        );
+        resultContainer = effectiveSettings.outputContainer;
+      }
+
       if (!conversion.success) {
         const message: string = this.display(conversion.errorMessage);
         throw new Error(message === '—' ? 'Rust 转换失败' : message);
@@ -2976,6 +3536,7 @@ struct Index {
       if (temporaryStat.size <= 0) {
         throw new Error('转换输出为空');
       }
+      controller.checkCancellation(item.id);
       await fileIo.rename(temporaryPath, finalPath);
       const finalStat = await fileIo.stat(finalPath);
       if (finalStat.size <= 0) {
@@ -2983,38 +3544,42 @@ struct Index {
       }
       return {
         outputPath: finalPath,
-        modeKey: mode.modeKey,
-        modeLabel: mode.modeLabel,
-        applePhotographicStyles: mode.config.applePhotographicStyles === 1,
-        applePhotographicStyles3: mode.applePhotographicStyles3 === true,
+        modeKey: resultModeKey,
+        modeLabel: resultModeLabel,
+        applePhotographicStyles: effectiveSettings.applePhotographicStyles,
+        applePhotographicStyles3: effectiveSettings.applePhotographicStyles3,
+        outputContainer: resultContainer,
+        appleLivePhotoMode: effectiveLiveMode,
         conversion: conversion
       };
     } catch (error) {
-      // Both names are owned by this item. A rename can fail after creating
-      // either side, so best-effort cleanup attempts both; the controller's
-      // explicit remove retries any path that remains.
       const cleanupPaths: Array<string> = [temporaryPath, finalPath].filter(
         (path: string): boolean => path.length > 0
       );
       if (this.queueSandbox !== undefined && cleanupPaths.length > 0) {
         try {
           await this.queueSandbox.cleanupOwned(cleanupPaths);
-        } catch (cleanupError) {
-          // The conversion error remains the item error; removal is explicit.
-        }
+        } catch (cleanupError) {}
       }
       throw new Error(this.errorMessage(error));
     } finally {
       if (timer >= 0) {
         clearInterval(timer);
       }
-      if (handle !== 0) {
+      if (tempCacheDir.length > 0) {
         try {
-          // This runs only after xdremuxNative.convert has settled.
-          xdremuxNative.progressEnd(handle);
-        } catch (endError) {
-          // Preserve the settled conversion result/error.
+          if (await fileIo.access(tempCacheDir)) {
+            await fileIo.rmdir(tempCacheDir);
+          }
+        } catch (cleanupError) {}
+      }
+      if (handle !== 0) {
+        if (this.activeProgressHandle === handle) {
+          this.activeProgressHandle = 0;
         }
+        try {
+          xdremuxNative.progressEnd(handle);
+        } catch (endError) {}
       }
     }
   }
@@ -3026,9 +3591,11 @@ struct Index {
   private modeSnapshotForSettings(values: NativeSettings): QueueModeSnapshot {
     const settings: NativeSettings = normalizeSettings(cloneSettings(values));
     return {
-      modeKey: settings.outputMode,
+      modeKey: modeKeyForSettings(settings),
       modeLabel: modeLabel(settings),
       applePhotographicStyles3: settings.applePhotographicStyles3,
+      outputContainer: settings.outputContainer,
+      jpegQuality: settings.jpegQuality,
       config: {
         oppoCompat: settings.oppoCompat,
         oppoCameraTail: settings.oppoCameraTail,
@@ -3040,13 +3607,22 @@ struct Index {
   }
 
   private settingsFromModeSnapshot(snapshot: QueueModeSnapshot): NativeSettings {
+    const inferredContainer: SettingsOutputContainer = snapshot.outputContainer !== undefined
+      ? snapshot.outputContainer
+      : (snapshot.modeKey === 'jpeg' ? 'jpeg' : 'heic');
+    const rawOutputMode: SettingsOutputMode = snapshot.modeKey === 'apple' ? 'apple' : 'oppo';
     return normalizeSettings({
-      outputMode: snapshot.modeKey as SettingsOutputMode,
+      outputMode: rawOutputMode,
       oppoCompat: snapshot.config.oppoCompat,
       oppoCameraTail: snapshot.config.oppoCameraTail,
       applePhotographicStyles: snapshot.config.applePhotographicStyles === 1,
       applePhotographicStyles3: snapshot.applePhotographicStyles3 === true,
-      applePortrait: snapshot.config.applePortrait === 1
+      applePortrait: snapshot.config.applePortrait === 1,
+      outputContainer: inferredContainer,
+      jpegQuality: snapshot.jpegQuality ?? DEFAULT_JPEG_QUALITY,
+      appleLivePhotoDefaultPolicy: this.settingsLoaded
+        ? this.committedSettings.appleLivePhotoDefaultPolicy
+        : DEFAULT_SETTINGS.appleLivePhotoDefaultPolicy
     });
   }
 
@@ -3095,10 +3671,13 @@ struct Index {
   }
 
   private gallerySupportsNativeConversion(): boolean {
+    if (this.galleryPlan !== undefined) {
+      return this.galleryPlan.convertible === true;
+    }
     const classification: NativeClassificationResult | undefined = this.galleryClassification;
     const details: NativePhotoDetails | undefined = this.galleryDetails;
     const hdrKind: string = (classification?.hdrKind ?? details?.hdrKind ?? '').toLowerCase();
-    return hdrKind === 'lhdr' || hdrKind === 'uhdr';
+    return hdrKind === 'lhdr' || hdrKind === 'uhdr' || hdrKind === 'apple';
   }
 
   /**
@@ -3254,20 +3833,27 @@ struct Index {
       !this.livePhotoPairExporting && !this.motionSplitting && !this.motionInspecting;
   }
 
-  /** A Motion Photo converted to Apple output keeps its Live part only through the queue. */
+  /** A Motion Photo converted to Apple HEIC keeps its Live part only through the queue. */
   private gallerySingleConvertNeedsQueue(): boolean {
     if (this.galleryDetails?.motionPhoto !== true) return false;
     try {
-      return this.galleryPhotoModeSnapshot().modeKey === 'apple';
+      return this.galleryEffectiveSettings().outputMode === 'apple' &&
+        this.galleryEffectiveSettings().outputContainer === 'heic';
     } catch (error) {
       return false;
     }
   }
 
+  private gallerySupportedOutputTargets(): Array<SettingsOutputTarget> {
+    if (this.galleryDetails?.huaweiPortraitReady === true) {
+      return ['appleHeic'];
+    }
+    return ['oppoHeic', 'appleHeic', 'hdrJpeg'];
+  }
+
   private gallerySupportedOutputModes(): Array<SettingsOutputMode> {
     if (this.galleryDetails?.huaweiPortraitReady === true) return ['apple'];
-    if (this.gallerySupportsNativeConversion()) return ['oppo', 'apple'];
-    return this.galleryPhotoSupportsAppleStyles() ? ['apple'] : [];
+    return ['oppo', 'apple'];
   }
 
   private gallerySupportsApplePhotoData(): boolean {
@@ -3276,53 +3862,69 @@ struct Index {
 
   private gallerySupportsPortraitData(): boolean {
     if (this.galleryDetails?.huaweiPortraitReady === true) return true;
-    return this.gallerySupportsNativeConversion() && this.galleryPhotoIsHeif() &&
-      this.galleryClassification?.modeKey === 'portrait';
+    const hdrKind: string = (this.galleryClassification?.hdrKind ?? this.galleryDetails?.hdrKind ?? '').toLowerCase();
+    return this.galleryPhotoIsHeif() && (this.galleryClassification?.modeKey === 'portrait' || hdrKind === 'apple');
   }
 
   private galleryEffectiveSettings(): NativeSettings {
-    const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
+    let settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
+    if (this.galleryDetails?.huaweiPortraitReady === true) {
+      settings = normalizeSettings(applyOutputTarget(settings, 'appleHeic'));
+      settings.applePortrait = true;
+      return settings;
+    }
+    if (settings.outputContainer === 'jpeg') {
+      return normalizeSettings(applyOutputTarget(settings, 'hdrJpeg'));
+    }
     if (!this.gallerySupportsApplePhotoData()) {
       settings.applePhotographicStyles = false;
       settings.applePhotographicStyles3 = false;
       settings.applePortrait = false;
-    } else {
-      if (!this.gallerySupportsNativeConversion()) {
-        // SDR photos have no OPPO/ProXDR route. The Rust Styles fallback
-        // rebuilds supported HEIC/JPEG/PNG pixels as Apple-standard HEIC.
-        settings.outputMode = 'apple';
-        settings.oppoCompat = 0;
-        settings.oppoCameraTail = 0;
-      }
-      if (!this.gallerySupportsPortraitData()) settings.applePortrait = false;
-      if (this.galleryDetails?.huaweiPortraitReady === true) {
-        settings.outputMode = 'apple'; settings.oppoCompat = 0; settings.oppoCameraTail = 0;
-        settings.applePortrait = true;
-      }
+    } else if (!this.gallerySupportsPortraitData()) {
+      settings.applePortrait = false;
     }
     return normalizeSettings(settings);
   }
 
+  private async refreshGalleryPlan(): Promise<void> {
+    const path: string = this.gallerySandboxPath;
+    const tileId: string = this.galleryCurrentItem?.id ?? '';
+    const selectionSerial: number = this.gallerySelectionSerial;
+    this.galleryPlan = undefined;
+    if (path.length === 0 || tileId.length === 0) return;
+    const effective: NativeSettings = this.galleryEffectiveSettings();
+    let plan: NativeOutputPlan;
+    try {
+      plan = decodeOutputPlan(await xdremuxNative.planOutput(path, settingsToPipelineConfigJson(effective)));
+    } catch (error) {
+      plan = { success: false, errorMessage: this.errorMessage(error) };
+    }
+    if (selectionSerial !== this.gallerySelectionSerial || this.galleryCurrentItem?.id !== tileId ||
+      !settingsEqual(effective, this.galleryEffectiveSettings())) return;
+    this.galleryPlan = plan;
+  }
+
   private galleryCanConvertInSelectedMode(): boolean {
-    if (this.galleryDetails?.huaweiPortraitReady === true || this.galleryDetails?.huaweiHdr === true) return true;
-    if (this.gallerySupportsNativeConversion()) return true;
-    if (!this.gallerySupportsApplePhotoData()) return false;
+    if (this.galleryDetails === undefined || this.galleryClassification === undefined) return false;
     const settings: NativeSettings = this.galleryEffectiveSettings();
-    return settings.outputMode === 'apple' &&
-      (settings.applePhotographicStyles || settings.applePhotographicStyles3);
+    if (this.galleryPlan !== undefined) {
+      return evaluatePlanAdmission(this.galleryPlan, settings).admitted;
+    }
+    return false;
   }
 
   private galleryConversionUnavailableMessage(): string {
-    if (this.galleryDetails === undefined || this.galleryClassification === undefined || this.galleryImporting) {
+    if (this.galleryDetails === undefined || this.galleryClassification === undefined || this.galleryImporting ||
+      this.galleryPlan === undefined) {
       return '照片信息仍在读取，请稍后再试';
     }
-    if (!this.gallerySupportsNativeConversion() && !this.gallerySupportsApplePhotoData()) {
-      return '暂不支持转换该图片格式';
+    if (this.galleryPlan !== undefined) {
+      const decision: PlanAdmissionDecision = evaluatePlanAdmission(this.galleryPlan, this.galleryEffectiveSettings());
+      if (!decision.admitted && decision.reason.length > 0) {
+        return decision.reason;
+      }
     }
-    if (!this.gallerySupportsNativeConversion()) {
-      return '请在此照片的转换设置中开启 Apple 摄影风格后再转换';
-    }
-    return '暂不支持转换该图片';
+    return '当前输出设置暂不适用于此照片';
   }
 
   private galleryPhotoModeSnapshot(): QueueModeSnapshot {
@@ -3348,30 +3950,30 @@ struct Index {
       this.galleryPhotoSettings.set(this.galleryPhotoSettingsId, snapshot);
       this.galleryPhotoSettingsView = cloneSettings(snapshot);
       this.galleryStatus = '转换设置仅保存到当前照片';
+      void this.refreshGalleryPlan();
     } catch (error) {
       this.galleryStatus = '照片设置无效：' + this.errorMessage(error);
     }
   }
 
+  private setGalleryPhotoOutputTarget(target: SettingsOutputTarget): void {
+    if (!this.gallerySupportedOutputTargets().includes(target)) return;
+    this.updateGalleryPhotoSettings(applyOutputTarget(this.galleryPhotoSettingsView, target));
+  }
+
   private setGalleryPhotoOutputMode(mode: SettingsOutputMode): void {
-    if (!this.gallerySupportedOutputModes().includes(mode)) return;
+    this.setGalleryPhotoOutputTarget(mode === 'apple' ? 'appleHeic' : 'oppoHeic');
+  }
+
+  private setGalleryPhotoJpegQuality(quality: number): void {
     const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    settings.outputMode = mode;
-    if (mode === 'apple') {
-      settings.oppoCompat = 0;
-      settings.oppoCameraTail = 0;
-    } else {
-      settings.applePhotographicStyles = false;
-      settings.applePhotographicStyles3 = false;
-      settings.applePortrait = false;
-      if (settings.oppoCompat === 0) settings.oppoCompat = DEFAULT_SETTINGS.oppoCompat;
-      if (settings.oppoCameraTail === 0) settings.oppoCameraTail = DEFAULT_SETTINGS.oppoCameraTail;
-    }
+    settings.jpegQuality = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(quality)));
     this.updateGalleryPhotoSettings(settings);
   }
 
   private setGalleryPhotoCompat(value: number): void {
     const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
+    settings.outputContainer = 'heic';
     settings.outputMode = 'oppo';
     settings.oppoCompat = value;
     settings.applePhotographicStyles = false;
@@ -3382,6 +3984,7 @@ struct Index {
 
   private setGalleryPhotoCameraTail(value: number): void {
     const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
+    settings.outputContainer = 'heic';
     settings.outputMode = 'oppo';
     settings.oppoCameraTail = value;
     settings.applePhotographicStyles = false;
@@ -3395,6 +3998,7 @@ struct Index {
     const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
     settings.applePhotographicStyles = enabled || settings.applePhotographicStyles3;
     if (enabled) {
+      settings.outputContainer = 'heic';
       settings.outputMode = 'apple';
       settings.oppoCompat = 0;
       settings.oppoCameraTail = 0;
@@ -3407,6 +4011,7 @@ struct Index {
     const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
     settings.applePhotographicStyles3 = enabled;
     if (enabled) {
+      settings.outputContainer = 'heic';
       settings.applePhotographicStyles = true;
       settings.outputMode = 'apple';
       settings.oppoCompat = 0;
@@ -3420,6 +4025,7 @@ struct Index {
     const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
     settings.applePortrait = enabled;
     if (enabled) {
+      settings.outputContainer = 'heic';
       settings.outputMode = 'apple';
       settings.oppoCompat = 0;
       settings.oppoCameraTail = 0;
@@ -3474,8 +4080,10 @@ struct Index {
     }
     this.inputSerial += 1;
     const inputDirectory: string = context.filesDir + '/inputs';
+    // The shared planner checks Huawei metadata for .heic / .heif paths.
+    const suffix: string = this.galleryFileSuffixFromUri(sourceUri);
     const destination: string = inputDirectory + '/input-' + itemId + '-' + String(Date.now()) + '-' +
-      String(this.inputSerial) + '.photo';
+      String(this.inputSerial) + (suffix === '.heic' || suffix === '.heif' ? suffix : '.photo');
     let sourceFd: number = -1;
     try {
       // Reserve the generated path before any copy operation so a partial
@@ -3730,29 +4338,37 @@ struct Index {
             this.galleryInspectionCache.set(tile.item.id, inspection);
           }
 
-          const hdrKind: string = (inspection.classification.hdrKind ?? inspection.details.hdrKind ?? '').toLowerCase();
           const savedSettings: NativeSettings | undefined = this.galleryPhotoSettings.get(tile.item.id);
-          const settings: NativeSettings = normalizeSettings(cloneSettings(
+          let settings: NativeSettings = normalizeSettings(cloneSettings(
             savedSettings ?? this.committedSettings
           ));
-          const extension: string = tile.item.extension.toLowerCase();
-          const isHeif: boolean = extension === '.heic' || extension === '.heif';
-          const supportsStyles: boolean = isHeif || ['.jpg', '.jpeg', '.png'].includes(extension);
-          if (hdrKind !== 'lhdr' && hdrKind !== 'uhdr' &&
-            inspection.details.huaweiPortraitReady !== true && inspection.details.huaweiHdr !== true &&
-            !(supportsStyles && (settings.applePhotographicStyles || settings.applePhotographicStyles3))) {
+          if (inspection.details.huaweiPortraitReady === true) {
+            settings = normalizeSettings(applyOutputTarget(settings, 'appleHeic'));
+            settings.applePortrait = true;
+          } else if (settings.outputContainer !== 'jpeg') {
+            const extension: string = tile.item.extension.toLowerCase();
+            const isHeif: boolean = extension === '.heic' || extension === '.heif';
+            const hdrKind: string = (inspection.classification.hdrKind ?? inspection.details.hdrKind ?? '').toLowerCase();
+            if (!isHeif || (inspection.classification.modeKey !== 'portrait' && hdrKind !== 'apple')) {
+              settings.applePortrait = false;
+            }
+          }
+          const plan: NativeOutputPlan = decodeOutputPlan(
+            await xdremuxNative.planOutput(tile.path, settingsToPipelineConfigJson(settings))
+          );
+          const admission: PlanAdmissionDecision = evaluatePlanAdmission(plan, settings);
+          if (!admission.admitted) {
             skipped += 1;
             continue;
           }
-          if (!isHeif || inspection.classification.modeKey !== 'portrait') settings.applePortrait = false;
-          if (hdrKind !== 'lhdr' && hdrKind !== 'uhdr') {
-            settings.outputMode = 'apple'; settings.oppoCompat = 0; settings.oppoCameraTail = 0;
-          }
-          if (inspection.details.huaweiPortraitReady === true) settings.applePortrait = true;
 
+          const stylesLevel: number = inspection.sourceStyles ??
+            await this.detectInputStylesLevel(tile.path, inspection.details);
           item = queue.add({
             displayName: tile.item.displayName,
             sourceUri: tile.path,
+            sourceStyles: stylesLevel,
+            sourcePortrait: inspection.details.applePortrait === true,
             modeOverride: this.modeSnapshotForSettings(settings)
           });
           queue.beginExternal(item.id);
@@ -3760,6 +4376,7 @@ struct Index {
           await queue.persist();
           const prepared: QueuePrepared = await this.prepareQueueItem(item);
           queue.setPrepared(item.id, prepared.inputPath, prepared.details, prepared.classification);
+          queue.updateSourceTraits(item.id, stylesLevel, prepared.details.applePortrait === true);
           await queue.persist();
           added += 1;
         } catch (error) {
@@ -3861,6 +4478,7 @@ struct Index {
     this.galleryImporting = cachedInspection === undefined;
     this.galleryDetails = cachedInspection?.details;
     this.galleryClassification = cachedInspection?.classification;
+    this.galleryPlan = undefined;
     this.gallerySandboxPath = tile.path;
     if (cachedSystemHdr === undefined) void this.inspectGallerySystemHdr(tile, selectionSerial);
     this.galleryCopiedBytes = 0;
@@ -3897,6 +4515,7 @@ struct Index {
     }
     if (cachedInspection !== undefined) {
       this.galleryPhotoSettingsView = this.galleryEffectiveSettings();
+      void this.refreshGalleryPlan();
       this.galleryCopiedBytes = tile.item.size;
       this.scheduleGalleryPhotoHeaderRefresh(tile.item.id, selectionSerial);
       if (shouldOpenDetail) {
@@ -3924,13 +4543,19 @@ struct Index {
       const classification: NativeClassificationResult =
         await xdremuxNative.classify(tile.path) as NativeClassificationResult;
       if (selectionSerial !== this.gallerySelectionSerial) return;
+      const stylesLevel: number = await this.detectInputStylesLevel(tile.path, details);
+      if (selectionSerial !== this.gallerySelectionSerial) return;
+      this.galleryClassification = classification;
+      await this.refreshGalleryPlan();
+      if (selectionSerial !== this.gallerySelectionSerial) return;
       this.galleryInspectionCache.set(tile.item.id, {
         details: details,
         classification: classification,
         displayImageWidth: this.galleryDecodedDimensionsCache.get(tile.item.id)?.[0] ?? 0,
-        displayImageHeight: this.galleryDecodedDimensionsCache.get(tile.item.id)?.[1] ?? 0
+        displayImageHeight: this.galleryDecodedDimensionsCache.get(tile.item.id)?.[1] ?? 0,
+        sourceStyles: stylesLevel,
+        sourcePortrait: details.applePortrait === true
       });
-      this.galleryClassification = classification;
       this.galleryStatus = '已读取本地原图 ' + this.galleryFormatLabel() + ' · ' +
         String(details.width ?? 0) + ' × ' + String(details.height ?? 0);
       this.scheduleGalleryPhotoHeaderRefresh(tile.item.id, selectionSerial);
@@ -4958,10 +5583,10 @@ struct Index {
     });
   }
 
-  private galleryConvertedPhotoName(item: GalleryLibraryItem, modeKey: string): string {
+  private galleryConvertedPhotoName(item: GalleryLibraryItem, modeKey: string, extension: string = '.heic'): string {
     const dot: number = item.displayName.lastIndexOf('.');
     const stem: string = dot > 0 ? item.displayName.substring(0, dot) : item.displayName;
-    return stem + '-' + modeKey + '.heic';
+    return stem + '-' + modeKey + extension;
   }
 
   private async convertGalleryPhotoDirectly(): Promise<void> {
@@ -4976,30 +5601,42 @@ struct Index {
     const sourcePath: string = this.gallerySandboxPath;
     const expectedBytes: number = this.galleryCopiedBytes;
     const selectionSerial: number = this.gallerySelectionSerial;
+    let effectiveSettings: NativeSettings | undefined = undefined;
     let mode: QueueModeSnapshot | undefined = undefined;
     let temporaryPath: string = '';
     let finalPath: string = '';
     let handle: number = 0;
     let timer: number = -1;
     try {
+      effectiveSettings = this.galleryEffectiveSettings();
       mode = this.galleryPhotoModeSnapshot();
-      const paths: Array<string> = this.nextGalleryOutputPaths();
+      const extension: string = effectiveSettings.outputContainer === 'jpeg' ? '.jpg' : '.heic';
+      const paths: Array<string> = this.nextGalleryOutputPaths(extension);
       temporaryPath = paths[0];
       finalPath = paths[1];
     } catch (error) {
       this.galleryStatus = '无法准备图库输出路径：' + this.errorMessage(error);
       return;
     }
-    if (mode === undefined) return;
+    if (mode === undefined || effectiveSettings === undefined) return;
 
     this.pageBusy = true;
-    this.galleryStatus = '正在直接转换并保存新图…';
+    this.galleryStatus = '正在评估输出计划…';
     try {
       const sourceStat: fileIo.Stat = await fileIo.lstat(sourcePath);
       if (sourceStat.isSymbolicLink() || !sourceStat.isFile() || sourceStat.size <= 0 ||
         sourceStat.size !== expectedBytes) {
         throw new Error('图库沙箱原图已失效或大小发生变化');
       }
+      const plan: NativeOutputPlan = decodeOutputPlan(
+        await xdremuxNative.planOutput(sourcePath, settingsToPipelineConfigJson(effectiveSettings))
+      );
+      const admission: PlanAdmissionDecision = evaluatePlanAdmission(plan, effectiveSettings);
+      if (!admission.admitted) {
+        throw new Error(admission.reason);
+      }
+
+      this.galleryStatus = '正在直接转换并保存新图…';
       await this.ensureDirectory(this.parentDirectory(finalPath));
       if (temporaryPath === sourcePath || finalPath === sourcePath) {
         throw new Error('输出路径不能覆盖当前原图');
@@ -5016,13 +5653,11 @@ struct Index {
           if (selectionSerial === this.gallerySelectionSerial) {
             this.galleryStatus = this.progressStageLabel(progress.stage) + '：' + progressText;
           }
-        } catch (error) {
-          // The Rust progress handle can close immediately after conversion.
-        }
+        } catch (error) {}
       }, 250);
 
       const conversion: NativeConversionResult = await this.convertPhotoWithCapabilities(
-        sourcePath, temporaryPath, mode, handle, await this.inspectNativePhoto(sourcePath));
+        sourcePath, temporaryPath, effectiveSettings, handle, await this.inspectNativePhoto(sourcePath));
       if (!conversion.success) {
         const message: string = this.display(conversion.errorMessage);
         throw new Error(message === '—' ? 'Rust 转换失败' : message);
@@ -5038,9 +5673,10 @@ struct Index {
         throw new Error('转换结果校验失败');
       }
 
+      const outputExt: string = effectiveSettings.outputContainer === 'jpeg' ? '.jpg' : '.heic';
       const savedItem: GalleryLibraryItem = await library.importPhoto(
         finalPath,
-        this.galleryConvertedPhotoName(sourceItem, mode.modeKey)
+        this.galleryConvertedPhotoName(sourceItem, mode.modeKey, outputExt)
       );
       const savedTile: GalleryPhotoTile = { item: savedItem, path: library.pathFor(savedItem) };
       this.galleryPhotos = [savedTile, ...this.galleryPhotos.filter(
@@ -5132,6 +5768,7 @@ struct Index {
   private galleryPhotoModeLabel(): string {
     const displayName: string = (this.galleryCurrentItem?.displayName ?? '').toLowerCase();
     if (displayName.endsWith('-oppo.heic')) return '已转换为 OPPO 兼容';
+    if (displayName.endsWith('-jpeg.jpg')) return '已转换为 ISO HDR JPEG';
     if (displayName.endsWith('-apple.heic')) {
       const details: NativePhotoDetails | undefined = this.galleryDetails;
       const features: Array<string> = ['已转换为 Apple 标准'];
@@ -6073,10 +6710,17 @@ struct Index {
               .fontColor(this.galleryInfoPanelPrimaryTextColor());
             Text(String(this.galleryDetails?.width ?? 0) + ' × ' +
               String(this.galleryDetails?.height ?? 0) + ' · ' +
-              this.display(this.galleryDetails?.hdrKind))
+              formatHdrKindLabel(this.galleryDetails?.hdrKind, this.galleryDetails?.hdrParseError))
               .fontSize(14)
               .fontColor(this.galleryInfoPanelSecondaryTextColor())
               .margin({ top: 4 });
+            if (this.galleryDetails?.edrScale !== undefined || this.galleryDetails?.gainMapMax !== undefined) {
+              Text('EDR 增益：' + formatEdrScale(this.galleryDetails?.edrScale) +
+                ' · 增益上限：' + formatGainMapMax(this.galleryDetails?.gainMapMax))
+                .fontSize(12)
+                .fontColor(this.galleryInfoPanelSecondaryTextColor())
+                .margin({ top: 3 });
+            }
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);
@@ -6180,6 +6824,36 @@ struct Index {
             .fontColor(this.galleryInfoPanelSecondaryTextColor())
             .width('100%')
             .margin({ top: 8 });
+          if (appleMetadataRows(this.galleryDetails).length > 0) {
+            Column() {
+              Row() {
+                Text('Apple 元数据')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.galleryInfoPanelPrimaryTextColor())
+                  .layoutWeight(1)
+                Text(this.vendorBlockExpanded('apple') ? '收起' : '展开')
+                  .fontSize(13)
+                  .fontColor(this.galleryInfoPanelSecondaryTextColor())
+              }
+              .width('100%')
+              .margin({ top: 14 })
+              .onClick((): void => {
+                this.toggleVendorBlock('apple');
+              })
+              if (this.vendorBlockExpanded('apple')) {
+                ForEach(appleMetadataRows(this.galleryDetails), (row: VendorPrivateRow) => {
+                  Text(row.label + '  ' + row.text)
+                    .fontSize(13)
+                    .fontColor(this.galleryInfoPanelSecondaryTextColor())
+                    .width('100%')
+                    .margin({ top: 8 });
+                }, (row: VendorPrivateRow) => 'gallery-apple:' + row.label);
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
           ForEach(vendorPrivateBlocks(this.galleryDetails), (block: VendorPrivateBlock) => {
             Column() {
               Row() {
@@ -6313,7 +6987,7 @@ struct Index {
         .fontColor(this.galleryInfoPanelPrimaryTextColor())
         .width('100%');
 
-      if (this.gallerySupportedOutputModes().length === 0) {
+      if (this.gallerySupportedOutputTargets().length === 0) {
         Text('此格式暂不支持转换。Apple 摄影风格目前支持 HEIC/HEIF、JPEG 和 PNG。')
           .fontSize(14)
           .fontColor(this.galleryInfoPanelSecondaryTextColor())
@@ -6321,46 +6995,102 @@ struct Index {
           .width('100%')
           .margin({ top: 8 });
       } else {
-        if (this.gallerySupportedOutputModes().includes('oppo')) {
+        if (this.gallerySupportedOutputTargets().includes('oppoHeic')) {
           Row() {
-            Radio({ value: 'oppo', group: 'xdremux-gallery-output-mode' })
-              .checked(this.galleryPhotoSettingsView.outputMode === 'oppo')
+            Radio({ value: 'oppoHeic', group: 'xdremux-gallery-output-mode' })
+              .checked(outputTargetOf(this.galleryPhotoSettingsView) === 'oppoHeic')
               .onChange((checked: boolean): void => {
-                if (checked) this.setGalleryPhotoOutputMode('oppo');
+                if (checked) this.setGalleryPhotoOutputTarget('oppoHeic');
               });
-            Text('OPPO 兼容')
+            Text('OPPO 兼容 HEIC')
               .fontSize(14)
               .fontColor(this.galleryInfoPanelPrimaryTextColor())
               .margin({ left: 9 });
           }
           .width('100%')
-          .height(46)
+          .height(44)
           .onClick((): void => {
-            this.setGalleryPhotoOutputMode('oppo');
+            this.setGalleryPhotoOutputTarget('oppoHeic');
           });
         }
-        if (this.gallerySupportedOutputModes().includes('apple')) {
+        if (this.gallerySupportedOutputTargets().includes('appleHeic')) {
           Row() {
-            Radio({ value: 'apple', group: 'xdremux-gallery-output-mode' })
-              .checked(this.galleryPhotoSettingsView.outputMode === 'apple' ||
-                !this.gallerySupportedOutputModes().includes('oppo'))
+            Radio({ value: 'appleHeic', group: 'xdremux-gallery-output-mode' })
+              .checked(outputTargetOf(this.galleryPhotoSettingsView) === 'appleHeic')
               .onChange((checked: boolean): void => {
-                if (checked) this.setGalleryPhotoOutputMode('apple');
+                if (checked) this.setGalleryPhotoOutputTarget('appleHeic');
               });
-            Text('Apple 标准')
+            Text('Apple 标准 HEIC')
               .fontSize(14)
               .fontColor(this.galleryInfoPanelPrimaryTextColor())
               .margin({ left: 9 });
           }
           .width('100%')
-          .height(46)
+          .height(44)
           .onClick((): void => {
-            this.setGalleryPhotoOutputMode('apple');
+            this.setGalleryPhotoOutputTarget('appleHeic');
+          });
+        }
+        if (this.gallerySupportedOutputTargets().includes('hdrJpeg')) {
+          Row() {
+            Radio({ value: 'hdrJpeg', group: 'xdremux-gallery-output-mode' })
+              .checked(outputTargetOf(this.galleryPhotoSettingsView) === 'hdrJpeg')
+              .onChange((checked: boolean): void => {
+                if (checked) this.setGalleryPhotoOutputTarget('hdrJpeg');
+              });
+            Text('ISO HDR JPEG')
+              .fontSize(14)
+              .fontColor(this.galleryInfoPanelPrimaryTextColor())
+              .margin({ left: 9 });
+          }
+          .width('100%')
+          .height(44)
+          .onClick((): void => {
+            this.setGalleryPhotoOutputTarget('hdrJpeg');
           });
         }
 
-        if (this.galleryPhotoSettingsView.outputMode === 'oppo' &&
-          this.gallerySupportedOutputModes().includes('oppo')) {
+        if (outputTargetOf(this.galleryPhotoSettingsView) === 'hdrJpeg') {
+          Text('双层 ISO HDR Gain Map JPEG（静态导出，不支持 Apple 摄影风格/人像）')
+            .fontSize(12)
+            .fontColor(this.galleryInfoPanelSecondaryTextColor())
+            .lineHeight(18)
+            .width('100%')
+            .margin({ top: 6 });
+          Row() {
+            Text('JPEG 主图质量')
+              .fontSize(14)
+              .fontColor(this.galleryInfoPanelPrimaryTextColor())
+              .layoutWeight(1);
+            Text(String(this.galleryPhotoSettingsView.jpegQuality) + '%')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.galleryInfoPanelPrimaryTextColor());
+          }
+          .width('100%')
+          .margin({ top: 8 });
+          Slider({
+            value: this.galleryPhotoSettingsView.jpegQuality,
+            min: MIN_JPEG_QUALITY,
+            max: MAX_JPEG_QUALITY,
+            step: 1,
+            style: SliderStyle.OutSet
+          })
+            .blockColor($r('sys.color.ohos_id_color_activated'))
+            .trackThickness(4)
+            .width('100%')
+            .onChange((value: number, mode: SliderChangeMode): void => {
+              const q: number = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(value)));
+              if (mode === SliderChangeMode.Moving) {
+                const updated: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
+                updated.jpegQuality = q;
+                this.galleryPhotoSettingsView = updated;
+              } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.setGalleryPhotoJpegQuality(q);
+              }
+            });
+        } else if (outputTargetOf(this.galleryPhotoSettingsView) === 'oppoHeic' &&
+          this.gallerySupportedOutputTargets().includes('oppoHeic')) {
           Text('OPPO 兼容模式')
             .fontSize(14)
             .fontColor(this.galleryInfoPanelPrimaryTextColor())
@@ -6405,12 +7135,12 @@ struct Index {
           Text(this.galleryDetails?.huaweiPortraitReady === true
             ? '华为人像 → Apple 人像；可在同一张照片上附加摄影风格。'
             : this.galleryDetails?.huaweiHdr === true
-            ? '华为 HDR 已兼容 Apple；可保存新图或附加摄影风格。'
+            ? '华为 HDR 可直接在 Apple 照片中显示，可提取动态照片静帧或附加摄影风格。'
             : this.gallerySupportsApplePhotoData()
             ? (this.gallerySupportsNativeConversion()
-              ? '本图可使用 Apple 标准输出及摄影数据选项。'
-              : '普通照片将重建为 Apple 标准 HEIC；开启摄影风格后即可转换。')
-            : '本图不支持 Apple 摄影风格或人像数据，因此只显示 Apple 标准输出。')
+              ? '本图可使用 Apple 标准 HEIC 输出及摄影数据选项。'
+              : '开启摄影风格可将支持的静帧生成 Apple 标准 HEIC。')
+            : '本图只显示 Apple 标准 HEIC 输出。')
             .fontSize(12)
             .fontColor(this.galleryInfoPanelSecondaryTextColor())
             .lineHeight(19)
@@ -6839,7 +7569,7 @@ struct Index {
     }
   }
 
-  private nextGalleryOutputPaths(): Array<string> {
+  private nextGalleryOutputPaths(extension: string = '.heic'): Array<string> {
     const context = this.getUIContext().getHostContext();
     if (context === undefined) {
       throw new Error('应用上下文不可用');
@@ -6847,8 +7577,8 @@ struct Index {
     this.outputSerial += 1;
     const stem: string = 'xdremux-gallery-' + String(Date.now()) + '-' + String(this.outputSerial);
     const outputDirectory: string = context.filesDir + '/outputs';
-    const temporaryPath: string = outputDirectory + '/' + stem + '.heic.tmp';
-    const finalPath: string = outputDirectory + '/' + stem + '.heic';
+    const temporaryPath: string = outputDirectory + '/' + stem + extension + '.tmp';
+    const finalPath: string = outputDirectory + '/' + stem + extension;
     if (this.queueSandbox !== undefined) {
       this.queueSandbox.pathPolicy.validate(temporaryPath);
       this.queueSandbox.pathPolicy.validate(finalPath);
@@ -6856,7 +7586,9 @@ struct Index {
     return [temporaryPath, finalPath];
   }
 
-  private nextOutputPaths(itemId: string): Array<string> {
+  private nextOutputPaths(
+    itemId: string, extension: string = '.heic', liveMode?: AppleLivePhotoMode
+  ): Array<string> {
     const context = this.getUIContext().getHostContext();
     if (context === undefined) {
       throw new Error('应用上下文不可用');
@@ -6864,8 +7596,9 @@ struct Index {
     this.outputSerial += 1;
     const stem: string = 'xdremux-' + itemId + '-' + String(Date.now()) + '-' + String(this.outputSerial);
     const outputDirectory: string = context.filesDir + '/outputs';
-    const temporaryPath: string = outputDirectory + '/' + stem + '.heic.tmp';
-    const finalPath: string = outputDirectory + '/' + stem + '.heic';
+    const names: Array<string> = queueOutputNames(stem, extension, liveMode);
+    const temporaryPath: string = outputDirectory + '/' + names[0];
+    const finalPath: string = outputDirectory + '/' + names[1];
     if (this.queueSandbox === undefined) {
       throw new Error('沙盒尚未加载');
     }
@@ -6884,11 +7617,14 @@ struct Index {
       return 'xdremux-export.heic';
     }
     const path: string = item.result.outputPath;
+    if (path.toLowerCase().endsWith('.pvt.zip')) {
+      return this.safePvtStem(item.displayName, 'live') + '.pvt.zip';
+    }
     const slash: number = path.lastIndexOf('/');
     const baseName: string = slash < 0 ? path : path.substring(slash + 1);
-    const dot: number = baseName.lastIndexOf('.');
-    const stem: string = dot > 0 ? baseName.substring(0, dot) : baseName;
-    return stem + '-' + item.result.modeKey + '.heic';
+    const ext: string = batchExportExtensionForPath(path);
+    const stem: string = baseName.substring(0, baseName.length - ext.length);
+    return stem + '-' + item.result.modeKey + ext;
   }
 
   private displayNameFromUri(uri: string, index: number): string {
@@ -7091,46 +7827,110 @@ struct Index {
 
   private queueItemSupportsNativeConversion(item: QueueItem): boolean {
     const hdrKind: string = (item.classification?.hdrKind ?? item.details?.hdrKind ?? '').toLowerCase();
-    return hdrKind === 'lhdr' || hdrKind === 'uhdr';
+    return hdrKind === 'lhdr' || hdrKind === 'uhdr' || hdrKind === 'apple';
   }
 
   private queueItemSupportsApplePhotoData(item: QueueItem): boolean {
     const extension: string = this.queueItemExtension(item);
     return extension === '.heic' || extension === '.heif' || extension === '.jpg' ||
-      extension === '.jpeg' || extension === '.png';
+      extension === '.jpeg' || extension === '.png' || extension === '.photo';
   }
 
   private queueItemSupportsPortraitData(item: QueueItem): boolean {
     if (item.details?.huaweiPortraitReady === true) return true;
     const extension: string = this.queueItemExtension(item);
-    return this.queueItemSupportsNativeConversion(item) &&
-      (extension === '.heic' || extension === '.heif') && item.classification?.modeKey === 'portrait';
+    const hdrKind: string = (item.classification?.hdrKind ?? item.details?.hdrKind ?? '').toLowerCase();
+    return (extension === '.heic' || extension === '.heif' || extension === '.photo') &&
+      (item.classification?.modeKey === 'portrait' || hdrKind === 'apple');
+  }
+
+  private queueItemSupportedOutputTargets(item: QueueItem): Array<SettingsOutputTarget> {
+    if (item.details?.huaweiPortraitReady === true) return ['appleHeic'];
+    return ['oppoHeic', 'appleHeic', 'hdrJpeg'];
   }
 
   private queueItemSupportedOutputModes(item: QueueItem): Array<SettingsOutputMode> {
     if (item.details?.huaweiPortraitReady === true) return ['apple'];
-    if (this.queueItemSupportsNativeConversion(item)) return ['oppo', 'apple'];
-    return this.queueItemSupportsApplePhotoData(item) ? ['apple'] : [];
+    return ['oppo', 'apple'];
   }
 
   private queuePhotoSettingsForItem(item: QueueItem, values: NativeSettings): NativeSettings {
-    const settings: NativeSettings = normalizeSettings(cloneSettings(values));
+    let settings: NativeSettings = normalizeSettings(cloneSettings(values));
+    if (item.details?.huaweiPortraitReady === true) {
+      settings = normalizeSettings(applyOutputTarget(settings, 'appleHeic'));
+      settings.applePortrait = true;
+      return settings;
+    }
+    if (settings.outputContainer === 'jpeg') {
+      return normalizeSettings(applyOutputTarget(settings, 'hdrJpeg'));
+    }
     if (!this.queueItemSupportsApplePhotoData(item)) {
       settings.applePhotographicStyles = false;
       settings.applePhotographicStyles3 = false;
       settings.applePortrait = false;
     }
-    if (!this.queueItemSupportsNativeConversion(item) && this.queueItemSupportsApplePhotoData(item)) {
-      settings.outputMode = 'apple';
-      settings.oppoCompat = 0;
-      settings.oppoCameraTail = 0;
-    }
     if (!this.queueItemSupportsPortraitData(item)) settings.applePortrait = false;
-    if (item.details?.huaweiPortraitReady === true) {
-      settings.outputMode = 'apple'; settings.oppoCompat = 0; settings.oppoCameraTail = 0;
-      settings.applePortrait = true;
-    }
     return normalizeSettings(settings);
+  }
+
+  private setQueueItemOutputTarget(item: QueueItem, target: SettingsOutputTarget): void {
+    if (!this.queueItemSupportedOutputTargets(item).includes(target)) return;
+    void this.saveQueueItemSettings(item, applyOutputTarget(this.queuePhotoSettingsView, target));
+  }
+
+  private setQueueItemJpegQuality(item: QueueItem, quality: number): void {
+    const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
+    settings.jpegQuality = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(quality)));
+    void this.saveQueueItemSettings(item, settings);
+  }
+
+  private setQueueItemAppleLivePhotoMode(item: QueueItem, liveMode: AppleLivePhotoMode | undefined): void {
+    if (this.queueRunning || this.pageBusy || this.cleanupRunning || item.status === 'running' || item.externalBusy) {
+      this.operationStatus = '当前项目正在处理，暂不能修改实况策略';
+      return;
+    }
+    const controller: QueueController = this.getController();
+    void (async (): Promise<void> => {
+      try {
+        controller.setAppleLivePhotoMode(item.id, liveMode);
+        if (item.status === 'succeeded') {
+          controller.reconvert(item.id);
+        } else if (item.status === 'failed' && !this.queueItemNeedsReselection(item)) {
+          controller.retry(item.id);
+        }
+        await controller.persist();
+        this.operationStatus = liveMode === undefined
+          ? '已恢复此项目的实况输出为“跟随默认策略”'
+          : '已设置实况输出模式：' + appleLivePhotoModeLabel(liveMode);
+      } catch (error) {
+        this.operationStatus = '更新实况输出模式失败：' + this.errorMessage(error);
+      } finally {
+        this.syncQueue();
+      }
+    })();
+  }
+
+  private queueAppleLiveOptionIndex(item: QueueItem): number {
+    if (item.appleLivePhotoMode === undefined) return 0;
+    const idx: number = APPLE_LIVE_PHOTO_MODE_OPTIONS.findIndex(
+      (opt: SettingsStringOption): boolean => opt.value === item.appleLivePhotoMode
+    );
+    return idx < 0 ? 0 : idx + 1;
+  }
+
+  private queueAppleLiveOptionLabel(item: QueueItem): string {
+    if (item.appleLivePhotoMode === undefined) {
+      const effective: AppleLivePhotoMode = effectiveAppleLivePhotoMode(this.queuePhotoSettingsView, undefined);
+      return '跟随输出目标（当前：' + appleLivePhotoModeLabel(effective) + '）';
+    }
+    return appleLivePhotoModeLabel(item.appleLivePhotoMode);
+  }
+
+  private appleLiveDefaultPolicyIndex(policy: AppleLivePhotoDefaultPolicy): number {
+    const idx: number = APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS.findIndex(
+      (opt: SettingsStringOption): boolean => opt.value === policy
+    );
+    return idx < 0 ? 0 : idx;
   }
 
   private toggleQueueItemSettings(item: QueueItem): void {
@@ -7197,51 +7997,67 @@ struct Index {
   @Builder
   private queueItemSettingsPanel(item: QueueItem): void {
     Column() {
-      if (this.queueItemSupportedOutputModes(item).length === 0) {
+      if (this.queueItemSupportedOutputTargets(item).length === 0) {
         Text('暂不支持此照片格式的转换设置。')
           .fontSize(13)
           .fontColor($r('sys.color.font_secondary'))
           .width('100%');
       } else {
-        if (this.queueItemSupportedOutputModes(item).includes('oppo')) {
+        if (this.queueItemSupportedOutputTargets(item).includes('oppoHeic')) {
           Row() {
-            Radio({ value: 'oppo', group: 'xdremux-queue-output-' + item.id })
-              .checked(this.queuePhotoSettingsView.outputMode === 'oppo')
+            Radio({ value: 'oppoHeic', group: 'xdremux-queue-output-' + item.id })
+              .checked(outputTargetOf(this.queuePhotoSettingsView) === 'oppoHeic')
               .enabled(!this.queueRunning && !this.settingsSaving)
               .onChange((checked: boolean): void => {
-                if (checked) this.setQueueItemOutputMode(item, 'oppo');
+                if (checked) this.setQueueItemOutputTarget(item, 'oppoHeic');
               });
-            Text('OPPO 兼容')
+            Text('OPPO 兼容 HEIC')
               .fontSize(14)
               .fontColor($r('sys.color.font_primary'))
               .margin({ left: 8 });
           }
           .width('100%')
-          .height(42)
-          .onClick((): void => this.setQueueItemOutputMode(item, 'oppo'));
+          .height(40)
+          .onClick((): void => this.setQueueItemOutputTarget(item, 'oppoHeic'));
         }
-        if (this.queueItemSupportedOutputModes(item).includes('apple')) {
+        if (this.queueItemSupportedOutputTargets(item).includes('appleHeic')) {
           Row() {
-            Radio({ value: 'apple', group: 'xdremux-queue-output-' + item.id })
-              .checked(this.queuePhotoSettingsView.outputMode === 'apple' ||
-                !this.queueItemSupportedOutputModes(item).includes('oppo'))
+            Radio({ value: 'appleHeic', group: 'xdremux-queue-output-' + item.id })
+              .checked(outputTargetOf(this.queuePhotoSettingsView) === 'appleHeic')
               .enabled(!this.queueRunning && !this.settingsSaving &&
-                this.queueItemSupportedOutputModes(item).includes('oppo'))
+                this.queueItemSupportedOutputTargets(item).length > 1)
               .onChange((checked: boolean): void => {
-                if (checked) this.setQueueItemOutputMode(item, 'apple');
+                if (checked) this.setQueueItemOutputTarget(item, 'appleHeic');
               });
-            Text('Apple 标准')
+            Text('Apple 标准 HEIC')
               .fontSize(14)
               .fontColor($r('sys.color.font_primary'))
               .margin({ left: 8 });
           }
           .width('100%')
-          .height(42)
-          .onClick((): void => this.setQueueItemOutputMode(item, 'apple'));
+          .height(40)
+          .onClick((): void => this.setQueueItemOutputTarget(item, 'appleHeic'));
+        }
+        if (this.queueItemSupportedOutputTargets(item).includes('hdrJpeg')) {
+          Row() {
+            Radio({ value: 'hdrJpeg', group: 'xdremux-queue-output-' + item.id })
+              .checked(outputTargetOf(this.queuePhotoSettingsView) === 'hdrJpeg')
+              .enabled(!this.queueRunning && !this.settingsSaving)
+              .onChange((checked: boolean): void => {
+                if (checked) this.setQueueItemOutputTarget(item, 'hdrJpeg');
+              });
+            Text('ISO HDR JPEG')
+              .fontSize(14)
+              .fontColor($r('sys.color.font_primary'))
+              .margin({ left: 8 });
+          }
+          .width('100%')
+          .height(40)
+          .onClick((): void => this.setQueueItemOutputTarget(item, 'hdrJpeg'));
         }
 
-        if (this.queuePhotoSettingsView.outputMode === 'oppo' &&
-          this.queueItemSupportedOutputModes(item).includes('oppo')) {
+        if (outputTargetOf(this.queuePhotoSettingsView) === 'oppoHeic' &&
+          this.queueItemSupportedOutputTargets(item).includes('oppoHeic')) {
           Text('OPPO 兼容模式')
             .fontSize(13)
             .fontColor($r('sys.color.font_primary'))
@@ -7260,6 +8076,8 @@ struct Index {
             .onSelect((index: number, text?: string): void => {
               if (index >= 0 && index < OPPO_COMPAT_OPTIONS.length) {
                 const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
+                settings.outputContainer = 'heic';
+                settings.outputMode = 'oppo';
                 settings.oppoCompat = OPPO_COMPAT_OPTIONS[index].value;
                 void this.saveQueueItemSettings(item, settings);
               }
@@ -7282,11 +8100,14 @@ struct Index {
             .onSelect((index: number, text?: string): void => {
               if (index >= 0 && index < OPPO_CAMERA_TAIL_OPTIONS.length) {
                 const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
+                settings.outputContainer = 'heic';
+                settings.outputMode = 'oppo';
                 settings.oppoCameraTail = OPPO_CAMERA_TAIL_OPTIONS[index].value;
                 void this.saveQueueItemSettings(item, settings);
               }
             });
-        } else if (this.queueItemSupportsApplePhotoData(item)) {
+        } else if (outputTargetOf(this.queuePhotoSettingsView) === 'appleHeic' &&
+          this.queueItemSupportsApplePhotoData(item)) {
           Text(item.details?.huaweiPortraitReady === true ? '华为人像 → Apple 人像' : 'Apple 摄影数据')
             .fontSize(13)
             .fontColor($r('sys.color.font_primary'))
@@ -7303,6 +8124,7 @@ struct Index {
                 const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
                 settings.applePhotographicStyles = isOn || settings.applePhotographicStyles3;
                 if (isOn) {
+                  settings.outputContainer = 'heic';
                   settings.outputMode = 'apple';
                   settings.oppoCompat = 0;
                   settings.oppoCameraTail = 0;
@@ -7323,6 +8145,7 @@ struct Index {
                 const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
                 settings.applePhotographicStyles3 = isOn;
                 if (isOn) {
+                  settings.outputContainer = 'heic';
                   settings.applePhotographicStyles = true;
                   settings.outputMode = 'apple';
                   settings.oppoCompat = 0;
@@ -7345,6 +8168,7 @@ struct Index {
                   const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
                   settings.applePortrait = isOn;
                   if (isOn) {
+                    settings.outputContainer = 'heic';
                     settings.outputMode = 'apple';
                     settings.oppoCompat = 0;
                     settings.oppoCameraTail = 0;
@@ -7357,16 +8181,81 @@ struct Index {
           }
         }
 
-        if (!this.queueItemSupportsNativeConversion(item) && item.details?.huaweiPortraitReady !== true &&
-          item.details?.huaweiHdr !== true && !this.queuePhotoSettingsView.applePhotographicStyles &&
-          !this.queuePhotoSettingsView.applePhotographicStyles3) {
-          Text('普通照片请至少开启一种摄影风格，才能生成 Apple 标准 HEIC。')
-            .fontSize(12)
-            .fontColor($r('sys.color.ohos_id_color_warning'))
-            .lineHeight(18)
+        if (item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0) {
+          Text('Apple 实况输出策略')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary'))
             .width('100%')
-            .margin({ top: 6 });
+            .margin({ top: 10 });
+          Select([
+            { value: '跟随输出目标' },
+            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[0].label },
+            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[1].label },
+            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[2].label },
+            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[3].label }
+          ])
+            .selected(this.queueAppleLiveOptionIndex(item))
+            .value(this.queueAppleLiveOptionLabel(item))
+            .fontColor($r('sys.color.font_primary'))
+            .optionFont({ size: 14, weight: FontWeight.Regular })
+            .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
+            .width('100%')
+            .margin({ top: 4 })
+            .enabled(!this.queueRunning && !this.settingsSaving)
+            .onSelect((index: number): void => {
+              if (index === 0) {
+                this.setQueueItemAppleLivePhotoMode(item, undefined);
+              } else if (index >= 1 && index <= APPLE_LIVE_PHOTO_MODE_OPTIONS.length) {
+                this.setQueueItemAppleLivePhotoMode(
+                  item,
+                  APPLE_LIVE_PHOTO_MODE_OPTIONS[index - 1].value as AppleLivePhotoMode
+                );
+              }
+            });
         }
+
+        if (usesJpegQuality(
+          this.queuePhotoSettingsView,
+          item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0
+            ? item.appleLivePhotoMode
+            : undefined
+        )) {
+          Row() {
+            Text('JPEG 主图质量')
+              .fontSize(13)
+              .fontColor($r('sys.color.font_primary'))
+              .layoutWeight(1);
+            Text(String(this.queuePhotoSettingsView.jpegQuality) + '%')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_primary'));
+          }
+          .width('100%')
+          .margin({ top: 10 });
+          Slider({
+            value: this.queuePhotoSettingsView.jpegQuality,
+            min: MIN_JPEG_QUALITY,
+            max: MAX_JPEG_QUALITY,
+            step: 1,
+            style: SliderStyle.OutSet
+          })
+            .blockColor($r('sys.color.ohos_id_color_activated'))
+            .trackThickness(4)
+            .enabled(!this.queueRunning && !this.settingsSaving)
+            .width('100%')
+            .onChange((value: number, mode: SliderChangeMode): void => {
+              const q: number = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(value)));
+              if (mode === SliderChangeMode.Moving) {
+                const draft: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
+                draft.jpegQuality = q;
+                this.queuePhotoSettingsView = draft;
+              } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.setQueueItemJpegQuality(item, q);
+              }
+            });
+        }
+
         Text('当前转换：' + this.queuePhotoModeLabel(this.queuePhotoSettingsView))
           .fontSize(12)
           .fontColor($r('sys.color.font_secondary'))
@@ -7464,6 +8353,70 @@ struct Index {
   @Builder
   private motionPhotoPanel(): void {
     Column() {
+      Text('Apple 实况照片配对（Task B / HEIC + MOV / .pvt.zip）')
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_primary'))
+        .width('100%')
+        .margin({ bottom: 6 });
+      if (this.selectedItem()?.appleLiveMoviePath !== undefined &&
+        (this.selectedItem()?.appleLiveMoviePath?.length ?? 0) > 0) {
+        Text('已配对视频：' + this.display(this.selectedItem()?.appleLiveMoviePath))
+          .fontSize(12)
+          .fontColor($r('sys.color.ohos_id_color_connected'))
+          .width('100%');
+        if (this.selectedItem()?.appleLiveTimestampUs !== undefined) {
+          Text('封面时间戳：' + String(this.selectedItem()?.appleLiveTimestampUs) + ' us (' +
+            this.display(this.selectedItem()?.appleLiveTimestampSource) + ')')
+            .fontSize(12)
+            .fontColor($r('sys.color.font_secondary'))
+            .width('100%')
+            .margin({ top: 3 });
+        }
+        Row({ space: 8 }) {
+          Button('更换实况 .mov')
+            .layoutWeight(1)
+            .height(40)
+            .enabled(!this.pageBusy && !this.queueRunning && !this.cleanupRunning)
+            .onClick((): void => {
+              const sel: QueueItem | undefined = this.selectedItem();
+              if (sel !== undefined) void this.pickAndAttachLiveMovieForItem(sel);
+            });
+          Button('清除配对')
+            .layoutWeight(1)
+            .height(40)
+            .enabled(!this.pageBusy && !this.queueRunning && !this.cleanupRunning)
+            .onClick((): void => {
+              const sel: QueueItem | undefined = this.selectedItem();
+              if (sel !== undefined) void this.clearAppleLivePairForItem(sel);
+            });
+        }
+        .width('100%')
+        .margin({ top: 8, bottom: 10 });
+      } else {
+        if ((this.selectedItem()?.appleLivePairError?.length ?? 0) > 0) {
+          Text('上次配对失败：' + (this.selectedItem()?.appleLivePairError ?? ''))
+            .fontSize(12)
+            .fontColor($r('sys.color.ohos_id_color_alert'))
+            .width('100%')
+            .margin({ bottom: 6 });
+        }
+        Button('配对实况视频 (.mov / .mp4)')
+          .width('100%')
+          .height(42)
+          .enabled(!this.pageBusy && !this.queueRunning && !this.cleanupRunning &&
+            (this.selectedItem()?.inputPath.length ?? 0) > 0)
+          .onClick((): void => {
+            const sel: QueueItem | undefined = this.selectedItem();
+            if (sel !== undefined) void this.pickAndAttachLiveMovieForItem(sel);
+          });
+        Text('可从文件或 LocalSend 接收同名 HEIC + MOV / .pvt.zip；配对后按队列策略导出 Apple .pvt.zip 或 Google 动态照片。')
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .margin({ top: 6, bottom: 10 });
+      }
+
       if (this.selectedItem()?.details?.motionPhoto === true &&
         this.selectedItem()?.result?.modeKey === 'apple') {
         Button('导出 Live Photo')
@@ -7754,62 +8707,70 @@ struct Index {
         .width('100%')
         .margin({ top: 6, bottom: 12 });
 
-      Text('输出模式')
+      Text('输出目标')
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary'))
         .width('100%');
-      Row() {
+      Column() {
         Row() {
-          Radio({ value: 'oppo', group: 'xdremux-output-mode' })
-            .checked(this.draftOutputMode === 'oppo')
+          Radio({ value: 'oppoHeic', group: 'xdremux-output-mode' })
+            .checked(this.draftOutputContainer === 'heic' && this.draftOutputMode === 'oppo')
             .enabled(!this.settingsSaving)
             .onChange((checked: boolean): void => {
-              if (checked) {
-                this.setDraftOutputMode('oppo');
-              }
+              if (checked) this.setDraftOutputTarget('oppoHeic');
             });
-          Text('OPPO 兼容')
+          Text('OPPO 兼容 HEIC')
             .fontSize(14)
             .fontColor($r('sys.color.font_primary'))
-            .margin({ left: 8 })
-            .onClick(() => {
-              this.setDraftOutputMode('oppo');
-            });
+            .margin({ left: 8 });
         }
-          .layoutWeight(1)
-          .height(44)
-          .onClick(() => {
-            this.setDraftOutputMode('oppo');
-          });
+        .width('100%')
+        .height(42)
+        .onClick((): void => this.setDraftOutputTarget('oppoHeic'));
+
         Row() {
-          Radio({ value: 'apple', group: 'xdremux-output-mode' })
-            .checked(this.draftOutputMode === 'apple')
+          Radio({ value: 'appleHeic', group: 'xdremux-output-mode' })
+            .checked(this.draftOutputContainer === 'heic' && this.draftOutputMode === 'apple')
             .enabled(!this.settingsSaving)
             .onChange((checked: boolean): void => {
-              if (checked) {
-                this.setDraftOutputMode('apple');
-              }
+              if (checked) this.setDraftOutputTarget('appleHeic');
             });
-          Text('Apple 标准')
+          Text('Apple 标准 HEIC')
             .fontSize(14)
             .fontColor($r('sys.color.font_primary'))
-            .margin({ left: 8 })
-            .onClick(() => {
-              this.setDraftOutputMode('apple');
-            });
+            .margin({ left: 8 });
         }
-          .layoutWeight(1)
-          .height(44)
-          .margin({ left: 8 })
-          .onClick(() => {
-            this.setDraftOutputMode('apple');
-          });
+        .width('100%')
+        .height(42)
+        .onClick((): void => this.setDraftOutputTarget('appleHeic'));
+
+        Row() {
+          Radio({ value: 'hdrJpeg', group: 'xdremux-output-mode' })
+            .checked(this.draftOutputContainer === 'jpeg')
+            .enabled(!this.settingsSaving)
+            .onChange((checked: boolean): void => {
+              if (checked) this.setDraftOutputTarget('hdrJpeg');
+            });
+          Text('ISO HDR JPEG')
+            .fontSize(14)
+            .fontColor($r('sys.color.font_primary'))
+            .margin({ left: 8 });
+        }
+        .width('100%')
+        .height(42)
+        .onClick((): void => this.setDraftOutputTarget('hdrJpeg'));
       }
       .width('100%')
-      .margin({ top: 8, bottom: 12 });
+      .margin({ top: 6, bottom: 10 });
 
-      if (this.draftOutputMode === 'oppo') {
+      if (this.draftOutputContainer === 'jpeg') {
+        Text('双层 ISO 21496-1 Gain Map HDR JPEG（不支持 OPPO 私有尾数据或 Apple 摄影风格/人像）。')
+          .fontSize(13)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .margin({ top: 4, bottom: 8 });
+      } else if (this.draftOutputMode === 'oppo') {
         Text('OPPO 兼容模式')
           .fontSize(15)
           .fontColor($r('sys.color.font_primary'))
@@ -7864,68 +8825,136 @@ struct Index {
           .width('100%')
           .margin({ top: 4 });
       } else {
-        Text('Apple 标准会关闭 OPPO 路由和相机附加信息；下面的 Apple 选项写入可继续编辑的数据。')
+        Text('Apple 标准 HEIC 会关闭 OPPO 路由和相机附加信息；下面的 Apple 选项写入可继续编辑的数据。')
           .fontSize(13)
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
           .margin({ top: 4, bottom: 4 });
+
+        Text('Apple 照片功能（实验性）')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+          .width('100%')
+          .margin({ top: 14 });
+        Text('这里写入可继续调节的数据，不会把风格直接烘焙进照片。人像选项需要源照片具备可用景深信息。')
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .margin({ top: 4, bottom: 4 });
+        Row() {
+          Text('摄影风格 2')
+            .fontSize(14)
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1);
+          Toggle({ type: ToggleType.Switch, isOn: this.draftApplePhotographicStyles })
+            .enabled(!this.settingsSaving && !this.draftApplePhotographicStyles3)
+            .onChange((isOn: boolean): void => {
+              this.setDraftAppleStyles(isOn);
+            });
+        }
+        .width('100%')
+        .margin({ top: 4 });
+        Row() {
+          Text('摄影风格 3')
+            .fontSize(14)
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1);
+          Toggle({ type: ToggleType.Switch, isOn: this.draftApplePhotographicStyles3 })
+            .enabled(!this.settingsSaving)
+            .onChange((isOn: boolean): void => {
+              this.setDraftAppleStyles3(isOn);
+            });
+        }
+        .width('100%')
+        .margin({ top: 4 });
+        Text('摄影风格 2 可在 Apple“照片”中调整色调、颜色和强度；摄影风格 3 在此基础上还可调整质感与颗粒（iOS 27+）。')
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .margin({ top: 3 });
+        Row() {
+          Text('人像数据')
+            .fontSize(14)
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1);
+          Toggle({ type: ToggleType.Switch, isOn: this.draftApplePortrait })
+            .enabled(!this.settingsSaving)
+            .onChange((isOn: boolean): void => {
+              this.setDraftApplePortrait(isOn);
+            });
+        }
+        .width('100%')
+        .margin({ top: 4 });
       }
 
-      Text('Apple 照片功能（实验性）')
+      Text('Apple 实况默认导出策略')
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary'))
         .width('100%')
         .margin({ top: 14 });
-      Text('开启后自动使用 Apple 标准输出；这里写入可继续调节的数据，不会把风格直接烘焙进照片。人像选项写入可编辑人像数据，需要源照片具备可用景深信息。')
+      Select(APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS.map((option: SettingsStringOption): SelectOption => {
+        return { value: option.label };
+      }))
+        .selected(this.appleLiveDefaultPolicyIndex(this.draftAppleLivePhotoDefaultPolicy))
+        .value(appleLivePhotoDefaultPolicyLabel(this.draftAppleLivePhotoDefaultPolicy))
+        .fontColor($r('sys.color.font_primary'))
+        .optionFont({ size: 14, weight: FontWeight.Regular })
+        .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
+        .width('100%')
+        .margin({ top: 6 })
+        .enabled(!this.settingsSaving)
+        .onSelect((index: number): void => {
+          if (index >= 0 && index < APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS.length) {
+            this.setDraftAppleLivePolicy(
+              APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS[index].value as AppleLivePhotoDefaultPolicy
+            );
+          }
+        });
+      Text('说明：' + (APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS[
+        this.appleLiveDefaultPolicyIndex(this.draftAppleLivePhotoDefaultPolicy)]?.help ?? ''))
         .fontSize(12)
         .fontColor($r('sys.color.font_secondary'))
         .width('100%')
-        .margin({ top: 4, bottom: 4 });
-      Row() {
-        Text('摄影风格 2')
-          .fontSize(14)
-          .fontColor($r('sys.color.font_primary'))
-          .layoutWeight(1);
-        Toggle({ type: ToggleType.Switch, isOn: this.draftApplePhotographicStyles })
-          .enabled(!this.settingsSaving && !this.draftApplePhotographicStyles3)
-          .onChange((isOn: boolean): void => {
-            this.setDraftAppleStyles(isOn);
-          });
-      }
-      .width('100%')
-      .margin({ top: 4 });
-      Row() {
-        Text('摄影风格 3')
-          .fontSize(14)
-          .fontColor($r('sys.color.font_primary'))
-          .layoutWeight(1);
-        Toggle({ type: ToggleType.Switch, isOn: this.draftApplePhotographicStyles3 })
-          .enabled(!this.settingsSaving)
-          .onChange((isOn: boolean): void => {
-            this.setDraftAppleStyles3(isOn);
-          });
-      }
-      .width('100%')
-      .margin({ top: 4 });
-      Text('摄影风格 2 可在 Apple“照片”中调整色调、颜色和强度；摄影风格 3 在此基础上还可调整质感（如柔肤、光晕、胶片）和颗粒，需要 iOS 27 或更高版本。开启后自动使用 Apple 标准输出；部分图片格式可能无法转换。')
-        .fontSize(12)
-        .fontColor($r('sys.color.font_secondary'))
+        .margin({ top: 4 });
+
+      if (usesJpegQuality(this.draftSettings())) {
+        Row() {
+          Text('JPEG 主图质量')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary'))
+            .layoutWeight(1);
+          Text(String(this.draftJpegQuality) + '%')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('sys.color.font_primary'));
+        }
         .width('100%')
-        .margin({ top: 3 });
-      Row() {
-        Text('人像数据')
-          .fontSize(14)
-          .fontColor($r('sys.color.font_primary'))
-          .layoutWeight(1);
-        Toggle({ type: ToggleType.Switch, isOn: this.draftApplePortrait })
+        .margin({ top: 14 });
+        Slider({
+          value: this.draftJpegQuality,
+          min: MIN_JPEG_QUALITY,
+          max: MAX_JPEG_QUALITY,
+          step: 1,
+          style: SliderStyle.OutSet
+        })
+          .blockColor($r('sys.color.ohos_id_color_activated'))
+          .trackThickness(4)
           .enabled(!this.settingsSaving)
-          .onChange((isOn: boolean): void => {
-            this.setDraftApplePortrait(isOn);
+          .width('100%')
+          .onChange((value: number, mode: SliderChangeMode): void => {
+            if (mode === SliderChangeMode.Moving || mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+              this.setDraftJpegQuality(value);
+            }
           });
+        Text('增益映射层在 Rust 内部始终以高质量编码，此处调节主图压缩比（50–100，默认 95）。')
+          .fontSize(12)
+          .fontColor($r('sys.color.font_secondary'))
+          .width('100%')
+          .margin({ top: 4 });
       }
-      .width('100%')
-      .margin({ top: 4 });
 
       Text('草稿摘要：' + this.draftSettingsLabel())
         .fontSize(13)
@@ -8017,11 +9046,53 @@ struct Index {
                   .width('100%');
                 Text('尺寸：' + this.displayNumber(this.selectedItemRequired().details?.width) + ' × ' +
                   this.displayNumber(this.selectedItemRequired().details?.height) + ' · HDR：' +
-                  this.display(this.selectedItemRequired().details?.hdrKind))
+                  formatHdrKindLabel(
+                    this.selectedItemRequired().details?.hdrKind,
+                    this.selectedItemRequired().details?.hdrParseError
+                  ))
                   .fontSize(14)
                   .fontColor($r('sys.color.font_primary'))
+                  .width('100%');
+                if (this.selectedItemRequired().details?.edrScale !== undefined ||
+                  this.selectedItemRequired().details?.gainMapMax !== undefined) {
+                  Text('EDR 增益：' + formatEdrScale(this.selectedItemRequired().details?.edrScale) +
+                    ' · 增益上限：' + formatGainMapMax(this.selectedItemRequired().details?.gainMapMax))
+                    .fontSize(13)
+                    .fontColor($r('sys.color.font_secondary'))
+                    .width('100%')
+                    .margin({ top: 3, bottom: 8 });
+                }
+                if (appleMetadataRows(this.selectedItemRequired().details).length > 0) {
+                  Column() {
+                    Row() {
+                      Text('Apple 元数据')
+                        .fontSize(15)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('sys.color.font_primary'))
+                        .layoutWeight(1);
+                      Text(this.vendorBlockExpanded('apple') ? '收起' : '展开')
+                        .fontSize(13)
+                        .fontColor($r('sys.color.font_secondary'));
+                    }
+                    .width('100%')
+                    .margin({ top: 6, bottom: 6 })
+                    .onClick((): void => {
+                      this.toggleVendorBlock('apple');
+                    });
+                    if (this.vendorBlockExpanded('apple')) {
+                      ForEach(appleMetadataRows(this.selectedItemRequired().details), (row: VendorPrivateRow) => {
+                        Text(row.label + '：' + row.text)
+                          .fontSize(13)
+                          .fontColor($r('sys.color.font_secondary'))
+                          .width('100%')
+                          .margin({ top: 3 });
+                      }, (row: VendorPrivateRow) => 'queue-apple:' + row.label);
+                    }
+                  }
                   .width('100%')
-                  .margin({ bottom: 10 });
+                  .alignItems(HorizontalAlign.Start)
+                  .margin({ bottom: 8 });
+                }
               }
 
               if (this.selectedItemRequired().classification !== undefined) {
@@ -8306,10 +9377,13 @@ struct Index {
           }
           .width('100%');
 
-          if (item.details?.huaweiPortrait === true || item.details?.motionPhoto === true) {
-            Text((item.details?.huaweiPortrait === true ? '华为人像' : '') +
-              (item.details?.huaweiPortrait === true && item.details?.motionPhoto === true ? ' · ' : '') +
-              (item.details?.motionPhoto === true ? 'Live Photo' : ''))
+          if (item.details?.huaweiPortrait === true || item.details?.motionPhoto === true ||
+            (item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0)) {
+            Text([
+              item.details?.huaweiPortrait === true ? '华为人像' : '',
+              item.details?.motionPhoto === true ? '动态照片' : '',
+              item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0 ? 'Apple 实况配对' : ''
+            ].filter((part: string): boolean => part.length > 0).join(' · '))
               .fontSize(11)
               .fontColor($r('sys.color.ohos_id_color_activated'))
               .margin({ top: 4 });
@@ -8405,8 +9479,11 @@ struct Index {
   }
 
   private queuePhotoModeLabel(settings: NativeSettings): string {
+    if (settings.outputContainer === 'jpeg') {
+      return modeLabel(settings);
+    }
     if (settings.outputMode === 'oppo' && (settings.oppoCompat === 2 || settings.oppoCompat === 3)) {
-      return 'OPPO 兼容';
+      return 'OPPO 兼容 HEIC';
     }
     return modeLabel(settings);
   }
@@ -8581,7 +9658,7 @@ struct Index {
               }
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);
-              Button('停止')
+              Button('停止/取消')
                 .fontSize(13)
                 .height(38)
                 .enabled(!this.cleanupRunning)

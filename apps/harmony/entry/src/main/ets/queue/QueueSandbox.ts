@@ -98,7 +98,7 @@ export class SandboxPathPolicy {
         /^share-[1-9][0-9]*\.(heic|heif|jpg|jpeg)$/.test(name);
     }
     return (name.startsWith('xdremux-') &&
-      (name.endsWith('.heic') || name.endsWith('.heic.tmp'))) ||
+      /\.(heic|jpg|pvt\.zip)(\.tmp)?$/.test(name)) ||
       (name.startsWith('input-') && name.includes('-live-') &&
         (name.endsWith('.heic') || name.endsWith('.mov'))) ||
       (name.startsWith('input-') &&

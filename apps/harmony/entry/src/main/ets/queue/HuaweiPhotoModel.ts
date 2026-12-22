@@ -26,6 +26,7 @@ interface StyleLayerReport {
 export function hasNativeHuaweiStyleGraft(json: string): boolean {
   const report: StyleLayerReport = JSON.parse(json) as StyleLayerReport;
   const added: Array<string> = Array.isArray(report?.added) ? report.added : [];
+  if (report?.status === 'already-complete') return true;
   return report !== null && report.status === 'attached' &&
     (added.includes('styles-native') ||
       (!added.includes('styles') && !added.includes('maker-note-skipped') &&
@@ -43,6 +44,47 @@ export function verifyStillExtraction(json: string): void {
   if (report === null || report.success !== true || !Number.isSafeInteger(report.stillBytes) ||
     (report.stillBytes ?? 0) <= 0) {
     throw new Error(report?.errorMessage ?? 'Motion Photo 静态图提取失败');
+  }
+}
+
+export interface HuaweiHdrBridge {
+  motionExtractStill: (input: string, output: string) => Promise<string>;
+  attachStyleLayers: (input: string, output: string, seed: number, flags: number) => Promise<string>;
+  copy: (input: string, output: string) => Promise<void>;
+  registerTemporary: (path: string) => Promise<void>;
+  removeTemporary: (path: string) => Promise<void>;
+  inspect: (path: string) => Promise<NativePhotoDetails>;
+}
+
+/** The bridge requires distinct source and destination paths for both extraction and grafting. */
+export async function convertHuaweiHdr(
+  bridge: HuaweiHdrBridge, input: string, output: string, motion: boolean,
+  seed: number, styles: boolean, styles3: boolean
+): Promise<void> {
+  const flags: number = styles3 ? 7 : (styles ? 1 : 0);
+  const temporary: string = motion && flags !== 0 ? output + '.huawei-base.heic' : '';
+  if (input === output || input === temporary) throw new Error('华为 HDR 转换必须使用独立输出文件');
+  if (temporary.length > 0) await bridge.registerTemporary(temporary);
+  try {
+    if (motion) {
+      verifyStillExtraction(await bridge.motionExtractStill(input, temporary || output));
+    } else if (flags === 0) {
+      await bridge.copy(input, output);
+    }
+    if (flags !== 0) {
+      const result: string = await bridge.attachStyleLayers(temporary || input, output, seed, flags);
+      if (!hasNativeHuaweiStyleGraft(result)) {
+        const report: StyleLayerReport = JSON.parse(result) as StyleLayerReport;
+        throw new Error('华为 HDR 摄影风格写入失败：' + (report?.message ?? '无法保留原有 HDR 增益图'));
+      }
+    }
+    const details: NativePhotoDetails = await bridge.inspect(output);
+    if (details.huaweiHdr !== true || details.motionPhoto === true ||
+      (flags !== 0 && details.applePhotographicStyles !== true)) {
+      throw new Error('华为 HDR 静帧校验失败');
+    }
+  } finally {
+    if (temporary.length > 0) await bridge.removeTemporary(temporary);
   }
 }
 

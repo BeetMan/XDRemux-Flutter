@@ -79,22 +79,26 @@ export function groupTransferInbox(receipts: Array<TransferReceipt>): Array<Tran
 }
 
 export interface LivePhotoBundleParts {
+  directory: string;
   still: string;
   movie: string;
 }
 
 /**
- * Validate the entry names of a received `<stem>.pvt.zip` after extraction:
- * only flat files under `<stem>.pvt/`, no hidden or nested paths, and exactly
- * one still plus one MOV. Returns their leaf names.
+ * A batch export renames the ZIP but leaves its one .pvt directory intact.
+ * Read the directory from the archive so a re-import still finds both files.
  */
 export function validateLivePhotoBundleEntries(zipName: string, entries: Array<string>): LivePhotoBundleParts {
   if (!isLivePhotoZipName(zipName)) throw new Error('不是 .pvt.zip');
-  const bundle: string = zipName.substring(0, zipName.length - '.zip'.length);
+  let bundle: string = '';
   const leaves: Array<string> = [];
   for (const entry of entries) {
     const parts: Array<string> = entry.split('/').filter((part: string): boolean => part.length > 0);
-    if (parts.length === 1 && parts[0] === bundle && entry.endsWith('/')) continue;
+    if (bundle.length === 0 && parts.length > 0 && parts[0].toLowerCase().endsWith('.pvt') &&
+      !parts[0].startsWith('.') && !parts[0].includes('\\')) {
+      bundle = parts[0];
+    }
+    if (parts.length === 1 && parts[0] === bundle) continue;
     if (parts.length !== 2 || parts[0] !== bundle || parts[1].startsWith('.') ||
       parts[1].includes('\\') || parts[1] === '..') {
       throw new Error('.pvt 包结构无效');
@@ -104,7 +108,7 @@ export function validateLivePhotoBundleEntries(zipName: string, entries: Array<s
   const stills: Array<string> = leaves.filter((leaf: string): boolean => isTransferStillName(leaf));
   const movies: Array<string> = leaves.filter((leaf: string): boolean => extensionOf(leaf) === 'mov');
   if (stills.length !== 1 || movies.length !== 1) throw new Error('.pvt 包必须包含一张照片和一个 MOV');
-  return { still: stills[0], movie: movies[0] };
+  return { directory: bundle, still: stills[0], movie: movies[0] };
 }
 
 /** Trim, drop control characters and cap at 64 characters; blank means "use the model name". */

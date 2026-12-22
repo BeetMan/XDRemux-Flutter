@@ -86,7 +86,31 @@ std::uint8_t xdremux_inject_semantic_mattes(
     const char *input_path,
     const char *output_path);
 bool xdremux_verify_styles_output(const char *path);
+bool xdremux_verify_styles3_output(const char *path);
 bool xdremux_verify_portrait_output(const char *path);
+bool xdremux_verify_output(const char *path);
+bool xdremux_verify_hdr_jpeg_output(const char *path);
+bool xdremux_verify_google_motion_photo_output(const char *path, const char *target);
+char *xdremux_plan_output(const char *input_path, const char *config_json);
+char *xdremux_convert_pipeline(
+    const char *input_path,
+    const char *output_path,
+    const char *config_json,
+    std::uint32_t handle);
+void xdremux_progress_cancel(std::uint32_t handle);
+char *xdremux_discover_apple_live_movie(const char *still_path);
+char *xdremux_verify_apple_live_pair(const char *still_path, const char *movie_path);
+char *xdremux_export_google_motion_photo_with_quality(
+    const char *still_path,
+    const char *movie_path,
+    const char *output_path,
+    const char *target,
+    std::uint8_t jpeg_quality);
+char *xdremux_pair_apple_live_movie(
+    const char *still_path,
+    const char *source_movie_path,
+    std::uint8_t bundle);
+std::uint8_t xdremux_live_photo_bundle_valid(const char *bundle_path);
 }
 
 static_assert(sizeof(bool) == 1, "Rust bool ABI must be one byte on OHOS");
@@ -191,6 +215,18 @@ struct AsyncContext {
         LIVE_PHOTO_MAKE,
         LIVE_PHOTO_PAIR_VALID,
         LIVE_PHOTO_BUNDLE_MAKE,
+        LIVE_PHOTO_BUNDLE_VALID,
+        PLAN_OUTPUT,
+        CONVERT_PIPELINE,
+        VERIFY_OUTPUT,
+        VERIFY_HDR_JPEG_OUTPUT,
+        VERIFY_STYLES3_OUTPUT,
+        VERIFY_PORTRAIT_OUTPUT,
+        DISCOVER_APPLE_LIVE_MOVIE,
+        VERIFY_APPLE_LIVE_PAIR,
+        EXPORT_GOOGLE_MOTION_PHOTO,
+        VERIFY_GOOGLE_MOTION_PHOTO_OUTPUT,
+        PAIR_APPLE_LIVE_MOVIE,
         CONVERT,
     };
 
@@ -200,6 +236,9 @@ struct AsyncContext {
     std::string input_path;
     std::string output_path;
     std::string still_path;
+    std::string movie_path;
+    std::string config_json;
+    std::string target;
     std::string version;
     std::string details_json;
     std::string huawei_json;
@@ -208,6 +247,7 @@ struct AsyncContext {
     std::string motion_json;
     std::string motion_split_json;
     std::string live_photo_json;
+    std::string json_result;
     ClassificationCopy classification;
     ConversionCopy conversion;
     XdremuxConvertConfig config{};
@@ -215,6 +255,9 @@ struct AsyncContext {
     std::uint32_t progress_handle = 0;
     bool live_photo_pair_valid = false;
     bool huawei_portrait_valid = false;
+    bool bool_result = false;
+    std::uint8_t jpeg_quality = 95;
+    std::uint8_t bundle_flag = 0;
     std::uint64_t grain_seed = 0;
     std::uint32_t style_layer_flags = 0;
     bool failed = false;
@@ -387,6 +430,100 @@ void execute_operation(napi_env, void *data)
         case AsyncContext::Operation::LIVE_PHOTO_PAIR_VALID: {
             context->live_photo_pair_valid = xdremux_live_photo_pair_valid(
                 context->input_path.c_str(), context->output_path.c_str()) == 1;
+            return;
+        }
+        case AsyncContext::Operation::LIVE_PHOTO_BUNDLE_VALID: {
+            context->bool_result = xdremux_live_photo_bundle_valid(context->input_path.c_str()) == 1;
+            return;
+        }
+        case AsyncContext::Operation::PLAN_OUTPUT: {
+            std::unique_ptr<char, RustStringDeleter> value(
+                xdremux_plan_output(context->input_path.c_str(), context->config_json.c_str()));
+            if (!value) {
+                set_error(*context, "xdremux_plan_output returned a null report");
+                return;
+            }
+            context->json_result.assign(value.get());
+            return;
+        }
+        case AsyncContext::Operation::CONVERT_PIPELINE: {
+            std::unique_ptr<char, RustStringDeleter> value(xdremux_convert_pipeline(
+                context->input_path.c_str(),
+                context->output_path.c_str(),
+                context->config_json.c_str(),
+                context->progress_handle));
+            if (!value) {
+                set_error(*context, "xdremux_convert_pipeline returned a null report");
+                return;
+            }
+            context->json_result.assign(value.get());
+            return;
+        }
+        case AsyncContext::Operation::VERIFY_OUTPUT: {
+            context->bool_result = xdremux_verify_output(context->input_path.c_str());
+            return;
+        }
+        case AsyncContext::Operation::VERIFY_HDR_JPEG_OUTPUT: {
+            context->bool_result = xdremux_verify_hdr_jpeg_output(context->input_path.c_str());
+            return;
+        }
+        case AsyncContext::Operation::VERIFY_STYLES3_OUTPUT: {
+            context->bool_result = xdremux_verify_styles3_output(context->input_path.c_str());
+            return;
+        }
+        case AsyncContext::Operation::VERIFY_PORTRAIT_OUTPUT: {
+            context->bool_result = xdremux_verify_portrait_output(context->input_path.c_str());
+            return;
+        }
+        case AsyncContext::Operation::DISCOVER_APPLE_LIVE_MOVIE: {
+            std::unique_ptr<char, RustStringDeleter> value(
+                xdremux_discover_apple_live_movie(context->still_path.c_str()));
+            if (!value) {
+                set_error(*context, "xdremux_discover_apple_live_movie returned a null report");
+                return;
+            }
+            context->json_result.assign(value.get());
+            return;
+        }
+        case AsyncContext::Operation::VERIFY_APPLE_LIVE_PAIR: {
+            std::unique_ptr<char, RustStringDeleter> value(
+                xdremux_verify_apple_live_pair(context->still_path.c_str(), context->movie_path.c_str()));
+            if (!value) {
+                set_error(*context, "xdremux_verify_apple_live_pair returned a null report");
+                return;
+            }
+            context->json_result.assign(value.get());
+            return;
+        }
+        case AsyncContext::Operation::EXPORT_GOOGLE_MOTION_PHOTO: {
+            std::unique_ptr<char, RustStringDeleter> value(xdremux_export_google_motion_photo_with_quality(
+                context->still_path.c_str(),
+                context->movie_path.c_str(),
+                context->output_path.c_str(),
+                context->target.c_str(),
+                context->jpeg_quality));
+            if (!value) {
+                set_error(*context, "xdremux_export_google_motion_photo_with_quality returned a null report");
+                return;
+            }
+            context->json_result.assign(value.get());
+            return;
+        }
+        case AsyncContext::Operation::VERIFY_GOOGLE_MOTION_PHOTO_OUTPUT: {
+            context->bool_result = xdremux_verify_google_motion_photo_output(
+                context->input_path.c_str(), context->target.c_str());
+            return;
+        }
+        case AsyncContext::Operation::PAIR_APPLE_LIVE_MOVIE: {
+            std::unique_ptr<char, RustStringDeleter> value(xdremux_pair_apple_live_movie(
+                context->still_path.c_str(),
+                context->movie_path.c_str(),
+                context->bundle_flag));
+            if (!value) {
+                set_error(*context, "xdremux_pair_apple_live_movie returned a null report");
+                return;
+            }
+            context->json_result.assign(value.get());
             return;
         }
         case AsyncContext::Operation::CLASSIFY: {
@@ -680,6 +817,30 @@ void complete_operation(napi_env env, napi_status status, void *data)
             napi_resolve_deferred(env, context->deferred, value);
         } else {
             reject_with_message(env, context->deferred, "unable to create Live Photo validation result");
+        }
+    } else if (context->operation == AsyncContext::Operation::PLAN_OUTPUT ||
+               context->operation == AsyncContext::Operation::CONVERT_PIPELINE ||
+               context->operation == AsyncContext::Operation::DISCOVER_APPLE_LIVE_MOVIE ||
+               context->operation == AsyncContext::Operation::VERIFY_APPLE_LIVE_PAIR ||
+               context->operation == AsyncContext::Operation::EXPORT_GOOGLE_MOTION_PHOTO ||
+               context->operation == AsyncContext::Operation::PAIR_APPLE_LIVE_MOVIE) {
+        napi_value value = nullptr;
+        if (napi_create_string_utf8(env, context->json_result.c_str(), NAPI_AUTO_LENGTH, &value) == napi_ok) {
+            napi_resolve_deferred(env, context->deferred, value);
+        } else {
+            reject_with_message(env, context->deferred, "unable to create JSON operation result");
+        }
+    } else if (context->operation == AsyncContext::Operation::LIVE_PHOTO_BUNDLE_VALID ||
+               context->operation == AsyncContext::Operation::VERIFY_OUTPUT ||
+               context->operation == AsyncContext::Operation::VERIFY_HDR_JPEG_OUTPUT ||
+               context->operation == AsyncContext::Operation::VERIFY_STYLES3_OUTPUT ||
+               context->operation == AsyncContext::Operation::VERIFY_PORTRAIT_OUTPUT ||
+               context->operation == AsyncContext::Operation::VERIFY_GOOGLE_MOTION_PHOTO_OUTPUT) {
+        napi_value value = nullptr;
+        if (napi_get_boolean(env, context->bool_result, &value) == napi_ok) {
+            napi_resolve_deferred(env, context->deferred, value);
+        } else {
+            reject_with_message(env, context->deferred, "unable to create verification result");
         }
     } else {
         napi_status result_status = napi_ok;
@@ -1413,6 +1574,373 @@ napi_value progress_end(napi_env env, napi_callback_info info)
     return result;
 }
 
+napi_value progress_cancel(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1) {
+        napi_throw_type_error(env, nullptr, "progressCancel(handle) requires one handle");
+        return nullptr;
+    }
+    std::uint32_t handle = 0;
+    if (napi_get_value_uint32(env, args[0], &handle) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "progressCancel(handle) requires a numeric handle");
+        return nullptr;
+    }
+    // Lock-free atomic cancel; zero handle is ignored safely.
+    xdremux_progress_cancel(handle);
+    napi_value result = nullptr;
+    if (napi_get_undefined(env, &result) != napi_ok) {
+        napi_throw_error(env, nullptr, "unable to create progress cancel result");
+        return nullptr;
+    }
+    return result;
+}
+
+napi_value queue_single_path_operation(
+    napi_env env,
+    napi_callback_info info,
+    AsyncContext::Operation operation,
+    const char *signature,
+    bool use_still_path)
+{
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1) {
+        napi_throw_type_error(env, nullptr, signature);
+        return nullptr;
+    }
+    auto *context = new (std::nothrow) AsyncContext();
+    if (context == nullptr) {
+        napi_throw_error(env, nullptr, "unable to allocate native async context");
+        return nullptr;
+    }
+    context->operation = operation;
+    try {
+        std::string &dest = use_still_path ? context->still_path : context->input_path;
+        if (!read_local_path(env, args[0], dest)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, signature);
+            return nullptr;
+        }
+    } catch (...) {
+        delete context;
+        napi_throw_error(env, nullptr, "unable to read path argument");
+        return nullptr;
+    }
+    return queue_operation(env, context);
+}
+
+napi_value live_photo_bundle_valid(napi_env env, napi_callback_info info)
+{
+    return queue_single_path_operation(
+        env,
+        info,
+        AsyncContext::Operation::LIVE_PHOTO_BUNDLE_VALID,
+        "livePhotoBundleValid(bundlePath) requires one local filesystem path",
+        false);
+}
+
+napi_value verify_output(napi_env env, napi_callback_info info)
+{
+    return queue_single_path_operation(
+        env,
+        info,
+        AsyncContext::Operation::VERIFY_OUTPUT,
+        "verifyOutput(path) requires one local filesystem path",
+        false);
+}
+
+napi_value verify_hdr_jpeg_output(napi_env env, napi_callback_info info)
+{
+    return queue_single_path_operation(
+        env,
+        info,
+        AsyncContext::Operation::VERIFY_HDR_JPEG_OUTPUT,
+        "verifyHdrJpegOutput(path) requires one local filesystem path",
+        false);
+}
+
+napi_value verify_styles3_output(napi_env env, napi_callback_info info)
+{
+    return queue_single_path_operation(
+        env,
+        info,
+        AsyncContext::Operation::VERIFY_STYLES3_OUTPUT,
+        "verifyStyles3Output(path) requires one local filesystem path",
+        false);
+}
+
+napi_value verify_portrait_output(napi_env env, napi_callback_info info)
+{
+    return queue_single_path_operation(
+        env,
+        info,
+        AsyncContext::Operation::VERIFY_PORTRAIT_OUTPUT,
+        "verifyPortraitOutput(path) requires one local filesystem path",
+        false);
+}
+
+napi_value discover_apple_live_movie(napi_env env, napi_callback_info info)
+{
+    return queue_single_path_operation(
+        env,
+        info,
+        AsyncContext::Operation::DISCOVER_APPLE_LIVE_MOVIE,
+        "discoverAppleLiveMovie(stillPath) requires one local filesystem path",
+        true);
+}
+
+napi_value plan_output(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok ||
+        (argc != 1 && argc != 2)) {
+        napi_throw_type_error(env, nullptr, "planOutput(inputPath, configJson?) requires one or two arguments");
+        return nullptr;
+    }
+    auto *context = new (std::nothrow) AsyncContext();
+    if (context == nullptr) {
+        napi_throw_error(env, nullptr, "unable to allocate native async context");
+        return nullptr;
+    }
+    context->operation = AsyncContext::Operation::PLAN_OUTPUT;
+    try {
+        if (!read_local_path(env, args[0], context->input_path)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "planOutput requires a local input filesystem path");
+            return nullptr;
+        }
+        if (argc == 2 && !read_string(env, args[1], context->config_json)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "planOutput configJson must be a string");
+            return nullptr;
+        }
+    } catch (...) {
+        delete context;
+        napi_throw_error(env, nullptr, "unable to read planOutput arguments");
+        return nullptr;
+    }
+    return queue_operation(env, context);
+}
+
+napi_value convert_pipeline(napi_env env, napi_callback_info info)
+{
+    size_t argc = 4;
+    napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 4) {
+        napi_throw_type_error(
+            env,
+            nullptr,
+            "convertPipeline(inputPath, outputPath, configJson, progressHandle) requires four arguments");
+        return nullptr;
+    }
+    auto *context = new (std::nothrow) AsyncContext();
+    if (context == nullptr) {
+        napi_throw_error(env, nullptr, "unable to allocate native async context");
+        return nullptr;
+    }
+    context->operation = AsyncContext::Operation::CONVERT_PIPELINE;
+    try {
+        if (!read_local_path(env, args[0], context->input_path) ||
+            !read_local_path(env, args[1], context->output_path)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "convertPipeline requires local input and output paths");
+            return nullptr;
+        }
+        if (context->input_path == context->output_path) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "convertPipeline output must differ from input");
+            return nullptr;
+        }
+        if (!read_string(env, args[2], context->config_json)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "convertPipeline configJson must be a string");
+            return nullptr;
+        }
+        if (napi_get_value_uint32(env, args[3], &context->progress_handle) != napi_ok ||
+            context->progress_handle == 0) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "convertPipeline requires a live progress handle");
+            return nullptr;
+        }
+    } catch (...) {
+        delete context;
+        napi_throw_error(env, nullptr, "unable to read convertPipeline arguments");
+        return nullptr;
+    }
+    return queue_operation(env, context);
+}
+
+napi_value verify_apple_live_pair(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2) {
+        napi_throw_type_error(env, nullptr, "verifyAppleLivePair(stillPath, moviePath) requires two local paths");
+        return nullptr;
+    }
+    auto *context = new (std::nothrow) AsyncContext();
+    if (context == nullptr) {
+        napi_throw_error(env, nullptr, "unable to allocate native async context");
+        return nullptr;
+    }
+    context->operation = AsyncContext::Operation::VERIFY_APPLE_LIVE_PAIR;
+    try {
+        if (!read_local_path(env, args[0], context->still_path) ||
+            !read_local_path(env, args[1], context->movie_path)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "verifyAppleLivePair requires two local paths");
+            return nullptr;
+        }
+        if (context->still_path == context->movie_path) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "verifyAppleLivePair paths must be distinct");
+            return nullptr;
+        }
+    } catch (...) {
+        delete context;
+        napi_throw_error(env, nullptr, "unable to read verifyAppleLivePair arguments");
+        return nullptr;
+    }
+    return queue_operation(env, context);
+}
+
+napi_value export_google_motion_photo(napi_env env, napi_callback_info info)
+{
+    size_t argc = 5;
+    napi_value args[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok ||
+        (argc != 4 && argc != 5)) {
+        napi_throw_type_error(
+            env,
+            nullptr,
+            "exportGoogleMotionPhoto(stillPath, moviePath, outputPath, target, jpegQuality?) requires four or five arguments");
+        return nullptr;
+    }
+    auto *context = new (std::nothrow) AsyncContext();
+    if (context == nullptr) {
+        napi_throw_error(env, nullptr, "unable to allocate native async context");
+        return nullptr;
+    }
+    context->operation = AsyncContext::Operation::EXPORT_GOOGLE_MOTION_PHOTO;
+    try {
+        if (!read_local_path(env, args[0], context->still_path) ||
+            !read_local_path(env, args[1], context->movie_path) ||
+            !read_local_path(env, args[2], context->output_path)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "exportGoogleMotionPhoto requires local still, movie, and output paths");
+            return nullptr;
+        }
+        if (context->output_path == context->still_path || context->output_path == context->movie_path) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "exportGoogleMotionPhoto output must differ from inputs");
+            return nullptr;
+        }
+        if (!read_string(env, args[3], context->target) || context->target.empty()) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "exportGoogleMotionPhoto requires a target string");
+            return nullptr;
+        }
+        if (argc == 5) {
+            napi_valuetype value_type = napi_undefined;
+            if (napi_typeof(env, args[4], &value_type) == napi_ok && value_type != napi_undefined) {
+                double q = 95.0;
+                if (napi_get_value_double(env, args[4], &q) != napi_ok ||
+                    !std::isfinite(q) || q < 1.0 || q > 100.0 || std::floor(q) != q) {
+                    delete context;
+                    napi_throw_type_error(env, nullptr, "exportGoogleMotionPhoto jpegQuality must be an integer in 1..100");
+                    return nullptr;
+                }
+                context->jpeg_quality = static_cast<std::uint8_t>(q);
+            }
+        }
+    } catch (...) {
+        delete context;
+        napi_throw_error(env, nullptr, "unable to read exportGoogleMotionPhoto arguments");
+        return nullptr;
+    }
+    return queue_operation(env, context);
+}
+
+napi_value verify_google_motion_photo_output(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2) {
+        napi_throw_type_error(
+            env,
+            nullptr,
+            "verifyGoogleMotionPhotoOutput(path, target) requires a path and target");
+        return nullptr;
+    }
+    auto *context = new (std::nothrow) AsyncContext();
+    if (context == nullptr) {
+        napi_throw_error(env, nullptr, "unable to allocate native async context");
+        return nullptr;
+    }
+    context->operation = AsyncContext::Operation::VERIFY_GOOGLE_MOTION_PHOTO_OUTPUT;
+    try {
+        if (!read_local_path(env, args[0], context->input_path) ||
+            !read_string(env, args[1], context->target) ||
+            context->target.empty()) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "verifyGoogleMotionPhotoOutput requires a local path and target");
+            return nullptr;
+        }
+    } catch (...) {
+        delete context;
+        napi_throw_error(env, nullptr, "unable to read verifyGoogleMotionPhotoOutput arguments");
+        return nullptr;
+    }
+    return queue_operation(env, context);
+}
+
+napi_value pair_apple_live_movie(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value args[3] = {nullptr, nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 3) {
+        napi_throw_type_error(
+            env,
+            nullptr,
+            "pairAppleLiveMovie(stillPath, sourceMoviePath, bundle) requires three arguments");
+        return nullptr;
+    }
+    auto *context = new (std::nothrow) AsyncContext();
+    if (context == nullptr) {
+        napi_throw_error(env, nullptr, "unable to allocate native async context");
+        return nullptr;
+    }
+    context->operation = AsyncContext::Operation::PAIR_APPLE_LIVE_MOVIE;
+    try {
+        if (!read_local_path(env, args[0], context->still_path) ||
+            !read_local_path(env, args[1], context->movie_path)) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "pairAppleLiveMovie requires local still and movie paths");
+            return nullptr;
+        }
+        if (context->still_path == context->movie_path) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "pairAppleLiveMovie paths must be distinct");
+            return nullptr;
+        }
+        bool bundle = false;
+        if (napi_get_value_bool(env, args[2], &bundle) != napi_ok) {
+            delete context;
+            napi_throw_type_error(env, nullptr, "pairAppleLiveMovie bundle argument must be a boolean");
+            return nullptr;
+        }
+        context->bundle_flag = bundle ? 1 : 0;
+    } catch (...) {
+        delete context;
+        napi_throw_error(env, nullptr, "unable to read pairAppleLiveMovie arguments");
+        return nullptr;
+    }
+    return queue_operation(env, context);
+}
+
 napi_value initialize(napi_env env, napi_value exports)
 {
     const napi_property_descriptor descriptors[] = {
@@ -1430,10 +1958,23 @@ napi_value initialize(napi_env env, napi_value exports)
         {"livePhotoMake", nullptr, live_photo_make, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"livePhotoPairValid", nullptr, live_photo_pair_valid, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"livePhotoBundleMake", nullptr, live_photo_bundle_make, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"livePhotoBundleValid", nullptr, live_photo_bundle_valid, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"planOutput", nullptr, plan_output, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"convertPipeline", nullptr, convert_pipeline, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"verifyOutput", nullptr, verify_output, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"verifyHdrJpegOutput", nullptr, verify_hdr_jpeg_output, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"verifyStyles3Output", nullptr, verify_styles3_output, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"verifyPortraitOutput", nullptr, verify_portrait_output, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"discoverAppleLiveMovie", nullptr, discover_apple_live_movie, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"verifyAppleLivePair", nullptr, verify_apple_live_pair, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"exportGoogleMotionPhoto", nullptr, export_google_motion_photo, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"verifyGoogleMotionPhotoOutput", nullptr, verify_google_motion_photo_output, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"pairAppleLiveMovie", nullptr, pair_apple_live_movie, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"convert", nullptr, convert, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"progressBegin", nullptr, progress_begin, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"progressRead", nullptr, progress_read, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"progressEnd", nullptr, progress_end, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"progressCancel", nullptr, progress_cancel, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transferAbiVersion", nullptr, xdremux_transfer_napi::abi_version, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transferCreate", nullptr, xdremux_transfer_napi::create, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transferSubmit", nullptr, xdremux_transfer_napi::submit, nullptr, nullptr, nullptr, napi_default, nullptr},

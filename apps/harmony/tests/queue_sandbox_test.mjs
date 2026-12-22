@@ -123,6 +123,10 @@ const testPathPolicy = () => {
   assert.equal(paths.isArtifactCandidate('/sandbox/outputs/xdremux-a.heic'), true);
   assert.equal(paths.isArtifactCandidate('/sandbox/outputs/xdremux-a.heic.tmp'), true);
   assert.equal(paths.isArtifactCandidate('/sandbox/outputs/.apple-features-base-a.heic'), true);
+  for (const ext of ['.jpg', '.jpg.tmp', '.pvt.zip', '.pvt.zip.tmp']) {
+    assert.equal(paths.isArtifactCandidate('/sandbox/outputs/xdremux-job-1' + ext), true);
+    assert.equal(paths.isArtifactCandidate('/sandbox/outputs/unmanaged' + ext), false);
+  }
   assert.equal(paths.isArtifactCandidate('/sandbox/outputs/random.heic'), false);
 };
 

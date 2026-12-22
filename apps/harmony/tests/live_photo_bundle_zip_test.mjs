@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {
   buildStoredZip,
+  checkLivePhotoExtractSize,
+  PVT_ZIP_MAX_BYTES,
   crc32,
   dosDateTime,
   livePhotoBundleName,
@@ -9,6 +11,12 @@ import {
 } from '../entry/src/main/ets/queue/LivePhotoBundleZip.ts';
 
 const bytes = (text) => new TextEncoder().encode(text);
+
+checkLivePhotoExtractSize(1024, 2048);
+assert.throws(() => checkLivePhotoExtractSize(1024, 2047), /空间不足/);
+for (const bytes of [0, -1, NaN, PVT_ZIP_MAX_BYTES + 1]) {
+  assert.throws(() => checkLivePhotoExtractSize(bytes, 64 * 1024 ** 3), /解压大小/);
+}
 
 // CRC-32/ISO-HDLC check value.
 assert.equal(crc32(bytes('123456789')), 0xCBF43926);
