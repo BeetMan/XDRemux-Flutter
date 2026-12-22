@@ -733,6 +733,7 @@ struct ResultSection: View {
                     InfoRow("校验", L("通过（可解码 + 结构检查）"))
                 }
                 ExportButtons(model: model, item: item, product: product)
+                    .disabled(model.isSavingToPhotos(item.id))
                 // Another mode for the same photo, without re-importing it.
                 Button {
                     model.reconvert(item.id)
@@ -740,6 +741,7 @@ struct ResultSection: View {
                     Label("重新转换", systemImage: "arrow.counterclockwise")
                         .frame(maxWidth: .infinity)
                 }
+                .disabled(model.isSavingToPhotos(item.id))
                 .buttonStyle(.bordered)
                 .controlSize(Layout.primaryControlSize)
             }

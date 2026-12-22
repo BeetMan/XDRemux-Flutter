@@ -545,6 +545,9 @@ final class LibraryModel {
               items.contains(where: { $0.id == id && $0.state == item.state }) else { return }
         let job = ConversionJob(backend: engine, scratchRoot: directories.scratch, outputRoot: root)
         var protected = reservedOutputs
+        for photo in photosToSave {
+            for file in photo.product?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
+        }
         for photo in items {
             for path in photo.originalPaths { protected.insert(URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()) }
             for file in photo.product?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
@@ -644,7 +647,7 @@ final class LibraryModel {
 
     /// Editing a new request leaves the published files intact.
     func reconvert(_ id: PhotoItem.ID) {
-        guard items.contains(where: { $0.id == id && $0.product != nil }) else { return }
+        guard !isSavingToPhotos(id), items.contains(where: { $0.id == id && $0.product != nil }) else { return }
         let defaults = config
         update(id) { $0.state = .ready; $0.savedToPhotos = false; $0.applyPolicy(defaults) }
         Task { await preparePreview(id) }
@@ -774,7 +777,11 @@ final class LibraryModel {
         items.filter { $0.product != nil && !$0.savedToPhotos }
     }
 
-    private var savingToPhotos = false
+    private var photosToSave: [PhotoItem] = []
+
+    func isSavingToPhotos(_ id: PhotoItem.ID) -> Bool {
+        photosToSave.contains { $0.id == id }
+    }
 
     struct SaveProgress: Equatable { var done: Int; var total: Int }
     /// Set while `saveAllToPhotos` runs, so the toolbar can show how far a
@@ -798,12 +805,21 @@ final class LibraryModel {
     func saveAllToPhotos(only ids: Set<PhotoItem.ID>? = nil) async -> Int {
         var saved = 0
         #if os(iOS)
-        guard !savingToPhotos else { return 0 }
-        savingToPhotos = true
-        let pending = unsavedProducts.filter { ids?.contains($0.id) ?? true }
-        saveProgress = SaveProgress(done: 0, total: pending.count)
-        defer { savingToPhotos = false; saveProgress = nil }
-        for item in pending {
+        // Another single conversion may finish during the permission
+        // prompt or a long movie import. Append it to the running pass.
+        let queued = Set(photosToSave.map(\.id))
+        let pending = unsavedProducts.filter { (ids?.contains($0.id) ?? true) && !queued.contains($0.id) }
+        photosToSave.append(contentsOf: pending)
+        if saveProgress != nil {
+            saveProgress?.total += pending.count
+            return 0
+        }
+        saveProgress = SaveProgress(done: 0, total: photosToSave.count)
+        defer { photosToSave.removeAll(); saveProgress = nil }
+        var index = 0
+        while index < photosToSave.count {
+            let item = photosToSave[index]
+            index += 1
             guard let product = item.product else { continue }
             do {
                 try await PhotosLibrary.save(product)
