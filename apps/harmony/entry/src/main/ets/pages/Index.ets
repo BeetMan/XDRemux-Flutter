@@ -3492,8 +3492,9 @@ struct Index {
         await this.ensureDirectory(tempCacheDir);
         const tempStillPath: string = tempCacheDir + '/' + safeStem + '.heic';
         if (admission.stillNeedsConversion) {
+          // The pack directory owns the still and its Huawei intermediates. Only the ZIP belongs to the queue.
           conversion = await this.convertPhotoWithCapabilities(
-            item.inputPath, tempStillPath, effectiveSettings, handle, details, item.id
+            item.inputPath, tempStillPath, effectiveSettings, handle, details
           );
         } else {
           await this.copySandboxPath(item.inputPath, tempStillPath);
