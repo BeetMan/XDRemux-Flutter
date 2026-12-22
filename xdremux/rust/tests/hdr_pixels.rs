@@ -41,7 +41,7 @@ const OPPO: &str =
 /// the geometric mean between them (half weight) and three fixed figures.
 fn headrooms(meta: &IsoMeta) -> Vec<f32> {
     let mut out = Vec::new();
-    let (low, high) = (meta.hdr_capacity_min, meta.hdr_capacity_max);
+    let (low, high) = (meta.hdr_capacity_min.exp2(), meta.hdr_capacity_max.exp2());
     if low > 0.0 {
         out.push(low);
         if high > low {
@@ -623,23 +623,30 @@ fn pixel_format(coded: &Coded, colour: bool, identity: bool) -> R<&'static str> 
         _ => return Err(format!("unsupported bit depth {depth}")),
     };
     Ok(match (colour, coded.chroma) {
-        (false, _) if depth == 8 => "gray",
-        (false, _) => "gray16le",
+        // Retain the native coding. Asking FFmpeg for gray16le on a 10-bit
+        // source scales the samples to 65535 before we divide by 1023.
+        (false, 0) => match depth {
+            8 => "gray",
+            10 => "gray10le",
+            12 => "gray12le",
+            14 => "gray14le",
+            _ => "gray16le",
+        },
         (true, 0) => return Err("a colour read was asked of a monochrome stream".into()),
-        (true, 1) if depth == 8 => "yuv420p",
-        (true, 2) if depth == 8 => "yuv422p",
-        (true, _) if depth == 8 => "yuv444p",
-        (true, 1) => match wide {
+        (_, 1) if depth == 8 => "yuv420p",
+        (_, 2) if depth == 8 => "yuv422p",
+        (_, _) if depth == 8 => "yuv444p",
+        (_, 1) => match wide {
             "10le" => "yuv420p10le",
             "12le" => "yuv420p12le",
             _ => "yuv420p16le",
         },
-        (true, 2) => match wide {
+        (_, 2) => match wide {
             "10le" => "yuv422p10le",
             "12le" => "yuv422p12le",
             _ => "yuv422p16le",
         },
-        (true, _) => match wide {
+        (_, _) => match wide {
             "10le" => "yuv444p10le",
             "12le" => "yuv444p12le",
             _ => "yuv444p16le",
@@ -684,7 +691,7 @@ fn decode_coded(
     };
     let plane_bytes = |w: usize, h: usize| -> usize {
         let luma = sample_bytes * w * h;
-        if !colour || coded.chroma == 0 {
+        if coded.chroma == 0 {
             return luma;
         }
         let (cw, ch) = chroma_size(w, h);
@@ -890,8 +897,9 @@ fn gain_log2(code: f32, channel: usize, meta: &IsoMeta) -> f32 {
 }
 
 fn weight(headroom: f32, meta: &IsoMeta) -> f32 {
-    let low = meta.hdr_capacity_min.max(f32::MIN_POSITIVE).log2();
-    let high = meta.hdr_capacity_max.max(f32::MIN_POSITIVE).log2();
+    // IsoMeta stores both capacities in stops. Only the display ratio is linear.
+    let low = meta.hdr_capacity_min;
+    let high = meta.hdr_capacity_max;
     if (high - low).abs() < 1e-6 {
         return if headroom.log2() >= high { 1.0 } else { 0.0 };
     }
@@ -1556,9 +1564,9 @@ fn scene_stats(reference: &Side, output: &Side, headroom: f32) -> SceneStats {
                     &gb.meta,
                 ));
                 if values.0[channel].max(values.1[channel]) >= VISIBLE {
-                    deltas.push(
-                        (((values.1[channel] + 1e-6) / (values.0[channel] + 1e-6)).ln()) as f64,
-                    );
+                    // Percentiles and means must include darkening and brightening equally.
+                    let ratio = (values.1[channel] + 1e-6) / (values.0[channel] + 1e-6);
+                    deltas.push(ratio.log2().abs());
                 }
                 if values.0[channel] < BLACK {
                     black_lift = black_lift.max(values.1[channel]);
@@ -1585,13 +1593,12 @@ fn scene_stats(reference: &Side, output: &Side, headroom: f32) -> SceneStats {
         .map(|c| (share.0[c] / total(share.0) - share.1[c] / total(share.1)).abs())
         .fold(0.0, f64::max);
     SceneStats {
-        mean: deltas.iter().map(|v| v.abs()).sum::<f64>() / deltas.len().max(1) as f64,
+        mean: deltas.iter().sum::<f64>() / deltas.len().max(1) as f64,
         p999: deltas
-            .get(((deltas.len() as f64 * 0.999) as usize).min(deltas.len() - 1))
+            .get((deltas.len() as f64 * 0.999) as usize)
             .copied()
-            .unwrap_or(0.0)
-            .abs(),
-        max: deltas.iter().map(|v| v.abs()).fold(0.0, f64::max),
+            .unwrap_or(0.0),
+        max: deltas.last().copied().unwrap_or(0.0),
         highlight: (
             hi / (hi_n.max(1) * 3) as f64,
             hi_out / (hi_n.max(1) * 3) as f64,
@@ -2137,7 +2144,7 @@ fn converted_files_reconstruct_the_same_hdr() {
         .map(|v| v != "0")
         .unwrap_or(true);
     let mut report = format!(
-        "# HDR 成品像素级验证\n\n解码器：{version}。主图按 BT.709 有限范围转成 RGB 后以 sRGB 曲线线性化。重建公式为 `(base + offset_sdr) × 2^(w·G) − offset_hdr`，`w` 由显示余量在 `hdr_capacity_min` 与 `hdr_capacity_max` 之间插值，`G = gain_map_min + (gain_map_max − gain_map_min) × code^(1/gamma)`。比较在显示方向上进行。\n"
+        "# HDR 成品像素级验证\n\n解码器：{version}。主图按 BT.709 有限范围转成 RGB 后以 sRGB 曲线线性化。重建公式为 `(base + offset_sdr) × 2^(w·G) − offset_hdr`，`w` 由显示余量的 log2 值在 `hdr_capacity_min` 与 `hdr_capacity_max` 之间插值，`G = gain_map_min + (gain_map_max − gain_map_min) × code^(1/gamma)`。比较在显示方向上进行。\n"
     );
     let mut failures: Vec<String> = Vec::new();
     let mut total = 0usize;
@@ -2368,4 +2375,51 @@ fn gain_matrices_preserve_channel_order_and_range() {
             assert!((value - expected).abs() < 0.01, "{name}: {rgb:?}");
         }
     }
+}
+
+#[test]
+fn display_ratios_map_to_stops_and_signed_errors_count_equally() {
+    let meta = xdremux_core::iso21496::build_iso_metadata(4.0);
+    assert_eq!(headrooms(&meta), vec![1.0, 2.0, 4.0, 8.0]);
+    assert_eq!(weight(1.0, &meta), 0.0);
+    assert_eq!(weight(2.0, &meta), 0.5);
+    assert_eq!(weight(4.0, &meta), 1.0);
+    let side = |luma| Side {
+        base: Plane {
+            w: 2,
+            h: 1,
+            c: 3,
+            data: vec![1.0; 6],
+        },
+        gain: Gain {
+            plane: Plane {
+                w: 2,
+                h: 1,
+                c: 1,
+                data: vec![luma, 0.0],
+            },
+            meta: meta.clone(),
+            matrix: "luma",
+        },
+        chain: Vec::new(),
+        exif: 1,
+    };
+    for (a, b) in [(0.0, 1.0), (1.0, 0.0)] {
+        let stats = scene_stats(&side(a), &side(b), 2.0);
+        assert!((stats.mean - 0.5).abs() < 1e-5);
+        assert!((stats.p999 - 1.0).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn single_channel_gain_keeps_native_ffmpeg_codes() {
+    let mut coded = Coded {
+        chroma: 0,
+        luma_depth: 10,
+        length_size: 4,
+        parameter_nals: vec![],
+    };
+    assert_eq!(pixel_format(&coded, false, false).unwrap(), "gray10le");
+    coded.chroma = 1;
+    assert_eq!(pixel_format(&coded, false, false).unwrap(), "yuv420p10le");
 }
