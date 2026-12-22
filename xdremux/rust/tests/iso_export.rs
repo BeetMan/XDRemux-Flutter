@@ -1520,17 +1520,21 @@ fn run_pipeline(source: &Path, target: &Path, config_json: &str) -> serde_json::
 
 const JPEG_REQUEST: &str = r#"{"outputContainer":"jpeg","jpegQuality":90}"#;
 
-#[test]
-fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
-    let scratch = Scratch::new("sdr-styles");
-    let bytes = xdremux_core::uhdr_jpeg::synthesize_source_container_from_rgb(
+fn sdr_grid() -> Vec<u8> {
+    xdremux_core::uhdr_jpeg::synthesize_source_container_from_rgb(
         &vec![128; 128 * 96 * 3],
         128,
         96,
         Some(minimal_exif_tiff()),
         true,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
+    let scratch = Scratch::new("sdr-styles");
+    let bytes = sdr_grid();
     let source = scratch.write("plain.heic", &bytes);
     let options = &plan_for(&source, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
     assert!(
@@ -1566,6 +1570,69 @@ fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
     }
     let invalid = scratch.write("not-an-image.heic", b"not an image");
     assert_eq!(plan_for(&invalid, request)["convertible"], false);
+}
+
+fn check_sdr_grid_styles(tag: &str, bytes: &[u8]) {
+    let scratch = Scratch::new(tag);
+    let input = scratch.write("source.heic", bytes);
+    let request =
+        r#"{"outputMode":"apple","applePhotographicStyles":true,"includeAdmissionOptions":true}"#;
+    let plan = plan_for(&input, request);
+    let run = run_pipeline(&input, &scratch.0.join("styled.heic"), request);
+    assert_eq!(run["success"], true, "{run}");
+    assert_eq!(plan["convertible"], true, "{plan}");
+    for key in ["styles2", "styles3"] {
+        assert!(plan["admissionOptions"][key].is_null(), "{plan}");
+    }
+}
+
+#[test]
+fn styles_admission_accepts_grid_extent_through_end_of_idat() {
+    let mut bytes = sdr_grid();
+    let iloc = iloc_box(&bytes);
+    let mut entries = xdremux_core::isobmff::parse_iloc(&bytes, &iloc).unwrap();
+    assert_eq!(entries[0].construction_method, 1);
+    entries[0].extents[0].1 = 0;
+    bytes[iloc.box_start..iloc.data_end].copy_from_slice(&make_iloc_box(&entries));
+    check_sdr_grid_styles("grid-open-extent", &bytes);
+}
+
+#[test]
+fn styles_admission_accepts_tile_properties_in_a_second_ipma() {
+    use xdremux_core::isobmff::{parse_boxes, parse_source_meta};
+    let mut bytes = sdr_grid();
+    let mut parsed = parse_source_meta(&bytes).unwrap();
+    let top = parse_boxes(&bytes, 0, bytes.len());
+    let meta = top.iter().find(|b| &b.btype == b"meta").unwrap();
+    let children = parse_boxes(&bytes, meta.data_start + 4, meta.data_end);
+    let iprp = children.iter().find(|b| &b.btype == b"iprp").unwrap();
+    let props = parse_boxes(&bytes, iprp.data_start, iprp.data_end);
+    let ipma = props.iter().find(|b| &b.btype == b"ipma").unwrap();
+
+    // Grid in v0 with 7-bit indices, coded tile in v1 with 15-bit indices.
+    let mut split = Vec::new();
+    for (i, entry) in parsed.ipma_entries.iter().enumerate() {
+        let mut body = vec![i as u8, 0, 0, i as u8, 0, 0, 0, 1];
+        body.extend(make_ipma_entry(
+            entry.item_id,
+            &entry.associations,
+            i as u32,
+        ));
+        split.extend(make_box(b"ipma", &body));
+    }
+    let delta = split.len() - ipma.size;
+    bytes.splice(ipma.box_start..ipma.data_end, split);
+    for parent in [meta, iprp] {
+        write_be_u32(&mut bytes, parent.box_start, (parent.size + delta) as u32);
+    }
+    for entry in &mut parsed.iloc_entries {
+        if entry.construction_method == 0 {
+            entry.extents[0].0 += delta as u64;
+        }
+    }
+    let iloc = iloc_box(&bytes);
+    bytes[iloc.box_start..iloc.data_end].copy_from_slice(&make_iloc_box(&parsed.iloc_entries));
+    check_sdr_grid_styles("grid-split-ipma", &bytes);
 }
 
 #[test]
