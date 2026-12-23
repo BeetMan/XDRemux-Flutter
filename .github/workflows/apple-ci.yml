@@ -116,6 +116,7 @@ jobs:
           swift build -c release --product xdremux
           .build/release/xdremux --version
           .build/release/xdremux capabilities
+          python3 "$GITHUB_WORKSPACE/tools/apple/test_categorize_cli.py"
           head -c 4096 /dev/urandom > "$RUNNER_TEMP/garbage.heic"
           if .build/release/xdremux inspect "$RUNNER_TEMP/garbage.heic"; then exit 1; fi
 

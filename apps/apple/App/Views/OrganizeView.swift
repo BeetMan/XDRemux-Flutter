@@ -18,17 +18,20 @@ struct OrganizeView: View {
                 Text("扫描一个文件夹里的 OPPO 原始照片，按拍摄模式复制到分类文件夹；实况照片连同配对视频一起放在“实况照片”下。不做转换，不改动原文件。")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    Button("选择照片文件夹…") { pickingInput = true }
+                    Button("选择照片文件夹…") { pickingInput = true }.disabled(model.busy)
                     Text(model.inputRoot?.path ?? L("尚未选择")).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button("输出到…") { pickingOutput = true }.disabled(model.inputRoot == nil)
+                    Button("输出到…") { pickingOutput = true }.disabled(model.inputRoot == nil || model.busy)
                     Text(model.outputRoot?.path ?? L("默认与照片文件夹相同")).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(.secondary)
                 }
                 if let status = model.status {
                     Text(status).font(.footnote).foregroundStyle(.secondary)
+                }
+                if !model.scanErrors.isEmpty {
+                    Text(model.scanErrors.joined(separator: "\n")).font(.footnote).foregroundStyle(.red)
                 }
                 if model.scanning {
                     ProgressView(value: model.progress)
@@ -42,7 +45,10 @@ struct OrganizeView: View {
                                         .foregroundStyle(.secondary)
                                     VStack(alignment: .leading) {
                                         Text(entry.item.sourceURL.lastPathComponent).lineLimit(1)
-                                        Text(entry.isDuplicate ? L("已在目标位置，跳过") : entry.destination.deletingLastPathComponent().path)
+                                        if let error = model.failures[entry.item.sourceURL] {
+                                            Text(error).font(.caption).foregroundStyle(.red)
+                                        }
+                                        Text(entry.isDuplicate ? L("已在目标位置，跳过") : entry.destination.path + (entry.videoDestination.map { " + " + $0.lastPathComponent } ?? ""))
                                             .font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                                     }
                                 }
@@ -71,7 +77,7 @@ struct OrganizeView: View {
                 if case .success(let url) = result { Task { await model.scan(url) } }
             }
             .fileImporter(isPresented: $pickingOutput, allowedContentTypes: [.folder]) { result in
-                if case .success(let url) = result { model.setOutput(url) }
+                if case .success(let url) = result { Task { await model.setOutput(url) } }
             }
         }
         #if os(macOS)
@@ -94,67 +100,61 @@ final class OrganizeModel {
     private(set) var progress = 0.0
     var status: String?
 
-    private var items: [OrganizePlanner.Item] = []
+    var busy: Bool { scanning || copying }
+    private(set) var failures: [URL: String] = [:]
+    private var copied = Set<URL>()
+    private var published = Set<URL>()
+    private(set) var scanErrors: [String] = []
     private var scopedURLs: [URL] = []
     private let engine = XDRemuxEngine.shared
-    private let supported: Set<String> = ["heic", "heif", "jpg", "jpeg"]
 
     var layout: OrganizePlanner.Layout {
         .init(stillFolder: L("静态照片"), liveFolder: L("实况照片"))
     }
 
     func scan(_ root: URL) async {
+        if inputRoot?.standardizedFileURL != root.standardizedFileURL { published.removeAll() }
         releaseAccess()
         if root.startAccessingSecurityScopedResource() { scopedURLs.append(root) }
         inputRoot = root
         outputRoot = nil
-        scanning = true; progress = 0; items = []; groups = []
+        await refresh()
+    }
+
+    func setOutput(_ url: URL) async {
+        guard url != outputRoot else { return }
+        if url.startAccessingSecurityScopedResource() { scopedURLs.append(url) }
+        outputRoot = url
+        await refresh()
+    }
+
+    private func refresh() async {
+        guard let inputRoot else { return }
+        scanning = true
+        scanErrors = []
+        progress = 0
+        groups = []
+        failures = [:]
+        copied = []
         status = L("正在扫描…")
         defer { scanning = false }
-
-        // Files first (one pass), then classify; a same-stem MOV becomes the
-        // paired video only when the content identifiers match.
-        var photos: [URL] = []
-        var movs: [String: URL] = [:]
-        if let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
-                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
-            for case let url as URL in walker {
-                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                let ext = url.pathExtension.lowercased()
-                if supported.contains(ext) { photos.append(url) }
-                else if ext == "mov" { movs[url.deletingPathExtension().lastPathComponent] = url }
-            }
+        let plan: [OrganizePlanner.Entry]
+        do {
+            let scan = try await engine.organizePlan(inputs: [inputRoot], output: outputRoot ?? inputRoot,
+                                                 layout: layout, recursive: true, excluding: published) { progress = $0 }
+            plan = scan.entries
+            scanErrors = scan.errors
+        } catch {
+            status = error.localizedDescription
+            return
         }
-        photos.sort { $0.path < $1.path }
-        guard !photos.isEmpty else {
+        guard !plan.isEmpty else {
             status = L("该文件夹下没有找到 HEIC / JPEG 照片")
             return
         }
-        var live = 0
-        for (index, url) in photos.enumerated() {
-            let classification = try? await engine.classify(path: url.path)
-            var paired: URL?
-            if let mov = movs[url.deletingPathExtension().lastPathComponent],
-               (try? await engine.livePhotoPairValid(still: url.path, video: mov.path)) == true {
-                paired = mov; live += 1
-            }
-            items.append(.init(sourceURL: url, folderName: classification?.folderName, pairedVideoURL: paired))
-            progress = Double(index + 1) / Double(photos.count)
-        }
-        let categorized = items.filter { $0.folderName != nil }.count
-        status = L("共 \(items.count) 张照片，\(categorized) 张可分类，\(live) 组实况照片")
-        replan()
-    }
-
-    func setOutput(_ url: URL) {
-        if url.startAccessingSecurityScopedResource() { scopedURLs.append(url) }
-        outputRoot = url
-        replan()
-    }
-
-    private func replan() {
-        guard let root = outputRoot ?? inputRoot else { return }
-        let plan = OrganizePlanner.plan(items, root: root, layout: layout) { FileManager.default.fileExists(atPath: $0.path) }
+        let categorized = plan.filter { $0.item.folderName != nil }.count
+        let live = plan.filter { $0.item.isLivePhoto }.count
+        status = L("共 \(plan.count) 张照片，\(categorized) 张可分类，\(live) 组实况照片")
         let uncategorized = L("（未分类）")
         var byName: [String: [OrganizePlanner.Entry]] = [:]
         for entry in plan { byName[entry.item.folderName ?? uncategorized, default: []].append(entry) }
@@ -166,20 +166,22 @@ final class OrganizeModel {
     }
 
     func execute() async {
-        guard !copying else { return }
+        guard !busy else { return }
         copying = true; progress = 0
         status = L("复制中…")
         defer { copying = false }
         let entries = groups.flatMap(\.entries)
-        let outcome = await Task.detached(priority: .userInitiated) { [entries] in
-            OrganizePlanner.execute(entries) { from, to in
-                try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try FileManager.default.copyItem(at: from, to: to)
-            }
-        }.value
+        let pending = entries.filter { !copied.contains($0.item.sourceURL) }
+        let outcome = await engine.copyOrganized(pending)
+        failures = Dictionary(uniqueKeysWithValues: outcome.failed)
+        let skipped = outcome.skipped + entries.count - pending.count
+        for entry in pending where !entry.isDuplicate && failures[entry.item.sourceURL] == nil {
+            copied.insert(entry.item.sourceURL)
+            published.insert(entry.destination.standardizedFileURL)
+            if let video = entry.videoDestination { published.insert(video.standardizedFileURL) }
+        }
         progress = 1
-        status = L("完成：\(outcome.copied) 张已复制，\(outcome.skipped) 张跳过，\(outcome.failed.count) 张失败")
-        replan()
+        status = L("完成：\(outcome.copied) 张已复制，\(skipped) 张跳过，\(outcome.failed.count) 张失败")
     }
 
     func releaseAccess() {

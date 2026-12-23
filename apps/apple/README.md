@@ -55,6 +55,7 @@ cd apps/apple/Packages/XDRemuxKit && swift build -c release --product xdremux
 .build/release/xdremux convert photo.heic -m apple --styles3 --json                     # Apple 标准 + Photographic Styles 3 (post-process + styles verify)
 .build/release/xdremux inspect ~/Pictures/oppo                                          # convertible? family / hdr kind
 .build/release/xdremux plan ~/Pictures/oppo -m apple --styles3                          # core's plan: classification, policy, output name
+.build/release/xdremux categorize ~/Pictures/oppo -r -o ~/Pictures/sorted --dry-run --json
 .build/release/xdremux details photo.heic                                               # EXIF / HDR summary
 .build/release/xdremux verify out/*.heic                                                # decode + structure check
 .build/release/xdremux capabilities                                                     # encoder paths in this core
@@ -69,6 +70,20 @@ input failed; `--json` prints one object per input. The CLI and the app share `C
 results are identical for the same options. The encoder's own log lines are silenced unless `-v`.
 When the core carries two HEVC encoders (see Build), `--encoder <name>` picks one; `xdremux capabilities`
 lists them under `hevcEncoders`.
+
+`categorize` copies original HEIC, HEIF and JPEG files into `静态照片` or `实况照片` and
+a capture-mode folder when known. It accepts multiple images and folders. Folder scans
+are shallow by default. Use `-r` to descend into subdirectories. Scans skip Live Photo
+bundles and the nested output folder. Explicit images also look for a matching sibling
+MOV. Verified pairs share a filename stem, including any collision suffix. Existing files
+are preserved. An input already in its destination is skipped. Repeating the command
+on the original uses the next available suffix. Remove `--dry-run` to write the files.
+
+`categorize --json` emits one receipt per invocation. Counts are in files. Each image
+and paired video share an `asset_id` within the receipt. A failed pair counts as two
+failed files. The command reports unreadable subdirectories in `scan_errors` and
+continues processing accessible files. A scan or copy failure exits 1 after processing
+the remaining assets.
 
 The app also accepts `XDRemux --import <files…> [--convert-all] [--round-trip]` at launch for scripting;
 the files must be readable from inside the app sandbox (e.g. its container's `Documents`). Finder
