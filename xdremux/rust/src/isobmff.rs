@@ -306,6 +306,7 @@ pub fn make_pitm_box(version: u8, primary_id: u32) -> Vec<u8> {
 
 /// Build the iinf box from raw infe entries.
 pub fn make_iinf_box(version: u8, infes: &[Vec<u8>]) -> Vec<u8> {
+    let version = version.max(u8::from(infes.len() > u16::MAX as usize));
     let mut payload = vec![version, 0, 0, 0];
     if version >= 1 {
         write_u32be(infes.len() as u32, &mut payload);
@@ -318,16 +319,22 @@ pub fn make_iinf_box(version: u8, infes: &[Vec<u8>]) -> Vec<u8> {
     make_box(b"iinf", &payload)
 }
 
+fn infe_header(item_id: u32, flags: u32) -> Vec<u8> {
+    let version = if item_id > u16::MAX as u32 { 3 } else { 2 };
+    let mut payload = flags.to_be_bytes().to_vec();
+    payload[0] = version;
+    if version == 3 {
+        write_u32be(item_id, &mut payload);
+    } else {
+        write_u16be(item_id as u16, &mut payload);
+    }
+    write_u16be(0, &mut payload); // item_protection_index
+    payload
+}
+
 /// Build an infe box for item types like hvc1, grid, tmap, jpeg.
 pub fn make_infe_box(item_id: u32, itype: &str, flags: u32) -> Vec<u8> {
-    let mut payload = vec![
-        2u8,
-        ((flags >> 16) & 0xff) as u8,
-        ((flags >> 8) & 0xff) as u8,
-        (flags & 0xff) as u8,
-    ];
-    write_u16be(item_id as u16, &mut payload);
-    write_u16be(0, &mut payload); // item_protection_index
+    let mut payload = infe_header(item_id, flags);
     payload.extend_from_slice(itype.as_bytes());
     payload.push(0); // null terminator
     make_box(b"infe", &payload)
@@ -335,14 +342,7 @@ pub fn make_infe_box(item_id: u32, itype: &str, flags: u32) -> Vec<u8> {
 
 /// Build an infe box for mime-type items (XMP).
 pub fn make_mime_infe_box(item_id: u32, flags: u32) -> Vec<u8> {
-    let mut payload = vec![
-        2u8,
-        ((flags >> 16) & 0xff) as u8,
-        ((flags >> 8) & 0xff) as u8,
-        (flags & 0xff) as u8,
-    ];
-    write_u16be(item_id as u16, &mut payload);
-    write_u16be(0, &mut payload); // item_protection_index
+    let mut payload = infe_header(item_id, flags);
     payload.extend_from_slice(b"mime");
     payload.extend_from_slice(b"hdrgm-xmp\0");
     payload.extend_from_slice(b"application/rdf+xml\0");
@@ -350,16 +350,22 @@ pub fn make_mime_infe_box(item_id: u32, flags: u32) -> Vec<u8> {
     make_box(b"infe", &payload)
 }
 
-/// Build the iloc box (always version 1, 4-byte offsets, 4-byte lengths).
+/// Use iloc v2 for wide item IDs or counts. Parsed offsets include base_offset.
 pub fn make_iloc_box(entries: &[IlocEntry]) -> Vec<u8> {
-    // version=1, flags=0, offset_size=4, length_size=4, base_offset_size=0,
-    // index_size=0. The parsed offsets already fold any base_offset in, so
-    // writing them with base_offset_size=0 preserves the data positions
-    // while keeping the rebuilt iloc compact.
-    let mut payload = vec![1u8, 0, 0, 0, 0x44, 0x00];
-    write_u16be(entries.len() as u16, &mut payload);
+    let wide =
+        entries.len() > u16::MAX as usize || entries.iter().any(|e| e.item_id > u16::MAX as u32);
+    let mut payload = vec![if wide { 2 } else { 1 }, 0, 0, 0, 0x44, 0x00];
+    if wide {
+        write_u32be(entries.len() as u32, &mut payload);
+    } else {
+        write_u16be(entries.len() as u16, &mut payload);
+    }
     for entry in entries {
-        write_u16be(entry.item_id as u16, &mut payload);
+        if wide {
+            write_u32be(entry.item_id, &mut payload);
+        } else {
+            write_u16be(entry.item_id as u16, &mut payload);
+        }
         write_u16be(entry.construction_method, &mut payload);
         write_u16be(entry.data_reference_index, &mut payload);
         write_u16be(entry.extents.len() as u16, &mut payload);
@@ -739,7 +745,9 @@ pub fn parse_iinf(data: &[u8], box_hdr: &BoxHeader) -> Result<Vec<ItemInfo>, Str
         // packets make the width ambiguous, so retain the printable-fourcc
         // heuristic, but only after proving that the fixed tail exists inside
         // this infe box.
-        let id_width = if v >= 2 {
+        let id_width = if v == 3 {
+            4
+        } else if v == 2 {
             if p.checked_add(8).is_none_or(|needed| needed > infe_end) {
                 return Err("truncated infe item id".into());
             }
@@ -1432,6 +1440,35 @@ mod tests {
         assert_eq!(parsed[0].item_id, 1);
         assert_eq!(parsed[0].extents.len(), 1);
         assert_eq!(parsed[0].extents[0], (0, 100));
+    }
+
+    #[test]
+    fn remux_preserves_wide_image_and_xmp_ids_in_both_item_tables() {
+        let entries = [7, 0x10007, 0x10008].map(|id| IlocEntry {
+            item_id: id,
+            construction_method: 0,
+            data_reference_index: 0,
+            extents: vec![(u64::from(id), 20)],
+        });
+        let iloc = make_iloc_box(&entries);
+        let iinf = make_iinf_box(
+            0,
+            &[
+                make_infe_box(7, "hvc1", 0),
+                make_infe_box(0x10007, "grid", 1),
+                make_mime_infe_box(0x10008, 1),
+            ],
+        );
+        assert_eq!(iloc[8], 2);
+        let info = parse_iinf(&iinf, &parse_boxes(&iinf, 0, iinf.len())[0]).unwrap();
+        let locations = parse_iloc(&iloc, &parse_boxes(&iloc, 0, iloc.len())[0]).unwrap();
+        assert_eq!((info.len(), locations.len()), (3, 3));
+        for (i, entry) in entries.iter().enumerate() {
+            assert_eq!(info[i].item_id, entry.item_id);
+            assert_eq!(info[i].raw_infe[8], if i == 0 { 2 } else { 3 });
+            assert_eq!(locations[i].item_id, entry.item_id);
+            assert_eq!(locations[i].extents, entry.extents);
+        }
     }
 
     #[test]

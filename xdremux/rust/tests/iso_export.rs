@@ -1532,6 +1532,80 @@ fn sdr_grid() -> Vec<u8> {
 }
 
 #[test]
+fn oppo_remux_keeps_wide_gain_ids_addressable() {
+    use xdremux_core::{container::OppoCameraTail, exif::OppoCompat, isobmff::*, isobmff_write};
+    let scratch = Scratch::new("wide-gain");
+    let mut source = sdr_grid();
+    // Occupy the last narrow ID with the source Exif. The first new tile
+    // then needs a wide ID even though the property indices are still small.
+    let mut meta = parse_source_meta(&source).unwrap();
+    let exif = meta.items.iter_mut().find(|i| i.itype == "Exif").unwrap();
+    let last = u32::from(u16::MAX);
+    meta.iloc_entries
+        .iter_mut()
+        .find(|i| i.item_id == exif.item_id)
+        .unwrap()
+        .item_id = last;
+    meta.refs
+        .iter_mut()
+        .find(|r| r.from == exif.item_id)
+        .unwrap()
+        .from = last;
+    exif.raw_infe = make_infe_box(last, "Exif", exif.flags);
+    let infes = meta
+        .items
+        .into_iter()
+        .map(|i| i.raw_infe)
+        .collect::<Vec<_>>();
+    let parent = parse_boxes(&source, 0, source.len())
+        .into_iter()
+        .find(|b| &b.btype == b"meta")
+        .unwrap();
+    for b in parse_boxes(&source, parent.data_start + 4, parent.data_end) {
+        let bytes = match &b.btype {
+            b"iinf" => make_iinf_box(0, &infes),
+            b"iloc" => make_iloc_box(&meta.iloc_entries),
+            b"iref" => make_iref_full_box(0, &meta.refs),
+            _ => continue,
+        };
+        source[b.box_start..b.data_end].copy_from_slice(&bytes);
+    }
+    let path = scratch.0.join("wide.heic");
+    let mut params = vec![0.0f32; 36];
+    params[0] = 3.0;
+    params[33] = 4.0;
+    isobmff_write::write_lhdr_iso_output(
+        &source,
+        &[100; 64 * 48],
+        64,
+        48,
+        &params,
+        4.0,
+        OppoCompat::Off,
+        OppoCameraTail::default_for_compat(OppoCompat::Off),
+        path.to_str().unwrap(),
+    )
+    .unwrap();
+    let apple = std::fs::read(path).unwrap();
+    assert!(
+        validate_gain_map_structure(&apple)
+            .unwrap()
+            .gain_map_item_id
+            > last
+    );
+    let oppo = convert_iso_oppo(&apple, OppoCompat::On);
+    let graph = validate_gain_map_structure(&oppo).unwrap();
+    assert!(graph.gain_map_item_id > last);
+    assert!(isobmff_write::iso_heic_is_oppo_ready(&oppo));
+    let parsed = parse_source_meta(&oppo).unwrap();
+    assert_eq!(parsed.ipma_flags, 1 << 24);
+    for id in graph.tile_item_ids {
+        assert!(id > last);
+        assert!(!any_payload(&oppo, &parsed, id).is_empty());
+    }
+}
+
+#[test]
 fn same_gain_parameters_do_not_flatten_rgb_gain_pixels() {
     use xdremux_core::{
         container::OppoCameraTail, exif::OppoCompat, isobmff, isobmff_write, jpeg_export,
