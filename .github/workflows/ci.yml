@@ -161,3 +161,22 @@ jobs:
 
       - name: Run Flutter tests
         run: flutter test
+
+  diagnostics:
+    needs: [rust, flutter]
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Summarize failed and cancelled jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/release/ci_summary.py "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
