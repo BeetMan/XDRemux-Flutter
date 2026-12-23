@@ -226,10 +226,6 @@ pub fn inject_semantic_mattes_with(
     let d_ipco = new_ipco.len() as i64 - ipco.size as i64;
 
     // ---- 5. ipma rebuild --------------------------------------------------
-    // Serialize ver0/flags0 (u16 ids, 1-byte assocs). New entries: ispe,
-    // pixi, auxC(essential), hvcC(essential) — mirrors the native matte.
-    let ipma_ver = data[ipma.data_start];
-    let mut ipma_flags = data[ipma.data_start + 3];
     let mut entries = parsed.ipma_entries.clone();
     for (i, &id) in matte_ids.iter().enumerate() {
         let (ispe, hvcc) = if i == person_at {
@@ -247,22 +243,7 @@ pub fn inject_semantic_mattes_with(
             ],
         });
     }
-    // 1-byte associations cap the property index at 127; upgrade to 2-byte
-    // associations when the new auxC indexes exceed that.
-    let wide_index = auxc_idxs.iter().any(|i| *i > 127)
-        || person_props.is_some_and(|(ispe, hvcc)| ispe > 127 || hvcc > 127);
-    if wide_index {
-        ipma_flags |= 2;
-    }
-    let mut new_ipma_payload: Vec<u8> = vec![ipma_ver, 0, 0, ipma_flags];
-    new_ipma_payload.extend_from_slice(&(entries.len() as u32).to_be_bytes());
-    for e in &entries {
-        new_ipma_payload.extend_from_slice(&isobmff::make_ipma_entry(
-            e.item_id,
-            &e.associations,
-            ipma_flags as u32,
-        ));
-    }
+    let new_ipma_payload = isobmff::make_ipma_payload(parsed.ipma_flags, entries.iter());
     let new_ipma = make_box(b"ipma", &new_ipma_payload);
     let new_iprp: Vec<u8> = {
         // keep original iprp children order, swap ipco/ipma

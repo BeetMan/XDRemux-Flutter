@@ -73,6 +73,7 @@ pub struct PropertyInfo {
 pub struct ParsedMeta {
     pub iloc_entries: Vec<IlocEntry>,
     pub ipma_entries: Vec<IpmaEntry>,
+    /// FullBox header: version in the high byte, flags in the low 24 bits.
     pub ipma_flags: u32,
     pub items: Vec<ItemInfo>,
     pub refs: Vec<IrefEntry>,
@@ -412,18 +413,43 @@ pub fn make_iref_full_box(version: u8, refs: &[IrefEntry]) -> Vec<u8> {
     make_box(b"iref", &payload)
 }
 
-/// Build a single ipma entry.
-pub fn make_ipma_entry(item_id: u32, assocs: &[(u32, bool)], flags: u32) -> Vec<u8> {
-    let use_large = (flags & 1) != 0;
+/// Preserve the source widths and widen only the field that needs it.
+/// Version selects the item ID width. Flag bit 0 selects the index width.
+pub(crate) fn make_ipma_payload<'a>(
+    mut header: u32,
+    entries: impl Iterator<Item = &'a IpmaEntry> + Clone,
+) -> Vec<u8> {
+    let mut count = 0;
+    for entry in entries.clone() {
+        count += 1;
+        if entry.item_id > u16::MAX as u32 && header >> 24 == 0 {
+            header |= 1 << 24;
+        }
+        if entry.associations.iter().any(|&(index, _)| index > 127) {
+            header |= 1;
+        }
+    }
+    let mut payload = Vec::new();
+    write_u32be(header, &mut payload);
+    write_u32be(count, &mut payload);
+    for entry in entries {
+        payload.extend(make_ipma_entry(entry.item_id, &entry.associations, header));
+    }
+    payload
+}
+
+/// Build a single ipma entry using the box's packed version and flags.
+pub fn make_ipma_entry(item_id: u32, assocs: &[(u32, bool)], header: u32) -> Vec<u8> {
+    let wide_indices = (header & 1) != 0;
     let mut out = Vec::new();
-    if use_large {
+    if header >> 24 != 0 {
         write_u32be(item_id, &mut out);
     } else {
         write_u16be(item_id as u16, &mut out);
     }
     out.push(assocs.len() as u8);
     for &(index, essential) in assocs {
-        if use_large {
+        if wide_indices {
             let val = if essential {
                 0x8000 | (index as u16)
             } else {
@@ -791,7 +817,7 @@ pub fn parse_pitm(data: &[u8], box_hdr: &BoxHeader) -> u32 {
     parse_pitm_checked(data, box_hdr).unwrap_or(0)
 }
 
-/// Parse an ipma box, rejecting entries that extend beyond the box payload.
+/// Read the packed FullBox version and flags, then the bounded ipma entries.
 pub fn parse_ipma_checked(
     data: &[u8],
     box_hdr: &BoxHeader,
@@ -805,19 +831,19 @@ pub fn parse_ipma_checked(
         return Err("truncated ipma header".into());
     }
     let version_and_flags = read_u32be(data, box_hdr.data_start);
-    let flags = version_and_flags & 0x00ff_ffff;
-    let use_large = (flags & 1) != 0;
+    let wide_ids = version_and_flags >> 24 != 0;
+    let wide_indices = (version_and_flags & 1) != 0;
     let count = read_u32be(data, box_hdr.data_start + 4) as usize;
 
     let mut pos = box_hdr.data_start + 8;
     let mut entries = Vec::with_capacity(count.min(4096));
 
     for _ in 0..count {
-        let id_len = if use_large { 4 } else { 2 };
+        let id_len = if wide_ids { 4 } else { 2 };
         if pos.checked_add(id_len).is_none_or(|needed| needed > end) {
             return Err("truncated ipma item id".into());
         }
-        let item_id = if use_large {
+        let item_id = if wide_ids {
             read_u32be(data, pos)
         } else {
             read_u16be(data, pos) as u32
@@ -830,7 +856,7 @@ pub fn parse_ipma_checked(
         let assoc_count = data[pos] as usize;
         pos += 1;
 
-        let association_width = if use_large { 2 } else { 1 };
+        let association_width = if wide_indices { 2 } else { 1 };
         let association_bytes = assoc_count
             .checked_mul(association_width)
             .ok_or("ipma association size overflow")?;
@@ -843,7 +869,7 @@ pub fn parse_ipma_checked(
 
         let mut associations = Vec::with_capacity(assoc_count);
         for _ in 0..assoc_count {
-            if use_large {
+            if wide_indices {
                 let raw = read_u16be(data, pos);
                 pos += 2;
                 let essential = (raw & 0x8000) != 0;
@@ -864,10 +890,10 @@ pub fn parse_ipma_checked(
         });
     }
 
-    Ok((flags, entries))
+    Ok((version_and_flags, entries))
 }
 
-/// Parse ipma box. Returns (flags, entries).
+/// Parse ipma box. Returns (packed version and flags, entries).
 ///
 /// This legacy infallible wrapper is kept for diagnostic/debug paths.  Strict
 /// container readers use [`parse_ipma_checked`] so malformed input is an error
@@ -1396,11 +1422,45 @@ mod tests {
     }
 
     #[test]
-    fn ipma_entry_roundtrip() {
-        let assocs = vec![(1, true), (2, false)];
-        let entry = make_ipma_entry(1, &assocs, 0);
-        // 16-bit item_id (2 bytes) + count(1) + 2 associations * 1 byte each
-        assert!(entry.len() > 4);
+    fn ipma_preserves_independent_id_and_property_widths() {
+        // Real byte layouts, including a nonessential index with bit 7 set.
+        for (header, id, index, raw) in [
+            (0, 7, 127, &[0, 7, 2, 127, 0x81][..]),
+            (1, 7, 128, &[0, 7, 2, 0, 128, 128, 1][..]),
+            (0x0100_0000, 65537, 127, &[0, 1, 0, 1, 2, 127, 0x81][..]),
+            (
+                0x0100_0001,
+                65537,
+                128,
+                &[0, 1, 0, 1, 2, 0, 128, 128, 1][..],
+            ),
+        ] {
+            let entry = IpmaEntry {
+                item_id: id,
+                associations: vec![(index, false), (1, true)],
+            };
+            let payload = make_ipma_payload(0, std::iter::once(&entry));
+            assert_eq!(read_u32be(&payload, 0), header);
+            assert_eq!(&payload[8..], raw);
+            let bytes = make_box(b"ipma", &payload);
+            let boxes = parse_boxes(&bytes, 0, bytes.len());
+            assert_eq!(
+                parse_ipma_checked(&bytes, &boxes[0]).unwrap(),
+                (header, vec![entry])
+            );
+            assert!(parse_ipma_checked(&bytes[..bytes.len() - 1], &boxes[0]).is_err());
+        }
+    }
+
+    #[test]
+    fn ipma_retains_wide_source_layout_for_small_ids() {
+        let entry = IpmaEntry {
+            item_id: 1,
+            associations: vec![(1, true)],
+        };
+        let bytes = make_ipma_payload(0x0100_0000, std::iter::once(&entry));
+        assert_eq!(&bytes[..4], &[1, 0, 0, 0]);
+        assert_eq!(&bytes[8..], &[0, 0, 0, 1, 1, 0x81]);
     }
 
     #[test]

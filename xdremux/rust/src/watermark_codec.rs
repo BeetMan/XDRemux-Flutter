@@ -91,7 +91,7 @@ pub fn strip_existing_gain_map_graph(source: &[u8]) -> Result<Vec<u8>, String> {
         .filter(|entry| keep_item(entry.item_id))
         .cloned()
         .collect();
-    let ipma = make_ipma_box(source, &meta, &ipma_entries, parsed.ipma_flags)?;
+    let ipma = make_ipma_box(&ipma_entries, parsed.ipma_flags);
     let properties: Vec<Vec<u8>> = parsed
         .props
         .iter()
@@ -670,7 +670,7 @@ fn relabel_primary_id(data: &[u8], old_id: u32, new_id: u32) -> Result<Vec<u8>, 
             associations: entry.associations.clone(),
         })
         .collect::<Vec<_>>();
-    let ipma = make_ipma_box(data, &meta, &ipma_entries, parsed.ipma_flags)?;
+    let ipma = make_ipma_box(&ipma_entries, parsed.ipma_flags);
     let properties: Vec<Vec<u8>> = parsed
         .props
         .iter()
@@ -860,7 +860,7 @@ fn rewrite_primary_grid_in_place(
         .map(|property| property.raw.clone())
         .collect();
     properties[hvcc_index.saturating_sub(1) as usize] = isobmff::make_box(b"hvcC", &hvcc);
-    let ipma = make_ipma_box(source, &meta, &parsed.ipma_entries, parsed.ipma_flags)?;
+    let ipma = make_ipma_box(&parsed.ipma_entries, parsed.ipma_flags);
     let iprp = make_iprp_box(&properties, &ipma);
     let iinf_box = find_meta_child(source, &meta, b"iinf")?;
     let iinf = source[iinf_box.box_start..iinf_box.data_end].to_vec();
@@ -1188,7 +1188,7 @@ fn rewrite_primary_grid(
         item_id: grid_id,
         associations: grid_template,
     });
-    let ipma = make_ipma_box(source, &meta, &ipma_entries, parsed.ipma_flags)?;
+    let ipma = make_ipma_box(&ipma_entries, parsed.ipma_flags);
     let iprp = make_iprp_box(&properties, &ipma);
 
     let idat_box = find_meta_child(source, &meta, b"idat")?;
@@ -1327,33 +1327,8 @@ fn find_meta_child<'a>(
         .ok_or_else(|| format!("meta child {} missing", String::from_utf8_lossy(kind)))
 }
 
-fn make_ipma_box(
-    source: &[u8],
-    meta: &BoxHeader,
-    entries: &[IpmaEntry],
-    flags: u32,
-) -> Result<Vec<u8>, String> {
-    let iprp = find_meta_child(source, meta, b"iprp")?;
-    let ipma = isobmff::parse_boxes(source, iprp.data_start, iprp.data_end)
-        .into_iter()
-        .find(|box_| &box_.btype == b"ipma")
-        .ok_or("ipma missing")?;
-    let version = source[ipma.data_start];
-    let mut payload = vec![
-        version,
-        ((flags >> 16) & 0xff) as u8,
-        ((flags >> 8) & 0xff) as u8,
-        (flags & 0xff) as u8,
-    ];
-    isobmff::write_u32be(entries.len() as u32, &mut payload);
-    for entry in entries {
-        payload.extend_from_slice(&isobmff::make_ipma_entry(
-            entry.item_id,
-            &entry.associations,
-            flags,
-        ));
-    }
-    Ok(isobmff::make_box(b"ipma", &payload))
+fn make_ipma_box(entries: &[IpmaEntry], header: u32) -> Vec<u8> {
+    isobmff::make_box(b"ipma", &isobmff::make_ipma_payload(header, entries.iter()))
 }
 
 fn make_iprp_box(properties: &[Vec<u8>], ipma: &[u8]) -> Vec<u8> {

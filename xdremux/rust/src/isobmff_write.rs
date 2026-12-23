@@ -12,7 +12,7 @@
 use crate::container::OppoCameraTail;
 use crate::exif::{self, ExifOrientation, OppoCompat};
 use crate::isobmff::{
-    self, BoxHeader, IlocEntry, IrefEntry, AUX_C_BOX, COLR_BT2020_PQ_BOX, COLR_SRGB_BOX,
+    self, BoxHeader, IlocEntry, IpmaEntry, IrefEntry, AUX_C_BOX, COLR_BT2020_PQ_BOX, COLR_SRGB_BOX,
     COLR_UNSPECIFIED_BT601_BOX, DINF_BOX, PIXI_RGB10_BOX, PIXI_RGB8_BOX,
 };
 
@@ -1137,7 +1137,6 @@ struct ParsedSource {
     props: Vec<crate::isobmff::PropertyInfo>,
     ipma_entries: Vec<crate::isobmff::IpmaEntry>,
     ipma_flags: u32,
-    ipma_box: BoxHeader,
     ipco_box_raw: Option<BoxHeader>,
     #[allow(dead_code)]
     ipma_data: Vec<BoxHeader>,
@@ -1193,7 +1192,6 @@ fn parse_source_structure(
             props,
             ipma_entries,
             ipma_flags,
-            ipma_box,
             ipco_box_raw,
             ipma_data,
             refs,
@@ -1682,15 +1680,7 @@ fn assemble_bytes(
     // associations to match Python reference (Apple ImageIO requirement).
     let colr_prof = first_colr_idx.unwrap_or(1);
     let irot_pick = primary_irot_idx.unwrap_or(irot_i);
-    let source_ipma_count = parsed
-        .ipma_entries
-        .iter()
-        .filter(|entry| !replaced.is_removed(entry.item_id))
-        .count();
-    let mut ipma_body = Vec::new();
-    let total_entries = source_ipma_count + cfg.tile_payloads.len() + 2;
-    isobmff::write_u32be(total_entries as u32, &mut ipma_body);
-
+    let mut ipma_entries = Vec::with_capacity(parsed.ipma_entries.len() + cfg.tile_ids.len() + 2);
     // Retained items keep every association in its source order, the primary
     // included; only its colour, clli and rotation additions are appended.
     let mut primary_assocs: Vec<(u32, bool)> = Vec::new();
@@ -1721,11 +1711,10 @@ fn assemble_bytes(
             }
             primary_assocs = assocs.clone();
         }
-        ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-            entry.item_id,
-            &assocs,
-            parsed.ipma_flags,
-        ));
+        ipma_entries.push(IpmaEntry {
+            item_id: entry.item_id,
+            associations: assocs,
+        });
     }
 
     // Transform chain of the new gain grid and tmap. A reader applies an
@@ -1790,15 +1779,14 @@ fn assemble_bytes(
     // Gain tiles (hvc1 items): hvcC(e) + ispe(e) + a colour box matching the
     // Swift/ImageIO reference (BT.601 nclx for OPPO RGB gain maps).
     for tid in &cfg.tile_ids {
-        ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-            *tid,
-            &[
+        ipma_entries.push(IpmaEntry {
+            item_id: *tid,
+            associations: vec![
                 (gm_tile_ispe_i, true),
                 (gain_tile_colr_i, true),
                 (gm_hvcc_i, true),
             ],
-            parsed.ipma_flags,
-        ));
+        });
     }
     // Gain grid: ispe(grid)(e) + colr(e) + pixi(e) + the transform chain,
     // matching the Python/Swift reference for a rotation-only source. (No
@@ -1810,11 +1798,10 @@ fn assemble_bytes(
         (gain_pixi_i, true),
     ];
     gain_grid_assocs.extend_from_slice(&gain_transform);
-    ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-        cfg.gain_grid_id,
-        &gain_grid_assocs,
-        parsed.ipma_flags,
-    ));
+    ipma_entries.push(IpmaEntry {
+        item_id: cfg.gain_grid_id,
+        associations: gain_grid_assocs,
+    });
     // tmap: PQ colr(e) + pixi10(e) + ispe(e) + tmap clli + the transform
     // chain (or zero-turn `irot` when `tmap` already uses presentation dims).
     let mut tmap_assocs = vec![
@@ -1830,15 +1817,11 @@ fn assemble_bytes(
     } else {
         tmap_assocs.extend_from_slice(&gain_transform);
     }
-    ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-        cfg.tmap_id,
-        &tmap_assocs,
-        parsed.ipma_flags,
-    ));
-
-    let ipma_header = &source_data[parsed.ipma_box.data_start..parsed.ipma_box.data_start + 4]; // version+flags only
-    let mut ipma_full = ipma_header.to_vec();
-    ipma_full.extend_from_slice(&ipma_body);
+    ipma_entries.push(IpmaEntry {
+        item_id: cfg.tmap_id,
+        associations: tmap_assocs,
+    });
+    let ipma_full = isobmff::make_ipma_payload(parsed.ipma_flags, ipma_entries.iter());
 
     // Build iinf
     let mut infes: Vec<Vec<u8>> = parsed
@@ -3979,6 +3962,23 @@ mod tests {
                 .any(|reference| reference.rtype == "auxl" && reference.from == AUX),
             "the auxiliary image keeps its link"
         );
+    }
+
+    #[test]
+    fn ipma_widens_properties_when_new_gain_map_crosses_index_127() {
+        let padding = isobmff::make_box(b"free", &[]).repeat(124);
+        let written = graph_fixture::write_graph_output_with_properties(
+            &[image("hvc1", 32, false, vec![])],
+            &padding,
+            OppoCompat::On,
+        );
+        let meta = closed_graph(&written);
+        assert_eq!(meta.ipma_flags, 1);
+        let (_, gain) = isobmff::primary_tone_map(&meta).unwrap();
+        let pixi = associated_property(&meta, gain, "pixi");
+        assert!(pixi.index > 127);
+        assert_eq!(pixi.raw, PIXI_RGB8_BOX);
+        crate::iso_validate::validate_gain_map_structure(&written).unwrap();
     }
 
     #[test]

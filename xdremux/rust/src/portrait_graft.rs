@@ -915,37 +915,11 @@ fn build_ipma_filtered(
 }
 
 fn build_ipma(std_meta: &ParsedMeta, extra: &[IpmaEntry]) -> Vec<u8> {
-    build_ipma_entries(std_meta, &std_meta.ipma_entries.clone(), extra)
+    build_ipma_entries(std_meta, &std_meta.ipma_entries, extra)
 }
 
 fn build_ipma_entries(std_meta: &ParsedMeta, base: &[IpmaEntry], extra: &[IpmaEntry]) -> Vec<u8> {
-    // Keep the source ipma version/flags; rebuild all entries (16-bit ids).
-    let version = if std_meta.ipma_flags & 0x1 != 0 { 1 } else { 0 };
-    let flags = std_meta.ipma_flags & !0x1;
-    let entries: Vec<&IpmaEntry> = base.iter().chain(extra.iter()).collect();
-    let mut payload = vec![
-        version,
-        ((flags >> 16) & 0xff) as u8,
-        ((flags >> 8) & 0xff) as u8,
-        (flags & 0xff) as u8,
-    ];
-    isobmff::write_u32be(entries.len() as u32, &mut payload); // placeholder count for v1
-    if version == 0 {
-        payload.truncate(4);
-        isobmff::write_u32be(entries.len() as u32, &mut payload);
-    }
-    for entry in entries {
-        isobmff::write_u16be(entry.item_id as u16, &mut payload);
-        payload.push(entry.associations.len() as u8);
-        for (idx, essential) in &entry.associations {
-            let mut byte = (*idx as u8) & 0x7f;
-            if *essential {
-                byte |= 0x80;
-            }
-            payload.push(byte);
-        }
-    }
-    payload
+    isobmff::make_ipma_payload(std_meta.ipma_flags, base.iter().chain(extra))
 }
 
 /// Debug/bisect: rebuild the file's meta with zero additions and verify the
