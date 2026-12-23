@@ -27,10 +27,12 @@ struct Categorize: AsyncParsableCommand {
         let scan: OrganizeScan
         let root = URL(fileURLWithPath: output).standardizedFileURL
         let sources = inputs.map { URL(fileURLWithPath: $0).standardizedFileURL }
-        let inPlace = sources.contains { $0.path == root.path }
-        let excluded = inPlace ? Set(["静态照片", "实况照片"].map {
-            root.appendingPathComponent($0, isDirectory: true)
-        }) : []
+        let inPlace = sources.first { DefaultConversionFileSystem().sameFile($0, root) }
+        let excluded = inPlace.map { input in
+            Set(["静态照片", "实况照片", "Still Photos", "Live Photos"].map {
+                input.appendingPathComponent($0, isDirectory: true)
+            })
+        } ?? []
         do {
             scan = try await engine.organizePlan(
                 inputs: sources, output: root,

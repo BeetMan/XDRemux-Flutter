@@ -71,10 +71,14 @@ class Categorize(unittest.TestCase):
         if (self.src / "export").exists():
             report = self.report("input", "-o", "input/export", "-r")
             self.assertEqual(report["copied"], 1)
-        (self.src / "静态照片").mkdir()
-        (self.src / "静态照片/previous.jpg").write_bytes(b"KEEP")
+        categories = ["静态照片", "实况照片", "Still Photos", "Live Photos"]
+        for folder in categories:
+            (self.src / folder).mkdir()
+            (self.src / folder / "previous.jpg").write_bytes(b"KEEP")
         preview = self.report("input", "-o", "input", "-r", "--dry-run")
-        self.assertFalse(any(Path(r["source"]).resolve().parent == (self.src / "静态照片").resolve() for r in preview["items"]))
+        for row in preview["items"]:
+            source = Path(row["source"]).resolve().relative_to(self.src.resolve())
+            self.assertNotIn(source.parts[0], categories)
 
     def test_unreadable_subdirectory_is_reported_without_losing_siblings(self):
         (self.src / "a.jpg").write_bytes(b"source")
