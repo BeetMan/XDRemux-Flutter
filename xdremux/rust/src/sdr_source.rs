@@ -82,11 +82,10 @@ fn relax_descriptive_essential(data: &[u8]) -> Vec<u8> {
         return data.to_vec();
     };
     let iprp_kids = crate::isobmff::parse_boxes(&out, iprp.data_start, iprp.data_end);
-    let Some(ipma) = iprp_kids.iter().find(|b| &b.btype == b"ipma") else {
-        return data.to_vec();
-    };
-    if !clear_essential_bits(&mut out, ipma.data_start, ipma.data_end, &indexes) {
-        return data.to_vec();
+    for ipma in iprp_kids.iter().filter(|b| &b.btype == b"ipma") {
+        if !clear_essential_bits(&mut out, ipma.data_start, ipma.data_end, &indexes) {
+            return data.to_vec();
+        }
     }
     out
 }

@@ -1180,12 +1180,7 @@ fn parse_source_structure(
     let props = isobmff::parse_iprp_properties(source_data, iprp)?;
 
     let ipma_data = isobmff::parse_boxes(source_data, iprp.data_start, iprp.data_end);
-    let ipma_box = ipma_data
-        .iter()
-        .find(|b| &b.btype == b"ipma")
-        .ok_or("ipma missing")?
-        .clone();
-    let (ipma_flags, ipma_entries) = isobmff::parse_ipma_checked(source_data, &ipma_box)?;
+    let (ipma_flags, ipma_entries) = isobmff::parse_ipma_boxes(source_data, &ipma_data)?;
 
     let (iref_version, refs) = if let Some(iref) = &iref_opt {
         isobmff::parse_iref_checked(source_data, iref)?

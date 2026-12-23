@@ -1689,10 +1689,10 @@ fn styles_admission_accepts_tile_properties_in_a_second_ipma() {
     let props = parse_boxes(&bytes, iprp.data_start, iprp.data_end);
     let ipma = props.iter().find(|b| &b.btype == b"ipma").unwrap();
 
-    // Grid in v0 with 7-bit indices, coded tile in v1 with 15-bit indices.
+    // Grid in v0 with 15-bit indices, coded tile in v1 with 7-bit indices.
     let mut split = Vec::new();
     for (i, entry) in parsed.ipma_entries.iter().enumerate() {
-        let header = (i as u32) << 24 | (i as u32);
+        let header = [1u32, 0x0100_0000][i];
         let mut body = header.to_be_bytes().to_vec();
         body.extend_from_slice(&1u32.to_be_bytes());
         body.extend(make_ipma_entry(entry.item_id, &entry.associations, header));
@@ -1710,6 +1710,9 @@ fn styles_admission_accepts_tile_properties_in_a_second_ipma() {
     }
     let iloc = iloc_box(&bytes);
     bytes[iloc.box_start..iloc.data_end].copy_from_slice(&make_iloc_box(&parsed.iloc_entries));
+    let split = parse_source_meta(&bytes).unwrap();
+    assert_eq!(split.ipma_flags, 0x0100_0001);
+    assert_eq!(split.ipma_entries, parsed.ipma_entries);
     check_sdr_grid_styles("grid-split-ipma", &bytes);
 }
 

@@ -893,6 +893,23 @@ pub fn parse_ipma_checked(
     Ok((version_and_flags, entries))
 }
 
+/// An iprp can split items across several ipma boxes with different
+/// widths. Rewriters emit one box, retaining the widest source fields.
+pub(crate) fn parse_ipma_boxes(
+    data: &[u8],
+    children: &[BoxHeader],
+) -> Result<(u32, Vec<IpmaEntry>), String> {
+    let mut boxes = children.iter().filter(|b| &b.btype == b"ipma");
+    let (mut header, mut entries) =
+        parse_ipma_checked(data, boxes.next().ok_or("ipma not found in iprp")?)?;
+    for b in boxes {
+        let (other, items) = parse_ipma_checked(data, b)?;
+        header = ((header >> 24).max(other >> 24) << 24) | ((header | other) & 0x00ff_ffff);
+        entries.extend(items);
+    }
+    Ok((header, entries))
+}
+
 /// Parse ipma box. Returns (packed version and flags, entries).
 ///
 /// This legacy infallible wrapper is kept for diagnostic/debug paths.  Strict
@@ -1047,11 +1064,7 @@ pub fn parse_source_meta(data: &[u8]) -> Result<ParsedMeta, String> {
     .first()
     .ok_or("truncated iinf version")?;
     let ipma_data = parse_boxes(data, iprp_box.data_start, iprp_box.data_end);
-    let ipma_box = ipma_data
-        .iter()
-        .find(|b| &b.btype == b"ipma")
-        .ok_or("ipma not found in iprp")?;
-    let (ipma_flags, ipma_entries) = parse_ipma_checked(data, ipma_box)?;
+    let (ipma_flags, ipma_entries) = parse_ipma_boxes(data, &ipma_data)?;
     let props = parse_iprp_properties(data, iprp_box)?;
     let (_iref_version, refs) = if let Some(iref) = iref_box {
         parse_iref_checked(data, iref)?
