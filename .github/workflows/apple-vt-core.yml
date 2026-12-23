@@ -18,6 +18,7 @@ on:
       - 'xdremux/rust/src/hevc/vt.rs'
       - 'xdremux/rust/src/vt_hevc.c'
       - '.github/workflows/apple-vt-core.yml'
+      - 'tools/apple/check_vt_core.sh'
   workflow_dispatch:
 
 permissions:
@@ -64,17 +65,8 @@ jobs:
           command -v ffmpeg
           cargo test -p xdremux-core --test iso_export iso_oppo_p3_reconstructs_colour -- --ignored --exact
 
-      # Store builds must not contain the static encoder at all; the release
-      # scripts grep the shipped binaries for its name.
-      - name: VideoToolbox-only library has no trace of the static encoder
+      - name: Check VideoToolbox-only library for encoder symbols and strings
         run: |
           set -euo pipefail
           cargo build -p xdremux-core --release --lib
-          lib=target/release/libxdremux_core.a
-          count="$(strings -a "$lib" | grep -ci x265 || true)"
-          echo "x265 strings: $count"
-          test "$count" -eq 0
-          if nm "$lib" 2>/dev/null | grep -q 'x265_'; then
-            echo "x265_ symbols present" >&2
-            exit 1
-          fi
+          tools/apple/check_vt_core.sh target/release/libxdremux_core.a
