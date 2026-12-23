@@ -815,32 +815,49 @@ fn bilinear_chroma_sample(
     s00 * (1.0 - fx) * (1.0 - fy) + s01 * fx * (1.0 - fy) + s10 * (1.0 - fx) * fy + s11 * fx * fy
 }
 
-fn planar_to_components(image: &PlanarImage) -> Result<ComponentImage, String> {
-    let monochrome = image.chroma_format == 0;
-    validate_color_for_static_jpeg(&image.color, monochrome)?;
+fn matrix_weights(matrix: u16) -> Result<(f32, f32), String> {
+    match matrix {
+        1 => Ok((0.2126, 0.0722)),
+        5 | 6 => Ok((0.299, 0.114)),
+        9 => Ok((0.2627, 0.0593)),
+        other => Err(format!("unsupported YCbCr matrix coefficient {other}")),
+    }
+}
+
+fn ycbcr_to_rgb((kr, kb): (f32, f32), y: f32, cb: f32, cr: f32) -> [f32; 3] {
+    let red = y + 2.0 * (1.0 - kr) * cr;
+    let blue = y + 2.0 * (1.0 - kb) * cb;
+    let green = (y - kr * red - kb * blue) / (1.0 - kr - kb);
+    [red, green, blue]
+}
+
+pub(crate) fn gain_444_converter(color: Nclx) -> Result<impl Fn(u8, u8, u8) -> [u16; 3], String> {
+    let weights = (color.matrix != 0)
+        .then(|| matrix_weights(color.matrix))
+        .transpose()?;
+    Ok(move |y, u, v| {
+        let code =
+            |value: u8, chroma| component_value(f32::from(value), 8, color.full_range, chroma);
+        let rgb = match weights {
+            Some(w) => ycbcr_to_rgb(w, code(y, false), code(u, true), code(v, true)),
+            None => [code(v, false), code(y, false), code(u, false)],
+        };
+        rgb.map(|value| u16::from(clip_u8(value)))
+    })
+}
+
+pub(crate) fn gain_444_color(meta: &ParsedMeta, gain_id: u32, tile_id: u32, vui: Nclx) -> Nclx {
+    let tile = resolve_nclx(colr_facts(meta, tile_id).0, Some(vui));
+    if gain_id == tile_id {
+        tile
+    } else {
+        resolve_nclx(colr_facts(meta, gain_id).0, Some(tile))
+    }
+}
+
+fn planar_rgb<T>(image: &PlanarImage, encode: impl Fn(f32) -> T) -> Result<Vec<T>, String> {
     let width = image.width as usize;
     let height = image.height as usize;
-    if monochrome {
-        let mut pixels = Vec::with_capacity(width * height);
-        for &sample in &image.y {
-            let normalized = component_value(
-                f32::from(sample),
-                image.bit_depth_luma,
-                image.color.nclx.full_range,
-                false,
-            );
-            pixels.push(clip_u8(normalized));
-        }
-        return Ok(ComponentImage {
-            width: image.width,
-            height: image.height,
-            channels: 1,
-            pixels,
-            icc_profile: image.color.icc_profile.clone(),
-            nclx: image.color.nclx,
-        });
-    }
-
     let matrix = image.color.nclx.matrix;
     let full_range = image.color.nclx.full_range;
     let mut pixels = Vec::with_capacity(width * height * 3);
@@ -854,7 +871,7 @@ fn planar_to_components(image: &PlanarImage) -> Result<ComponentImage, String> {
                     .get(index)
                     .copied()
                     .ok_or("RGB planar sample missing")?;
-                pixels.push(clip_u8(component_value(
+                pixels.push(encode(component_value(
                     f32::from(sample),
                     image.bit_depth_luma,
                     full_range,
@@ -863,13 +880,7 @@ fn planar_to_components(image: &PlanarImage) -> Result<ComponentImage, String> {
             }
         }
     } else {
-        let (kr, kb) = match matrix {
-            1 => (0.2126f32, 0.0722f32),
-            5 | 6 => (0.299, 0.114),
-            9 => (0.2627, 0.0593),
-            other => return Err(format!("unsupported YCbCr matrix coefficient {other}")),
-        };
-        let kg = 1.0 - kr - kb;
+        let weights = matrix_weights(matrix)?;
         let chroma_width = width.div_ceil(2);
         let chroma_height = height.div_ceil(2);
         let (chroma_offset_x, chroma_offset_y) =
@@ -903,15 +914,18 @@ fn planar_to_components(image: &PlanarImage) -> Result<ComponentImage, String> {
                 );
                 let cb = component_value(cb_code, image.bit_depth_chroma, full_range, true);
                 let cr = component_value(cr_code, image.bit_depth_chroma, full_range, true);
-                let red = yy + 2.0 * (1.0 - kr) * cr;
-                let blue = yy + 2.0 * (1.0 - kb) * cb;
-                let green = (yy - kr * red - kb * blue) / kg;
-                pixels.push(clip_u8(red));
-                pixels.push(clip_u8(green));
-                pixels.push(clip_u8(blue));
+                pixels.extend(ycbcr_to_rgb(weights, yy, cb, cr).map(&encode));
             }
         }
     }
+    Ok(pixels)
+}
+
+fn planar_to_components(image: &PlanarImage) -> Result<ComponentImage, String> {
+    if image.chroma_format == 0 {
+        return Ok(planar_mono_luma8(image));
+    }
+    let pixels = planar_rgb(image, clip_u8)?;
     Ok(ComponentImage {
         width: image.width,
         height: image.height,
@@ -951,6 +965,57 @@ pub(crate) fn declares_rgb_gain(meta: &ParsedMeta, item_id: u32) -> bool {
     isobmff::item_property(meta, item_id, "pixi").is_some_and(|p| p.raw.get(12) == Some(&3))
 }
 
+impl PlanarImage {
+    fn neutral_chroma(&self) -> bool {
+        self.color.nclx.matrix != 0
+            && self
+                .u
+                .iter()
+                .chain(&self.v)
+                .all(|&v| v == 1 << (self.bit_depth_chroma - 1))
+    }
+
+    /// Styles evaluates gain codes at their native precision, including RGB
+    /// pixels with a single shared set of ISO parameters.
+    pub(crate) fn rgb_gain_map(
+        &self,
+        iso: &crate::iso21496::IsoMeta,
+    ) -> Result<crate::linear_thumbnail::OwnedGainMap, String> {
+        if self.chroma_format != 1 {
+            return Err("expected a 4:2:0 RGB gain map".into());
+        }
+        let depth = self.bit_depth_luma;
+        let max = ((1u32 << depth) - 1) as f32;
+        let encode = |value: f32| (value * max).round().clamp(0.0, max) as u16;
+        let (channels, samples) = if iso.channel_count == 1 && self.neutral_chroma() {
+            (
+                1,
+                self.y
+                    .iter()
+                    .map(|&y| {
+                        encode(component_value(
+                            f32::from(y),
+                            depth,
+                            self.color.nclx.full_range,
+                            false,
+                        ))
+                    })
+                    .collect(),
+            )
+        } else {
+            (3, planar_rgb(self, encode)?)
+        };
+        crate::linear_thumbnail::OwnedGainMap::from_iso_meta(
+            samples,
+            self.width,
+            self.height,
+            channels,
+            depth,
+            iso,
+        )
+    }
+}
+
 pub(crate) fn decode_gain_components8(
     data: &[u8],
     meta: &ParsedMeta,
@@ -963,12 +1028,7 @@ pub(crate) fn decode_gain_components8(
         // preserves exactly the same Y codes with neutral chroma.
         1 if !declares_rgb_gain(meta, item_id)
             || planar.chroma_format == 0
-            || (planar.color.nclx.matrix != 0
-                && planar
-                    .u
-                    .iter()
-                    .chain(&planar.v)
-                    .all(|&v| v == 1 << (planar.bit_depth_chroma - 1))) =>
+            || planar.neutral_chroma() =>
         {
             Ok(planar_mono_luma8(&planar))
         }
@@ -999,6 +1059,7 @@ pub(crate) fn decode_item_components8(
     item_id: u32,
 ) -> Result<ComponentImage, String> {
     let planar = decode_item_planar(data, meta, item_id)?;
+    validate_color_for_static_jpeg(&planar.color, planar.chroma_format == 0)?;
     planar_to_components(&planar)
 }
 
@@ -1166,6 +1227,62 @@ mod tests {
         // directions inside the first four chroma samples.
         assert!((sample(1, 1, 1) - 2.75).abs() < 1e-6);
         assert!(super::chroma_sample_offsets(6).is_err());
+    }
+
+    #[test]
+    fn rgb_gain_420_uses_native_depth_and_bt2020_without_sdr_jpeg_limits() {
+        use super::*;
+        let iso = crate::iso21496::build_iso_metadata(4.0);
+        for (depth, expected) in [
+            (8, [215, 100, 68]),
+            (10, [864, 399, 273]),
+            (12, [3459, 1598, 1094]),
+        ] {
+            let shift = depth - 8;
+            let image = PlanarImage {
+                width: 2,
+                height: 2,
+                chroma_format: 1,
+                bit_depth_luma: depth,
+                bit_depth_chroma: depth,
+                chroma_sample_loc_type: None,
+                y: vec![126u16 << shift; 4],
+                u: vec![100u16 << shift],
+                v: vec![180u16 << shift],
+                color: ColorFacts {
+                    nclx: Nclx {
+                        primaries: 9,
+                        transfer: 16,
+                        matrix: 9,
+                        full_range: false,
+                    },
+                    icc_profile: None,
+                },
+            };
+            assert!(validate_color_for_static_jpeg(&image.color, false).is_err());
+            let gain = image.rgb_gain_map(&iso).unwrap();
+            assert_eq!((gain.channels, gain.bit_depth), (3, depth));
+            assert_eq!(gain.samples, expected.repeat(4));
+            assert_eq!(
+                &planar_to_components(&image).unwrap().pixels[..3],
+                &[215, 100, 68]
+            );
+        }
+    }
+
+    #[test]
+    fn rgb_gain_444_uses_signalled_range_and_matrix() {
+        use super::*;
+        for (matrix, expected) in [(1, [221, 106, 69]), (6, [211, 97, 72]), (9, [215, 100, 68])] {
+            let convert = gain_444_converter(Nclx {
+                matrix,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(convert(16, 128, 128), [0; 3]);
+            assert_eq!(convert(235, 128, 128), [255; 3]);
+            assert_eq!(convert(126, 100, 180), expected);
+        }
     }
 
     #[test]

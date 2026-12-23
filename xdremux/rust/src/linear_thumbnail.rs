@@ -90,9 +90,8 @@ impl GainChannelParams {
     };
 
     /// Build the per-channel parameters from parsed `tmap` metadata.
-    /// `plane_channels` is the sample layout (1 = monochrome, 3 = RGB); the
-    /// metadata channel count must match it exactly — an RGB metadata set is
-    /// never collapsed onto a monochrome plane or vice versa.
+    /// RGB samples may share one parameter set. Three parameter sets
+    /// require a three-channel sample plane.
     pub fn from_iso_meta(
         meta: &crate::iso21496::IsoMeta,
         plane_channels: u8,
@@ -429,7 +428,7 @@ fn locate_iso_gain_map(
         } else {
             GainCoding::Luma
         }
-    } else if rgb && chroma == 1 && bit_depth_minus8 == 0 {
+    } else if rgb && chroma == 1 {
         GainCoding::Rgb420
     } else if iso_meta.channel_count == 3 {
         let coding = match chroma {
@@ -475,24 +474,9 @@ pub fn decode_iso_gain_map(
     );
 
     if matches!(located.coding, GainCoding::Rgb420) {
-        // Use the same chroma upsampling and matrix as JPEG export. Keep
-        // high-bit-depth luma on the native-depth tile path below.
-        let image = crate::heif_item_decode::decode_gain_components8(
-            source,
-            meta,
-            located.gain_id,
-            iso_meta.channel_count,
-        )
-        .map_err(|e| format!("gain decode RGB: {e}"))?;
-        return OwnedGainMap::from_iso_meta(
-            image.pixels.into_iter().map(u16::from).collect(),
-            image.width,
-            image.height,
-            image.channels,
-            8,
-            iso_meta,
-        )
-        .map_err(|e| format!("gain decode metadata: {e}"));
+        return crate::heif_item_decode::decode_item_planar(source, meta, located.gain_id)
+            .and_then(|image| image.rgb_gain_map(iso_meta))
+            .map_err(|e| format!("gain decode RGB: {e}"));
     }
     let channels = if matches!(located.coding, GainCoding::Rgb444) {
         3
@@ -505,17 +489,6 @@ pub fn decode_iso_gain_map(
     let mut tile_h = 0u32;
     for (index, tile_id) in tile_ids.iter().enumerate() {
         let decoded = decode_gain_tile(source, meta, *tile_id)?;
-        if channels == 3 && decoded.chroma_planes.is_none() {
-            let coding = match decoded.chroma {
-                0 => "monochrome (4:0:0)",
-                1 => "4:2:0",
-                3 => "4:4:4",
-                _ => "unknown chroma",
-            };
-            return Err(format!(
-                "gain decode tile {tile_id}: RGB metadata over {coding}-coded gain samples cannot be reconstructed per-channel (only single-channel maps are supported)"
-            ));
-        }
         match plane_bit_depth {
             None => {
                 plane_bit_depth = Some(decoded.bit_depth);
@@ -536,6 +509,16 @@ pub fn decode_iso_gain_map(
                 decoded.width, decoded.height
             ));
         }
+        let rgb = if channels == 3 {
+            let (u, v, vui) = decoded.chroma_planes.as_ref().ok_or_else(|| format!("gain decode tile {tile_id}: expected 4:4:4 gain samples, found chroma format {}", decoded.chroma))?;
+            let color =
+                crate::heif_item_decode::gain_444_color(meta, located.gain_id, *tile_id, *vui);
+            let convert = crate::heif_item_decode::gain_444_converter(color)
+                .map_err(|e| format!("gain decode tile {tile_id}: {e}"))?;
+            Some((u, v, convert))
+        } else {
+            None
+        };
         let origin_x = (index as u32 % columns) * tile_w;
         let origin_y = (index as u32 / columns) * tile_h;
         for y in 0..decoded.height {
@@ -550,18 +533,12 @@ pub fn decode_iso_gain_map(
                 }
                 let src_at = (y * decoded.width + x) as usize;
                 let dst_at = ((dst_y * out_w + dst_x) * channels as u32) as usize;
-                if channels == 3 {
-                    // 4:4:4 RGB gain map: invert the encoder's BT.709
-                    // full-range YUV444 to per-channel gain codes.
-                    let (u_plane, v_plane) = decoded.chroma_planes.as_ref().unwrap();
-                    let (r, g, b) = yuv444_bt709_full_to_rgb(
+                if let Some((u, v, convert)) = &rgb {
+                    samples[dst_at..dst_at + 3].copy_from_slice(&convert(
                         decoded.samples[src_at] as u8,
-                        u_plane[src_at],
-                        v_plane[src_at],
-                    );
-                    samples[dst_at] = u16::from(r);
-                    samples[dst_at + 1] = u16::from(g);
-                    samples[dst_at + 2] = u16::from(b);
+                        u[src_at],
+                        v[src_at],
+                    ));
                 } else {
                     samples[dst_at] = decoded.samples[src_at];
                 }
@@ -573,23 +550,11 @@ pub fn decode_iso_gain_map(
         .map_err(|e| format!("gain decode metadata: {e}"))
 }
 
-/// Inverse of the encoder's BT.709 full-range RGB→YUV444 conversion
-/// (`hevc::rgb_to_yuv444`): recover per-channel gain codes from a decoded
-/// 4:4:4 tile's planes.
-fn yuv444_bt709_full_to_rgb(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
-    let (y, u, v) = (f32::from(y), f32::from(u) - 128.0, f32::from(v) - 128.0);
-    let r = y + v / 0.6350;
-    let b = y + u / 0.5389;
-    let g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
-    let clamp = |c: f32| c.round().clamp(0.0, 255.0) as u8;
-    (clamp(r), clamp(g), clamp(b))
-}
-
 struct DecodedGainTile {
     /// Luma codes (the whole sample set for monochrome/4:2:0 coding).
     samples: Vec<u16>,
     /// Cb/Cr planes for 4:4:4 coding (8-bit, from VideoToolbox).
-    chroma_planes: Option<(Vec<u8>, Vec<u8>)>,
+    chroma_planes: Option<(Vec<u8>, Vec<u8>, crate::heif_item_decode::Nclx)>,
     width: u32,
     height: u32,
     bit_depth: u8,
@@ -793,7 +758,7 @@ fn decode_gain_tile_444(
             .ok_or_else(|| stage("4:4:4 gain tile has no ispe".into()))?;
         // SPS VUI full-range signalling decides whether the VT output
         // surface's limited-range representation needs inverting.
-        let full_range = {
+        let vui = {
             // hvcC stores the full NAL unit; parse_sps wants the RBSP
             // (2-byte header skipped, emulation-prevention bytes removed).
             let body = if sps.len() > 2 { &sps[2..] } else { sps };
@@ -813,12 +778,25 @@ fn decode_gain_tile_444(
             // treating full-range samples as limited — acceptance
             // 0.5.0-C/D round 2).
             match rust_h265::parse_sps(&rbsp) {
-                Ok(parsed) => parsed.video_full_range_flag.unwrap_or(false),
+                Ok(parsed) => crate::heif_item_decode::Nclx {
+                    matrix: parsed
+                        .colour_description
+                        .map(|(_, _, matrix)| u16::from(matrix))
+                        .unwrap_or(2),
+                    full_range: parsed.video_full_range_flag.unwrap_or(false),
+                    ..Default::default()
+                },
                 Err(e) => return Err(stage(format!("4:4:4 gain tile SPS parse failed: {e:?}"))),
             }
         };
         let (y, u, v, width, height) = crate::hevc::vt_decode::decode_hevc_444_tile(
-            vps, sps, pps, payload, expected_w, expected_h, full_range,
+            vps,
+            sps,
+            pps,
+            payload,
+            expected_w,
+            expected_h,
+            vui.full_range,
         )
         .map_err(stage)?;
         if width == 0 || height == 0 {
@@ -826,7 +804,7 @@ fn decode_gain_tile_444(
         }
         Ok(DecodedGainTile {
             samples: y.into_iter().map(u16::from).collect(),
-            chroma_planes: Some((u, v)),
+            chroma_planes: Some((u, v, vui)),
             width,
             height,
             bit_depth: 8,
@@ -1828,8 +1806,14 @@ mod tests {
         for [r, g, b] in cases {
             let rgb = [r, g, b];
             let (y_plane, u_plane, v_plane) = crate::hevc::rgb_to_yuv444(&rgb, 1, 1);
-            let back = yuv444_bt709_full_to_rgb(y_plane[0], u_plane[0], v_plane[0]);
-            for (want, got) in rgb.iter().zip([back.0, back.1, back.2].iter()) {
+            let convert =
+                crate::heif_item_decode::gain_444_converter(crate::heif_item_decode::Nclx {
+                    full_range: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            let back = convert(y_plane[0], u_plane[0], v_plane[0]);
+            for (want, got) in rgb.iter().zip(back.iter()) {
                 assert!(
                     (*want as i32 - *got as i32).abs() <= 1,
                     "{rgb:?} -> {back:?}"
