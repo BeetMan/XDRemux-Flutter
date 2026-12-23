@@ -228,6 +228,16 @@ pub fn write_lhdr_iso_output(
 // UHDR output
 // ---------------------------------------------------------------------------
 
+// Software and MediaCodec both receive full-range BT.709 samples. Keep
+// the camera-compatible tag for the OPPO Gallery profile.
+fn uhdr_gain_colr(mode: OppoCompat) -> &'static [u8] {
+    if mode.wants_oppo_rgb() {
+        COLR_UNSPECIFIED_BT601_BOX
+    } else {
+        isobmff::COLR_UNSPECIFIED_BT709_BOX
+    }
+}
+
 /// Write a complete ISO HDR HEIC for UHDR input.
 ///
 /// UHDR gain maps are pre-computed (no pixel reconstruction needed).
@@ -333,7 +343,7 @@ pub fn write_uhdr_iso_output_with_color_space(
 
     let cfg = OutputConfig {
         _oppo_compat: oppo_compat,
-        gain_colr: Some(COLR_UNSPECIFIED_BT601_BOX),
+        gain_colr: Some(uhdr_gain_colr(oppo_compat)),
         tail_policy,
         tile_payloads: tile_payloads.clone(),
         tile_ids: tile_ids.clone(),
@@ -1062,7 +1072,11 @@ pub fn assemble_prepared_tiles(
 
     let cfg = OutputConfig {
         _oppo_compat: prepared.oppo_compat,
-        gain_colr: prepared.oppo_rgb.then_some(COLR_UNSPECIFIED_BT601_BOX),
+        gain_colr: if prepared.mode_key == "uhdr" {
+            Some(uhdr_gain_colr(prepared.oppo_compat))
+        } else {
+            prepared.oppo_rgb.then_some(COLR_UNSPECIFIED_BT601_BOX)
+        },
         tail_policy: prepared.tail_policy,
         tile_payloads: tile_payloads.clone(),
         tile_ids: tile_ids.clone(),

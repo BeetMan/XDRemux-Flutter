@@ -945,9 +945,12 @@ fn planar_mono_luma8(image: &PlanarImage) -> ComponentImage {
     }
 }
 
-/// Decode a coded gain-map image according to the ISO metadata channel count.
-/// A scalar map uses the coded luma plane even when the encoder wrapped it in
-/// a nominal 4:2:0 stream; an RGB map requires an inverse color conversion.
+/// ISO 21496-1 §5.2.5.1 allows one parameter set for an RGB gain map.
+/// The pixel declaration and the coded planes determine the sample layout.
+pub(crate) fn declares_rgb_gain(meta: &ParsedMeta, item_id: u32) -> bool {
+    isobmff::item_property(meta, item_id, "pixi").is_some_and(|p| p.raw.get(12) == Some(&3))
+}
+
 pub(crate) fn decode_gain_components8(
     data: &[u8],
     meta: &ParsedMeta,
@@ -956,8 +959,20 @@ pub(crate) fn decode_gain_components8(
 ) -> Result<ComponentImage, String> {
     let planar = decode_item_planar(data, meta, item_id)?;
     match channel_count {
-        1 => Ok(planar_mono_luma8(&planar)),
-        3 => {
+        // Legacy LHDR uses a monochrome stream with an RGB pixi. New LHDR
+        // preserves exactly the same Y codes with neutral chroma.
+        1 if !declares_rgb_gain(meta, item_id)
+            || planar.chroma_format == 0
+            || (planar.color.nclx.matrix != 0
+                && planar
+                    .u
+                    .iter()
+                    .chain(&planar.v)
+                    .all(|&v| v == 1 << (planar.bit_depth_chroma - 1))) =>
+        {
+            Ok(planar_mono_luma8(&planar))
+        }
+        1 | 3 => {
             if planar.chroma_format == 0 {
                 return Err(
                     "RGB gain-map metadata over monochrome-coded gain samples cannot be reconstructed per-channel"

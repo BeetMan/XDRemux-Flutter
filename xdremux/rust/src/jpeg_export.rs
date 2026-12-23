@@ -1221,7 +1221,10 @@ pub(crate) fn assemble_hdr_jpeg_with_iso_parameters(
     let gain_frame = single_image(gain_map_jpeg, "gain-map image")?.frame;
     let expected_gain_components = u8::try_from(metadata.channel_count)
         .map_err(|_| invalid("ISO channel count exceeds u8"))?;
-    if gain_frame.component_count() != expected_gain_components {
+    // A single ISO parameter set may be shared by three gain samples.
+    if gain_frame.component_count() != expected_gain_components
+        && !(expected_gain_components == 1 && gain_frame.component_count() == 3)
+    {
         return Err(invalid(format!(
             "gain-map JPEG has {} components but ISO metadata declares {expected_gain_components}",
             gain_frame.component_count()

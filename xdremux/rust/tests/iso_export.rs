@@ -1532,6 +1532,86 @@ fn sdr_grid() -> Vec<u8> {
 }
 
 #[test]
+fn same_gain_parameters_do_not_flatten_rgb_gain_pixels() {
+    use xdremux_core::{
+        container::OppoCameraTail, exif::OppoCompat, isobmff, isobmff_write, jpeg_export,
+        linear_thumbnail, uhdr_jpeg,
+    };
+    let scratch = Scratch::new("shared-rgb");
+    let source = sdr_grid();
+    let gain = jpeg_export::encode_jpeg(64, 48, 3, &[210, 96, 32].repeat(64 * 48)).unwrap();
+    let mut params = uhdr_jpeg::neutral_meta_floats();
+    params[4..7].fill(4.0);
+    params[17..19].fill(4.0);
+    let assert_rgb = |v: &[u8]| {
+        for (actual, expected) in v.iter().take(3).zip([210, 96, 32]) {
+            assert!(actual.abs_diff(expected) < 12, "RGB {:?}", &v[..3]);
+        }
+    };
+
+    for (label, max_blue, count) in [("shared", 4.0, 1), ("separate", 2.0, 3)] {
+        params[6] = max_blue;
+        let path = scratch.0.join(format!("{label}.heic"));
+        isobmff_write::write_uhdr_iso_output(
+            &source,
+            &gain,
+            &params,
+            OppoCompat::Off,
+            OppoCameraTail::default_for_compat(OppoCompat::Off),
+            path.to_str().unwrap(),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let graph = validate_gain_map_structure(&bytes).unwrap();
+        assert_eq!((graph.channel_count, graph.chroma_format_idc), (3, 1));
+        let meta = isobmff::parse_source_meta(&bytes).unwrap();
+        for id in [graph.gain_map_item_id, graph.tile_item_ids[0]] {
+            assert!(properties_of(&meta, id)
+                .iter()
+                .any(|p| p == isobmff::COLR_UNSPECIFIED_BT709_BOX));
+        }
+        let tmap = any_payload(&bytes, &meta, graph.tmap_item_id);
+        assert_eq!(tmap.len(), if count == 1 { 62 } else { 142 });
+        linear_thumbnail::iso_gain_map_probe(&bytes, &meta).unwrap();
+        let plane = linear_thumbnail::decode_iso_gain_map(&bytes, &meta).unwrap();
+        assert_eq!(plane.channels, 3);
+        assert_rgb(
+            &plane.samples[..3]
+                .iter()
+                .map(|x| *x as u8)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(plane.params[0].max_log2, 2.0);
+        assert_eq!(plane.params[2].max_log2, max_blue.log2());
+
+        let exported = jpeg_export::export_static_hdr_jpeg_from_heif(&bytes).unwrap();
+        assert_eq!(exported.iso_metadata.channel_count, count);
+        let index = jpeg_export::index_dual_layer_jpeg(&exported.bytes).unwrap();
+        assert_eq!(index.gain_map.frame.component_count(), 3);
+        let (samples, _, _) =
+            xdremux_core::jpeg_decode::decode_jpeg_to_rgb(&exported.bytes[index.gain_map.range])
+                .unwrap();
+        assert_rgb(&samples);
+
+        let oppo = scratch.0.join(format!("{label}-oppo.heic"));
+        let report = run_pipeline(
+            &path,
+            &oppo,
+            r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#,
+        );
+        assert_eq!(report["success"], true, "{report}");
+        let oppo = std::fs::read(oppo).unwrap();
+        let (samples, channels, _, _) =
+            jpeg_export::decode_iso_gain_reference_for_test(&oppo, 3).unwrap();
+        assert_eq!(channels, 3);
+        assert_rgb(&samples);
+    }
+    let (_, lhdr, _) = real_staged(&scratch, "mono.heic");
+    let (_, channels, _, _) = jpeg_export::decode_iso_gain_reference_for_test(&lhdr, 1).unwrap();
+    assert_eq!(channels, 1, "neutral chroma carries only a luma gain");
+}
+
+#[test]
 fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
     let scratch = Scratch::new("sdr-styles");
     let bytes = sdr_grid();
