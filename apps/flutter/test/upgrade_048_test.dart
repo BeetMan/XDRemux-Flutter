@@ -138,10 +138,13 @@ void main() {
             fallbackId: item.inputPath,
           ),
       ];
-      void checkProtection(List<QueueItem> queue) {
+      void checkProtection(List<QueueItem> queue, {String? newResult}) {
         final owner = queue.first;
-        expect(canUseOutputResult(owner), isFalse);
-        expect(currentOutputFilePaths(owner), [still.path, video.path]);
+        expect(canUseOutputResult(owner), newResult != null);
+        expect(
+          currentOutputFilePaths(owner),
+          newResult == null ? [still.path, video.path] : [newResult],
+        );
         final snapshot = buildPhotoQueuePlanSnapshot(queue, config);
         final plan = snapshot.byItemId[queue.last.id]!;
         expect(
@@ -186,6 +189,29 @@ void main() {
       checkProtection(reopened);
       reopened.first.status = QueueItemStatus.failed;
       checkProtection(reopened);
+
+      // A successful redo only grants actions on the new JPEG. Neither
+      // historical file can be reused by the other A after another launch.
+      final jpeg = reopened.first.outputPath;
+      File(jpeg).writeAsStringSync('NEW');
+      final saved = Checkpoint(
+        header: legacy.header,
+        items: CheckpointService.createItemsFromQueue(reopened),
+      );
+      reopened.first
+        ..clearRedoResult()
+        ..status = QueueItemStatus.converted
+        ..completedMotionPhotoMode = MotionPhotoMode.still
+        ..publishedOutputPaths.add(jpeg);
+      CheckpointService.updateItemStatus(
+        saved,
+        reopened.first,
+        CheckpointItemStatus.converted,
+      );
+      final afterSuccess = restore(Checkpoint.fromJsonl(saved.toJsonl())!);
+      expect(afterSuccess.first.publishedOutputPaths, [jpeg]);
+      expect(afterSuccess.first.legacyOutputPaths, [still.path, video.path]);
+      checkProtection(afterSuccess, newResult: jpeg);
     },
   );
 

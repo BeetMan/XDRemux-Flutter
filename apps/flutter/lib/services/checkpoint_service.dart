@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/app_models.dart';
 import '../models/checkpoint_model.dart';
+import 'photo_execution.dart' show protectedPhotoOutputPaths;
 import 'transfer/transfer_queue.dart';
 import 'transfer/transfer_storage.dart';
 import 'transfer/transfer_copy.dart';
@@ -424,6 +425,7 @@ class CheckpointService {
         completedMotionPhotoMode: item.completedMotionPhotoMode?.name,
         completedPhotoOptions: item.completedPhotoOptions,
         publishedOutputPaths: item.publishedOutputPaths,
+        legacyOutputPaths: item.legacyOutputPaths,
       );
     }).toList();
   }
@@ -505,6 +507,10 @@ class CheckpointService {
         item.completedAppleLivePhotoMode ??= item.appleLivePhotoMode;
       }
     }
+    item.legacyOutputPaths = cpItem.legacyOutputPaths;
+    if (item.legacyOutputPaths.isEmpty && item.publishedOutputPaths.isEmpty) {
+      item.legacyOutputPaths = protectedPhotoOutputPaths(item);
+    }
     if (status == QueueItemStatus.pending || status == QueueItemStatus.failed) {
       final resolution = resolveAndApplyPhotoSettings(config, item);
       item.outputPath = resolution.effectiveConfig.outputPathFor(
@@ -554,6 +560,7 @@ class CheckpointService {
         if (result.completedPhotoOptions != null) {
           item.completedPhotoOptions = result.completedPhotoOptions;
         }
+        item.legacyOutputPaths = result.legacyOutputPaths;
         item.publishedOutputPaths
           ..clear()
           ..addAll(result.publishedOutputPaths);

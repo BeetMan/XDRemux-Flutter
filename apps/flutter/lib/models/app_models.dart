@@ -1490,6 +1490,10 @@ class QueueItem {
   /// queue entries never overwrite a published result.
   final List<String> publishedOutputPaths;
 
+  /// Older results lack an exportable publication record. Reserve their
+  /// paths for as long as this item stays in the queue, even after a redo.
+  List<String> legacyOutputPaths = const [];
+
   String? captureModeKey;
   String? captureModeFolderName;
   String? classificationStatus;

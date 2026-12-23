@@ -567,7 +567,10 @@ void _addUniqueBlock(PhotoItemPlan plan, PhotoPlanBlock block) {
   plan.blockers.add(block);
 }
 
-List<String> _protectedPublishedPaths(QueueItem item) {
+List<String> protectedPhotoOutputPaths(QueueItem item) {
+  if (item.legacyOutputPaths.isNotEmpty) {
+    return [...item.publishedOutputPaths, ...item.legacyOutputPaths];
+  }
   if (item.publishedOutputPaths.isNotEmpty) return item.publishedOutputPaths;
   // Earlier checkpoints have a result path but no publication inventory.
   // Reserve the previous result during redo without granting export rights.
@@ -626,7 +629,7 @@ PhotoQueuePlanSnapshot buildPhotoQueuePlanSnapshot(
           }
         }
       }
-      for (final published in _protectedPublishedPaths(other)) {
+      for (final published in protectedPhotoOutputPaths(other)) {
         final publishedIsDirectory =
             FileSystemEntity.typeSync(published, followLinks: false) ==
                 FileSystemEntityType.directory ||

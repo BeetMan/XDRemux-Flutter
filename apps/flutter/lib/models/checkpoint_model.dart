@@ -145,6 +145,7 @@ class CheckpointItem {
   String? completedMotionPhotoMode;
   PhotoOptions? completedPhotoOptions;
   final List<String> publishedOutputPaths;
+  List<String> legacyOutputPaths;
 
   CheckpointItem({
     required this.inputPath,
@@ -182,6 +183,7 @@ class CheckpointItem {
     this.completedMotionPhotoMode,
     this.completedPhotoOptions,
     List<String>? publishedOutputPaths,
+    this.legacyOutputPaths = const [],
   }) : publishedOutputPaths = List<String>.of(
          publishedOutputPaths ?? const <String>[],
        );
@@ -228,6 +230,7 @@ class CheckpointItem {
     if (completedPhotoOptions != null)
       'completedPhotoOptions': completedPhotoOptions!.toJson(),
     'publishedOutputPaths': publishedOutputPaths,
+    if (legacyOutputPaths.isNotEmpty) 'legacyOutputPaths': legacyOutputPaths,
     if (queueId != null) 'queueId': queueId,
     if (appleLiveMoviePath != null) 'appleLiveMoviePath': appleLiveMoviePath,
     if (appleLiveMoviePath != null) 'appleLivePhotoMode': appleLivePhotoMode,
@@ -343,6 +346,10 @@ class CheckpointItem {
           : null,
       publishedOutputPaths: [
         for (final path in json['publishedOutputPaths'] as List? ?? const [])
+          resolvePath(path.toString()),
+      ],
+      legacyOutputPaths: [
+        for (final path in json['legacyOutputPaths'] as List? ?? const [])
           resolvePath(path.toString()),
       ],
     );
