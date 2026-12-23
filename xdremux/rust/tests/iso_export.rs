@@ -2027,7 +2027,42 @@ fn uhdr_444_gain_codes_keep_zero_at_zero() {
         .expect("set XDREMUX_P0_SAMPLES to the p0-20261212 sample directory");
     let path = Path::new(&root).join("uhdrapple.heic");
     let data = std::fs::read(&path).expect("read uhdrapple.heic");
-    let meta = xdremux_core::isobmff::parse_source_meta(&data).expect("parse meta");
+    let mut meta = xdremux_core::isobmff::parse_source_meta(&data).expect("parse meta");
+    let rgb = xdremux_core::linear_thumbnail::decode_iso_gain_map(&data, &meta).unwrap();
+    assert_eq!((rgb.channels, rgb.bit_depth), (3, 8));
+    assert_eq!(&rgb.samples[..3], &[0, 0, 0], "no lift at zero gain");
+    let means = [0, 1, 2].map(|channel| {
+        rgb.samples
+            .iter()
+            .skip(channel)
+            .step_by(3)
+            .map(|v| f64::from(*v))
+            .sum::<f64>()
+            / (rgb.width * rgb.height) as f64
+    });
+    // Independent FFmpeg tile decode, full-range BT.709 reconstruction.
+    for (actual, expected) in means.into_iter().zip([62.927, 62.918, 62.752]) {
+        assert!((actual - expected).abs() < 1.0, "RGB means {means:?}");
+    }
+    assert!(rgb
+        .samples
+        .chunks_exact(3)
+        .any(|v| v[0].abs_diff(v[2]) > 40));
+
+    // Read the same coded tiles as luma to check the raw Y range separately.
+    // Change only the in-memory interpretation of the gain item's pixi.
+    let gain = targets(&meta, tmap_item_id(&meta), "dimg")[1];
+    let entry = meta
+        .ipma_entries
+        .iter()
+        .find(|e| e.item_id == gain)
+        .unwrap();
+    let pixi = meta
+        .props
+        .iter_mut()
+        .find(|p| p.ptype == "pixi" && entry.associations.iter().any(|(id, _)| *id == p.index))
+        .unwrap();
+    pixi.raw = xdremux_core::isobmff::PIXI_MONO8_BOX.to_vec();
     let plane =
         xdremux_core::linear_thumbnail::decode_iso_gain_map(&data, &meta).expect("decode gain");
     assert_eq!(plane.channels, 1);
