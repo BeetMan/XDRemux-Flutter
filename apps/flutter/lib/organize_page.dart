@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import 'ffi/xdremux_ffi.dart';
 import 'l10n/l10n.dart';
+import 'services/background_ffi.dart';
 import 'services/organize_scan.dart';
 
 /// Standalone "organize photos by capture mode" page.
@@ -23,34 +25,61 @@ class OrganizePage extends StatefulWidget {
   State<OrganizePage> createState() => _OrganizePageState();
 }
 
-/// Returns a non-colliding path for `[subdir]/[stem][ext]`.
-///
-/// Collision = reserved by another planned copy (case-insensitive) or an
-/// existing file, except when the existing file IS [keepPath] — organizing a
-/// photo into its own directory must not count as a collision and must not
-/// force a rename.
+/// Select a single available stem for every file of the asset.
 String organizeAvoidCollision(
   String subdir,
   String stem,
   String ext,
   Set<String> reserved, {
   String? keepPath,
+  bool live = false,
 }) {
-  bool collides(String candidate) {
-    if (reserved.contains(candidate.toLowerCase())) return true;
-    if (!File(candidate).existsSync()) return false;
-    if (keepPath == null) return true;
-    return File(candidate).absolute.path != File(keepPath).absolute.path;
-  }
+  bool taken(String path) =>
+      reserved.contains(path.toLowerCase()) ||
+      FileSystemEntity.typeSync(path, followLinks: false) !=
+          FileSystemEntityType.notFound;
 
-  var candidate = '$subdir/$stem$ext';
-  var seq = 2;
-  while (collides(candidate)) {
-    candidate = '$subdir/$stem ($seq)$ext';
-    seq++;
+  for (var i = 1; ; i++) {
+    final base = i == 1 ? '$subdir/$stem' : '$subdir/$stem ($i)';
+    final still = '$base$ext';
+    if (i == 1 &&
+        keepPath != null &&
+        File(still).absolute.uri == File(keepPath).absolute.uri) {
+      return still;
+    }
+    if (!taken(still) &&
+        (!live || (!taken('$base.mov') && !taken('$base.MOV')))) {
+      return still;
+    }
   }
-  return candidate;
 }
+
+Future<void> _copyOriginal(String source, String target) async {
+  final file = File(target);
+  await file.create(exclusive: true);
+  try {
+    await File(source).openRead().pipe(file.openWrite());
+  } catch (_) {
+    await file.delete();
+    rethrow;
+  }
+}
+
+Future<Map<String, dynamic>> _copyPair(
+  String photo,
+  String movie,
+  String toPhoto,
+  String toMovie,
+) => BackgroundFfi.run(
+  () => XdRemuxFFI.publishLivePhotoPair(
+    photo,
+    movie,
+    toPhoto,
+    toMovie,
+    replace: false,
+  ),
+  label: 'organize-pair-copy',
+);
 
 class _OrganizeItem {
   final String sourcePath;
@@ -71,12 +100,26 @@ class _OrganizeItem {
   String? pairedVideoDestination;
   bool get isLivePhoto => pairedVideoPath != null;
 
+  String get displayName {
+    if (destinationPath.isEmpty) return fileName;
+    final photo = File(destinationPath).uri.pathSegments.last;
+    final movie = pairedVideoDestination;
+    if (movie != null) {
+      return '$fileName → $photo + ${File(movie).uri.pathSegments.last}';
+    }
+    return photo == fileName ? fileName : '$fileName → $photo';
+  }
+
   _OrganizeItem({required this.sourcePath, required this.fileName});
 }
 
 class _OrganizePageState extends State<OrganizePage> {
   final List<_OrganizeItem> _items = [];
+  String? _inputDir;
   String? _outputDir;
+  bool _explicitOutput = false;
+  // Only files copied from this selection are excluded on a destination change.
+  final _published = <Uri>{};
   bool _scanning = false;
   bool _copying = false;
   String _statusText = t(
@@ -100,14 +143,15 @@ class _OrganizePageState extends State<OrganizePage> {
     final dir = pickForTesting != null
         ? await pickForTesting()
         : await FilePicker.getDirectoryPath(
-            dialogTitle: t('选择要整理的照片目录', 'Choose the photo directory to organize'),
+            dialogTitle: t(
+              '选择要整理的照片目录',
+              'Choose the photo directory to organize',
+            ),
           );
     if (dir == null || !mounted) return;
-    setState(() {
-      _items.clear();
-      _statusText = t('扫描中…', 'Scanning…');
-      _scanning = true;
-    });
+    if (dir != _inputDir) _published.clear();
+    _inputDir = dir;
+    if (!_explicitOutput) _outputDir = dir;
     await _scanDirectory(Directory(dir));
   }
 
@@ -115,40 +159,83 @@ class _OrganizePageState extends State<OrganizePage> {
     final dir = await FilePicker.getDirectoryPath(
       dialogTitle: t('选择分类输出目录', 'Choose the categorized output directory'),
     );
-    if (dir == null) return;
-    setState(() {
-      _outputDir = dir;
-      _recomputeDestinations();
-    });
+    if (!mounted || dir == null) return;
+    if (_inBundle(Directory(dir))) {
+      setState(
+        () => _statusText = t(
+          '请选择实况包以外的目录',
+          'Choose a folder outside a Live Photo bundle',
+        ),
+      );
+      return;
+    }
+    _explicitOutput = true;
+    if (dir == _outputDir) return;
+    final input = _inputDir;
+    _outputDir = dir;
+    // A different destination changes which subtrees can supply a MOV.
+    if (input != null) await _scanDirectory(Directory(input));
+  }
+
+  bool _inBundle(Directory dir) =>
+      dir.uri.pathSegments.any((s) => s.toLowerCase().endsWith('.pvt'));
+
+  Stream<File> _photosAndMovies(Directory dir, Uri output) async* {
+    await for (final entry in dir.list(followLinks: false)) {
+      if (entry is File) {
+        if (!_published.contains(entry.absolute.uri)) yield entry;
+      } else if (entry is Directory &&
+          entry.absolute.uri != output &&
+          !_inBundle(entry)) {
+        yield* _photosAndMovies(entry, output);
+      }
+    }
   }
 
   Future<void> _scanDirectory(Directory dir) async {
+    setState(() {
+      _items.clear();
+      _statusText = t('扫描中…', 'Scanning…');
+      _scanning = true;
+    });
     final files = <File>[];
-    final movs = <String, File>{};
-    await for (final entity in dir.list(recursive: true, followLinks: false)) {
-      if (entity is! File) continue;
-      final lower = entity.path.toLowerCase();
-      if (_supportedExt.contains(
-        entity.path.substring(entity.path.lastIndexOf('.')).toLowerCase(),
-      )) {
-        files.add(entity);
-      } else if (lower.endsWith('.mov')) {
-        final stem = entity.uri.pathSegments.last.replaceAll(RegExp(r'\.mov$'), '');
-        movs[stem] = entity;
+    final movs = <String, List<File>>{};
+    try {
+      if (!_inBundle(dir)) {
+        final output = Directory(_outputDir!).absolute.uri;
+        await for (final file in _photosAndMovies(dir, output)) {
+          if (!mounted) return;
+          final name = file.uri.pathSegments.last.toLowerCase();
+          final dot = name.lastIndexOf('.');
+          if (dot < 1) continue;
+          final ext = name.substring(dot);
+          if (_supportedExt.contains(ext)) {
+            files.add(file);
+          } else if (ext == '.mov') {
+            (movs[name.substring(0, dot)] ??= []).add(file);
+          }
+        }
       }
+    } on FileSystemException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _scanning = false;
+        _statusText = t('扫描失败：$e', 'Scan failed: $e');
+      });
+      return;
     }
     if (!mounted) return;
 
     if (files.isEmpty) {
       setState(() {
         _scanning = false;
-        _statusText = t('该目录下没有找到 HEIC / JPEG 照片', 'No HEIC / JPEG photos found in this directory');
+        _statusText = t(
+          '该目录下没有找到 HEIC / JPEG 照片',
+          'No HEIC / JPEG photos found in this directory',
+        );
       });
       return;
     }
-
-    // Default output dir = input dir.
-    _outputDir ??= dir.path;
 
     // Classify a few photos ahead on background isolates, but add them
     // strictly in listing order, so the plan (and its collision suffixes) is
@@ -156,22 +243,28 @@ class _OrganizePageState extends State<OrganizePage> {
     final probes = List<Future<OrganizeScanResult>?>.filled(files.length, null);
     Future<OrganizeScanResult> probeAt(int i) {
       final file = files[i];
-      // Asset-aware grouping: a same-basename MOV is only claimed as the
-      // paired video when the content identifiers match on both sides
-      // (upstream v1.4 semantics — never on filename alone).
-      final stem = file.uri.pathSegments.last.replaceAll(RegExp(r'\.[^.]+$'), '');
+      final name = file.uri.pathSegments.last;
+      final stem = name.substring(0, name.lastIndexOf('.')).toLowerCase();
+      final candidates = movs[stem] ?? const <File>[];
       return probes[i] ??= OrganizeScanProbe.run(
         file.path,
-        companionMovPath: movs[stem]?.path,
+        movies: [
+          for (final m in candidates)
+            if (m.parent.path == file.parent.path) m.path,
+          for (final m in candidates)
+            if (m.parent.path != file.parent.path) m.path,
+        ],
       );
     }
 
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
     for (var index = 0; index < files.length; index++) {
-      for (var ahead = index;
-          ahead < files.length && ahead < index + _scanLookahead;
-          ahead++) {
+      for (
+        var ahead = index;
+        ahead < files.length && ahead < index + _scanLookahead;
+        ahead++
+      ) {
         probeAt(ahead);
       }
       final probe = await probeAt(index);
@@ -224,76 +317,87 @@ class _OrganizePageState extends State<OrganizePage> {
     // photo: a fresh copy each time made planning quadratic (~0.2 s for 5000
     // photos on an M-series Mac, on the UI isolate).
     final reserved = <String>{};
-    final videoReserved = <String>{};
     for (final item in _items) {
       // Asset-type level: 静态照片 / 实况照片 (upstream v1.4 layout).
-      final assetPrefix = item.isLivePhoto ? _liveLayoutPrefix : _assetLayoutPrefix;
-      final subdir = item.folderName != null
-          ? '$root/$assetPrefix/${item.folderName}'
-          : '$root/$assetPrefix';
+      final assetPrefix = item.isLivePhoto
+          ? _liveLayoutPrefix
+          : _assetLayoutPrefix;
+      final subdir = [
+        root.endsWith(Platform.pathSeparator)
+            ? root.substring(0, root.length - 1)
+            : root,
+        assetPrefix,
+        ?item.folderName,
+      ].join(Platform.pathSeparator);
       final dot = item.fileName.lastIndexOf('.');
       final stem = dot > 0 ? item.fileName.substring(0, dot) : item.fileName;
       final ext = dot > 0 ? item.fileName.substring(dot) : '';
+      final destination = Directory(subdir).absolute.uri;
+      final inPlace =
+          File(item.sourcePath).parent.absolute.uri == destination &&
+          (!item.isLivePhoto ||
+              File(item.pairedVideoPath!).parent.absolute.uri == destination);
       final candidate = organizeAvoidCollision(
         subdir,
         stem,
         ext,
         reserved,
-        keepPath: item.sourcePath,
+        keepPath: inPlace ? item.sourcePath : null,
+        live: item.isLivePhoto,
       );
       reserved.add(candidate.toLowerCase());
       item.destinationPath = candidate;
-      // Paired MOV gets its own collision-avoided destination (same stem,
-      // .mov extension). Without this an existing MOV at the destination
-      // would be silently overwritten by _executeCopy.
+      item.error = null;
+      item.copyState = inPlace ? 'duplicate' : 'pending';
       if (item.isLivePhoto) {
-        final videoCandidate = organizeAvoidCollision(
-          subdir,
-          stem,
-          '.mov',
-          videoReserved,
-          keepPath: item.pairedVideoPath,
-        );
-        videoReserved.add(videoCandidate.toLowerCase());
-        item.pairedVideoDestination = videoCandidate;
-      } else {
-        item.pairedVideoDestination = null;
-      }
-      // Same file => duplicate (skip).
-      if (File(item.sourcePath).absolute.path == File(candidate).absolute.path) {
-        item.copyState = 'duplicate';
-      } else {
-        item.copyState = 'pending';
+        final movie = inPlace
+            ? item.pairedVideoPath!
+            : '${candidate.substring(0, candidate.length - ext.length)}.mov';
+        reserved.add(movie.toLowerCase());
+        item.pairedVideoDestination = movie;
       }
     }
   }
 
   Future<void> _executeCopy() async {
-    final root = _outputDir;
-    if (root == null) return;
+    if (_outputDir == null || _copying) return;
     setState(() {
       _copying = true;
       _statusText = t('复制中…', 'Copying…');
     });
     var copied = 0, failed = 0, skipped = 0;
     for (final item in _items) {
-      if (item.copyState == 'duplicate') {
+      if (!mounted) return;
+      if (item.copyState == 'duplicate' || item.copyState == 'copied') {
         skipped++;
         continue;
       }
+      item.error = null;
       try {
         final dest = File(item.destinationPath);
         await dest.parent.create(recursive: true);
-        await File(item.sourcePath).copy(dest.path);
-        // Live Photo pair: copy the paired MOV to its collision-avoided
-        // destination. In-place organization (video source == destination)
-        // needs no copy.
-        if (item.isLivePhoto &&
-            item.pairedVideoPath != null &&
-            item.pairedVideoDestination != null &&
-            File(item.pairedVideoDestination!).absolute.path !=
-                File(item.pairedVideoPath!).absolute.path) {
-          await File(item.pairedVideoPath!).copy(item.pairedVideoDestination!);
+        if (item.isLivePhoto) {
+          final result = await _copyPair(
+            item.sourcePath,
+            item.pairedVideoPath!,
+            dest.path,
+            item.pairedVideoDestination!,
+          );
+          if (result['success'] != true) {
+            throw FileSystemException(
+              result['targetExists'] == true
+                  ? t('目标已存在，请重新扫描', 'Destination exists. Scan again.')
+                  : result['errorMessage']?.toString() ??
+                        t('实况复制失败', 'Live Photo copy failed'),
+              dest.path,
+            );
+          }
+        } else {
+          await _copyOriginal(item.sourcePath, dest.path);
+        }
+        _published.add(dest.absolute.uri);
+        if (item.isLivePhoto) {
+          _published.add(File(item.pairedVideoDestination!).absolute.uri);
         }
         item.copyState = 'copied';
         copied++;
@@ -311,6 +415,7 @@ class _OrganizePageState extends State<OrganizePage> {
         );
       }
     }
+    if (!mounted) return;
     setState(() {
       _copying = false;
       _statusText = t(
@@ -326,7 +431,9 @@ class _OrganizePageState extends State<OrganizePage> {
     final uncategorizedKey = t('（未分类）', 'Uncategorized');
     final grouped = <String, List<_OrganizeItem>>{};
     for (final item in _items) {
-      grouped.putIfAbsent(item.folderName ?? uncategorizedKey, () => []).add(item);
+      grouped
+          .putIfAbsent(item.folderName ?? uncategorizedKey, () => [])
+          .add(item);
     }
     final sortedKeys = grouped.keys.toList()
       ..sort((a, b) {
@@ -360,10 +467,15 @@ class _OrganizePageState extends State<OrganizePage> {
                     label: Text(
                       _outputDir == null
                           ? t('选择输出目录', 'Choose output directory')
-                          : t('输出: ${_shorten(_outputDir!)}', 'Output: ${_shorten(_outputDir!)}'),
+                          : t(
+                              '输出: ${_shorten(_outputDir!)}',
+                              'Output: ${_shorten(_outputDir!)}',
+                            ),
                       overflow: TextOverflow.ellipsis,
                     ),
-                    onPressed: _scanning || _copying ? null : _pickOutputDir,
+                    onPressed: _inputDir == null || _scanning || _copying
+                        ? null
+                        : _pickOutputDir,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -390,7 +502,9 @@ class _OrganizePageState extends State<OrganizePage> {
             child: _items.isEmpty
                 ? Center(
                     child: Text(
-                      _scanning ? t('扫描中…', 'Scanning…') : t('尚未加载照片', 'No photos loaded yet'),
+                      _scanning
+                          ? t('扫描中…', 'Scanning…')
+                          : t('尚未加载照片', 'No photos loaded yet'),
                       style: theme.textTheme.bodyLarge?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -402,11 +516,7 @@ class _OrganizePageState extends State<OrganizePage> {
                     itemBuilder: (context, index) {
                       final key = sortedKeys[index];
                       final group = grouped[key]!;
-                      return _ModeGroupCard(
-                        title: key,
-                        items: group,
-                        outputDir: _outputDir,
-                      );
+                      return _ModeGroupCard(title: key, items: group);
                     },
                   ),
           ),
@@ -424,13 +534,8 @@ class _OrganizePageState extends State<OrganizePage> {
 class _ModeGroupCard extends StatelessWidget {
   final String title;
   final List<_OrganizeItem> items;
-  final String? outputDir;
 
-  const _ModeGroupCard({
-    required this.title,
-    required this.items,
-    required this.outputDir,
-  });
+  const _ModeGroupCard({required this.title, required this.items});
 
   @override
   Widget build(BuildContext context) {
@@ -460,7 +565,9 @@ class _ModeGroupCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            ...items.take(8).map(
+            ...items
+                .take(8)
+                .map(
                   (item) => Padding(
                     padding: const EdgeInsets.symmetric(vertical: 2),
                     child: Row(
@@ -469,23 +576,29 @@ class _ModeGroupCard extends StatelessWidget {
                           item.copyState == 'copied'
                               ? Icons.check_circle
                               : item.copyState == 'failed'
-                                  ? Icons.error
-                                  : item.copyState == 'duplicate'
-                                      ? Icons.skip_next
-                                      : Icons.circle_outlined,
+                              ? Icons.error
+                              : item.copyState == 'duplicate'
+                              ? Icons.skip_next
+                              : Icons.circle_outlined,
                           size: 14,
                           color: item.copyState == 'copied'
                               ? Colors.green
                               : item.copyState == 'failed'
-                                  ? Colors.red
-                                  : Colors.grey,
+                              ? Colors.red
+                              : Colors.grey,
                         ),
                         const SizedBox(width: 6),
                         Expanded(
-                          child: Text(
-                            item.fileName,
-                            style: theme.textTheme.bodySmall,
-                            overflow: TextOverflow.ellipsis,
+                          child: Tooltip(
+                            message: [
+                              item.destinationPath,
+                              ?item.pairedVideoDestination,
+                            ].join('\n'),
+                            child: Text(
+                              item.displayName,
+                              style: theme.textTheme.bodySmall,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
                         if (item.copyState == 'failed' && item.error != null)

@@ -76,11 +76,11 @@ void main() {
 
         final background = await OrganizeScanProbe.run(
           photo.path,
-          companionMovPath: mov.path,
+          movies: [mov.path],
         );
         final root = OrganizeScanProbe.probeSync(
           photo.path,
-          companionMovPath: mov.path,
+          movies: [mov.path],
         );
 
         expect(BackgroundFfi.rootIsolateOnly, isFalse);

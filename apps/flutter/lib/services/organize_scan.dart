@@ -28,61 +28,53 @@ class OrganizeScanResult {
 class OrganizeScanProbe {
   OrganizeScanProbe._();
 
-  /// Probe [path], with [companionMovPath] as its candidate Live Photo video.
-  ///
-  /// Never throws, so a probe started ahead of the photo being added cannot
-  /// surface as an unhandled async error: a failed classification comes back
-  /// as a null [OrganizeScanResult.classification], and the pair is still
-  /// checked, as the scan used to do.
+  /// Candidates from the same directory come first. Only a matching
+  /// content identifier can turn a still into a Live Photo.
   static Future<OrganizeScanResult> run(
     String path, {
-    String? companionMovPath,
+    List<String> movies = const [],
   }) async {
     try {
-      return await _probeInBackground(path, companionMovPath);
+      return await _probeInBackground(path, movies);
     } catch (_) {
-      // Classification threw on the background isolate and again on the
-      // root isolate (BackgroundFfi retries there).
-      var paired = false;
-      if (companionMovPath != null) {
-        try {
-          paired = await _pairInBackground(path, companionMovPath);
-        } catch (_) {}
+      try {
+        final movie = await BackgroundFfi.run(
+          () => _match(path, movies),
+          label: 'organize-pair',
+        );
+        return OrganizeScanResult(
+          classification: null,
+          livePhotoMovPath: movie,
+        );
+      } catch (_) {
+        return const OrganizeScanResult(
+          classification: null,
+          livePhotoMovPath: null,
+        );
       }
-      return OrganizeScanResult(
-        classification: null,
-        livePhotoMovPath: paired ? companionMovPath : null,
-      );
     }
   }
 
-  /// Synchronous body of [run]: the same FFI calls, in the same order, that
-  /// the scan used to make on the root isolate. Throws when classification
-  /// does.
-  static OrganizeScanResult probeSync(String path, {String? companionMovPath}) {
-    final classification = XdRemuxService.classifySync(path);
-    final paired =
-        companionMovPath != null &&
-        XdRemuxFFI.livePhotoPairValid(path, companionMovPath);
-    return OrganizeScanResult(
-      classification: classification,
-      livePhotoMovPath: paired ? companionMovPath : null,
-    );
+  static String? _match(String path, List<String> movies) {
+    for (final movie in movies) {
+      if (XdRemuxFFI.livePhotoPairValid(path, movie)) return movie;
+    }
+    return null;
   }
 
-  // The isolate closures are built in these non-async helpers so that they
-  // capture only the two path strings.
-  static Future<OrganizeScanResult> _probeInBackground(
-    String path,
-    String? companionMovPath,
-  ) => BackgroundFfi.run(
-    () => probeSync(path, companionMovPath: companionMovPath),
-    label: 'organize-scan',
+  static OrganizeScanResult probeSync(
+    String path, {
+    List<String> movies = const [],
+  }) => OrganizeScanResult(
+    classification: XdRemuxService.classifySync(path),
+    livePhotoMovPath: _match(path, movies),
   );
 
-  static Future<bool> _pairInBackground(String path, String movPath) =>
-      BackgroundFfi.run(
-        () => XdRemuxFFI.livePhotoPairValid(path, movPath),
-        label: 'organize-pair',
-      );
+  static Future<OrganizeScanResult> _probeInBackground(
+    String path,
+    List<String> movies,
+  ) => BackgroundFfi.run(
+    () => probeSync(path, movies: movies),
+    label: 'organize-scan',
+  );
 }
