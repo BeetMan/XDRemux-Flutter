@@ -101,9 +101,8 @@ jobs:
           cat "$fw/BUILD_RECORD.txt"
           grep -q '^hevc_backend=vt$' "$fw/BUILD_RECORD.txt"
           for lib in "$fw"/macos-*/libXDRemuxCore.a "$fw"/ios-*-simulator/libXDRemuxCore.a; do
-            lipo -info "$lib" | tee /dev/stderr | grep -q "arm64"
-            # A VideoToolbox-only core must not contain the static encoder.
-            test "$(strings -a "$lib" | grep -ci x265 || true)" -eq 0
+            lipo -verify_arch arm64 "$lib"
+            tools/apple/check_vt_core.sh "$lib"
           done
 
       - name: Swift package tests
@@ -138,4 +137,4 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
             CODE_SIGNING_ALLOWED=NO build | tail -5
           ls build/Debug-iphonesimulator/XDRemux.app/PlugIns 2>/dev/null \
-            || find ~/Library/Developer/Xcode/DerivedData -path '*Debug-iphonesimulator/XDRemux.app/PlugIns/XDRemuxShare.appex' -maxdepth 8 | grep -q appex
+            || find ~/Library/Developer/Xcode/DerivedData -path '*Debug-iphonesimulator/XDRemux.app/PlugIns/XDRemuxShare.appex' -maxdepth 8 | grep appex

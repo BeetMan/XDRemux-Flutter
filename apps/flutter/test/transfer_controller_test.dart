@@ -957,27 +957,87 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a .pvt Live Photo is sent as one .pvt.zip', (tester) async {
-    final bundle = Directory.systemTemp.createTempSync('live').path;
-    final pvt = Directory('$bundle/IMG_1.pvt')..createSync();
-    for (final name in ['IMG_1.HEIC', 'IMG_1.MOV', 'metadata.plist']) {
-      File('${pvt.path}/$name').writeAsBytesSync([1, 2, 3]);
-    }
-    await tester.pumpWidget(
-      MaterialApp(
-        home: TransferPage(controller: controller, initialPaths: [pvt.path]),
-      ),
-    );
-    for (var i = 0; i < 20 && find.text('IMG_1.pvt.zip').evaluate().isEmpty; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+  testWidgets(
+    'only valid .pvt selections are zipped and reselecting refreshes the ZIP',
+    (tester) async {
+      final bundle = Directory.systemTemp.createTempSync('live').path;
+      addTearDown(() => Directory(bundle).deleteSync(recursive: true));
+      final pvt = Directory('$bundle/IMG_1.pvt')..createSync();
+      final invalid = Directory('$bundle/Broken.pvt')..createSync();
+      final checked = <String>[];
+      for (final name in ['IMG_1.HEIC', 'IMG_1.MOV', 'metadata.plist']) {
+        File('${pvt.path}/$name').writeAsBytesSync([1, 2, 3]);
+      }
+      Set<String> archives() => Directory.systemTemp
+          .listSync()
+          .whereType<Directory>()
+          .where((d) => d.path.contains('xdremux-pvt-share-'))
+          .map((d) => d.path + Platform.pathSeparator + 'IMG_1.pvt.zip')
+          .where((path) => File(path).existsSync())
+          .toSet();
+      Future<void> expectRemoved(String path) async {
+        final dir = File(path).parent;
+        for (var i = 0; i < 40 && dir.existsSync(); i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+        }
+        expect(dir.existsSync(), isFalse);
+        expect(pvt.existsSync(), isTrue);
+      }
+
+      final before = archives();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TransferPage(
+            controller: controller,
+            initialPaths: [invalid.path, pvt.path],
+            sources: [
+              TransferSource(
+                name: 'IMG_1',
+                originals: const [],
+                converted: [pvt.path],
+              ),
+            ],
+            validateBundle: (path) async {
+              checked.add(path);
+              return path == pvt.path;
+            },
+          ),
+        ),
       );
+      Future<void> waitForSelection(Finder target) async {
+        for (var i = 0; i < 40 && target.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+        }
+        expect(target, findsOneWidget);
+      }
+
+      await waitForSelection(find.text('IMG_1.pvt.zip'));
+      expect(checked, [invalid.path, pvt.path]);
+      expect(find.textContaining('.pvt 包校验失败'), findsOneWidget);
+      expect(find.text('Broken.pvt.zip'), findsNothing);
+      expect(find.text('IMG_1.HEIC'), findsNothing);
+      final first = archives().difference(before).single;
+      await tester.tap(find.text('清空'));
+      await tester.pumpAndSettle();
+      await expectRemoved(first);
+      File('${pvt.path}/IMG_1.MOV').writeAsBytesSync(List.filled(65536, 0));
+      await tester.tap(find.byKey(const ValueKey('add-from-queue')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('add-queue-sources')));
       await tester.pump();
-    }
-    expect(find.text('IMG_1.pvt.zip'), findsOneWidget);
-    expect(find.text('IMG_1.HEIC'), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      await waitForSelection(find.textContaining(' KB'));
+      expect(checked, [invalid.path, pvt.path, pvt.path]);
+      expect(find.text('IMG_1.pvt.zip'), findsOneWidget);
+      final second = archives().difference(before).single;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await expectRemoved(second);
+    },
+  );
   testWidgets(
     'a changed discovery identity cannot reach confirmation or send',
     (tester) async {

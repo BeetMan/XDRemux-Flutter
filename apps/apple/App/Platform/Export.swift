@@ -1,9 +1,27 @@
 import SwiftUI
 import XDRemuxModel
+import XDRemuxKit
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
-import UniformTypeIdentifiers
 #endif
+
+/// The share sheet requests the package when the user chooses a destination.
+private struct SharedLivePhoto: Transferable {
+    static let contentType = UTType("com.apple.private.live-photo-bundle") ?? .package
+    let url: URL
+    let onInvalid: @MainActor @Sendable () -> Void
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: contentType) { photo in
+            guard (try? await XDRemuxEngine.shared.livePhotoBundleValid(bundle: photo.url.path)) == true else {
+                await photo.onInvalid()
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return SentTransferredFile(photo.url)
+        }
+    }
+}
 
 /// Platform export controls for a finished conversion.
 /// iOS: save to the Photos library (add-only permission) or share.
@@ -14,17 +32,17 @@ struct ExportButtons: View {
     let product: ConversionProduct
 
     var body: some View {
-        FileExportButtons(files: product.allFiles, livePhoto: product.isLivePhoto,
+        FileExportButtons(files: product.allFiles, product: product,
                           alreadySaved: item.savedToPhotos, fillsWidth: true,
                           onSavedToPhotos: { model.markSavedToPhotos(item.id) })
     }
 }
 
 /// Export controls for any set of produced files (a still, a Live Photo
-/// pair, or clips). The first file is the primary still.
+/// pair, a package or clips).
 struct FileExportButtons: View {
     let files: [URL]
-    var livePhoto = false
+    var product: ConversionProduct?
     var alreadySaved = false
     /// Stretch the buttons to the width of the container. Set where the
     /// container is a narrow column that cannot hold all three in one row.
@@ -45,10 +63,7 @@ struct FileExportButtons: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(alreadySaved)
-                ShareLink(items: files) {
-                    Label("分享", systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(.bordered)
+                shareButton
             }
             #else
             if fillsWidth {
@@ -77,7 +92,14 @@ struct FileExportButtons: View {
     #if os(macOS)
     private var saveCopyButton: some View {
         Button {
-            saveCopy()
+            Task {
+                if let bundle = product?.bundleURL,
+                   (try? await XDRemuxEngine.shared.livePhotoBundleValid(bundle: bundle.path)) != true {
+                    message = L("实况包已损坏，请重新转换")
+                    return
+                }
+                saveCopy()
+            }
         } label: {
             Label("存储副本…", systemImage: "square.and.arrow.down")
                 .frame(maxWidth: fillsWidth ? .infinity : nil)
@@ -94,23 +116,31 @@ struct FileExportButtons: View {
         }
         .buttonStyle(.bordered)
     }
+    #endif
 
     private var shareButton: some View {
-        ShareLink(items: files) {
-            Label("分享", systemImage: "square.and.arrow.up")
-                .frame(maxWidth: fillsWidth ? .infinity : nil)
+        let label = Label("分享", systemImage: "square.and.arrow.up")
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
+        return Group {
+            if let bundle = product?.bundleURL {
+                let photo = SharedLivePhoto(url: bundle) { message = L("实况包已损坏，请重新转换") }
+                ShareLink(item: photo, preview: SharePreview(bundle.lastPathComponent)) { label }
+            } else {
+                ShareLink(items: files) { label }
+            }
         }
         .buttonStyle(.bordered)
     }
-    #endif
 
     #if os(iOS)
     private func saveToPhotos() async {
-        let still = primary
-        let pairedVideo = livePhoto ? files.dropFirst().first { $0.pathExtension.lowercased() == "mov" } : nil
-        let clips = files.dropFirst().filter { $0 != pairedVideo && ["mp4", "mov"].contains($0.pathExtension.lowercased()) }
         do {
-            let live = try await PhotosLibrary.save(still: still, pairedVideo: pairedVideo, clips: clips)
+            let live: Bool
+            if let product {
+                live = try await PhotosLibrary.save(product)
+            } else {
+                live = try await PhotosLibrary.save(still: primary)
+            }
             onSavedToPhotos?()
             message = live ? L("已作为 Live Photo 保存到照片库。") : L("已作为新照片保存到照片库。")
         } catch {
@@ -126,7 +156,7 @@ struct FileExportButtons: View {
             panel.nameFieldStringValue = primary.lastPathComponent
             switch primary.pathExtension.lowercased() {
             case "jpg", "jpeg": panel.allowedContentTypes = [.jpeg]
-            case "pvt": panel.allowedContentTypes = [UTType(filenameExtension: "pvt") ?? .package]
+            case "pvt": panel.allowedContentTypes = [SharedLivePhoto.contentType]
             default: panel.allowedContentTypes = [.heic]
             }
             panel.canCreateDirectories = true

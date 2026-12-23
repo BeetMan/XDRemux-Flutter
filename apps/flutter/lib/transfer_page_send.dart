@@ -420,6 +420,7 @@ extension _SendTab on _TransferPageState {
                     _paths,
                     pin: _pin.text.isEmpty ? null : _pin.text,
                   );
+                  _submittedZips.addAll(_bundleZips.values);
                   _notify(
                     t(
                       '已开始发送，进度见下方发送记录',

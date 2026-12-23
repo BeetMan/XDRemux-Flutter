@@ -129,8 +129,10 @@ class TransferPage extends StatefulWidget {
     this.sourceLabel,
     this.sources = const [],
     this.autoReceive = false,
+    this.validateBundle = validateLivePhotoBundleInIsolate,
   });
   final TransferController? controller;
+  final LivePhotoBundleValidator validateBundle;
   final List<String> initialPaths;
   final String? sourceLabel;
 
@@ -201,6 +203,37 @@ class _TransferPageState extends State<TransferPage>
       transfer.enableReceiving(port: int.tryParse(_listenPort.text) ?? 0);
 
   final Map<String, String> _bundleZips = {};
+  // The sender may still be reading a cleared selection or need it for retry.
+  final _submittedZips = <String>{};
+
+  Future<void> _deleteBundleZip(String path) async {
+    final file = File(path);
+    try {
+      await file.delete();
+      await file.parent.delete();
+    } on FileSystemException {
+      // Temporary storage can already have been reclaimed by the OS.
+    }
+  }
+
+  void _releaseUnselectedZips(List<String> paths) {
+    final selected = paths.toSet();
+    _bundleZips.removeWhere((_, zip) {
+      if (selected.contains(zip)) return false;
+      if (!_submittedZips.contains(zip)) unawaited(_deleteBundleZip(zip));
+      return true;
+    });
+  }
+
+  void _releaseStoppedZips() {
+    if (transfer.running || transfer.stopping) return;
+    final selected = _bundleZips.values.toSet();
+    for (final path in _submittedZips.difference(selected)) {
+      unawaited(_deleteBundleZip(path));
+    }
+    _submittedZips.clear();
+  }
+
   final Map<String, Future<Uint8List?>> _previews = {};
 
   /// A Live Photo output is a `.pvt` folder. LocalSend moves files, so it
@@ -208,7 +241,27 @@ class _TransferPageState extends State<TransferPage>
   Future<String?> _resolve(String path) async {
     if (!FileSystemEntity.isDirectorySync(path)) return path;
     if (!path.toLowerCase().endsWith('.pvt')) return null;
-    return _bundleZips[path] ??= await zipLivePhotoBundle(path);
+    // The bundle validator reads the still and MOV; run it off the UI isolate
+    // so batch `.pvt` selection never blocks the platform thread on disk I/O.
+    final valid = await widget.validateBundle(path);
+    if (!valid) {
+      _notify(
+        t(
+          '.pvt 包校验失败（metadata.plist 或配对内容无效），请重新转换后再发送。',
+          'The .pvt bundle failed validation (metadata.plist or paired content invalid); convert again before sending.',
+        ),
+      );
+      return null;
+    }
+    if (!mounted) return null;
+    final existing = _bundleZips[path];
+    if (existing != null) return existing;
+    final zip = await zipLivePhotoBundle(path);
+    if (!mounted) {
+      await _deleteBundleZip(zip);
+      return null;
+    }
+    return _bundleZips[path] = zip;
   }
 
   Future<int> _measure(List<String> paths) async {
@@ -223,6 +276,7 @@ class _TransferPageState extends State<TransferPage>
   void _update(VoidCallback change) => setState(change);
 
   void _changed() {
+    _releaseStoppedZips();
     if (mounted) setState(() {});
   }
 
@@ -236,6 +290,8 @@ class _TransferPageState extends State<TransferPage>
   }
 
   void _setPaths(List<String> paths) {
+    // Removing and reselecting a bundle must pick up any new conversion.
+    _releaseUnselectedZips(paths);
     setState(() {
       _paths = paths;
       _allPaths = false;
@@ -247,6 +303,8 @@ class _TransferPageState extends State<TransferPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     transfer.removeListener(_changed);
+    _releaseUnselectedZips(const []);
+    _releaseStoppedZips();
     _host.dispose();
     _port.dispose();
     _listenPort.dispose();
@@ -381,7 +439,15 @@ class _TransferPageState extends State<TransferPage>
   }
 
   Future<void> _addPaths(List<String> paths) async {
-    final resolved = [for (final p in paths) await _resolve(p)];
+    final resolved = <String?>[];
+    try {
+      for (final path in paths) {
+        resolved.add(await _resolve(path));
+      }
+    } catch (_) {
+      _releaseUnselectedZips(_paths);
+      rethrow;
+    }
     if (!mounted) return;
     final seen = _paths.toSet();
     _setPaths([

@@ -3730,6 +3730,22 @@
         }
       }
     },
+    "实况包已损坏，请重新转换": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Live Photo package is damaged. Convert again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实况包已损坏，请重新转换"
+          }
+        }
+      }
+    },
     "记录不完整，请重新转换": {
       "localizations": {
         "en": {

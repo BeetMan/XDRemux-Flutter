@@ -107,6 +107,14 @@ extension XDRemuxEngine {
         }
     }
 
+    /// `xdremux_live_photo_bundle_valid`: XML version-1 `metadata.plist` and
+    /// matching still + MOV pair inside one Apple `.pvt` bundle.
+    public func livePhotoBundleValid(bundle: String) async throws -> Bool {
+        try await runOnQueue {
+            withCPath(bundle) { b in xdremux_live_photo_bundle_valid(b) != 0 }
+        }
+    }
+
     /// `xdremux_motion_photo_split`: returns the exported video paths
     /// (`<stem>.video.mp4`, plus `<stem>.primary.mp4` for dual-stream sources).
     public func splitMotionPhoto(path: String, outputDirectory: String) async throws -> [String] {
