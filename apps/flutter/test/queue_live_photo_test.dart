@@ -5,12 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/models/checkpoint_model.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/import_probe.dart';
+import 'package:xdremux/services/output_export_service.dart';
+import 'package:xdremux/services/photo_execution.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/widgets/queue_photo_labels.dart';
 
 void main() {
@@ -363,4 +366,475 @@ void main() {
       skip: !photo.existsSync() || !video.existsSync(),
     );
   }
+
+  group('U1 .pvt bundle queue recovery and overwrite', () {
+    const sampleDir = '../../../test-media/p0-2-verify';
+    final sampleStill = File('$sampleDir/IMG_3715.HEIC').absolute;
+    final sampleMovie = File('$sampleDir/IMG_3715.mov').absolute;
+    final sampleBundlePlist = File(
+      '$sampleDir/out/IMG_3715_iso.pvt/metadata.plist',
+    ).absolute;
+    final coreOk = () {
+      try {
+        XdRemuxFFI.version();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }();
+    final bool runnable =
+        coreOk && sampleStill.existsSync() && sampleMovie.existsSync() && sampleBundlePlist.existsSync();
+
+    late Directory temp;
+    setUp(() {
+      CheckpointService.resetForTesting();
+      temp = Directory.systemTemp.createTempSync('xdremux-u1-queue-');
+    });
+    tearDown(() async {
+      CheckpointService.resetForTesting();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+
+    Future<void> pumpReal(WidgetTester tester, [int ms = 120]) async {
+      await tester.runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
+      await tester.pump();
+    }
+
+    /// Deterministically poll a state condition until it holds or the bounded
+    /// timeout is reached. A fixed pump that ends before the background work
+    /// does is avoided: the condition (idle / terminal) is re-checked every
+    /// pump.
+    Future<void> waitUntil(
+      WidgetTester tester,
+      bool Function() condition, {
+      required Duration timeout,
+    }) async {
+      var remaining = timeout.inMilliseconds ~/ 100;
+      while (!condition() && remaining > 0) {
+        await pumpReal(tester, 100);
+        remaining--;
+      }
+      expect(condition(), isTrue, reason: 'timed out waiting for queue condition');
+    }
+
+    Future<HomePageState> pumpApp(WidgetTester tester, {bool expectHome = true}) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (call) async => temp.path,
+          );
+      await tester.pumpWidget(const XdRemuxApp());
+      for (var i = 0; i < 40; i++) {
+        await pumpReal(tester, 100);
+        if (find.byType(HomePage).evaluate().isNotEmpty) break;
+      }
+      if (!expectHome) return tester.state<HomePageState>(find.byType(HomePage));
+      for (var i = 0; i < 20; i++) {
+        await pumpReal(tester, 80);
+      }
+      return tester.state<HomePageState>(find.byType(HomePage));
+    }
+
+    Future<void> unmount(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReal(tester, 100);
+      CheckpointService.resetForTesting();
+    }
+
+    Future<void> writeCheckpoint(List<QueueItem> items) async {
+      final cp = Checkpoint(
+        header: CheckpointHeader(
+          configHash: '',
+          totalJobs: items.length,
+          startedAt: DateTime.now(),
+          appVersion: 'u1-test',
+        ),
+        items: CheckpointService.createItemsFromQueue(items),
+      );
+      File('${temp.path}/xdremux_checkpoint.jsonl')
+          .writeAsStringSync(cp.toJsonl());
+    }
+
+    Future<HomePageState> restoreViaDialog(WidgetTester tester, List<QueueItem> items) async {
+      await writeCheckpoint(items);
+      final state = await pumpApp(tester);
+      for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
+        await pumpReal(tester, 100);
+      }
+      expect(find.text('恢复'), findsWidgets, reason: 'resume dialog must appear');
+      await tester.tap(find.text('恢复').last);
+      await tester.pump();
+      for (var i = 0; i < 120; i++) {
+        await pumpReal(tester, 100);
+        final ids = state.queueItems.map((e) => e.id).toSet();
+        if (ids.containsAll(items.map((e) => e.id)) &&
+            state.queueItems.length == items.length &&
+            state.queueItems.every((e) => !e.admissionCheckInProgress)) {
+          break;
+        }
+      }
+      for (var i = 0; i < 20; i++) {
+        await pumpReal(tester, 100);
+      }
+      return state;
+    }
+
+    String plannedBundledStill(ConversionConfig config, String inputPath, String movPath, String id) {
+      final seed = QueueItem(
+        id: id,
+        inputPath: inputPath,
+        outputPath: '',
+        appleLiveMoviePath: movPath,
+        status: QueueItemStatus.pending,
+      )..appleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto;
+      final plan = buildPhotoItemPlan(
+        seed,
+        config,
+        preserveTerminalOutput: false,
+      );
+      return livePhotoBundledPath(plan.outputPath);
+    }
+
+    for (final mode in ['valid', 'truncated', 'version2']) {
+      testWidgets(
+        'checkpoint recovery of .pvt ($mode) verifies metadata.plist and pairing via real FFI',
+        (tester) async {
+          final outDir = Directory('${temp.path}/out')..createSync(recursive: true);
+          SharedPreferences.setMockInitialValues({
+            'outputDirectory': outDir.path,
+            'outputMode': 'apple',
+            'outputContainer': 'heic',
+            'skipExisting': true,
+            'livePhotoBundle': true,
+          });
+          var state = await pumpApp(tester);
+          final inDir = Directory('${temp.path}/in_$mode')..createSync(recursive: true);
+          final inStill = '${inDir.path}/photo.heic';
+          final inMov = '${inDir.path}/photo.mov';
+          sampleStill.copySync(inStill);
+          sampleMovie.copySync(inMov);
+
+          final bStill = plannedBundledStill(state.conversionConfig, inStill, inMov, 'target');
+          final bDir = livePhotoBundleDir(bStill)!;
+          final bMov = livePhotoMoviePath(bStill);
+          Directory(bDir).createSync(recursive: true);
+          File(inStill).copySync(bStill);
+          File(inMov).copySync(bMov);
+          final origPlist = sampleBundlePlist.readAsBytesSync();
+          var plistBytes = origPlist;
+          if (mode == 'truncated') {
+            final xml = utf8.decode(origPlist);
+            final cut = xml.indexOf('</key>') + '</key>'.length;
+            plistBytes = origPlist.sublist(0, cut);
+          } else if (mode == 'version2') {
+            plistBytes = utf8.encode(
+              utf8.decode(origPlist).replaceAll('<string>1</string>', '<string>2</string>'),
+            );
+          }
+          File('$bDir/metadata.plist').writeAsBytesSync(plistBytes);
+          expect(XdRemuxFFI.livePhotoPairValid(bStill, bMov), isTrue);
+          expect(XdRemuxFFI.livePhotoBundleValid(bDir), mode == 'valid');
+
+          final item = QueueItem(
+            id: 'target',
+            inputPath: inStill,
+            outputPath: bStill,
+            status: QueueItemStatus.converted,
+            appleLiveMoviePath: inMov,
+            publishedOutputPaths: [bDir, bStill, bMov, '$bDir/metadata.plist'],
+          )..completedAppleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto;
+          final pendingInput = '${inDir.path}/pending.heic';
+          File(pendingInput).writeAsBytesSync([1, 2, 3]);
+          final other = QueueItem(
+            id: 'other-pending',
+            inputPath: pendingInput,
+            outputPath: '${outDir.path}/pending.heic',
+            status: QueueItemStatus.pending,
+          );
+
+          await unmount(tester);
+          state = await restoreViaDialog(tester, [item, other]);
+          final restored = state.queueItems.firstWhere((e) => e.id == 'target');
+          if (mode == 'valid') {
+            expect(restored.status, QueueItemStatus.converted, reason: restored.errorMessage);
+            expect(restored.outputPath, bStill);
+          } else {
+            expect(restored.status, QueueItemStatus.failed);
+            expect(
+              restored.errorMessage ?? '',
+              anyOf(contains('重新转换'), contains('convert again')),
+            );
+            expect(restored.inputPath, inStill, reason: 'input preserved');
+            expect(
+              File('$bDir/metadata.plist').readAsBytesSync(),
+              plistBytes,
+              reason: 'never auto-repaired',
+            );
+            // Still not accepted as a reusable / valid bundle.
+            expect(XdRemuxFFI.livePhotoBundleValid(bDir), isFalse);
+          }
+        },
+        skip: !runnable,
+      );
+    }
+
+    testWidgets(
+      'corrupt .pvt rerun requires overwrite confirmation; cancel keeps bytes, confirm re-converts valid bundle',
+      (tester) async {
+        final outDir = Directory('${temp.path}/out')..createSync(recursive: true);
+        SharedPreferences.setMockInitialValues({
+          'outputDirectory': outDir.path,
+          'outputMode': 'apple',
+          'outputContainer': 'heic',
+          'skipExisting': true,
+          'livePhotoBundle': true,
+        });
+        var state = await pumpApp(tester);
+        final inDir = Directory('${temp.path}/in_rerun')..createSync(recursive: true);
+        final inStill = '${inDir.path}/rerun.heic';
+        final inMov = '${inDir.path}/rerun.mov';
+        sampleStill.copySync(inStill);
+        sampleMovie.copySync(inMov);
+
+        final bStill = plannedBundledStill(state.conversionConfig, inStill, inMov, 'rerun-target');
+        final bDir = livePhotoBundleDir(bStill)!;
+        final bMov = livePhotoMoviePath(bStill);
+        Directory(bDir).createSync(recursive: true);
+        File(inStill).copySync(bStill);
+        File(inMov).copySync(bMov);
+        final corruptBytes = utf8.encode(
+          utf8.decode(sampleBundlePlist.readAsBytesSync())
+              .replaceAll('<string>1</string>', '<string>2</string>'),
+        );
+        File('$bDir/metadata.plist').writeAsBytesSync(corruptBytes);
+        expect(XdRemuxFFI.livePhotoBundleValid(bDir), isFalse);
+
+        final item = QueueItem(
+          id: 'rerun-target',
+          inputPath: inStill,
+          outputPath: bStill,
+          status: QueueItemStatus.converted,
+          appleLiveMoviePath: inMov,
+          publishedOutputPaths: [bDir, bStill, bMov, '$bDir/metadata.plist'],
+        )..completedAppleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto;
+        final pendingInput = '${inDir.path}/pending2.heic';
+        File(pendingInput).writeAsBytesSync([9, 9]);
+        final other = QueueItem(
+          id: 'other2',
+          inputPath: pendingInput,
+          outputPath: '${outDir.path}/pending2.heic',
+          status: QueueItemStatus.pending,
+        );
+
+        await unmount(tester);
+        state = await restoreViaDialog(tester, [item, other]);
+        expect(state.queueItems.firstWhere((e) => e.id == 'rerun-target').status, QueueItemStatus.failed);
+
+        // Wait for admission/refresh to settle before starting an explicit rerun.
+        await waitUntil(
+          tester,
+          () =>
+              !state.isProcessing &&
+              state.queueIntakeCount == 0 &&
+              state.queueItems.every((e) => !e.admissionCheckInProgress),
+          timeout: const Duration(seconds: 30),
+        );
+        // First rerun: user cancels replacement.
+        state.reconvertQueueItem('rerun-target');
+        var dialogFound = false;
+        for (var i = 0; i < 100; i++) {
+          await pumpReal(tester, 100);
+          if (tester.any(find.byType(AlertDialog))) {
+            dialogFound = true;
+            break;
+          }
+          if (state.isProcessing) break;
+        }
+        final it0 = state.queueItems.firstWhere((e) => e.id == 'rerun-target');
+        expect(
+          dialogFound,
+          isTrue,
+          reason: 'preflight dialog must open; isProcessing=${state.isProcessing} '
+              'intake=${state.queueIntakeCount} status=${it0.status} out=${it0.outputPath} '
+              'err=${it0.errorMessage} texts=${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).where((s) => s != null && s.contains('失败') || s != null && s.contains('无法')).toList()}',
+        );
+        final overwriteWarnings = find.textContaining('将覆盖已有输出');
+        expect(overwriteWarnings, findsWidgets);
+        expect(find.text('取消'), findsWidgets);
+        await tester.tap(find.text('取消').last);
+        await tester.pump();
+        // Wait for the cancelled rerun's background admission/refresh to drain
+        // before asserting the preserved bytes and terminal status.
+        await waitUntil(
+          tester,
+          () =>
+              !state.isProcessing &&
+              state.queueIntakeCount == 0 &&
+              state.queueItems.every((e) => !e.admissionCheckInProgress),
+          timeout: const Duration(seconds: 30),
+        );
+        expect(File('$bDir/metadata.plist').readAsBytesSync(), corruptBytes);
+        expect(
+          state.queueItems.firstWhere((e) => e.id == 'rerun-target').status,
+          isNot(QueueItemStatus.converted),
+        );
+
+        // Second rerun: confirm and convert to a fresh valid bundle.
+        state.reconvertQueueItem('rerun-target');
+        dialogFound = false;
+        for (var i = 0; i < 100; i++) {
+          await pumpReal(tester, 100);
+          if (tester.any(find.byType(AlertDialog))) {
+            dialogFound = true;
+            break;
+          }
+        }
+        expect(dialogFound, isTrue);
+        final dialog = find.byType(AlertDialog).last;
+        final continueBtn = find.descendant(of: dialog, matching: find.byType(FilledButton));
+        expect(continueBtn, findsOneWidget);
+        await tester.tap(continueBtn);
+        await tester.pump();
+        // Poll the execution round until the item reaches a terminal state and
+        // the queue is idle (bounded by the test timeout) before reading the
+        // final bundle.
+        var started = false;
+        var reachedTerminal = false;
+        for (var i = 0; i < 300; i++) {
+          await pumpReal(tester, 100);
+          if (state.isProcessing) started = true;
+          final it = state.queueItems.firstWhere((e) => e.id == 'rerun-target');
+          if (started && !state.isProcessing && it.status.isTerminal) {
+            reachedTerminal = true;
+            break;
+          }
+        }
+        expect(reachedTerminal, isTrue, reason: 'rerun round did not finish');
+        final done = state.queueItems.firstWhere((e) => e.id == 'rerun-target');
+        expect(done.status, QueueItemStatus.converted, reason: done.errorMessage ?? 'rerun failed');
+        final newBundle = livePhotoBundleDir(done.outputPath);
+        expect(newBundle, isNotNull);
+        expect(XdRemuxFFI.livePhotoBundleValid(newBundle!), isTrue);
+        final plistXml = File('$newBundle/metadata.plist').readAsStringSync();
+        expect(plistXml, contains('<string>1</string>'));
+      },
+      skip: !runnable,
+      timeout: const Timeout(Duration(minutes: 4)),
+    );
+
+    testWidgets(
+      'shared output directory: same-name other task cannot silently overwrite published .pvt',
+      (tester) async {
+        final outDir = Directory('${temp.path}/shared_out')..createSync(recursive: true);
+        SharedPreferences.setMockInitialValues({
+          'outputDirectory': outDir.path,
+          'outputMode': 'apple',
+          'outputContainer': 'heic',
+          'skipExisting': true,
+          'livePhotoBundle': true,
+        });
+        final state0 = await pumpApp(tester);
+        final config = state0.conversionConfig;
+        final in1 = Directory('${temp.path}/in1')..createSync(recursive: true);
+        final in2 = Directory('${temp.path}/in2')..createSync(recursive: true);
+        final s1 = '${in1.path}/same.heic';
+        final m1 = '${in1.path}/same.mov';
+        final s2 = '${in2.path}/same.heic';
+        final m2 = '${in2.path}/same.mov';
+        for (final p in [s1, s2]) {
+          sampleStill.copySync(p);
+        }
+        for (final p in [m1, m2]) {
+          sampleMovie.copySync(p);
+        }
+        final bStillA = plannedBundledStill(config, s1, m1, 'owner-a');
+        final bStillB = plannedBundledStill(config, s2, m2, 'intruder-b');
+        expect(bStillA, bStillB, reason: 'same filename maps to same shared target');
+
+        final bDir = livePhotoBundleDir(bStillA)!;
+        final bMov = livePhotoMoviePath(bStillA);
+        Directory(bDir).createSync(recursive: true);
+        sampleStill.copySync(bStillA);
+        sampleMovie.copySync(bMov);
+        final plistFile = File('$bDir/metadata.plist')
+          ..writeAsBytesSync(sampleBundlePlist.readAsBytesSync());
+        final stillBefore = File(bStillA).readAsBytesSync();
+        final plistBefore = plistFile.readAsBytesSync();
+
+        final owner = QueueItem(
+          id: 'owner-a',
+          inputPath: s1,
+          outputPath: bStillA,
+          status: QueueItemStatus.converted,
+          appleLiveMoviePath: m1,
+          publishedOutputPaths: [bDir, bStillA, bMov, '$bDir/metadata.plist'],
+        )..completedAppleLivePhotoMode = AppleLivePhotoMode.appleLivePhoto;
+        final intruder = QueueItem(
+          id: 'intruder-b',
+          inputPath: s2,
+          outputPath: livePhotoFlatPath(bStillB),
+          status: QueueItemStatus.failed,
+          appleLiveMoviePath: m2,
+        );
+
+        await unmount(tester);
+        final state = await restoreViaDialog(tester, [owner, intruder]);
+        expect(state.queueItems.firstWhere((e) => e.id == 'owner-a').status, QueueItemStatus.converted);
+
+        await waitUntil(
+          tester,
+          () =>
+              !state.isProcessing &&
+              state.queueIntakeCount == 0 &&
+              state.queueItems.every((e) => !e.admissionCheckInProgress),
+          timeout: const Duration(seconds: 30),
+        );
+        state.reconvertQueueItem('intruder-b');
+        var dialogFound = false;
+        for (var i = 0; i < 120; i++) {
+          await pumpReal(tester, 100);
+          if (tester.any(find.byType(AlertDialog))) {
+            dialogFound = true;
+            break;
+          }
+          if (state.isProcessing) break;
+        }
+        expect(dialogFound, isTrue);
+        // Dismiss without confirming overwrite (blocking dialog has 返回队列, warning has 取消).
+        if (tester.any(find.text('取消'))) {
+          await tester.tap(find.text('取消').last);
+        } else {
+          final dialog = find.byType(AlertDialog).last;
+          await tester.tap(find.descendant(of: dialog, matching: find.byType(FilledButton)).last);
+        }
+        // Wait for the intruder's background admission/refresh to drain before
+        // asserting the owner's state and the original published bundle bytes.
+        await waitUntil(
+          tester,
+          () =>
+              !state.isProcessing &&
+              state.queueIntakeCount == 0 &&
+              state.queueItems
+                  .firstWhere((e) => e.id == 'intruder-b')
+                  .status
+                  .isTerminal,
+          timeout: const Duration(seconds: 30),
+        );
+        expect(File(bStillA).readAsBytesSync(), stillBefore);
+        expect(plistFile.readAsBytesSync(), plistBefore);
+        expect(XdRemuxFFI.livePhotoBundleValid(bDir), isTrue);
+        expect(
+          state.queueItems.firstWhere((e) => e.id == 'intruder-b').status,
+          isNot(QueueItemStatus.converted),
+        );
+      },
+      skip: !runnable,
+    );
+  });
+
 }

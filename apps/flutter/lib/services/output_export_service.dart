@@ -354,6 +354,10 @@ class NativeOutputExportDestination implements OutputExportDestination {
 
 typedef LivePhotoValidator = Future<bool> Function(String still, String movie);
 
+/// Validates a whole `.pvt` directory bundle (metadata.plist XML v1 + layout +
+/// pair content identifiers). Shared with share, gallery save and export UI.
+typedef LivePhotoBundleValidator = Future<bool> Function(String bundleDir);
+
 class GalleryExportBatchResult {
   final List<GalleryExportResult> results;
   GalleryExportBatchResult(List<GalleryExportResult> results)
@@ -387,12 +391,16 @@ class GalleryExportBatchResult {
 class OutputExportService {
   final OutputExportDestination destination;
   final LivePhotoValidator _validatePair;
+  final LivePhotoBundleValidator _validateBundle;
   final LivePhotoBundleArchiver _archiveBundle;
+
   OutputExportService({
     this.destination = const NativeOutputExportDestination(),
     LivePhotoValidator? validatePair,
+    LivePhotoBundleValidator? validateBundle,
     LivePhotoBundleArchiver? archiveBundle,
   }) : _validatePair = validatePair ?? _nativeValidate,
+       _validateBundle = validateBundle ?? validateLivePhotoBundleInIsolate,
        _archiveBundle = archiveBundle ?? zipLivePhotoBundle;
 
   static Future<bool> _nativeValidate(String still, String movie) =>
@@ -441,15 +449,18 @@ class OutputExportService {
       }
     }
     final bundle = paired ? livePhotoBundleDir(still) : null;
-    if (bundle != null && !await File('$bundle/metadata.plist').exists()) {
-      throw StateError(
-        t(
-          '.pvt 包缺少 metadata.plist，请重新转换。',
-          'The .pvt bundle lacks metadata.plist; convert again.',
-        ),
-      );
-    }
-    if (paired && !await _validatePair(paths[0], paths[1])) {
+    if (bundle != null) {
+      // The native check includes the pair IDs and counts all media members.
+      // Another export can see different files in the same directory.
+      if (!await _validateBundle(bundle)) {
+        throw StateError(
+          t(
+            '.pvt 包缺少有效 metadata.plist 或整包校验未通过，请重新转换。',
+            'The .pvt bundle lacks a valid metadata.plist or failed validation; convert again.',
+          ),
+        );
+      }
+    } else if (paired && !await _validatePair(paths[0], paths[1])) {
       throw StateError(
         t(
           'HEIF 与 MOV 配对校验失败，请重新转换；不会只导出静图。',
@@ -566,3 +577,9 @@ class OutputExportService {
     return GalleryExportBatchResult(results);
   }
 }
+
+/// Validate a whole `.pvt` bundle off the UI isolate. Shared with the transfer
+/// page so batch `.pvt` selection never reads the still/MOV on the platform
+/// thread.
+Future<bool> validateLivePhotoBundleInIsolate(String bundleDir) =>
+    Isolate.run(() => XdRemuxFFI.livePhotoBundleValid(bundleDir));

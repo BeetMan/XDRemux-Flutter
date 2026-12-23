@@ -151,9 +151,13 @@ void main() {
     OutputExportService service(
       _Destination destination, {
       List<String>? archived,
+      LivePhotoBundleValidator? validateBundle,
     }) => OutputExportService(
       destination: destination,
       validatePair: (_, _) async => true,
+      validateBundle:
+          validateBundle ??
+          (dir) async => File('$dir/metadata.plist').existsSync(),
       archiveBundle: (dir) async {
         archived?.add(dir);
         return '${temp.path}/out.pvt.zip';
@@ -206,6 +210,215 @@ void main() {
       expect(destination.calls, isEmpty);
       await expectLater(service(destination).share(item), throwsStateError);
       expect(destination.shared, isNull);
+    });
+
+    test('failed whole-bundle check refuses share and gallery save even when pair passes', () async {
+      for (final os in ['ios', 'android', 'windows']) {
+        final destination = _Destination(os);
+        final svc = service(destination, validateBundle: (_) async => false);
+        await expectLater(svc.share(item), throwsStateError);
+        expect(destination.shared, isNull);
+        expect(destination.calls, isEmpty);
+        final saved = await svc.save(item);
+        expect(saved.success, isFalse);
+        expect(saved.errorMessage, contains('metadata.plist'));
+        expect(
+          saved.errorMessage,
+          anyOf(contains('请重新转换'), contains('convert again')),
+        );
+        expect(destination.saved, isEmpty);
+        expect(destination.calls, isEmpty);
+      }
+    });
+
+    test('loose pairs and single _MP.jpg never call whole-bundle validator', () async {
+      final looseStill = '${temp.path}/loose_iso.heic';
+      await File(looseStill).writeAsBytes(_stillBytes);
+      await File('${temp.path}/loose_iso.mov').writeAsBytes(_movieBytes);
+      final loose = QueueItem(
+        id: 'loose-no-bundle',
+        inputPath: looseStill,
+        outputPath: looseStill,
+        status: QueueItemStatus.converted,
+        motionPhoto: const MotionPhotoSummary(
+          kind: 'appleLivePhoto',
+          stillBytes: 1,
+          videoBytes: 1,
+          streamCount: 2,
+        ),
+      );
+      final mp = '${temp.path}/motion_MP.jpg';
+      await File(mp).writeAsBytes(_stillBytes);
+      final mpItem = QueueItem(
+        id: 'mp-single',
+        inputPath: mp,
+        outputPath: mp,
+        status: QueueItemStatus.converted,
+      );
+      var bundleCalls = 0;
+      final dest = _Destination('ios');
+      final svc = OutputExportService(
+        destination: dest,
+        validatePair: (_, _) async => true,
+        validateBundle: (_) async {
+          bundleCalls++;
+          return false;
+        },
+        archiveBundle: (b) async => '$b.zip',
+      );
+      await svc.share(loose);
+      expect(dest.shared, [looseStill, '${temp.path}/loose_iso.mov']);
+      final mpSave = await svc.save(mpItem);
+      expect(mpSave.success, isTrue);
+      expect(bundleCalls, 0);
+    });
+
+    test('each export checks the current bundle once, including its pair', () async {
+      var bundleCalls = 0;
+      var pairCalls = 0;
+      final dest = _Destination('ios');
+      final svc = OutputExportService(
+        destination: dest,
+        validatePair: (_, _) async {
+          pairCalls++;
+          return true;
+        },
+        validateBundle: (dir) async {
+          bundleCalls++;
+          return !await File('$dir/second.mov').exists();
+        },
+      );
+      await svc.share(item);
+      expect(bundleCalls, 1);
+      final extra = await File('$bundle/second.mov').writeAsBytes(_movieBytes);
+      expect((await svc.save(item)).success, isFalse);
+      await expectLater(svc.share(item), throwsStateError);
+      expect(dest.calls, ['share']);
+      await extra.delete();
+      expect((await svc.save(item)).success, isTrue);
+      expect(dest.calls, ['share', 'live']);
+      expect(bundleCalls, 4);
+      expect(pairCalls, 0);
+    });
+
+    group('real FFI metadata.plist XML v1 and export gates', () {
+      const sampleDir = '../../../test-media/p0-2-verify';
+      final sampleBundle = File(
+        '$sampleDir/out/IMG_3715_iso.pvt/metadata.plist',
+      ).absolute.parent;
+
+      test('C-FFI bundle_valid rejects all corrupt plist variants without auto-repair', () {
+        if (!_coreLoadable || !File('${sampleBundle.path}/metadata.plist').existsSync()) {
+          markTestSkipped('core dylib or sample PVT unavailable');
+          return;
+        }
+        final orig = File('${sampleBundle.path}/metadata.plist').readAsBytesSync();
+        final xml = utf8.decode(orig);
+        final cutEnd = xml.indexOf('</key>') + '</key>'.length;
+        final entry = '<key>PFVideoComplementMetadataVersionKey</key><string>1</string>';
+        final cases = <String, List<int>>{
+          'truncated': utf8.encode(xml.substring(0, cutEnd)),
+          'version2': utf8.encode(xml.replaceAll('<string>1</string>', '<string>2</string>')),
+          'wrong-type-int': utf8.encode(xml.replaceAll('<string>1</string>', '<integer>1</integer>')),
+          'wrong-type-bool': utf8.encode(xml.replaceAll('<string>1</string>', '<true/>')),
+          'missing-key': utf8.encode('<plist version="1.0"><dict><key>Other</key><string>1</string></dict></plist>'),
+          'duplicate': utf8.encode(xml.replaceAll('</dict>', '$entry</dict>')),
+          'nested-only': utf8.encode('<plist version="1.0"><dict><key>Outer</key><dict>$entry</dict></dict></plist>'),
+          'nested-also-present': utf8.encode(xml.replaceAll('</dict>', '<key>Outer</key><dict>$entry</dict></dict>')),
+          'comment-only': utf8.encode('<plist version="1.0"><dict><!-- $entry --></dict></plist>'),
+          'concatenated': utf8.encode('$xml$xml'),
+          'truncated-plist-end': utf8.encode(xml.replaceAll('</plist>', '')),
+        };
+        final root = Directory('${temp.path}/u1_ffi_matrix')..createSync();
+        var i = 0;
+        for (final e in cases.entries) {
+          final dir = Directory('${root.path}/${i++}.pvt')..createSync();
+          for (final name in ['IMG_3715_iso.heic', 'IMG_3715_iso.mov']) {
+            File('${sampleBundle.path}/$name').copySync('${dir.path}/$name');
+          }
+          final plistFile = File('${dir.path}/metadata.plist')..writeAsBytesSync(e.value);
+          final still = '${dir.path}/IMG_3715_iso.heic';
+          final mov = '${dir.path}/IMG_3715_iso.mov';
+          expect(XdRemuxFFI.livePhotoPairValid(still, mov), isTrue, reason: '${e.key}: pair still matches');
+          expect(XdRemuxFFI.livePhotoBundleValid(dir.path), isFalse, reason: '${e.key}: bundle rejected');
+          expect(plistFile.readAsBytesSync(), e.value, reason: '${e.key}: bytes untouched');
+        }
+
+        // Positive XML cases: extra legal keys + comment decoy alongside valid key.
+        final posDir = Directory('${root.path}/positive.pvt')..createSync();
+        for (final name in ['IMG_3715_iso.heic', 'IMG_3715_iso.mov']) {
+          File('${sampleBundle.path}/$name').copySync('${posDir.path}/$name');
+        }
+        final posXml = xml.replaceAll(
+          '<dict>',
+          '<dict><!-- <key>PFVideoComplementMetadataVersionKey</key><string>2</string> -->',
+        ).replaceAll(
+          '</dict>',
+          '<key>ExtraKey</key><dict><key>Sub</key><integer>9</integer></dict></dict>',
+        );
+        File('${posDir.path}/metadata.plist').writeAsStringSync(posXml);
+        expect(XdRemuxFFI.livePhotoBundleValid(posDir.path), isTrue);
+      });
+
+      test('OutputExportService default validator blocks corrupt bundle share/save via real FFI', () async {
+        if (!_coreLoadable || !File('${sampleBundle.path}/metadata.plist').existsSync()) {
+          markTestSkipped('core dylib or sample PVT unavailable');
+          return;
+        }
+        final dir = Directory('${temp.path}/u1_export_real.pvt')..createSync();
+        for (final name in ['IMG_3715_iso.heic', 'IMG_3715_iso.mov']) {
+          File('${sampleBundle.path}/$name').copySync('${dir.path}/$name');
+        }
+        final plistFile = File('${dir.path}/metadata.plist')
+          ..writeAsBytesSync(File('${sampleBundle.path}/metadata.plist').readAsBytesSync());
+        final still = '${dir.path}/IMG_3715_iso.heic';
+        final mov = '${dir.path}/IMG_3715_iso.mov';
+        final item = QueueItem(
+          id: 'real-pvt',
+          inputPath: still,
+          outputPath: still,
+          status: QueueItemStatus.converted,
+          publishedOutputPaths: [still, mov],
+          motionPhoto: const MotionPhotoSummary(
+            kind: 'appleLivePhoto',
+            stillBytes: 1,
+            videoBytes: 1,
+            streamCount: 2,
+          ),
+        );
+
+        // Valid bundle passes share and gallery save with no injected validator.
+        final okDest = _Destination('ios');
+        final okSvc = OutputExportService(destination: okDest);
+        await okSvc.share(item);
+        expect(okDest.shared, [dir.path]);
+        final extra = await File(mov).copy('${dir.path}/second.mov');
+        expect((await okSvc.save(item)).success, isFalse);
+        await expectLater(okSvc.share(item), throwsStateError);
+        expect(okDest.calls, ['share']);
+        await extra.delete();
+        final okSave = await okSvc.save(item);
+        expect(okSave.success, isTrue);
+        expect(okDest.calls, ['share', 'live']);
+
+        // Corrupt plist version 2 while HEIC/MOV remain valid: both blocked.
+        final badBytes = utf8.encode(
+          utf8.decode(plistFile.readAsBytesSync()).replaceAll('<string>1</string>', '<string>2</string>'),
+        );
+        plistFile.writeAsBytesSync(badBytes);
+        for (final os in ['ios', 'android']) {
+          final d = _Destination(os);
+          final svc = OutputExportService(destination: d);
+          await expectLater(svc.share(item), throwsStateError);
+          expect(d.shared, isNull);
+          final res = await svc.save(item);
+          expect(res.success, isFalse);
+          expect(res.errorMessage, contains('metadata.plist'));
+          expect(d.calls, isEmpty);
+          expect(d.saved, isEmpty);
+        }
+        expect(plistFile.readAsBytesSync(), badBytes);
+      });
     });
 
     test(

@@ -137,11 +137,16 @@ final class LibraryModel {
                 item.state = .inspecting
             case .succeeded:
                 if let out = record.outputPath, let outcome = record.outcome {
-                    item.state = .done(ConversionProduct(
+                    let product = ConversionProduct(
                         inputURL: item.inputURL, outputURL: URL(fileURLWithPath: out),
                         outcome: outcome, config: record.config ?? ConversionConfig(),
                         pairedVideoURL: record.pairedVideoPath.map(URL.init(fileURLWithPath:)),
-                        extraVideoURLs: (record.extraVideoPaths ?? []).map(URL.init(fileURLWithPath:))))
+                        extraVideoURLs: (record.extraVideoPaths ?? []).map(URL.init(fileURLWithPath:)))
+                    if product.bundleURL != nil {
+                        item.restoringBundle = product
+                    } else {
+                        item.state = .done(product)
+                    }
                 } else {
                     item.state = .failed(L("记录不完整，请重新转换"))
                 }
@@ -154,7 +159,16 @@ final class LibraryModel {
         selectedID = items.first?.id
         let present = items.filter { FileManager.default.fileExists(atPath: $0.inputURL.path) }.map(\.id)
         let cache = inspectionCache
+        let bundles = items.filter { $0.restoringBundle != nil }
         Task {
+            for item in bundles {
+                guard let product = item.restoringBundle, let url = product.bundleURL else { continue }
+                let valid = (try? await engine.livePhotoBundleValid(bundle: url.path)) == true
+                update(item.id) { restored in
+                    restored.restoringBundle = nil
+                    restored.state = valid ? .done(product) : .failed(L("实况包已损坏，请重新转换"))
+                }
+            }
             // Cached first (disk only, no core calls), so a library of a few
             // hundred photos is on screen at once; the rest go through the core.
             var uncached: [PhotoItem.ID] = []
@@ -196,7 +210,7 @@ final class LibraryModel {
             var paired: String?
             var extras: [String]?
             var error: String?
-            switch item.state {
+            switch item.restoringBundle.map(PhotoItem.State.done) ?? item.state {
             case .inspecting, .ready: status = .pending
             case .converting: status = .running
             case .done(let p):
@@ -331,6 +345,11 @@ final class LibraryModel {
             [url] + [movie].compactMap { $0 } + (record.extraVideoPaths ?? []).map(URL.init(fileURLWithPath:))
         let scoped = sources.filter { $0.startAccessingSecurityScopedResource() }
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        if parent.pathExtension.lowercased() == "pvt" {
+            guard try await engine.livePhotoBundleValid(bundle: parent.path) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
         if let movie {
             guard try await engine.livePhotoPairValid(still: url.path, video: movie.path) else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -528,22 +547,35 @@ final class LibraryModel {
 
     private func convert(_ item: PhotoItem, config: ConversionConfig, root: URL) async {
         let id = item.id
+        let live = item.hasAppleLivePair ? config.effectiveAppleLivePhotoMode : .stillOnly
+        var protected = Set<String>()
+        #if os(macOS)
+        // Preserve an unreadable package even when same-name replacement is enabled.
+        if live == .appleLivePhoto, config.livePhotoBundle, config.skipExisting {
+            let naming = config.livePhotoRequest(mode: live, sourceStyles: 0, sourcePortrait: false)
+            let package = OutputPlanner.publishedURL(forInput: item.sourceName, config: naming, outputRoot: root)
+                .deletingPathExtension().appendingPathExtension("pvt")
+            if FileManager.default.fileExists(atPath: package.path),
+               (try? await engine.livePhotoBundleValid(bundle: package.path)) != true {
+                protected.insert(package.standardizedFileURL.path.lowercased())
+            }
+        }
+        #endif
         guard !Task.isCancelled, !item.state.isBusy, item.isConvertible, conversionTasks[id] == nil,
               items.contains(where: { $0.id == id && $0.state == item.state }) else { return }
         let job = ConversionJob(backend: engine, scratchRoot: directories.scratch, outputRoot: root)
-        var protected = reservedOutputs
+        protected.formUnion(reservedOutputs)
         for photo in photosToSave {
             for file in photo.product?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
         }
         for photo in items {
             for path in photo.originalPaths { protected.insert(URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()) }
-            for file in photo.product?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
+            for file in (photo.product ?? photo.restoringBundle)?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
         }
         let motion = item.isMotionPhoto && !item.hasAppleLivePair ? config.effectiveMotionMode(item.motionMode) : nil
         let destination = OutputPlanner.queueDestination(
             forInput: item.sourceName, config: config, root: root,
-            live: item.hasAppleLivePair ? config.effectiveAppleLivePhotoMode : .stillOnly,
-            motion: motion, protected: protected, exists: job.fileSystem.entryExists)
+            live: live, motion: motion, protected: protected, exists: job.fileSystem.entryExists)
         reservedOutputs.formUnion(destination.paths)
         defer { reservedOutputs.subtract(destination.paths) }
         update(id) { $0.state = .converting(0); $0.savedToPhotos = false }

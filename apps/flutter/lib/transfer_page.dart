@@ -129,8 +129,10 @@ class TransferPage extends StatefulWidget {
     this.sourceLabel,
     this.sources = const [],
     this.autoReceive = false,
+    this.validateBundle = validateLivePhotoBundleInIsolate,
   });
   final TransferController? controller;
+  final LivePhotoBundleValidator validateBundle;
   final List<String> initialPaths;
   final String? sourceLabel;
 
@@ -208,6 +210,18 @@ class _TransferPageState extends State<TransferPage>
   Future<String?> _resolve(String path) async {
     if (!FileSystemEntity.isDirectorySync(path)) return path;
     if (!path.toLowerCase().endsWith('.pvt')) return null;
+    // The bundle validator reads the still and MOV; run it off the UI isolate
+    // so batch `.pvt` selection never blocks the platform thread on disk I/O.
+    final valid = await widget.validateBundle(path);
+    if (!valid) {
+      _notify(
+        t(
+          '.pvt 包校验失败（metadata.plist 或配对内容无效），请重新转换后再发送。',
+          'The .pvt bundle failed validation (metadata.plist or paired content invalid); convert again before sending.',
+        ),
+      );
+      return null;
+    }
     return _bundleZips[path] ??= await zipLivePhotoBundle(path);
   }
 
@@ -236,6 +250,11 @@ class _TransferPageState extends State<TransferPage>
   }
 
   void _setPaths(List<String> paths) {
+    // Removing and reselecting a bundle must pick up any new conversion.
+    if (paths.length < _paths.length && _bundleZips.isNotEmpty) {
+      final selected = paths.toSet();
+      _bundleZips.removeWhere((_, zip) => !selected.contains(zip));
+    }
     setState(() {
       _paths = paths;
       _allPaths = false;

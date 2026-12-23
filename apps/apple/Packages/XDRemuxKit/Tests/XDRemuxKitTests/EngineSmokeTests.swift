@@ -348,6 +348,75 @@ extension EngineSmokeTests {
         XCTAssertTrue(XDRemuxError.malformedReport("eof").localizedDescription.hasSuffix("eof"))
     }
 
+    /// `.pvt` whole-bundle validation checks XML version-1 metadata.plist via the
+    /// C ABI without changing `livePhotoPairValid` or repairing bytes in place.
+    func testLivePhotoBundleMetadataValidation() async throws {
+        let fm = FileManager.default
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // XDRemuxKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // XDRemuxKit
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // apple
+            .deletingLastPathComponent() // apps
+            .deletingLastPathComponent() // repo root
+        let sampleRoot = ProcessInfo.processInfo.environment["XDREMUX_PVT_SAMPLE_DIR"]
+            .map { URL(fileURLWithPath: $0) }
+            ?? repoRoot.appendingPathComponent("test-media/p0-2-verify/out")
+        let sampleBundle = sampleRoot.appendingPathComponent("IMG_3715_iso.pvt")
+        let samplePlist = sampleBundle.appendingPathComponent("metadata.plist")
+        guard fm.fileExists(atPath: samplePlist.path) else {
+            throw XCTSkip("IMG_3715_iso.pvt sample not present at \(samplePlist.path)")
+        }
+        let engine = XDRemuxEngine.shared
+        for mode in ["valid", "version2", "truncated", "missing"] {
+            let copy = tempDir.appendingPathComponent("\(mode).pvt")
+            try fm.copyItem(at: sampleBundle, to: copy)
+            let plist = copy.appendingPathComponent("metadata.plist")
+            let original = try Data(contentsOf: samplePlist)
+            switch mode {
+            case "version2":
+                let text = String(decoding: original, as: UTF8.self)
+                    .replacingOccurrences(of: "<string>1</string>", with: "<string>2</string>")
+                try Data(text.utf8).write(to: plist)
+            case "truncated":
+                let xml = String(decoding: original, as: UTF8.self)
+                let cut = xml.range(of: "</key>")!.upperBound
+                try Data(xml[xml.startIndex..<cut].utf8).write(to: plist)
+            case "missing":
+                try fm.removeItem(at: plist)
+            default:
+                break
+            }
+            let valid = try await engine.livePhotoBundleValid(bundle: copy.path)
+            XCTAssertEqual(valid, mode == "valid", "mode=\(mode)")
+            if mode == "missing" {
+                XCTAssertFalse(fm.fileExists(atPath: plist.path))
+            } else {
+                let xml = String(decoding: original, as: UTF8.self)
+                let expected: String
+                switch mode {
+                case "version2":
+                    expected = xml.replacingOccurrences(of: "<string>1</string>", with: "<string>2</string>")
+                case "truncated":
+                    expected = String(xml[..<xml.range(of: "</key>")!.upperBound])
+                default:
+                    expected = xml
+                }
+                XCTAssertEqual(
+                    try Data(contentsOf: plist), Data(expected.utf8),
+                    "validator must not repair/alter plist bytes")
+            }
+            let heic = copy.appendingPathComponent("IMG_3715_iso.heic")
+            let mov = copy.appendingPathComponent("IMG_3715_iso.mov")
+            let pairValid = try await engine.livePhotoPairValid(still: heic.path, video: mov.path)
+            XCTAssertTrue(pairValid, "pair check stays pair-only; mode=\(mode)")
+        }
+        let bogus = try await engine.livePhotoBundleValid(
+            bundle: tempDir.appendingPathComponent("absent.pvt").path)
+        XCTAssertFalse(bogus)
+    }
+
     /// Opt-in: `XDREMUX_MOTION_SAMPLE_DIR` with OPPO Motion Photo JPEGs →
     /// inspect, convert as a Live Photo pair, validate the pair.
     func testLivePhotoPairEndToEndIfSampleProvided() async throws {

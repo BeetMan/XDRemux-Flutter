@@ -2231,7 +2231,7 @@ void main() {
           await appleMovie.copy('${inputDir.path}/photo.mov');
           await appleStill.copy(bundledStill.path);
           await appleMovie.copy(bundledMovie.path);
-          await File('${bundle.path}/metadata.plist').writeAsString('metadata');
+          await File('${bundle.path}/metadata.plist').writeAsString('<plist version="1.0"><dict><key>PFVideoComplementMetadataVersionKey</key><string>1</string></dict></plist>');
         });
         await pumpApp(
           tester,
@@ -2257,6 +2257,24 @@ void main() {
           bundledStill.lengthSync(),
           bundledMovie.lengthSync(),
         ];
+
+        // The private snapshot copies only the two published paths. A second
+        // movie in the original bundle must block saving before it is omitted.
+        final extra = bundledMovie.copySync('${bundle.path}/second.mov');
+        var firstDone = false;
+        unawaited(
+          homeState(tester).saveOutputForItem(item).whenComplete(() {
+            firstDone = true;
+          }),
+        );
+        await waitForTerminal(
+          tester,
+          () => firstDone || destination.calls.isNotEmpty,
+          tenthsOfSecond: 100,
+        );
+        expect(destination.calls, isEmpty);
+        extra.deleteSync();
+        File('${bundle.path}/._photo_iso.mov').writeAsStringSync('hidden');
 
         unawaited(homeState(tester).saveOutputForItem(item));
         await waitForTerminal(

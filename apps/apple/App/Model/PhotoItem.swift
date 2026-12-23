@@ -56,6 +56,8 @@ struct PhotoItem: Identifiable {
     var policyReason: String?
     var plainSource: Bool { hdrKind != "lhdr" && hdrKind != "uhdr" }
     var state: State = .inspecting
+    /// Keep the journal result until the asynchronous package check finishes.
+    var restoringBundle: ConversionProduct?
     var savedToPhotos = false
 
     enum PreviewState: Equatable { case none, rendering, ready, failed }

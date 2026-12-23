@@ -900,10 +900,15 @@ class HomePageState extends State<HomePage>
         }
         if (!pairOk) {
           restoredItem.status = QueueItemStatus.failed;
-          restoredItem.errorMessage = t(
-            '配对 MOV 缺失或与静帧不匹配，请重新转换',
-            'Paired MOV missing or mismatched with the still; please convert again',
-          );
+          restoredItem.errorMessage = bundleDir != null
+              ? t(
+                  '实况包或配对校验未通过（metadata.plist 或配对内容损坏），请重新转换',
+                  'Live Photo bundle failed verification (metadata.plist or paired content invalid); convert again',
+                )
+              : t(
+                  '配对 MOV 缺失或与静帧不匹配，请重新转换',
+                  'Paired MOV missing or mismatched with the still; please convert again',
+                );
         }
       }
       _queue.add(restoredItem);
@@ -5425,6 +5430,26 @@ class HomePageState extends State<HomePage>
       }
 
       final bundle = livePhotoBundleDir(job.primary);
+      if (bundle != null && hasLivePhotoOutput(snapshot)) {
+        // Only the published pair goes into the snapshot. Count media files
+        // here so an extra still or MOV cannot disappear before validation.
+        final members = await Directory(bundle).list().where((entry) {
+          if (entry is! File) return false;
+          final name = entry.uri.pathSegments.last;
+          return !name.startsWith('.') &&
+              (transferImageName(name) || name.toLowerCase().endsWith('.mov'));
+        }).length;
+        if (members != 2) {
+          return _PreparedGallerySave(
+            snapshot,
+            null,
+            t(
+              '实况包应只包含一张静帧和一个 MOV，请重新转换。',
+              'The Live Photo bundle must contain one still and one MOV. Please convert again.',
+            ),
+          );
+        }
+      }
       final scratchParent = bundle == null
           ? File(job.primary).parent
           : Directory(bundle).parent;

@@ -750,9 +750,10 @@ fn xdremux_make_live_photo_bundle_impl(
     }
 }
 
-/// Validate a `.pvt` Live Photo bundle: metadata.plist present, exactly one
-/// still + one MOV sharing a stem, matching content identifiers. Returns 1
-/// when valid.
+/// Validate a `.pvt` Live Photo bundle: XML version-1 `metadata.plist` with a
+/// unique root `PFVideoComplementMetadataVersionKey` = `<string>1</string>`,
+/// exactly one still + one MOV sharing a stem, matching content identifiers.
+/// Returns 1 when valid. Never modifies the bundle.
 #[no_mangle]
 pub extern "C" fn xdremux_live_photo_bundle_valid(bundle_path: *const c_char) -> u8 {
     ffi_guard::catch_or(0, || match ffi_guard::borrow_cstr(bundle_path) {
