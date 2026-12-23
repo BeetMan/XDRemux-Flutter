@@ -1,8 +1,18 @@
 import 'package:flutter/material.dart';
 
-bool reduceQueueMotion(BuildContext context) =>
-    MediaQuery.disableAnimationsOf(context) ||
-    MediaQuery.reduceMotionOf(context);
+// Flutter OHOS 3.41 exposes reduceMotion only on AccessibilityFeatures.
+// On newer SDKs the MediaQueryData member takes precedence over this getter.
+extension OhosMediaQueryMotion on MediaQueryData {
+  bool get reduceMotion {
+    final dispatcher = WidgetsBinding.instance.platformDispatcher;
+    return dispatcher.accessibilityFeatures.reduceMotion;
+  }
+}
+
+bool reduceQueueMotion(BuildContext context) {
+  final media = MediaQuery.of(context);
+  return media.disableAnimations || media.reduceMotion;
+}
 
 /// The sliver keeps this state with the photo when an earlier item is removed.
 class QueueCardMotion extends StatefulWidget {
