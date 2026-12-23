@@ -847,12 +847,33 @@ pub(crate) fn gain_444_converter(color: Nclx) -> Result<impl Fn(u8, u8, u8) -> [
 }
 
 pub(crate) fn gain_444_color(meta: &ParsedMeta, gain_id: u32, tile_id: u32, vui: Nclx) -> Nclx {
-    let tile = resolve_nclx(colr_facts(meta, tile_id).0, Some(vui));
-    if gain_id == tile_id {
-        tile
+    let tile = colr_facts(meta, tile_id).0;
+    let grid = if gain_id == tile_id {
+        None
     } else {
-        resolve_nclx(colr_facts(meta, gain_id).0, Some(tile))
+        colr_facts(meta, gain_id).0
+    };
+    resolve_gain_444_color(grid, tile, vui)
+}
+
+fn resolve_gain_444_color(grid: Option<Nclx>, tile: Option<Nclx>, vui: Nclx) -> Nclx {
+    let mut color = resolve_nclx(grid, Some(resolve_nclx(tile, Some(vui))));
+    // Older Apple exports stamped 2/2/6 on the gain grid and tiles, but
+    // encoded full-range BT.709 and signalled that matrix in the SPS.
+    let legacy = Nclx {
+        primaries: 2,
+        transfer: 2,
+        matrix: 6,
+        full_range: true,
+    };
+    if vui.matrix == 1
+        && vui.full_range
+        && grid.or(tile) == Some(legacy)
+        && tile.is_none_or(|tag| tag == legacy)
+    {
+        color.matrix = vui.matrix;
     }
+    color
 }
 
 fn planar_rgb<T>(image: &PlanarImage, encode: impl Fn(f32) -> T) -> Result<Vec<T>, String> {
@@ -1268,6 +1289,47 @@ mod tests {
                 &[215, 100, 68]
             );
         }
+    }
+
+    #[test]
+    fn legacy_full_range_444_gain_follows_explicit_bt709_stream() {
+        use super::*;
+        let legacy = Nclx {
+            primaries: 2,
+            transfer: 2,
+            matrix: 6,
+            full_range: true,
+        };
+        let stream = Nclx {
+            matrix: 1,
+            ..legacy
+        };
+        let color = resolve_gain_444_color(Some(legacy), Some(legacy), stream);
+        let convert = gain_444_converter(color).unwrap();
+        assert_eq!(convert(182, 30, 12), [0, 255, 0]);
+        for other in [
+            Nclx {
+                matrix: 2,
+                ..stream
+            },
+            Nclx {
+                full_range: false,
+                ..stream
+            },
+        ] {
+            assert_eq!(
+                resolve_gain_444_color(Some(legacy), Some(legacy), other).matrix,
+                6
+            );
+        }
+        let tagged = Nclx {
+            primaries: 6,
+            ..legacy
+        };
+        assert_eq!(
+            resolve_gain_444_color(Some(tagged), Some(legacy), stream).matrix,
+            6
+        );
     }
 
     #[test]
