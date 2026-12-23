@@ -200,10 +200,18 @@ fn validate_plist_value(reader: &mut Reader<&[u8]>, first: Event<'_>) -> Result<
                             && u64::from_str_radix(digits, radix)
                                 .is_ok_and(|n| !negative || n <= i64::MIN.unsigned_abs())
                     }
-                    "real" => value
-                        .trim_start_matches([' ', '\t', '\n', '\r'])
-                        .parse::<f64>()
-                        .is_ok(),
+                    "real" => {
+                        // Foundation recognizes special values before scanning decimal numbers.
+                        let magnitude = value.strip_prefix(['-', '+']).unwrap_or(value);
+                        value.eq_ignore_ascii_case("nan")
+                            || magnitude.eq_ignore_ascii_case("inf")
+                            || magnitude.eq_ignore_ascii_case("infinity")
+                            || (value.bytes().any(|b| b.is_ascii_digit())
+                                && value
+                                    .trim_start_matches([' ', '\t', '\n', '\r'])
+                                    .parse::<f64>()
+                                    .is_ok())
+                    }
                     "true" | "false" => value.is_empty(),
                     "date" => {
                         let format = b"0000-00-00T00:00:00Z";
@@ -828,7 +836,12 @@ mod tests {
         assert!(validate_metadata_plist(invalid_version.as_bytes()).is_err());
         let numeric = "<key>Count</key><integer> 7</integer><key>Exposure</key><real>\n 1.5</real><key>Flags</key><integer>+ 0Xff</integer>";
         assert!(validate_metadata_plist(doc(numeric).as_bytes()).is_ok());
+        let special = "<key>limits</key><array><real>NaN</real><real>-Inf</real><real>+Infinity</real></array>";
+        assert!(validate_metadata_plist(doc(special).as_bytes()).is_ok());
         for invalid in [
+            "<real> NaN</real>",
+            "<real> inf</real>",
+            "<real>-NaN</real>",
             "<string>A<!-- note -->B</string>",
             "<integer><![CDATA[7]]></integer>",
             "<integer>&#55;</integer>",
