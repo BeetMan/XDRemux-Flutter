@@ -165,19 +165,28 @@ Future<String> zipLivePhotoBundle(String bundleDir) async {
   ).uri.pathSegments.lastWhere((s) => s.isNotEmpty);
   final out = await Directory.systemTemp.createTemp('xdremux-pvt-share-');
   final zipPath = '${out.path}${Platform.pathSeparator}$name.zip';
-  await Isolate.run(() async {
-    final encoder = ZipFileEncoder()
-      ..create(zipPath, level: ZipFileEncoder.store);
-    await encoder.addDirectory(
-      Directory(bundleDir),
-      filter: (entity, _) =>
-          entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty).startsWith('.')
-          ? ZipFileOperation.skip
-          : ZipFileOperation.include,
-    );
-    await encoder.close();
-  });
-  return zipPath;
+  try {
+    await Isolate.run(() async {
+      final encoder = ZipFileEncoder()
+        ..create(zipPath, level: ZipFileEncoder.store);
+      await encoder.addDirectory(
+        Directory(bundleDir),
+        filter: (entity, _) =>
+            entity.uri.pathSegments
+                .lastWhere((s) => s.isNotEmpty)
+                .startsWith('.')
+            ? ZipFileOperation.skip
+            : ZipFileOperation.include,
+      );
+      await encoder.close();
+    });
+    return zipPath;
+  } catch (_) {
+    try {
+      await out.delete(recursive: true);
+    } on FileSystemException {}
+    rethrow;
+  }
 }
 
 /// Zip one multi-file converted result for platforms whose share contract only

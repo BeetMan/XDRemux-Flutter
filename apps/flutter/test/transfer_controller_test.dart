@@ -968,6 +968,25 @@ void main() {
       for (final name in ['IMG_1.HEIC', 'IMG_1.MOV', 'metadata.plist']) {
         File('${pvt.path}/$name').writeAsBytesSync([1, 2, 3]);
       }
+      Set<String> archives() => Directory.systemTemp
+          .listSync()
+          .whereType<Directory>()
+          .where((d) => d.path.contains('xdremux-pvt-share-'))
+          .map((d) => d.path + Platform.pathSeparator + 'IMG_1.pvt.zip')
+          .where((path) => File(path).existsSync())
+          .toSet();
+      Future<void> expectRemoved(String path) async {
+        final dir = File(path).parent;
+        for (var i = 0; i < 40 && dir.existsSync(); i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+        }
+        expect(dir.existsSync(), isFalse);
+        expect(pvt.existsSync(), isTrue);
+      }
+
+      final before = archives();
       await tester.pumpWidget(
         MaterialApp(
           home: TransferPage(
@@ -1002,8 +1021,10 @@ void main() {
       expect(find.textContaining('.pvt 包校验失败'), findsOneWidget);
       expect(find.text('Broken.pvt.zip'), findsNothing);
       expect(find.text('IMG_1.HEIC'), findsNothing);
+      final first = archives().difference(before).single;
       await tester.tap(find.text('清空'));
       await tester.pumpAndSettle();
+      await expectRemoved(first);
       File('${pvt.path}/IMG_1.MOV').writeAsBytesSync(List.filled(65536, 0));
       await tester.tap(find.byKey(const ValueKey('add-from-queue')));
       await tester.pumpAndSettle();
@@ -1012,7 +1033,9 @@ void main() {
       await waitForSelection(find.textContaining(' KB'));
       expect(checked, [invalid.path, pvt.path, pvt.path]);
       expect(find.text('IMG_1.pvt.zip'), findsOneWidget);
+      final second = archives().difference(before).single;
       await tester.pumpWidget(const SizedBox.shrink());
+      await expectRemoved(second);
     },
   );
   testWidgets(

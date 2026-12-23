@@ -115,100 +115,116 @@ fn valid_root_plist_attributes(start: &BytesStart<'_>) -> Result<(), String> {
     }
 }
 
-/// Read text-only `<key>` body after its `Start` event up to `</key>`.
-fn read_plist_key_text(reader: &mut Reader<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
+/// Compare decoded keys, including numeric references to the version key.
+fn read_plist_text(reader: &mut Reader<&[u8]>, tag: &str) -> Result<String, String> {
+    let mut out = String::new();
     loop {
         match reader
             .read_event()
-            .map_err(|e| invalid_plist(format!("XML parse error in key: {e}")))?
+            .map_err(|e| invalid_plist(e.to_string()))?
         {
-            Event::Text(text) => out.extend_from_slice(text.as_bytes()),
-            Event::End(end) if end.name().as_ref() == "key" => return Ok(out),
-            Event::Eof => return Err(invalid_plist("truncated <key>")),
-            _ => return Err(invalid_plist("<key> must contain plain text only")),
+            Event::Text(text) => out.push_str(
+                std::str::from_utf8(text.as_bytes()).map_err(|_| invalid_plist("invalid text"))?,
+            ),
+            Event::GeneralRef(reference) => {
+                if let Some(c) = reference
+                    .resolve_char_ref()
+                    .map_err(|e| invalid_plist(e.to_string()))?
+                {
+                    out.push(c);
+                } else {
+                    let name = reference.as_ref();
+                    out.push_str(
+                        quick_xml::escape::resolve_xml_entity(name)
+                            .ok_or_else(|| invalid_plist("unknown XML entity"))?,
+                    );
+                }
+            }
+            Event::End(end) if end.name().as_ref() == tag => return Ok(out),
+            _ => return Err(invalid_plist("expected text-only plist element")),
         }
     }
 }
 
-/// Read `<string>1</string>` body after its `Start` event; exact text `1`.
-fn read_plist_version_string(reader: &mut Reader<&[u8]>) -> Result<(), String> {
-    let mut out = Vec::new();
+/// Validate ancillary metadata without building a second copy of the plist.
+/// Containers retain whether the next entry requires a dictionary key.
+fn validate_plist_value(reader: &mut Reader<&[u8]>, first: Event<'_>) -> Result<(), String> {
+    let mut containers = Vec::new();
+    let mut event = first;
     loop {
-        match reader
-            .read_event()
-            .map_err(|e| invalid_plist(format!("XML parse error in version string: {e}")))?
-        {
-            Event::Text(text) => out.extend_from_slice(text.as_bytes()),
-            Event::End(end) if end.name().as_ref() == "string" => {
-                return if out.as_slice() == b"1" {
-                    Ok(())
+        let (start, empty) = match event {
+            Event::Start(start) => (start, false),
+            Event::Empty(start) => (start, true),
+            _ => return Err(invalid_plist("expected plist value after key")),
+        };
+        if !has_no_attributes(&start) {
+            return Err(invalid_plist("unexpected value attribute"));
+        }
+        let name = start.name();
+        let tag = name.as_ref();
+        match tag {
+            "dict" | "array" => {
+                if !empty {
+                    containers.push(tag == "dict");
+                }
+            }
+            "string" | "integer" | "real" | "data" | "date" | "true" | "false" => {
+                let text = if empty {
+                    String::new()
                 } else {
-                    Err(invalid_plist("version value must be <string>1</string>"))
+                    read_plist_text(reader, tag)?
                 };
-            }
-            Event::Eof => return Err(invalid_plist("truncated version <string>")),
-            _ => {
-                return Err(invalid_plist(
-                    "version <string> must contain plain text only",
-                ))
-            }
-        }
-    }
-}
-
-/// Skip one value element (nested `<key>` elements inside it are rejected if
-/// they repeat the version key). `reader` is positioned just after `Start`.
-fn skip_plist_value(reader: &mut Reader<&[u8]>) -> Result<(), String> {
-    let mut depth = 1usize;
-    loop {
-        match reader
-            .read_event()
-            .map_err(|e| invalid_plist(format!("XML parse error in value: {e}")))?
-        {
-            Event::Start(start) => {
-                if start.name().as_ref() == "key" {
-                    let nested = read_plist_key_text(reader)?;
-                    if nested == METADATA_VERSION_KEY.as_bytes() {
-                        return Err(invalid_plist(
-                            "version key must not appear in a nested dictionary",
-                        ));
+                let value = text.trim();
+                let valid = match tag {
+                    "integer" => {
+                        value.parse::<i64>().is_ok()
+                            || value.parse::<u64>().is_ok()
+                            || value
+                                .strip_prefix("0x")
+                                .is_some_and(|hex| u64::from_str_radix(hex, 16).is_ok())
                     }
-                } else {
-                    depth += 1;
+                    "real" => value.parse::<f64>().is_ok(),
+                    "true" | "false" => value.is_empty(),
+                    "date" => value.ends_with('Z') && value.contains('T'),
+                    "data" => value.bytes().all(|b| {
+                        b.is_ascii_alphanumeric()
+                            || b.is_ascii_whitespace()
+                            || matches!(b, b'+' | b'/' | b'=')
+                    }),
+                    _ => true,
+                };
+                if !valid {
+                    return Err(invalid_plist("invalid plist scalar"));
                 }
             }
-            Event::End(_) => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| invalid_plist("unbalanced value end tag"))?;
-                if depth == 0 {
-                    return Ok(());
+            _ => return Err(invalid_plist("unexpected element in plist value")),
+        }
+        loop {
+            let Some(&dict) = containers.last() else {
+                return Ok(());
+            };
+            event = next_plist_event(reader)?;
+            if matches!(event, Event::End(_)) {
+                containers.pop();
+                continue;
+            }
+            if dict {
+                match event {
+                    Event::Start(key)
+                        if key.name().as_ref() == "key" && has_no_attributes(&key) =>
+                    {
+                        if read_plist_text(reader, "key")? == METADATA_VERSION_KEY {
+                            return Err(invalid_plist(
+                                "version key must not appear in a nested dictionary",
+                            ));
+                        }
+                    }
+                    _ => return Err(invalid_plist("missing dictionary key")),
                 }
+                event = next_plist_event(reader)?;
             }
-            Event::Decl(_) | Event::DocType(_) => {
-                return Err(invalid_plist(
-                    "XML declaration or DOCTYPE inside element content",
-                ));
-            }
-            Event::Eof => return Err(invalid_plist("truncated value element")),
-            _ => {}
+            break;
         }
-    }
-}
-
-fn skip_plist_value_event(reader: &mut Reader<&[u8]>, event: Event<'_>) -> Result<(), String> {
-    match event {
-        Event::Start(_) => skip_plist_value(reader),
-        Event::Empty(empty) => {
-            let name = empty.name();
-            if name.as_ref() == "key" || name.as_ref() == "plist" {
-                Err(invalid_plist("invalid empty element as dictionary value"))
-            } else {
-                Ok(())
-            }
-        }
-        _ => Err(invalid_plist("expected one XML value element after <key>")),
     }
 }
 
@@ -271,9 +287,9 @@ fn validate_metadata_plist(bytes: &[u8]) -> Result<(), String> {
         match next_plist_event(&mut reader)? {
             Event::End(end) if end.name().as_ref() == "dict" => break,
             Event::Start(start) if start.name().as_ref() == "key" && has_no_attributes(&start) => {
-                let key = read_plist_key_text(&mut reader)?;
+                let key = read_plist_text(&mut reader, "key")?;
                 let value = next_plist_event(&mut reader)?;
-                if key == METADATA_VERSION_KEY.as_bytes() {
+                if key == METADATA_VERSION_KEY {
                     if version_seen {
                         return Err(invalid_plist(
                             "duplicate PFVideoComplementMetadataVersionKey",
@@ -284,12 +300,16 @@ fn validate_metadata_plist(bytes: &[u8]) -> Result<(), String> {
                         Event::Start(s)
                             if s.name().as_ref() == "string" && has_no_attributes(&s) =>
                         {
-                            read_plist_version_string(&mut reader)?;
+                            if read_plist_text(&mut reader, "string")? != "1" {
+                                return Err(invalid_plist(
+                                    "version value must be <string>1</string>",
+                                ));
+                            }
                         }
                         _ => return Err(invalid_plist("version value must be <string>1</string>")),
                     }
                 } else {
-                    skip_plist_value_event(&mut reader, value)?;
+                    validate_plist_value(&mut reader, value)?;
                 }
             }
             _ => {
@@ -758,6 +778,36 @@ mod tests {
             validate_metadata_plist(pretty.as_bytes()).is_ok(),
             "{pretty}"
         );
+    }
+
+    #[test]
+    fn metadata_plist_checks_extra_scalars_and_decodes_keys() {
+        let doc = |extra: &str| {
+            format!("<plist><dict><key>{METADATA_VERSION_KEY}</key><string>1</string>{extra}</dict></plist>")
+        };
+        let escaped = "<key>A &amp; B &#38; C</key><array><dict><key>&lt;OK&gt;</key><integer>-7</integer></dict></array>";
+        assert!(validate_metadata_plist(doc(escaped).as_bytes()).is_ok());
+        for invalid in [
+            "<integer>letters</integer>",
+            "<integer/>",
+            "<real>not-a-number</real>",
+            "<array><integer>1a</integer></array>",
+            "<dict><key>dangling</key></dict>",
+            "<dict><string>missing-key</string></dict>",
+            "<true>no</true>",
+            "<unknown/>",
+        ] {
+            assert!(
+                validate_metadata_plist(doc(&format!("<key>extra</key>{invalid}")).as_bytes())
+                    .is_err(),
+                "{invalid}"
+            );
+        }
+        let duplicate = format!(
+            "<key>&#80;{}</key><string>1</string>",
+            &METADATA_VERSION_KEY[1..]
+        );
+        assert!(validate_metadata_plist(doc(&duplicate).as_bytes()).is_err());
     }
 
     #[test]
