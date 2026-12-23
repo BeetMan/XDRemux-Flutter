@@ -126,9 +126,12 @@ fn read_plist_text(reader: &mut Reader<&[u8]>, tag: &str) -> Result<String, Stri
             Event::Text(text) => out.push_str(
                 std::str::from_utf8(text.as_bytes()).map_err(|_| invalid_plist("invalid text"))?,
             ),
-            Event::CData(text) => out.push_str(text.as_ref()),
-            Event::Comment(_) => continue,
-            Event::GeneralRef(reference) => {
+            // Foundation accepts CDATA and XML references in text-based
+            // values. Inline comments are not plist character data.
+            Event::CData(text) if matches!(tag, "key" | "string" | "real") => {
+                out.push_str(text.as_ref());
+            }
+            Event::GeneralRef(reference) if matches!(tag, "key" | "string" | "real") => {
                 if let Some(c) = reference
                     .resolve_char_ref()
                     .map_err(|e| invalid_plist(e.to_string()))?
@@ -176,7 +179,7 @@ fn validate_plist_value(reader: &mut Reader<&[u8]>, first: Event<'_>) -> Result<
                 } else {
                     read_plist_text(reader, tag)?
                 };
-                let value = text.trim();
+                let value = text.as_str();
                 let valid = match tag {
                     "integer" => {
                         value.parse::<i64>().is_ok()
@@ -187,7 +190,17 @@ fn validate_plist_value(reader: &mut Reader<&[u8]>, first: Event<'_>) -> Result<
                     }
                     "real" => value.parse::<f64>().is_ok(),
                     "true" | "false" => value.is_empty(),
-                    "date" => value.ends_with('Z') && value.contains('T'),
+                    "date" => {
+                        let format = b"0000-00-00T00:00:00Z";
+                        value.len() == format.len()
+                            && value.bytes().zip(format).all(|(byte, &part)| {
+                                if part == b'0' {
+                                    byte.is_ascii_digit()
+                                } else {
+                                    byte == part
+                                }
+                            })
+                    }
                     "data" => value.bytes().all(|b| {
                         b.is_ascii_alphanumeric()
                             || b.is_ascii_whitespace()
@@ -789,15 +802,24 @@ mod tests {
         };
         let escaped = "<key>A &amp; B &#38; C</key><array><dict><key>&lt;OK&gt;</key><integer>-7</integer></dict></array>";
         assert!(validate_metadata_plist(doc(escaped).as_bytes()).is_ok());
-        let caption =
-            "<key>Caption</key><string>before<!-- note --><![CDATA[A & B]]>after</string>";
+        let caption = "<key>Caption</key><string>before<![CDATA[A & B]]>after</string>";
         assert!(validate_metadata_plist(doc(caption).as_bytes()).is_ok());
+        let extra = "<key><![CDATA[ratio]]></key><!-- unit --><real><![CDATA[1.5]]></real><key>created</key><date>2026-01-01T00:00:00Z</date>";
+        assert!(validate_metadata_plist(doc(extra).as_bytes()).is_ok());
         let invalid_version = doc(caption).replace(
             "<string>1</string>",
             "<string>1<!-- note --><![CDATA[0]]></string>",
         );
         assert!(validate_metadata_plist(invalid_version.as_bytes()).is_err());
         for invalid in [
+            "<string>A<!-- note -->B</string>",
+            "<integer><![CDATA[7]]></integer>",
+            "<integer>&#55;</integer>",
+            "<integer>7<!-- note --></integer>",
+            "<date><![CDATA[2026-01-01T00:00:00Z]]></date>",
+            "<date>TZ</date>",
+            "<data><![CDATA[MTIz]]></data>",
+            "<true><![CDATA[]]></true>",
             "<integer>letters</integer>",
             "<integer/>",
             "<real>not-a-number</real>",
