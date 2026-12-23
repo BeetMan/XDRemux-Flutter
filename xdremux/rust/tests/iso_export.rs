@@ -1612,12 +1612,10 @@ fn styles_admission_accepts_tile_properties_in_a_second_ipma() {
     // Grid in v0 with 7-bit indices, coded tile in v1 with 15-bit indices.
     let mut split = Vec::new();
     for (i, entry) in parsed.ipma_entries.iter().enumerate() {
-        let mut body = vec![i as u8, 0, 0, i as u8, 0, 0, 0, 1];
-        body.extend(make_ipma_entry(
-            entry.item_id,
-            &entry.associations,
-            i as u32,
-        ));
+        let header = (i as u32) << 24 | (i as u32);
+        let mut body = header.to_be_bytes().to_vec();
+        body.extend_from_slice(&1u32.to_be_bytes());
+        body.extend(make_ipma_entry(entry.item_id, &entry.associations, header));
         split.extend(make_box(b"ipma", &body));
     }
     let delta = split.len() - ipma.size;
