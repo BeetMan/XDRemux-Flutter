@@ -90,14 +90,15 @@ impl GainChannelParams {
     };
 
     /// Build the per-channel parameters from parsed `tmap` metadata.
-    /// `plane_channels` is the sample layout (1 = monochrome, 3 = RGB); the
-    /// metadata channel count must match it exactly — an RGB metadata set is
-    /// never collapsed onto a monochrome plane or vice versa.
+    /// RGB samples may share one parameter set. Three parameter sets
+    /// require a three-channel sample plane.
     pub fn from_iso_meta(
         meta: &crate::iso21496::IsoMeta,
         plane_channels: u8,
     ) -> Result<Vec<Self>, String> {
-        if meta.channel_count != plane_channels as usize {
+        if meta.channel_count != plane_channels as usize
+            && !(meta.channel_count == 1 && plane_channels == 3)
+        {
             return Err(format!(
                 "gain map metadata describes {} channel(s) but the plane carries {plane_channels}",
                 meta.channel_count
@@ -105,7 +106,7 @@ impl GainChannelParams {
         }
         let pick = |values: &[f32], channel: usize| -> Result<f32, String> {
             values
-                .get(channel)
+                .get(if meta.channel_count == 1 { 0 } else { channel })
                 .copied()
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| "gain map metadata has a missing/non-finite channel value".into())
@@ -316,22 +317,17 @@ impl OwnedGainMap {
     }
 }
 
-/// Decode the ISO 21496-1 gain map of a preserved-HDR HEIC (plan 0.5.0-C1).
-///
-/// The gain item is located through the primary's `tmap` dimg pair, its
-/// `tmap` payload is parsed as [`crate::iso21496::IsoMeta`], and the coded
-/// gain tiles (grid `dimg` order, or a single direct `hvc1` item) are decoded
-/// with the vendored `rust_h265` — including monochrome 4:0:0 tiles and
-/// 10/12-bit `U16` planes at their native depth. Tiles are stitched in coded
-/// order and cropped to the gain item's declared output size, which drops
-/// the grid's edge padding. The returned plane is in coded (storage)
-/// orientation, matching the primary's coded frame; both items of a native
-/// file share the same transform chain (e.g. one `irot` property index).
-///
-/// Every failure names its stage (locate / tmap payload / tmap metadata /
-/// tile decode / stitch): a preserved-HDR Styles request must fail loudly
-/// rather than publish a thumbnail that silently dropped the HDR.
+/// Sample layout for the linear thumbnail, independent of the number
+/// of parameter sets in the tone map.
+enum GainCoding {
+    Luma,
+    Rgb420,
+    Rgb444,
+}
+
 struct LocatedGainMap {
+    coding: GainCoding,
+    gain_id: u32,
     iso_meta: crate::iso21496::IsoMeta,
     width: u32,
     height: u32,
@@ -400,49 +396,18 @@ fn locate_iso_gain_map(
             ))
         }
     };
-    Ok(LocatedGainMap {
-        iso_meta,
-        width,
-        height,
-        tile_ids,
-        columns,
-    })
-}
-
-/// Planning probe (plan 0.5.0联调）: statically check the gain layouts this
-/// build cannot reconstruct — unparseable `tmap` payloads, RGB metadata
-/// over monochrome/4:2:0/4:4:4 coding, and 4:4:4 coding the HEVC decoder
-/// rejects — with the same stage-tagged reasons execution produces.
-/// Pixel-level decode stays an execution-stage check.
-pub fn iso_gain_map_probe(source: &[u8], meta: &crate::isobmff::ParsedMeta) -> Result<(), String> {
-    let located = locate_iso_gain_map(source, meta)?;
-    let Some(&first_tile) = located.tile_ids.first() else {
+    let Some(&first_tile) = tile_ids.first() else {
         return Err("gain decode stitch: no gain tiles".into());
     };
-    // (chroma_format_idc, luma_bit_depth_minus8, nal_length_size) from the
-    // first tile's hvcC (raw includes the 8-byte box header).
-    let (chroma, bit_depth_minus8, length_size) = meta
-        .ipma_entries
-        .iter()
-        .find(|entry| entry.item_id == first_tile)
-        .and_then(|entry| {
-            entry.associations.iter().find_map(|(index, _)| {
-                let property = meta.props.iter().find(|p| p.index == *index)?;
-                if property.ptype != "hvcC" || property.raw.len() <= 29 {
-                    return None;
-                }
-                Some((
-                    property.raw[24] & 0x03,
-                    property.raw[25] & 0x07,
-                    (property.raw[29] & 0x03) as usize + 1,
-                ))
-            })
-        })
+    let hvcc = crate::isobmff::item_property(meta, first_tile, "hvcC")
+        .map(|p| &p.raw)
+        .filter(|raw| raw.len() > 29)
         .ok_or_else(|| format!("gain decode tile {first_tile}: no hvcC property"))?;
-    if chroma == 3 {
-        // Mirror decode_gain_tile_444's checks, in execution order, so a
-        // 10-bit or odd-length 4:4:4 tile refuses at plan time with the
-        // run's reason instead of passing the plan (acceptance round 2).
+    let chroma = hvcc[24] & 3;
+    let bit_depth_minus8 = hvcc[25] & 7;
+    let rgb = crate::heif_item_decode::declares_rgb_gain(meta, gain_id);
+    let coding = if chroma == 3 {
+        let length_size = (hvcc[29] & 3) + 1;
         if length_size != 4 {
             return Err(format!(
                 "gain decode tile {first_tile}: 4:4:4 gain tile uses {length_size}-byte NAL lengths, expected 4"
@@ -458,7 +423,14 @@ pub fn iso_gain_map_probe(source: &[u8], meta: &crate::isobmff::ParsedMeta) -> R
                 "gain decode tile {first_tile}: 4:4:4-coded gain samples are not supported by the HEVC decoder on this platform"
             ));
         }
-    } else if located.iso_meta.channel_count == 3 {
+        if rgb || iso_meta.channel_count == 3 {
+            GainCoding::Rgb444
+        } else {
+            GainCoding::Luma
+        }
+    } else if rgb && chroma == 1 {
+        GainCoding::Rgb420
+    } else if iso_meta.channel_count == 3 {
         let coding = match chroma {
             0 => "monochrome (4:0:0)",
             1 => "4:2:0",
@@ -467,10 +439,27 @@ pub fn iso_gain_map_probe(source: &[u8], meta: &crate::isobmff::ParsedMeta) -> R
         return Err(format!(
             "gain decode tile {first_tile}: RGB metadata over {coding}-coded gain samples cannot be reconstructed per-channel (only single-channel maps are supported)"
         ));
-    }
-    Ok(())
+    } else {
+        GainCoding::Luma
+    };
+    Ok(LocatedGainMap {
+        coding,
+        gain_id,
+        iso_meta,
+        width,
+        height,
+        tile_ids,
+        columns,
+    })
 }
 
+/// Planning uses the same coding and metadata checks as the decoder.
+pub fn iso_gain_map_probe(source: &[u8], meta: &crate::isobmff::ParsedMeta) -> Result<(), String> {
+    locate_iso_gain_map(source, meta).map(|_| ())
+}
+
+/// Decode an ISO gain map in storage orientation, cropping padded tiles.
+/// Preserve native luma depth and expand shared parameters for RGB pixels.
 pub fn decode_iso_gain_map(
     source: &[u8],
     meta: &crate::isobmff::ParsedMeta,
@@ -484,24 +473,22 @@ pub fn decode_iso_gain_map(
         located.columns,
     );
 
-    let channels = iso_meta.channel_count as u8;
+    if matches!(located.coding, GainCoding::Rgb420) {
+        return crate::heif_item_decode::decode_item_planar(source, meta, located.gain_id)
+            .and_then(|image| image.rgb_gain_map(iso_meta))
+            .map_err(|e| format!("gain decode RGB: {e}"));
+    }
+    let channels = if matches!(located.coding, GainCoding::Rgb444) {
+        3
+    } else {
+        1
+    };
     let mut samples = vec![0u16; (out_w * out_h) as usize * channels as usize];
     let mut plane_bit_depth: Option<u8> = None;
     let mut tile_w = 0u32;
     let mut tile_h = 0u32;
     for (index, tile_id) in tile_ids.iter().enumerate() {
         let decoded = decode_gain_tile(source, meta, *tile_id)?;
-        if channels == 3 && decoded.chroma_planes.is_none() {
-            let coding = match decoded.chroma {
-                0 => "monochrome (4:0:0)",
-                1 => "4:2:0",
-                3 => "4:4:4",
-                _ => "unknown chroma",
-            };
-            return Err(format!(
-                "gain decode tile {tile_id}: RGB metadata over {coding}-coded gain samples cannot be reconstructed per-channel (only single-channel maps are supported)"
-            ));
-        }
         match plane_bit_depth {
             None => {
                 plane_bit_depth = Some(decoded.bit_depth);
@@ -522,6 +509,16 @@ pub fn decode_iso_gain_map(
                 decoded.width, decoded.height
             ));
         }
+        let rgb = if channels == 3 {
+            let (u, v, vui) = decoded.chroma_planes.as_ref().ok_or_else(|| format!("gain decode tile {tile_id}: expected 4:4:4 gain samples, found chroma format {}", decoded.chroma))?;
+            let color =
+                crate::heif_item_decode::gain_444_color(meta, located.gain_id, *tile_id, *vui);
+            let convert = crate::heif_item_decode::gain_444_converter(color)
+                .map_err(|e| format!("gain decode tile {tile_id}: {e}"))?;
+            Some((u, v, convert))
+        } else {
+            None
+        };
         let origin_x = (index as u32 % columns) * tile_w;
         let origin_y = (index as u32 / columns) * tile_h;
         for y in 0..decoded.height {
@@ -536,18 +533,12 @@ pub fn decode_iso_gain_map(
                 }
                 let src_at = (y * decoded.width + x) as usize;
                 let dst_at = ((dst_y * out_w + dst_x) * channels as u32) as usize;
-                if channels == 3 {
-                    // 4:4:4 RGB metadata: invert the encoder's BT.709
-                    // full-range YUV444 to per-channel gain codes.
-                    let (u_plane, v_plane) = decoded.chroma_planes.as_ref().unwrap();
-                    let (r, g, b) = yuv444_bt709_full_to_rgb(
+                if let Some((u, v, convert)) = &rgb {
+                    samples[dst_at..dst_at + 3].copy_from_slice(&convert(
                         decoded.samples[src_at] as u8,
-                        u_plane[src_at],
-                        v_plane[src_at],
-                    );
-                    samples[dst_at] = u16::from(r);
-                    samples[dst_at + 1] = u16::from(g);
-                    samples[dst_at + 2] = u16::from(b);
+                        u[src_at],
+                        v[src_at],
+                    ));
                 } else {
                     samples[dst_at] = decoded.samples[src_at];
                 }
@@ -559,23 +550,11 @@ pub fn decode_iso_gain_map(
         .map_err(|e| format!("gain decode metadata: {e}"))
 }
 
-/// Inverse of the encoder's BT.709 full-range RGB→YUV444 conversion
-/// (`hevc::rgb_to_yuv444`): recover per-channel gain codes from a decoded
-/// 4:4:4 tile's planes.
-fn yuv444_bt709_full_to_rgb(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
-    let (y, u, v) = (f32::from(y), f32::from(u) - 128.0, f32::from(v) - 128.0);
-    let r = y + v / 0.6350;
-    let b = y + u / 0.5389;
-    let g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
-    let clamp = |c: f32| c.round().clamp(0.0, 255.0) as u8;
-    (clamp(r), clamp(g), clamp(b))
-}
-
 struct DecodedGainTile {
     /// Luma codes (the whole sample set for monochrome/4:2:0 coding).
     samples: Vec<u16>,
     /// Cb/Cr planes for 4:4:4 coding (8-bit, from VideoToolbox).
-    chroma_planes: Option<(Vec<u8>, Vec<u8>)>,
+    chroma_planes: Option<(Vec<u8>, Vec<u8>, crate::heif_item_decode::Nclx)>,
     width: u32,
     height: u32,
     bit_depth: u8,
@@ -779,7 +758,7 @@ fn decode_gain_tile_444(
             .ok_or_else(|| stage("4:4:4 gain tile has no ispe".into()))?;
         // SPS VUI full-range signalling decides whether the VT output
         // surface's limited-range representation needs inverting.
-        let full_range = {
+        let vui = {
             // hvcC stores the full NAL unit; parse_sps wants the RBSP
             // (2-byte header skipped, emulation-prevention bytes removed).
             let body = if sps.len() > 2 { &sps[2..] } else { sps };
@@ -799,12 +778,25 @@ fn decode_gain_tile_444(
             // treating full-range samples as limited — acceptance
             // 0.5.0-C/D round 2).
             match rust_h265::parse_sps(&rbsp) {
-                Ok(parsed) => parsed.video_full_range_flag.unwrap_or(false),
+                Ok(parsed) => crate::heif_item_decode::Nclx {
+                    matrix: parsed
+                        .colour_description
+                        .map(|(_, _, matrix)| u16::from(matrix))
+                        .unwrap_or(2),
+                    full_range: parsed.video_full_range_flag.unwrap_or(false),
+                    ..Default::default()
+                },
                 Err(e) => return Err(stage(format!("4:4:4 gain tile SPS parse failed: {e:?}"))),
             }
         };
         let (y, u, v, width, height) = crate::hevc::vt_decode::decode_hevc_444_tile(
-            vps, sps, pps, payload, expected_w, expected_h, full_range,
+            vps,
+            sps,
+            pps,
+            payload,
+            expected_w,
+            expected_h,
+            vui.full_range,
         )
         .map_err(stage)?;
         if width == 0 || height == 0 {
@@ -812,7 +804,7 @@ fn decode_gain_tile_444(
         }
         Ok(DecodedGainTile {
             samples: y.into_iter().map(u16::from).collect(),
-            chroma_planes: Some((u, v)),
+            chroma_planes: Some((u, v, vui)),
             width,
             height,
             bit_depth: 8,
@@ -1814,8 +1806,14 @@ mod tests {
         for [r, g, b] in cases {
             let rgb = [r, g, b];
             let (y_plane, u_plane, v_plane) = crate::hevc::rgb_to_yuv444(&rgb, 1, 1);
-            let back = yuv444_bt709_full_to_rgb(y_plane[0], u_plane[0], v_plane[0]);
-            for (want, got) in rgb.iter().zip([back.0, back.1, back.2].iter()) {
+            let convert =
+                crate::heif_item_decode::gain_444_converter(crate::heif_item_decode::Nclx {
+                    full_range: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            let back = convert(y_plane[0], u_plane[0], v_plane[0]);
+            for (want, got) in rgb.iter().zip(back.iter()) {
                 assert!(
                     (*want as i32 - *got as i32).abs() <= 1,
                     "{rgb:?} -> {back:?}"

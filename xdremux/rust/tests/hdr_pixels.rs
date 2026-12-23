@@ -890,6 +890,7 @@ fn decode_jpeg(ff: &Ffmpeg, jpeg: &[u8], colour: bool) -> R<Plane> {
 // ---------------------------------------------------------------------------
 
 fn gain_log2(code: f32, channel: usize, meta: &IsoMeta) -> f32 {
+    let channel = if meta.channel_count == 1 { 0 } else { channel };
     let pick = |values: &[f32], fallback: f32| values.get(channel).copied().unwrap_or(fallback);
     let gamma = pick(&meta.gamma, 1.0);
     let gamma = if gamma > 0.0 { gamma } else { 1.0 };
@@ -912,6 +913,7 @@ fn scene(base_linear: f32, gain: f32, weight: f32, channel: usize, meta: &IsoMet
     if meta.base_rendition_is_hdr {
         return base_linear;
     }
+    let channel = if meta.channel_count == 1 { 0 } else { channel };
     let pick = |values: &[f32], fallback: f32| values.get(channel).copied().unwrap_or(fallback);
     ((base_linear + pick(&meta.offset_sdr, 0.0)) * (weight * gain).exp2()
         - pick(&meta.offset_hdr, 0.0))
@@ -1094,28 +1096,12 @@ fn gain_coded_chroma(meta: &ParsedMeta, gain_id: u32) -> Option<u8> {
         .refs
         .iter()
         .find(|r| r.rtype == "dimg" && r.from == gain_id)
-        .and_then(|r| r.to.first())?;
-    parse_hvcc(&hvcc_of(meta, *first).ok()?)
+        .and_then(|r| r.to.first())
+        .copied()
+        .unwrap_or(gain_id);
+    parse_hvcc(&hvcc_of(meta, first).ok()?)
         .ok()
         .map(|coded| coded.chroma)
-}
-
-/// A one-channel description repeated for three channels.
-fn widen(meta: &IsoMeta) -> IsoMeta {
-    let mut meta = meta.clone();
-    for field in [
-        &mut meta.gain_map_min,
-        &mut meta.gain_map_max,
-        &mut meta.gamma,
-        &mut meta.offset_sdr,
-        &mut meta.offset_hdr,
-    ] {
-        if field.len() == 1 {
-            *field = vec![field[0]; 3];
-        }
-    }
-    meta.channel_count = meta.channel_count.max(3);
-    meta
 }
 
 /// The gain map an ISO file declares, brought to display orientation.
@@ -1123,14 +1109,14 @@ fn widen(meta: &IsoMeta) -> IsoMeta {
 /// `follow` reads an RGB gain map with the matrix its `colr` box declares,
 /// which is what a reader that trusts the file does. Without it the matrix
 /// that best matches `reference` is used, which shows what the samples
-/// really are. `force_colour` reads a map that declares one channel as RGB.
+/// really are. `luma_only` models a reader that discards chroma.
 fn iso_gain(
     ff: &Ffmpeg,
     data: &[u8],
     meta: &ParsedMeta,
     reference: Option<&Gain>,
     follow: bool,
-    force_colour: bool,
+    luma_only: bool,
 ) -> R<Gain> {
     let tmap = meta
         .items
@@ -1154,14 +1140,23 @@ fn iso_gain(
     let exif_applies = chain_of(meta, meta.primary_id).is_empty() && exif != 1;
     let declared = declared_colour(meta, gain_id);
     let declared_name = declared.as_ref().and_then(conversion_name);
-    let colour = iso_meta.channel_count == 3 || force_colour;
+    // ISO 21496-1 §5.2.5.1 permits three gain samples to share one parameter set.
+    let rgb = properties(meta, gain_id)
+        .iter()
+        .any(|(kind, raw)| *kind == "pixi" && raw.get(12) == Some(&3))
+        && matches!(gain_coded_chroma(meta, gain_id), Some(1..=3));
+    let colour = !luma_only && (iso_meta.channel_count == 3 || rgb);
     // A matrix of 0 stores G, B and R in the three planes.
     let identity = colour && declared.as_ref().is_some_and(|d| d.matrix == 0);
     if std::env::var("XDREMUX_DEBUG_YUV").is_ok() {
         eprintln!(
-            "gain item {gain_id}: {} channels{}{}, coded chroma {:?}, {}",
+            "gain item {gain_id}: {} parameter sets{}{}, coded chroma {:?}, {}",
             iso_meta.channel_count,
-            if force_colour { " read as RGB" } else { "" },
+            if colour {
+                " read as RGB"
+            } else {
+                " read as luma"
+            },
             declared
                 .as_ref()
                 .map(|d| format!(", declared {:?}", conversion_name(d)))
@@ -1238,18 +1233,13 @@ fn iso_gain(
     };
     Ok(Gain {
         plane: yuv_to_rgb(&oriented, matrix_by_name(name)),
-        meta: if force_colour {
-            widen(&iso_meta)
-        } else {
-            iso_meta
-        },
+        meta: iso_meta,
         matrix: name,
     })
 }
 
-/// The same output read the other way when its declaration leaves room for
-/// two readings: a one-channel description over a coded colour image, or a
-/// declared matrix that is not the one the samples follow.
+/// Compare a luma-only reader or a best-fit matrix without using either
+/// interpretation for the verdict.
 fn alternative_reading(
     ff: &Ffmpeg,
     data: &[u8],
@@ -1260,24 +1250,8 @@ fn alternative_reading(
         return Ok(None);
     }
     let meta = xdremux_core::isobmff::parse_source_meta(data)?;
-    let tmap = meta
-        .items
-        .iter()
-        .find(|i| i.itype == "tmap")
-        .map(|i| i.item_id)
-        .ok_or("the file has no tone map item")?;
-    let gain_id = meta
-        .refs
-        .iter()
-        .find(|r| r.rtype == "dimg" && r.from == tmap)
-        .map(|r| r.to[1])
-        .ok_or("the tone map has no dimg reference")?;
-    if primary.meta.channel_count == 1 {
-        // Only a coded colour image can be read per channel.
-        if gain_coded_chroma(&meta, gain_id) == Some(0) {
-            return Ok(None);
-        }
-        return iso_gain(ff, data, &meta, Some(reference), false, true).map(Some);
+    if primary.meta.channel_count == 1 && primary.plane.c == 3 {
+        return iso_gain(ff, data, &meta, Some(reference), true, true).map(Some);
     }
     let best = iso_gain(ff, data, &meta, Some(reference), false, false)?;
     Ok((best.matrix != primary.matrix).then_some(best))
@@ -1968,8 +1942,9 @@ fn compare(
         if differences.is_empty() {
             let meta = &converted.gain.meta;
             format!(
-                "{} 通道，capacity {}–{}，gamma {}，gain {}–{}",
+                "{} 组参数，增益图 {} 通道，capacity {}–{}，gamma {}，gain {}–{}",
                 meta.channel_count,
+                converted.gain.plane.c,
                 meta.hdr_capacity_min,
                 meta.hdr_capacity_max,
                 join(&meta.gamma),
@@ -2365,6 +2340,20 @@ fn parse_colr_nclx_reads_full_isobmff_box() {
     let mut prof = limited_709.to_vec();
     prof[8..12].copy_from_slice(b"prof");
     assert_eq!(parse_colr_nclx(&prof), None);
+}
+
+#[test]
+fn shared_gain_parameters_apply_to_all_rgb_samples() {
+    let mut meta = xdremux_core::iso21496::build_iso_metadata(4.0);
+    assert_eq!(meta.channel_count, 1);
+    meta.gamma[0] = 2.0;
+    meta.offset_hdr[0] = 0.05;
+    meta.offset_sdr[0] = 0.1;
+    for (channel, value) in [0.0, 0.25, 1.0].into_iter().enumerate() {
+        let gain = gain_log2(value, channel, &meta);
+        assert_eq!(gain, channel as f32);
+        assert!((scene(0.2, gain, 1.0, channel, &meta) - (0.3 * gain.exp2() - 0.05)).abs() < 1e-6);
+    }
 }
 
 #[test]

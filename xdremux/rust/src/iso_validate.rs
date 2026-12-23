@@ -514,7 +514,7 @@ pub fn validate_gain_map_structure(source: &[u8]) -> Result<GainMapStructure, St
 /// declarations with the decoder configuration: the admission of a file whose
 /// bytes are kept as they are.
 ///
-/// The clean output of this app declares an RGB `pixi` over a monochrome
+/// Older clean exports declared an RGB `pixi` over a monochrome
 /// gain-map stream on purpose (Google Photos keys on the declared channel
 /// count), and such a file is still a complete ISO HDR HEIC that can be
 /// exported or given Styles without touching its pixels.

@@ -214,22 +214,7 @@ pub fn inject_semantic_mattes_with(
         new_ipco.extend_from_slice(p);
     }
     let new_ipco = make_box(b"ipco", &new_ipco);
-    // iprp wraps ipco + ipma; rebuild after ipma below.
-    let ipco = isobmff::parse_boxes(data, iprp.data_start, iprp.data_end)
-        .into_iter()
-        .find(|b| b.btype == *b"ipco")
-        .ok_or("ipco not found")?;
-    let ipma = isobmff::parse_boxes(data, iprp.data_start, iprp.data_end)
-        .into_iter()
-        .find(|b| b.btype == *b"ipma")
-        .ok_or("ipma not found")?;
-    let d_ipco = new_ipco.len() as i64 - ipco.size as i64;
-
     // ---- 5. ipma rebuild --------------------------------------------------
-    // Serialize ver0/flags0 (u16 ids, 1-byte assocs). New entries: ispe,
-    // pixi, auxC(essential), hvcC(essential) — mirrors the native matte.
-    let ipma_ver = data[ipma.data_start];
-    let mut ipma_flags = data[ipma.data_start + 3];
     let mut entries = parsed.ipma_entries.clone();
     for (i, &id) in matte_ids.iter().enumerate() {
         let (ispe, hvcc) = if i == person_at {
@@ -247,38 +232,26 @@ pub fn inject_semantic_mattes_with(
             ],
         });
     }
-    // 1-byte associations cap the property index at 127; upgrade to 2-byte
-    // associations when the new auxC indexes exceed that.
-    let wide_index = auxc_idxs.iter().any(|i| *i > 127)
-        || person_props.is_some_and(|(ispe, hvcc)| ispe > 127 || hvcc > 127);
-    if wide_index {
-        ipma_flags |= 2;
-    }
-    let mut new_ipma_payload: Vec<u8> = vec![ipma_ver, 0, 0, ipma_flags];
-    new_ipma_payload.extend_from_slice(&(entries.len() as u32).to_be_bytes());
-    for e in &entries {
-        new_ipma_payload.extend_from_slice(&isobmff::make_ipma_entry(
-            e.item_id,
-            &e.associations,
-            ipma_flags as u32,
-        ));
-    }
+    let new_ipma_payload = isobmff::make_ipma_payload(parsed.ipma_flags, entries.iter());
     let new_ipma = make_box(b"ipma", &new_ipma_payload);
     let new_iprp: Vec<u8> = {
-        // keep original iprp children order, swap ipco/ipma
+        // The new ipma contains all the source associations.
+        let mut merged = false;
         let mut body: Vec<u8> = Vec::new();
         for child in isobmff::parse_boxes(data, iprp.data_start, iprp.data_end) {
             if child.btype == *b"ipco" {
                 body.extend_from_slice(&new_ipco);
             } else if child.btype == *b"ipma" {
-                body.extend_from_slice(&new_ipma);
+                if !merged {
+                    body.extend_from_slice(&new_ipma);
+                    merged = true;
+                }
             } else {
                 body.extend_from_slice(&data[child.box_start..child.data_end]);
             }
         }
         make_box(b"iprp", &body)
     };
-    let d_ipma = new_ipma.len() as i64 - ipma.size as i64;
     let d_iprp = new_iprp.len() as i64 - iprp.size as i64;
 
     // ---- 6. iref rebuild (12 auxl → [primary, tmap]) ----------------------

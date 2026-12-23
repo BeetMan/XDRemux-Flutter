@@ -787,7 +787,7 @@ fn staged(scratch: &Scratch, spec: Spec, name: &str) -> (PathBuf, Vec<u8>, PathB
     (source, bytes, target)
 }
 
-/// A genuinely decodable ISO HDR HEIC (real HEVC primary and monochrome
+/// A genuinely decodable ISO HDR HEIC (real HEVC primary and neutral-chroma
 /// gain tiles, real 62-byte tmap), built through the public writers.
 /// Styles addition now decodes the primary and the gain map for the
 /// linear thumbnail (plan 0.5.0-C), so the positive Styles tests need
@@ -827,9 +827,7 @@ fn minimal_exif_tiff() -> Vec<u8> {
 }
 
 /// Primary tiles + gain tiles + tmap payloads of a file, for "HDR layers
-/// untouched" comparisons on real writer output (whose gain pixi declares
-/// RGB over a monochrome stream, so the strict structure validator —
-/// rightly — refuses it; see `iso_source` admission notes).
+/// untouched" comparisons on real writer output.
 fn hdr_payloads(data: &[u8]) -> Vec<Vec<u8>> {
     let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parses");
     let tmap = meta
@@ -1046,9 +1044,9 @@ fn styles_are_added_around_untouched_hdr_layers() {
         described_by_exif(&bytes),
         "the Exif item still describes the primary image and the tone map"
     );
-    // (The strict structure validator rejects this writer's gain pixi —
-    // RGB declared over a monochrome stream — so bit-depth assertions on
-    // the real fixture go through `verify` admission instead, above.)
+    let structure =
+        validate_gain_map_structure(&styled).expect("Styles preserves valid LHDR coding");
+    assert_eq!(structure.luma_bit_depth, 8);
 
     // Styles 2 to 3 keeps them too.
     let upgraded = scratch.0.join("styles3.heic");
@@ -1235,8 +1233,8 @@ fn a_batch_of_runs_agrees_with_a_single_run() {
 /// Files this app has written are standard ISO HDR HEICs themselves: the
 /// client recognises them as converted outputs, so the default request,
 /// which changes nothing, must export them again instead of failing or
-/// rebuilding them. This holds for the clean output, whose gain map is a
-/// monochrome stream declared RGB in `pixi`.
+/// rebuilding them. The preference for newly encoded 4:4:4 maps must
+/// also leave an existing 4:2:0 gain map unchanged.
 #[test]
 fn outputs_of_this_app_are_exported_again_as_they_are() {
     let scratch = Scratch::new("own-outputs");
@@ -1248,7 +1246,9 @@ fn outputs_of_this_app_are_exported_again_as_they_are() {
         assert_eq!(plan["convertible"], true, "{label}: {plan}");
         assert_eq!(plan["classification"]["hdrKind"], "iso", "{label}");
         let target = scratch.0.join(format!("{label}-again.heic"));
-        let report = convert(&output, &target, config(0, 0, 0));
+        let mut request = config(0, 0, 0);
+        request.strict_tmap = 0x80; // prefer 4:4:4 for newly encoded maps
+        let report = convert(&output, &target, request);
         assert!(
             report.success,
             "{label}: {}",
@@ -1432,7 +1432,7 @@ fn iso_hdr_converts_to_oppo_compat_with_lossless_primary_and_markers() {
 
     assert!(
         !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&source_bytes),
-        "Apple-mode ISO HDR source starts monochrome and without OPPO Exif flag"
+        "Apple-mode ISO HDR source has a compact tmap and no OPPO Exif flag"
     );
 
     let plan = plan_for(&source, OPPO);
@@ -1532,6 +1532,160 @@ fn sdr_grid() -> Vec<u8> {
 }
 
 #[test]
+fn oppo_remux_keeps_wide_gain_ids_addressable() {
+    use xdremux_core::{container::OppoCameraTail, exif::OppoCompat, isobmff::*, isobmff_write};
+    let scratch = Scratch::new("wide-gain");
+    let mut source = sdr_grid();
+    // Occupy the last narrow ID with the source Exif. The first new tile
+    // then needs a wide ID even though the property indices are still small.
+    let mut meta = parse_source_meta(&source).unwrap();
+    let exif = meta.items.iter_mut().find(|i| i.itype == "Exif").unwrap();
+    let last = u32::from(u16::MAX);
+    meta.iloc_entries
+        .iter_mut()
+        .find(|i| i.item_id == exif.item_id)
+        .unwrap()
+        .item_id = last;
+    meta.refs
+        .iter_mut()
+        .find(|r| r.from == exif.item_id)
+        .unwrap()
+        .from = last;
+    exif.raw_infe = make_infe_box(last, "Exif", exif.flags);
+    let infes = meta
+        .items
+        .into_iter()
+        .map(|i| i.raw_infe)
+        .collect::<Vec<_>>();
+    let parent = parse_boxes(&source, 0, source.len())
+        .into_iter()
+        .find(|b| &b.btype == b"meta")
+        .unwrap();
+    for b in parse_boxes(&source, parent.data_start + 4, parent.data_end) {
+        let bytes = match &b.btype {
+            b"iinf" => make_iinf_box(0, &infes),
+            b"iloc" => make_iloc_box(&meta.iloc_entries),
+            b"iref" => make_iref_full_box(0, &meta.refs),
+            _ => continue,
+        };
+        source[b.box_start..b.data_end].copy_from_slice(&bytes);
+    }
+    let path = scratch.0.join("wide.heic");
+    let mut params = vec![0.0f32; 36];
+    params[0] = 3.0;
+    params[33] = 4.0;
+    isobmff_write::write_lhdr_iso_output(
+        &source,
+        &[100; 64 * 48],
+        64,
+        48,
+        &params,
+        4.0,
+        OppoCompat::Off,
+        OppoCameraTail::default_for_compat(OppoCompat::Off),
+        path.to_str().unwrap(),
+    )
+    .unwrap();
+    let apple = std::fs::read(path).unwrap();
+    assert!(
+        validate_gain_map_structure(&apple)
+            .unwrap()
+            .gain_map_item_id
+            > last
+    );
+    let oppo = convert_iso_oppo(&apple, OppoCompat::On);
+    let graph = validate_gain_map_structure(&oppo).unwrap();
+    assert!(graph.gain_map_item_id > last);
+    assert!(isobmff_write::iso_heic_is_oppo_ready(&oppo));
+    let parsed = parse_source_meta(&oppo).unwrap();
+    assert_eq!(parsed.ipma_flags, 1 << 24);
+    for id in graph.tile_item_ids {
+        assert!(id > last);
+        assert!(!any_payload(&oppo, &parsed, id).is_empty());
+    }
+}
+
+#[test]
+fn same_gain_parameters_do_not_flatten_rgb_gain_pixels() {
+    use xdremux_core::{
+        container::OppoCameraTail, exif::OppoCompat, isobmff, isobmff_write, jpeg_export,
+        linear_thumbnail, uhdr_jpeg,
+    };
+    let scratch = Scratch::new("shared-rgb");
+    let source = sdr_grid();
+    let gain = jpeg_export::encode_jpeg(64, 48, 3, &[210, 96, 32].repeat(64 * 48)).unwrap();
+    let mut params = uhdr_jpeg::neutral_meta_floats();
+    params[4..7].fill(4.0);
+    params[17..19].fill(4.0);
+    let assert_rgb = |v: &[u8]| {
+        for (actual, expected) in v.iter().take(3).zip([210, 96, 32]) {
+            assert!(actual.abs_diff(expected) < 12, "RGB {:?}", &v[..3]);
+        }
+    };
+
+    for (label, max_blue, count) in [("shared", 4.0, 1), ("separate", 2.0, 3)] {
+        params[6] = max_blue;
+        let path = scratch.0.join(format!("{label}.heic"));
+        isobmff_write::write_uhdr_iso_output(
+            &source,
+            &gain,
+            &params,
+            OppoCompat::Off,
+            OppoCameraTail::default_for_compat(OppoCompat::Off),
+            path.to_str().unwrap(),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let graph = validate_gain_map_structure(&bytes).unwrap();
+        assert_eq!((graph.channel_count, graph.chroma_format_idc), (3, 1));
+        let meta = isobmff::parse_source_meta(&bytes).unwrap();
+        for id in [graph.gain_map_item_id, graph.tile_item_ids[0]] {
+            assert!(properties_of(&meta, id)
+                .iter()
+                .any(|p| p == isobmff::COLR_UNSPECIFIED_BT709_BOX));
+        }
+        let tmap = any_payload(&bytes, &meta, graph.tmap_item_id);
+        assert_eq!(tmap.len(), if count == 1 { 62 } else { 142 });
+        linear_thumbnail::iso_gain_map_probe(&bytes, &meta).unwrap();
+        let plane = linear_thumbnail::decode_iso_gain_map(&bytes, &meta).unwrap();
+        assert_eq!(plane.channels, 3);
+        assert_rgb(
+            &plane.samples[..3]
+                .iter()
+                .map(|x| *x as u8)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(plane.params[0].max_log2, 2.0);
+        assert_eq!(plane.params[2].max_log2, max_blue.log2());
+
+        let exported = jpeg_export::export_static_hdr_jpeg_from_heif(&bytes).unwrap();
+        assert_eq!(exported.iso_metadata.channel_count, count);
+        let index = jpeg_export::index_dual_layer_jpeg(&exported.bytes).unwrap();
+        assert_eq!(index.gain_map.frame.component_count(), 3);
+        let (samples, _, _) =
+            xdremux_core::jpeg_decode::decode_jpeg_to_rgb(&exported.bytes[index.gain_map.range])
+                .unwrap();
+        assert_rgb(&samples);
+
+        let oppo = scratch.0.join(format!("{label}-oppo.heic"));
+        let report = run_pipeline(
+            &path,
+            &oppo,
+            r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#,
+        );
+        assert_eq!(report["success"], true, "{report}");
+        let oppo = std::fs::read(oppo).unwrap();
+        let (samples, channels, _, _) =
+            jpeg_export::decode_iso_gain_reference_for_test(&oppo, 3).unwrap();
+        assert_eq!(channels, 3);
+        assert_rgb(&samples);
+    }
+    let (_, lhdr, _) = real_staged(&scratch, "mono.heic");
+    let (_, channels, _, _) = jpeg_export::decode_iso_gain_reference_for_test(&lhdr, 1).unwrap();
+    assert_eq!(channels, 1, "neutral chroma carries only a luma gain");
+}
+
+#[test]
 fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
     let scratch = Scratch::new("sdr-styles");
     let bytes = sdr_grid();
@@ -1609,15 +1763,13 @@ fn styles_admission_accepts_tile_properties_in_a_second_ipma() {
     let props = parse_boxes(&bytes, iprp.data_start, iprp.data_end);
     let ipma = props.iter().find(|b| &b.btype == b"ipma").unwrap();
 
-    // Grid in v0 with 7-bit indices, coded tile in v1 with 15-bit indices.
+    // Grid in v0 with 15-bit indices, coded tile in v1 with 7-bit indices.
     let mut split = Vec::new();
     for (i, entry) in parsed.ipma_entries.iter().enumerate() {
-        let mut body = vec![i as u8, 0, 0, i as u8, 0, 0, 0, 1];
-        body.extend(make_ipma_entry(
-            entry.item_id,
-            &entry.associations,
-            i as u32,
-        ));
+        let header = [1u32, 0x0100_0000][i];
+        let mut body = header.to_be_bytes().to_vec();
+        body.extend_from_slice(&1u32.to_be_bytes());
+        body.extend(make_ipma_entry(entry.item_id, &entry.associations, header));
         split.extend(make_box(b"ipma", &body));
     }
     let delta = split.len() - ipma.size;
@@ -1632,6 +1784,9 @@ fn styles_admission_accepts_tile_properties_in_a_second_ipma() {
     }
     let iloc = iloc_box(&bytes);
     bytes[iloc.box_start..iloc.data_end].copy_from_slice(&make_iloc_box(&parsed.iloc_entries));
+    let split = parse_source_meta(&bytes).unwrap();
+    assert_eq!(split.ipma_flags, 0x0100_0001);
+    assert_eq!(split.ipma_entries, parsed.ipma_entries);
     check_sdr_grid_styles("grid-split-ipma", &bytes);
 }
 
@@ -1946,7 +2101,42 @@ fn uhdr_444_gain_codes_keep_zero_at_zero() {
         .expect("set XDREMUX_P0_SAMPLES to the p0-20261212 sample directory");
     let path = Path::new(&root).join("uhdrapple.heic");
     let data = std::fs::read(&path).expect("read uhdrapple.heic");
-    let meta = xdremux_core::isobmff::parse_source_meta(&data).expect("parse meta");
+    let mut meta = xdremux_core::isobmff::parse_source_meta(&data).expect("parse meta");
+    let rgb = xdremux_core::linear_thumbnail::decode_iso_gain_map(&data, &meta).unwrap();
+    assert_eq!((rgb.channels, rgb.bit_depth), (3, 8));
+    assert_eq!(&rgb.samples[..3], &[0, 0, 0], "no lift at zero gain");
+    let means = [0, 1, 2].map(|channel| {
+        rgb.samples
+            .iter()
+            .skip(channel)
+            .step_by(3)
+            .map(|v| f64::from(*v))
+            .sum::<f64>()
+            / (rgb.width * rgb.height) as f64
+    });
+    // Independent FFmpeg tile decode, full-range BT.709 reconstruction.
+    for (actual, expected) in means.into_iter().zip([62.927, 62.918, 62.752]) {
+        assert!((actual - expected).abs() < 1.0, "RGB means {means:?}");
+    }
+    assert!(rgb
+        .samples
+        .chunks_exact(3)
+        .any(|v| v[0].abs_diff(v[2]) > 40));
+
+    // Read the same coded tiles as luma to check the raw Y range separately.
+    // Change only the in-memory interpretation of the gain item's pixi.
+    let gain = targets(&meta, tmap_item_id(&meta), "dimg")[1];
+    let entry = meta
+        .ipma_entries
+        .iter()
+        .find(|e| e.item_id == gain)
+        .unwrap();
+    let pixi = meta
+        .props
+        .iter_mut()
+        .find(|p| p.ptype == "pixi" && entry.associations.iter().any(|(id, _)| *id == p.index))
+        .unwrap();
+    pixi.raw = xdremux_core::isobmff::PIXI_MONO8_BOX.to_vec();
     let plane =
         xdremux_core::linear_thumbnail::decode_iso_gain_map(&data, &meta).expect("decode gain");
     assert_eq!(plane.channels, 1);

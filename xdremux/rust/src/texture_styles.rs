@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::apple_texture::{TextureInferenceMode, TextureTimings, PERSON_INSTANCES_URI};
 use crate::iso_validate;
 use crate::isobmff::{
-    self, make_box, make_iloc_box, make_ipma_entry, make_iref_full_box, parse_boxes, write_u16be,
-    write_u32be, IlocEntry, IpmaEntry, IrefEntry, ItemInfo,
+    self, make_box, make_iloc_box, make_iref_full_box, parse_boxes, write_u16be, write_u32be,
+    IlocEntry, IpmaEntry, IrefEntry, ItemInfo,
 };
 use crate::styles_bplist::{self, BplistWriter, PlistValue};
 
@@ -955,7 +955,6 @@ fn build_iprp_for_items(
     parsed: &isobmff::ParsedMeta,
     keep_item: impl Fn(u32) -> bool,
     extra_items: &[(u32, &[(Vec<u8>, bool)])],
-    max_item_id: u32,
 ) -> Vec<u8> {
     let mut ipco_boxes: Vec<Vec<u8>> = Vec::new();
     let mut ipco_lookup: HashMap<Vec<u8>, u32> = HashMap::new();
@@ -1004,18 +1003,7 @@ fn build_iprp_for_items(
     }
     all_ipma.sort_by_key(|e| e.item_id);
 
-    let use_large_ipma = ipco_boxes.len() > 127 || max_item_id > u16::MAX as u32;
-    let ipma_flags = if use_large_ipma { 1 } else { 0 };
-    let mut ipma_pl = Vec::new();
-    ipma_pl.extend_from_slice(&[0u8, 0, 0, ipma_flags as u8]);
-    write_u32be(all_ipma.len() as u32, &mut ipma_pl);
-    for entry in &all_ipma {
-        ipma_pl.extend_from_slice(&make_ipma_entry(
-            entry.item_id,
-            &entry.associations,
-            ipma_flags,
-        ));
-    }
+    let ipma_pl = isobmff::make_ipma_payload(parsed.ipma_flags, all_ipma.iter());
     let ipco_payload: Vec<u8> = ipco_boxes.into_iter().flatten().collect();
     make_box(
         b"iprp",
@@ -1341,7 +1329,7 @@ pub(crate) fn strip_items_from_heif(
         .filter(|i| !remove_ids.contains(&i.item_id))
         .collect();
     let max_item_id = kept_items.iter().map(|i| i.item_id).max().unwrap_or(0);
-    let iprp_box = build_iprp_for_items(&parsed, |id| !remove_ids.contains(&id), &[], max_item_id);
+    let iprp_box = build_iprp_for_items(&parsed, |id| !remove_ids.contains(&id), &[]);
 
     let infe_boxes: Vec<Vec<u8>> = kept_items.iter().map(|i| i.raw_infe.clone()).collect();
     let iinf_ver = parsed
@@ -1740,7 +1728,7 @@ pub fn assemble_texture_styles_heif(
         .map(|ni| (ni.item_id, ni.props.as_slice()))
         .collect();
     let max_item_id = next_id - 1;
-    let iprp_box = build_iprp_for_items(&parsed, |_| true, &extra_ipma, max_item_id);
+    let iprp_box = build_iprp_for_items(&parsed, |_| true, &extra_ipma);
 
     let use_v3_infe = max_item_id > u16::MAX as u32;
     let mut infe_rows: Vec<(u32, Vec<u8>)> = parsed

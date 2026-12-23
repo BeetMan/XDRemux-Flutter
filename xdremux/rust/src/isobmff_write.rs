@@ -12,7 +12,7 @@
 use crate::container::OppoCameraTail;
 use crate::exif::{self, ExifOrientation, OppoCompat};
 use crate::isobmff::{
-    self, BoxHeader, IlocEntry, IrefEntry, AUX_C_BOX, COLR_BT2020_PQ_BOX, COLR_SRGB_BOX,
+    self, BoxHeader, IlocEntry, IpmaEntry, IrefEntry, AUX_C_BOX, COLR_BT2020_PQ_BOX, COLR_SRGB_BOX,
     COLR_UNSPECIFIED_BT601_BOX, DINF_BOX, PIXI_RGB10_BOX, PIXI_RGB8_BOX,
 };
 
@@ -127,10 +127,8 @@ pub fn write_lhdr_iso_output(
         (gainmap, mask_width, mask_height)
     };
 
-    // Gain-map pixels: match the Python reference. The underlying tile data is
-    // monochrome (the OPPO mask is a single channel) and the HEVC stream is
-    // encoded gray — pyref's decoded gain-map stream is `gray` with no colour
-    // VUI. Only the container pixi declares RGB; do not force RGB encoding.
+    // Keep the LHDR mask as a single plane for Apple output. The encoder
+    // fills neutral chroma so the stream agrees with the RGB pixi.
     let (hevc_pixels, pixel_bytes): (&[u8], usize) = if oppo_compat.wants_oppo_rgb() {
         // OPPO Gallery reads a 4:2:0 RGB stream; replicate gray → RGB.
         let n_pixels = (gain_width * gain_height) as usize;
@@ -155,7 +153,7 @@ pub fn write_lhdr_iso_output(
         pixel_bytes,
         gain_width as usize * pixel_bytes,
         &parsed,
-        oppo_compat.wants_oppo_compat() || cfg!(target_env = "ohos"),
+        true, // 4:2:0, like the hardware tile path
     )?;
 
     // ISO metadata
@@ -229,6 +227,16 @@ pub fn write_lhdr_iso_output(
 // ---------------------------------------------------------------------------
 // UHDR output
 // ---------------------------------------------------------------------------
+
+// Software and MediaCodec both receive full-range BT.709 samples. Keep
+// the camera-compatible tag for the OPPO Gallery profile.
+fn uhdr_gain_colr(mode: OppoCompat) -> &'static [u8] {
+    if mode.wants_oppo_rgb() {
+        COLR_UNSPECIFIED_BT601_BOX
+    } else {
+        isobmff::COLR_UNSPECIFIED_BT709_BOX
+    }
+}
 
 /// Write a complete ISO HDR HEIC for UHDR input.
 ///
@@ -335,7 +343,7 @@ pub fn write_uhdr_iso_output_with_color_space(
 
     let cfg = OutputConfig {
         _oppo_compat: oppo_compat,
-        gain_colr: Some(COLR_UNSPECIFIED_BT601_BOX),
+        gain_colr: Some(uhdr_gain_colr(oppo_compat)),
         tail_policy,
         tile_payloads: tile_payloads.clone(),
         tile_ids: tile_ids.clone(),
@@ -1064,7 +1072,11 @@ pub fn assemble_prepared_tiles(
 
     let cfg = OutputConfig {
         _oppo_compat: prepared.oppo_compat,
-        gain_colr: prepared.oppo_rgb.then_some(COLR_UNSPECIFIED_BT601_BOX),
+        gain_colr: if prepared.mode_key == "uhdr" {
+            Some(uhdr_gain_colr(prepared.oppo_compat))
+        } else {
+            prepared.oppo_rgb.then_some(COLR_UNSPECIFIED_BT601_BOX)
+        },
         tail_policy: prepared.tail_policy,
         tile_payloads: tile_payloads.clone(),
         tile_ids: tile_ids.clone(),
@@ -1137,7 +1149,6 @@ struct ParsedSource {
     props: Vec<crate::isobmff::PropertyInfo>,
     ipma_entries: Vec<crate::isobmff::IpmaEntry>,
     ipma_flags: u32,
-    ipma_box: BoxHeader,
     ipco_box_raw: Option<BoxHeader>,
     #[allow(dead_code)]
     ipma_data: Vec<BoxHeader>,
@@ -1169,12 +1180,7 @@ fn parse_source_structure(
     let props = isobmff::parse_iprp_properties(source_data, iprp)?;
 
     let ipma_data = isobmff::parse_boxes(source_data, iprp.data_start, iprp.data_end);
-    let ipma_box = ipma_data
-        .iter()
-        .find(|b| &b.btype == b"ipma")
-        .ok_or("ipma missing")?
-        .clone();
-    let (ipma_flags, ipma_entries) = isobmff::parse_ipma_checked(source_data, &ipma_box)?;
+    let (ipma_flags, ipma_entries) = isobmff::parse_ipma_boxes(source_data, &ipma_data)?;
 
     let (iref_version, refs) = if let Some(iref) = &iref_opt {
         isobmff::parse_iref_checked(source_data, iref)?
@@ -1193,7 +1199,6 @@ fn parse_source_structure(
             props,
             ipma_entries,
             ipma_flags,
-            ipma_box,
             ipco_box_raw,
             ipma_data,
             refs,
@@ -1656,11 +1661,8 @@ fn assemble_bytes(
     let pixi10_i = append_property(PIXI_RGB10_BOX);
     let base_clli_i = append_property(&cfg.base_clli);
     let tmap_clli_i = append_property(&cfg.tmap_clli);
-    // Gain map pixi always declares RGB, matching the Python reference
-    // (write_heic_passthrough appends PIXI_RGB8_BOX for the gain map even
-    // when the underlying data is monochrome). Google Photos' Ultra HDR
-    // detection keys on the declared channel count: a pixi of 1 (mono)
-    // makes it refuse the gain-map item, while RGB is accepted.
+    // Google Photos recognises Ultra HDR from an RGB pixi, even for
+    // LHDR masks whose encoded chroma planes are neutral.
     let gain_pixi_i = append_property(PIXI_RGB8_BOX);
     let gain_tile_colr_i = cfg
         .gain_colr
@@ -1682,15 +1684,7 @@ fn assemble_bytes(
     // associations to match Python reference (Apple ImageIO requirement).
     let colr_prof = first_colr_idx.unwrap_or(1);
     let irot_pick = primary_irot_idx.unwrap_or(irot_i);
-    let source_ipma_count = parsed
-        .ipma_entries
-        .iter()
-        .filter(|entry| !replaced.is_removed(entry.item_id))
-        .count();
-    let mut ipma_body = Vec::new();
-    let total_entries = source_ipma_count + cfg.tile_payloads.len() + 2;
-    isobmff::write_u32be(total_entries as u32, &mut ipma_body);
-
+    let mut ipma_entries = Vec::with_capacity(parsed.ipma_entries.len() + cfg.tile_ids.len() + 2);
     // Retained items keep every association in its source order, the primary
     // included; only its colour, clli and rotation additions are appended.
     let mut primary_assocs: Vec<(u32, bool)> = Vec::new();
@@ -1721,11 +1715,10 @@ fn assemble_bytes(
             }
             primary_assocs = assocs.clone();
         }
-        ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-            entry.item_id,
-            &assocs,
-            parsed.ipma_flags,
-        ));
+        ipma_entries.push(IpmaEntry {
+            item_id: entry.item_id,
+            associations: assocs,
+        });
     }
 
     // Transform chain of the new gain grid and tmap. A reader applies an
@@ -1790,15 +1783,14 @@ fn assemble_bytes(
     // Gain tiles (hvc1 items): hvcC(e) + ispe(e) + a colour box matching the
     // Swift/ImageIO reference (BT.601 nclx for OPPO RGB gain maps).
     for tid in &cfg.tile_ids {
-        ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-            *tid,
-            &[
+        ipma_entries.push(IpmaEntry {
+            item_id: *tid,
+            associations: vec![
                 (gm_tile_ispe_i, true),
                 (gain_tile_colr_i, true),
                 (gm_hvcc_i, true),
             ],
-            parsed.ipma_flags,
-        ));
+        });
     }
     // Gain grid: ispe(grid)(e) + colr(e) + pixi(e) + the transform chain,
     // matching the Python/Swift reference for a rotation-only source. (No
@@ -1810,11 +1802,10 @@ fn assemble_bytes(
         (gain_pixi_i, true),
     ];
     gain_grid_assocs.extend_from_slice(&gain_transform);
-    ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-        cfg.gain_grid_id,
-        &gain_grid_assocs,
-        parsed.ipma_flags,
-    ));
+    ipma_entries.push(IpmaEntry {
+        item_id: cfg.gain_grid_id,
+        associations: gain_grid_assocs,
+    });
     // tmap: PQ colr(e) + pixi10(e) + ispe(e) + tmap clli + the transform
     // chain (or zero-turn `irot` when `tmap` already uses presentation dims).
     let mut tmap_assocs = vec![
@@ -1830,15 +1821,11 @@ fn assemble_bytes(
     } else {
         tmap_assocs.extend_from_slice(&gain_transform);
     }
-    ipma_body.extend_from_slice(&isobmff::make_ipma_entry(
-        cfg.tmap_id,
-        &tmap_assocs,
-        parsed.ipma_flags,
-    ));
-
-    let ipma_header = &source_data[parsed.ipma_box.data_start..parsed.ipma_box.data_start + 4]; // version+flags only
-    let mut ipma_full = ipma_header.to_vec();
-    ipma_full.extend_from_slice(&ipma_body);
+    ipma_entries.push(IpmaEntry {
+        item_id: cfg.tmap_id,
+        associations: tmap_assocs,
+    });
+    let ipma_full = isobmff::make_ipma_payload(parsed.ipma_flags, ipma_entries.iter());
 
     // Build iinf
     let mut infes: Vec<Vec<u8>> = parsed
@@ -3326,6 +3313,9 @@ mod tests {
 
         let written = std::fs::read(&tmp).expect("read generated HEIC");
         std::fs::remove_file(&tmp).expect("remove generated HEIC");
+        let gain = crate::iso_validate::validate_gain_map_structure(&written)
+            .expect("LHDR gain-map declarations match the coded tiles");
+        assert_eq!((gain.channel_count, gain.chroma_format_idc), (3, 1));
         isobmff::parse_source_meta(&written).expect("parse generated HEIC metadata")
     }
 
@@ -3342,9 +3332,7 @@ mod tests {
 
     #[test]
     fn gain_map_properties_match_iso_and_oppo_channel_layouts() {
-        // Both the clean (ISO) and OPPO paths declare the gain map pixi as RGB
-        // (matching the Python reference), even when the clean gain-map data
-        // is monochrome — Google Photos keys on the declared channel count.
+        // Check both LHDR layouts, including their individual colour tags.
         let mono = write_minimal_lhdr_for_properties(OppoCompat::Off);
         let mono_grid_id = mono
             .items
@@ -3979,6 +3967,23 @@ mod tests {
                 .any(|reference| reference.rtype == "auxl" && reference.from == AUX),
             "the auxiliary image keeps its link"
         );
+    }
+
+    #[test]
+    fn ipma_widens_properties_when_new_gain_map_crosses_index_127() {
+        let padding = isobmff::make_box(b"free", &[]).repeat(124);
+        let written = graph_fixture::write_graph_output_with_properties(
+            &[image("hvc1", 32, false, vec![])],
+            &padding,
+            OppoCompat::On,
+        );
+        let meta = closed_graph(&written);
+        assert_eq!(meta.ipma_flags, 1);
+        let (_, gain) = isobmff::primary_tone_map(&meta).unwrap();
+        let pixi = associated_property(&meta, gain, "pixi");
+        assert!(pixi.index > 127);
+        assert_eq!(pixi.raw, PIXI_RGB8_BOX);
+        crate::iso_validate::validate_gain_map_structure(&written).unwrap();
     }
 
     #[test]
@@ -4673,8 +4678,7 @@ mod tests {
             cases.len(),
             "every case writes a different chain: {written_chains:?}"
         );
-        // Apple mode stores the gain map as a monochrome plane, OPPO mode as
-        // three colour channels: both must put it in the same display frame.
+        // Both LHDR input layouts must land in the same display frame.
         for oppo_compat in [OppoCompat::Off, OppoCompat::On] {
             for (label, exif_orientation, chain, bright) in &cases {
                 let (label, exif_orientation, bright) = (*label, *exif_orientation, *bright);
