@@ -126,6 +126,8 @@ fn read_plist_text(reader: &mut Reader<&[u8]>, tag: &str) -> Result<String, Stri
             Event::Text(text) => out.push_str(
                 std::str::from_utf8(text.as_bytes()).map_err(|_| invalid_plist("invalid text"))?,
             ),
+            Event::CData(text) => out.push_str(text.as_ref()),
+            Event::Comment(_) => continue,
             Event::GeneralRef(reference) => {
                 if let Some(c) = reference
                     .resolve_char_ref()
@@ -787,6 +789,14 @@ mod tests {
         };
         let escaped = "<key>A &amp; B &#38; C</key><array><dict><key>&lt;OK&gt;</key><integer>-7</integer></dict></array>";
         assert!(validate_metadata_plist(doc(escaped).as_bytes()).is_ok());
+        let caption =
+            "<key>Caption</key><string>before<!-- note --><![CDATA[A & B]]>after</string>";
+        assert!(validate_metadata_plist(doc(caption).as_bytes()).is_ok());
+        let invalid_version = doc(caption).replace(
+            "<string>1</string>",
+            "<string>1<!-- note --><![CDATA[0]]></string>",
+        );
+        assert!(validate_metadata_plist(invalid_version.as_bytes()).is_err());
         for invalid in [
             "<integer>letters</integer>",
             "<integer/>",
