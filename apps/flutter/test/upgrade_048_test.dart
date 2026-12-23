@@ -14,6 +14,88 @@ import 'package:xdremux/services/xdremux_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'legacy flat Live Photo records reserve the recovered PVT and all members',
+    () {
+      final root = Directory.systemTemp.createTempSync('xdremux-upgrade-pvt-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final config = ConversionConfig(
+        outputDirectory: root.path,
+        livePhotoBundle: true,
+        skipExisting: false,
+      );
+      final flat = File.fromUri(root.uri.resolve('A_iso.heic')).path;
+      final still = livePhotoBundledPath(flat);
+      final bundle = livePhotoBundleDir(still)!;
+      File(still).createSync(recursive: true);
+      for (final id in ['one', 'two']) {
+        File.fromUri(root.uri.resolve('$id/A.jpg')).createSync(recursive: true);
+      }
+      File(livePhotoMoviePath(still)).createSync();
+      File.fromUri(
+        Directory(bundle).uri.resolve('metadata.plist'),
+      ).createSync();
+      final motion = <String, dynamic>{
+        'kind': 'androidMotionPhotoV1',
+        'stillBytes': 100,
+        'videoBytes': 200,
+        'streamCount': 1,
+        'hasAudio': false,
+      };
+      QueueItem restore(
+        String id,
+        CheckpointItemStatus status, {
+        List<String> history = const [],
+      }) => CheckpointService.queueItemFromCheckpoint(
+        CheckpointItem(
+          inputPath: File.fromUri(root.uri.resolve('$id/A.jpg')).path,
+          outputPath: flat,
+          status: status,
+          motionPhoto: motion,
+          legacyOutputPaths: history,
+        ),
+        config,
+        fallbackId: id,
+      );
+      for (final status in [
+        CheckpointItemStatus.converted,
+        CheckpointItemStatus.skippedExisting,
+      ]) {
+        final owner = restore('one', status);
+        final members = [
+          bundle,
+          still,
+          livePhotoMoviePath(still),
+          File.fromUri(Directory(bundle).uri.resolve('metadata.plist')).path,
+        ];
+        expect(owner.outputPath, still);
+        expect(owner.legacyOutputPaths, unorderedEquals(members));
+        expect(owner.publishedOutputPaths, isEmpty);
+        final other = restore('two', CheckpointItemStatus.pending);
+        final plan = buildPhotoQueuePlanSnapshot([
+          owner,
+          other,
+        ], config).byItemId[other.id]!;
+        expect(
+          plan.blockers.any(
+            (b) =>
+                b.kind == PhotoPlanBlockKind.protectedOutput &&
+                b.otherItemId == owner.id,
+          ),
+          isTrue,
+          reason: [
+            plan.artifacts.map((a) => a.path),
+            plan.blockers.map((b) => b.kind),
+          ].toString(),
+        );
+        expect(
+          restore('one', status, history: [flat]).legacyOutputPaths,
+          containsAll(members),
+        );
+      }
+    },
+  );
+
   test('0.4.8 preferences survive load, save and a second launch', () async {
     const old = <String, Object>{
       'language': 'english',

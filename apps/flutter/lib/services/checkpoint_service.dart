@@ -12,7 +12,10 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/app_models.dart';
 import '../models/checkpoint_model.dart';
-import 'photo_execution.dart' show protectedPhotoOutputPaths;
+import 'output_export_service.dart'
+    show hasLivePhotoOutput, livePhotoBundleDir, livePhotoBundledPath;
+import 'photo_execution.dart'
+    show protectedPhotoOutputPaths, publishedPhotoOutputArtifactsFor;
 import 'transfer/transfer_queue.dart';
 import 'transfer/transfer_storage.dart';
 import 'transfer/transfer_copy.dart';
@@ -496,6 +499,7 @@ class CheckpointService {
       publishedOutputPaths: List<String>.of(cpItem.publishedOutputPaths),
     );
 
+    item.legacyOutputPaths = cpItem.legacyOutputPaths;
     // Older checkpoints only stored the concrete mode. Freeze it before a
     // change to the next conversion can replace the cached mode.
     if (status == QueueItemStatus.converted ||
@@ -506,8 +510,23 @@ class CheckpointService {
       if (item.hasAppleLivePair) {
         item.completedAppleLivePhotoMode ??= item.appleLivePhotoMode;
       }
+      // Resolve the flat planned name before reserving the recovered bundle.
+      if (hasLivePhotoOutput(item) &&
+          livePhotoBundleDir(item.outputPath) == null &&
+          !File(item.outputPath).existsSync()) {
+        final bundled = livePhotoBundledPath(item.outputPath);
+        if (File(bundled).existsSync()) {
+          item.outputPath = bundled;
+          if (item.legacyOutputPaths.isNotEmpty) {
+            item.legacyOutputPaths = {
+              ...item.legacyOutputPaths,
+              for (final artifact in publishedPhotoOutputArtifactsFor(item))
+                artifact.path,
+            }.toList();
+          }
+        }
+      }
     }
-    item.legacyOutputPaths = cpItem.legacyOutputPaths;
     if (item.legacyOutputPaths.isEmpty && item.publishedOutputPaths.isEmpty) {
       item.legacyOutputPaths = protectedPhotoOutputPaths(item);
     }

@@ -873,13 +873,6 @@ class HomePageState extends State<HomePage>
       if ((restoredItem.status == QueueItemStatus.converted ||
               restoredItem.status == QueueItemStatus.skippedExisting) &&
           hasLivePhotoOutput(restoredItem)) {
-        // Older checkpoints can contain the planned flat path for a bundle.
-        final bundled = livePhotoBundledPath(cpItem.outputPath);
-        if (livePhotoBundleDir(cpItem.outputPath) == null &&
-            !File(cpItem.outputPath).existsSync() &&
-            File(bundled).existsSync()) {
-          restoredItem.outputPath = bundled;
-        }
         final movPath = livePhotoMoviePath(restoredItem.outputPath);
         final bundleDir = livePhotoBundleDir(restoredItem.outputPath);
         var pairOk = false;
