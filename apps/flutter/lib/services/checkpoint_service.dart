@@ -294,7 +294,11 @@ class CheckpointService {
 
     try {
       final content = await file.readAsString();
-      return Checkpoint.fromJsonl(content);
+      // The checkpoint lives in <home>/Library/Application Support on iOS.
+      return Checkpoint.fromJsonl(
+        content,
+        iosHome: Platform.isIOS ? file.parent.parent.parent.path : null,
+      );
     } catch (_) {
       return null;
     }

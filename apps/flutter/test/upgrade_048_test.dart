@@ -188,4 +188,105 @@ void main() {
       checkProtection(reopened);
     },
   );
+
+  const formerHome =
+      '/var/mobile/Containers/Data/Application/12A3B456-78C9-0D12-E345-6789ABCDEF01';
+  const inputs = 'Library/Application Support/xdremux_checkpoint_inputs';
+  const receipt = '12345678-1234-1234-1234-123456789abc';
+  const inbox = '$inputs/transfer-$receipt';
+  const outputs =
+      'Library/Application Support/xdremux_transfer_outputs/$receipt';
+
+  test('iOS relocation preserves picker files and leaves user paths alone', () {
+    final home = Directory.systemTemp.createTempSync('xdremux-ios-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    const picker = '$inputs/11223344/IMG_01.HEIC';
+    final still = File('${home.path}/$picker')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('ORIGINAL');
+    const external = '/private/var/mobile/Library/Mobile Documents/IMG_01.HEIC';
+    const custom = '$formerHome/Documents/output-backup/IMG_01.heic';
+    final raw = [
+      jsonEncode({'type': 'header', 'totalJobs': 2, 'appVersion': '0.4.8'}),
+      jsonEncode({
+        'type': 'item',
+        'inputPath': '$formerHome/$picker',
+        'inputSize': still.lengthSync(),
+        'inputMtimeMs': still.lastModifiedSync().millisecondsSinceEpoch,
+        'outputPath': '$formerHome/Documents/output/IMG_01_iso.heic',
+        'status': 'converted',
+        'motionPhotoMode': 'livePhotoPair',
+      }),
+      jsonEncode({
+        'type': 'item',
+        'status': 'pending',
+        'inputPath': external,
+        'outputPath': custom,
+      }),
+    ].join('\n');
+    expect(
+      Checkpoint.fromJsonl(raw)!.items.first.inputPath,
+      '$formerHome/$picker',
+    );
+    final restored = Checkpoint.fromJsonl(raw, iosHome: home.path)!;
+    expect(CheckpointService.isSourceUnchanged(restored.items.first), isTrue);
+    expect(
+      restored.items.first.outputPath,
+      '${home.path}/Documents/output/IMG_01_iso.heic',
+    );
+    expect(restored.items.last.inputPath, external);
+    expect(restored.items.last.outputPath, custom);
+    still.writeAsStringSync('CHANGED');
+    expect(CheckpointService.isSourceUnchanged(restored.items.first), isFalse);
+  });
+
+  test(
+    'iOS relocation keeps a received pair and the previous output together',
+    () {
+      final home = Directory.systemTemp.createTempSync('xdremux-ios-live-');
+      addTearDown(() => home.deleteSync(recursive: true));
+      final bucket = Directory('${home.path}/$inbox')
+        ..createSync(recursive: true);
+      File('${bucket.path}/A.HEIC').writeAsBytesSync([1, 2]);
+      final movie = File('${bucket.path}/A.MOV')..writeAsBytesSync([3, 4, 5]);
+      File('${bucket.path}/receipt.json').writeAsStringSync(
+        jsonEncode({
+          'id': receipt,
+          'name': 'A.pvt.zip',
+          'size': 100,
+          'still': {'name': 'A.HEIC', 'size': 2},
+          'movie': {'name': 'A.MOV', 'size': 3},
+        }),
+      );
+      const oldProduct = '$formerHome/$outputs/A_MP.jpg';
+      final wire = [
+        jsonEncode({'type': 'header', 'totalJobs': 1}),
+        jsonEncode({
+          'type': 'item',
+          'inputPath': '$formerHome/$inbox/A.HEIC',
+          'appleLiveMoviePath': '$formerHome/$inbox/A.MOV',
+          'status': 'failed',
+          'outputPath': '$formerHome/$outputs/A_iso.heic',
+          'redoPending': true,
+          'redoResultPath': oldProduct,
+          'completedAppleLivePhotoMode': 'googleJpeg',
+          'publishedOutputPaths': [oldProduct],
+        }),
+      ].join('\n');
+      final moved = Checkpoint.fromJsonl(wire, iosHome: home.path)!;
+      final next = Checkpoint.fromJsonl(moved.toJsonl())!.items.single;
+      expect(CheckpointService.isSourceUnchanged(next), isTrue);
+      expect(next.appleLiveMoviePath, movie.path);
+      expect(next.outputPath, '${home.path}/$outputs/A_iso.heic');
+      final item = CheckpointService.queueItemFromCheckpoint(
+        next,
+        ConversionConfig(),
+        fallbackId: 'transfer-$receipt',
+      );
+      expect(resultOutputPathFor(item), '${home.path}/$outputs/A_MP.jpg');
+      expect(canUseOutputResult(item), isTrue);
+      movie.deleteSync();
+      expect(CheckpointService.isSourceUnchanged(next), isFalse);
+    },
+  );
 }
