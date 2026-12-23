@@ -490,6 +490,17 @@ class CheckpointService {
       publishedOutputPaths: List<String>.of(cpItem.publishedOutputPaths),
     );
 
+    // Older checkpoints only stored the concrete mode. Freeze it before a
+    // change to the next conversion can replace the cached mode.
+    if (status == QueueItemStatus.converted ||
+        status == QueueItemStatus.skippedExisting) {
+      if (item.motionPhoto != null) {
+        item.completedMotionPhotoMode ??= item.motionPhotoMode;
+      }
+      if (item.hasAppleLivePair) {
+        item.completedAppleLivePhotoMode ??= item.appleLivePhotoMode;
+      }
+    }
     if (status == QueueItemStatus.pending || status == QueueItemStatus.failed) {
       final resolution = resolveAndApplyPhotoSettings(config, item);
       item.outputPath = resolution.effectiveConfig.outputPathFor(

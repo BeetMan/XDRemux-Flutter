@@ -1,0 +1,191 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/models/checkpoint_model.dart';
+import 'package:xdremux/services/checkpoint_service.dart';
+import 'package:xdremux/services/output_export_service.dart';
+import 'package:xdremux/services/photo_execution.dart';
+import 'package:xdremux/services/xdremux_service.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('0.4.8 preferences survive load, save and a second launch', () async {
+    const old = <String, Object>{
+      'language': 'english',
+      'family': 'auto',
+      'backend': 'rust',
+      'outputMode': 'apple',
+      'outputDirectory': '/custom',
+      'oppoCompatibility': 'off',
+      'oppoCameraTail': 'watermark',
+      'applePhotographicStyles': true,
+      'applePortrait': true,
+      'skipExisting': false,
+      'maxConcurrentJobs': 3,
+      'fileNameSuffix': '_old',
+      'categorizeOutputByMode': true,
+      'hardwareEncode': true,
+      'motionPhotoDefaultMode': 'still',
+      'livePhotoBundle': false,
+    };
+    SharedPreferences.setMockInitialValues(old);
+    final config = await XdRemuxService.loadConfig();
+    expect(config.outputTarget, OutputTarget.appleHeic);
+    expect(config.jpegQuality, 95);
+    expect(config.gainMap444, isFalse);
+    expect(
+      config.appleLivePhotoDefaultPolicy,
+      AppleLivePhotoDefaultPolicy.auto,
+    );
+    await XdRemuxService.saveConfig(config);
+    final prefs = await SharedPreferences.getInstance();
+    for (final entry in old.entries) {
+      expect(prefs.get(entry.key), entry.value, reason: entry.key);
+    }
+    SharedPreferences.setMockInitialValues({
+      for (final key in prefs.getKeys()) key: prefs.get(key)!,
+    });
+    expect((await XdRemuxService.loadConfig()).toJson(), config.toJson());
+  });
+
+  test(
+    '0.4.8 split output stays protected while redoing as JPEG across restarts',
+    () async {
+      final root = Directory.systemTemp.createTempSync('xdremux-upgrade-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      // The chosen folder includes a trailing separator, the old file paths do not.
+      final out = Directory.fromUri(root.uri.resolve('out/'))..createSync();
+      final config = ConversionConfig(
+        outputDirectory: out.path,
+        skipExisting: false,
+      );
+      final still = File.fromUri(out.uri.resolve('A_iso.heic'))
+        ..writeAsStringSync('OLD');
+      final video = File.fromUri(out.uri.resolve('A_iso.motion.mp4'))
+        ..writeAsStringSync('VIDEO');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (_) async => root.path,
+          );
+      CheckpointService.resetForTesting();
+      addTearDown(CheckpointService.resetForTesting);
+
+      // 0.4.8 had neither a queue ID nor a published file inventory. Its
+      // motionPhotoMode was present even on stills. Keep the old wire format
+      // independent of the current checkpoint serializer.
+      Map<String, Object> record(String name, {bool converted = false}) {
+        final source = File.fromUri(root.uri.resolve(name))
+          ..writeAsStringSync('INPUT');
+        return {
+          'type': 'item',
+          'inputPath': source.path,
+          'outputPath': still.path,
+          'status': converted ? 'converted' : 'pending',
+          'inputSize': source.lengthSync(),
+          'inputMtimeMs': source.lastModifiedSync().millisecondsSinceEpoch,
+          if (converted)
+            'motionPhoto': {
+              'kind': 'androidMotionPhotoV1',
+              'stillBytes': 100,
+              'videoBytes': 200,
+              'streamCount': 1,
+              'hasAudio': false,
+            },
+          'motionPhotoMode': converted ? 'stillAndVideo' : 'livePhotoPair',
+        };
+      }
+
+      final records = [
+        record('A.jpg', converted: true),
+        record('A.heic'),
+        record('lost.heic'),
+        record('changed.heic'),
+      ];
+      File.fromUri(root.uri.resolve('lost.heic')).deleteSync();
+      File.fromUri(
+        root.uri.resolve('changed.heic'),
+      ).writeAsStringSync('REPLACED');
+      final file = File.fromUri(root.uri.resolve('xdremux_checkpoint.jsonl'));
+      file.writeAsStringSync(
+        [
+          jsonEncode({
+            'type': 'header',
+            'totalJobs': records.length,
+            'appVersion': '0.4.8',
+            'startedAt': '2026-11-28T00:00:00.000Z',
+          }),
+          ...records.map(jsonEncode),
+        ].join('\n'),
+      );
+      final legacy = (await CheckpointService.load())!;
+      expect(legacy.items.map(CheckpointService.isSourceUnchanged), [
+        true,
+        true,
+        false,
+        false,
+      ]);
+      List<QueueItem> restore(Checkpoint cp) => [
+        for (final item in cp.items.where(CheckpointService.isSourceUnchanged))
+          CheckpointService.queueItemFromCheckpoint(
+            item,
+            config,
+            fallbackId: item.inputPath,
+          ),
+      ];
+      void checkProtection(List<QueueItem> queue) {
+        final owner = queue.first;
+        expect(canUseOutputResult(owner), isFalse);
+        expect(currentOutputFilePaths(owner), [still.path, video.path]);
+        final snapshot = buildPhotoQueuePlanSnapshot(queue, config);
+        final plan = snapshot.byItemId[queue.last.id]!;
+        expect(
+          plan.blockers.any(
+            (b) =>
+                b.kind == PhotoPlanBlockKind.protectedOutput &&
+                b.otherItemId == owner.id,
+          ),
+          isTrue,
+        );
+      }
+
+      final queue = restore(legacy);
+      expect(queue.last.hasCustomPhotoSettings, isFalse);
+      checkProtection(queue);
+      queue.first
+        ..photoOptions = const PhotoOptions(outputTarget: OutputTarget.hdrJpeg)
+        ..overrideMotionPhotoMode(MotionPhotoMode.still)
+        ..markTerminalForRedo();
+      queue.first.outputPath = buildPhotoItemPlan(
+        queue.first,
+        config,
+      ).outputPath;
+      expect(queue.first.outputPath, endsWith('A_iso.jpg'));
+      checkProtection(queue);
+
+      await CheckpointService.save(
+        Checkpoint(
+          header: legacy.header,
+          items: CheckpointService.createItemsFromQueue(queue),
+        ),
+        requirePersistence: true,
+      );
+      CheckpointService.resetForTesting();
+      final reopened = restore((await CheckpointService.load())!);
+      expect(reopened, hasLength(2));
+      expect(reopened.first.motionPhotoMode, MotionPhotoMode.still);
+      expect(
+        reopened.first.completedMotionPhotoMode,
+        MotionPhotoMode.stillAndVideo,
+      );
+      checkProtection(reopened);
+      reopened.first.status = QueueItemStatus.failed;
+      checkProtection(reopened);
+    },
+  );
+}
