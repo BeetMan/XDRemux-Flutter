@@ -808,3 +808,22 @@ jobs:
             dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.AppImage
             dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.tar.gz
             dist/linux-x64-release/XDRemux-Linux-${{ needs.manifest.outputs.linux_asset_version }}-x64.sha256
+
+  diagnostics:
+    needs: [version, windows, android, macos, ios, linux, manifest, publish]
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Summarize failed and cancelled jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/release/ci_summary.py "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --platforms "${{ inputs.platforms || 'all' }}" >> "$GITHUB_STEP_SUMMARY"
