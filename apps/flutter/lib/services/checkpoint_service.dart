@@ -12,6 +12,10 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/app_models.dart';
 import '../models/checkpoint_model.dart';
+import 'output_export_service.dart'
+    show hasLivePhotoOutput, livePhotoBundleDir, livePhotoBundledPath;
+import 'photo_execution.dart'
+    show protectedPhotoOutputPaths, publishedPhotoOutputArtifactsFor;
 import 'transfer/transfer_queue.dart';
 import 'transfer/transfer_storage.dart';
 import 'transfer/transfer_copy.dart';
@@ -294,7 +298,11 @@ class CheckpointService {
 
     try {
       final content = await file.readAsString();
-      return Checkpoint.fromJsonl(content);
+      // The checkpoint lives in <home>/Library/Application Support on iOS.
+      return Checkpoint.fromJsonl(
+        content,
+        iosHome: Platform.isIOS ? file.parent.parent.parent.path : null,
+      );
     } catch (_) {
       return null;
     }
@@ -420,6 +428,7 @@ class CheckpointService {
         completedMotionPhotoMode: item.completedMotionPhotoMode?.name,
         completedPhotoOptions: item.completedPhotoOptions,
         publishedOutputPaths: item.publishedOutputPaths,
+        legacyOutputPaths: item.legacyOutputPaths,
       );
     }).toList();
   }
@@ -490,6 +499,37 @@ class CheckpointService {
       publishedOutputPaths: List<String>.of(cpItem.publishedOutputPaths),
     );
 
+    item.legacyOutputPaths = cpItem.legacyOutputPaths;
+    // Older checkpoints only stored the concrete mode. Freeze it before a
+    // change to the next conversion can replace the cached mode.
+    if (status == QueueItemStatus.converted ||
+        status == QueueItemStatus.skippedExisting) {
+      if (item.motionPhoto != null) {
+        item.completedMotionPhotoMode ??= item.motionPhotoMode;
+      }
+      if (item.hasAppleLivePair) {
+        item.completedAppleLivePhotoMode ??= item.appleLivePhotoMode;
+      }
+      // Resolve the flat planned name before reserving the recovered bundle.
+      if (hasLivePhotoOutput(item) &&
+          livePhotoBundleDir(item.outputPath) == null &&
+          !File(item.outputPath).existsSync()) {
+        final bundled = livePhotoBundledPath(item.outputPath);
+        if (File(bundled).existsSync()) {
+          item.outputPath = bundled;
+          if (item.legacyOutputPaths.isNotEmpty) {
+            item.legacyOutputPaths = {
+              ...item.legacyOutputPaths,
+              for (final artifact in publishedPhotoOutputArtifactsFor(item))
+                artifact.path,
+            }.toList();
+          }
+        }
+      }
+    }
+    if (item.legacyOutputPaths.isEmpty && item.publishedOutputPaths.isEmpty) {
+      item.legacyOutputPaths = protectedPhotoOutputPaths(item);
+    }
     if (status == QueueItemStatus.pending || status == QueueItemStatus.failed) {
       final resolution = resolveAndApplyPhotoSettings(config, item);
       item.outputPath = resolution.effectiveConfig.outputPathFor(
@@ -539,6 +579,7 @@ class CheckpointService {
         if (result.completedPhotoOptions != null) {
           item.completedPhotoOptions = result.completedPhotoOptions;
         }
+        item.legacyOutputPaths = result.legacyOutputPaths;
         item.publishedOutputPaths
           ..clear()
           ..addAll(result.publishedOutputPaths);

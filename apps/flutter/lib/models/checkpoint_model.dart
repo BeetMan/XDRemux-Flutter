@@ -145,6 +145,7 @@ class CheckpointItem {
   String? completedMotionPhotoMode;
   PhotoOptions? completedPhotoOptions;
   final List<String> publishedOutputPaths;
+  List<String> legacyOutputPaths;
 
   CheckpointItem({
     required this.inputPath,
@@ -182,6 +183,7 @@ class CheckpointItem {
     this.completedMotionPhotoMode,
     this.completedPhotoOptions,
     List<String>? publishedOutputPaths,
+    this.legacyOutputPaths = const [],
   }) : publishedOutputPaths = List<String>.of(
          publishedOutputPaths ?? const <String>[],
        );
@@ -228,12 +230,32 @@ class CheckpointItem {
     if (completedPhotoOptions != null)
       'completedPhotoOptions': completedPhotoOptions!.toJson(),
     'publishedOutputPaths': publishedOutputPaths,
+    if (legacyOutputPaths.isNotEmpty) 'legacyOutputPaths': legacyOutputPaths,
     if (queueId != null) 'queueId': queueId,
     if (appleLiveMoviePath != null) 'appleLiveMoviePath': appleLiveMoviePath,
     if (appleLiveMoviePath != null) 'appleLivePhotoMode': appleLivePhotoMode,
   };
 
-  factory CheckpointItem.fromJson(Map<String, dynamic> json) {
+  // iOS can move the data container during an update. Only relocate files
+  // in our picker, transfer and output directories, never a Files provider URL.
+  static final _iosContainer = RegExp(
+    r'^.*/Containers/Data/Application/[0-9A-Fa-f-]{36}/'
+    r'(?=Library/Application Support/xdremux_(?:checkpoint_inputs|transfer_outputs)/|Documents/output/)',
+  );
+
+  factory CheckpointItem.fromJson(
+    Map<String, dynamic> json, {
+    String? iosHome,
+  }) {
+    String resolvePath(String path) =>
+        iosHome == null || path.startsWith('$iosHome/')
+        ? path
+        : path.replaceFirst(_iosContainer, '$iosHome/');
+    String? pathField(String key) {
+      final path = json[key] as String?;
+      return path == null ? null : resolvePath(path);
+    }
+
     final hasPerPhotoSchema =
         json.containsKey('photoOptions') ||
         json.containsKey('appleLivePhotoModeOverride') ||
@@ -273,8 +295,8 @@ class CheckpointItem {
         : null;
 
     return CheckpointItem(
-      inputPath: json['inputPath'] as String? ?? '',
-      outputPath: json['outputPath'] as String? ?? '',
+      inputPath: pathField('inputPath') ?? '',
+      outputPath: pathField('outputPath') ?? '',
       status: CheckpointItemStatus.fromWire(json['status'] as String?),
       inputSize: json['inputSize'] as int? ?? 0,
       inputMtimeMs: json['inputMtimeMs'] as int? ?? 0,
@@ -300,7 +322,7 @@ class CheckpointItem {
           ? Map<String, dynamic>.from(json['motionPhoto'] as Map)
           : null,
       motionPhotoMode: json['motionPhotoMode'] as String? ?? 'livePhotoPair',
-      appleLiveMoviePath: json['appleLiveMoviePath'] as String?,
+      appleLiveMoviePath: pathField('appleLiveMoviePath'),
       queueId: json['queueId'] as String?,
       appleLivePhotoMode: json['appleLivePhotoMode'] as String? ?? 'googleHeic',
       photoOptions: photoOptions,
@@ -312,7 +334,7 @@ class CheckpointItem {
             )
           : null,
       redoPending: json['redoPending'] == true,
-      redoResultPath: json['redoResultPath'] as String?,
+      redoResultPath: pathField('redoResultPath'),
       redoResultUsesInput: json['redoResultUsesInput'] == true,
       completedAppleLivePhotoMode:
           json['completedAppleLivePhotoMode'] as String?,
@@ -324,7 +346,11 @@ class CheckpointItem {
           : null,
       publishedOutputPaths: [
         for (final path in json['publishedOutputPaths'] as List? ?? const [])
-          path.toString(),
+          resolvePath(path.toString()),
+      ],
+      legacyOutputPaths: [
+        for (final path in json['legacyOutputPaths'] as List? ?? const [])
+          resolvePath(path.toString()),
       ],
     );
   }
@@ -362,7 +388,7 @@ class Checkpoint {
   }
 
   /// Parse from JSONL string.
-  static Checkpoint? fromJsonl(String content) {
+  static Checkpoint? fromJsonl(String content, {String? iosHome}) {
     final lines = content
         .split('\n')
         .where((l) => l.trim().isNotEmpty)
@@ -378,7 +404,7 @@ class Checkpoint {
       for (int i = 1; i < lines.length; i++) {
         final itemJson = jsonDecode(lines[i]) as Map<String, dynamic>;
         if (itemJson['type'] == 'item') {
-          items.add(CheckpointItem.fromJson(itemJson));
+          items.add(CheckpointItem.fromJson(itemJson, iosHome: iosHome));
         }
       }
 

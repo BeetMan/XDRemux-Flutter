@@ -170,6 +170,11 @@ bool isSupportedPhotoInputPath(String path) {
 
 String _normalizedPath(String path) {
   var normalized = File(path).absolute.path.replaceAll('\\', '/');
+  // A saved directory may already end with a separator. Keep the leading
+  // double slash of a Windows network path when folding repeated separators.
+  if (normalized.contains('//')) {
+    normalized = normalized.replaceAll(RegExp(r'(?<=.)/{2,}'), '/');
+  }
   while (normalized.length > 1 && normalized.endsWith('/')) {
     normalized = normalized.substring(0, normalized.length - 1);
   }
@@ -316,8 +321,8 @@ String? _firstExistingParentFile(String path) {
 /// the current inherited resolution must not make a completed Google Motion
 /// Photo look like an Apple pair that requires a MOV.
 List<PhotoOutputArtifact> publishedPhotoOutputArtifactsFor(QueueItem item) {
-  final outputPath = item.outputPath;
-  if (outputPath.isEmpty || item.actionUsesInput) return const [];
+  final outputPath = resultOutputPathFor(item);
+  if (outputPath.isEmpty || resultUsesInputFor(item)) return const [];
 
   List<PhotoOutputArtifact> livePair(String still) {
     final bundle = livePhotoBundleDir(still);
@@ -562,9 +567,14 @@ void _addUniqueBlock(PhotoItemPlan plan, PhotoPlanBlock block) {
   plan.blockers.add(block);
 }
 
-List<String> _protectedPublishedPaths(QueueItem item) {
+List<String> protectedPhotoOutputPaths(QueueItem item) {
+  if (item.legacyOutputPaths.isNotEmpty) {
+    return [...item.publishedOutputPaths, ...item.legacyOutputPaths];
+  }
   if (item.publishedOutputPaths.isNotEmpty) return item.publishedOutputPaths;
-  if (!item.isSuccessful) return const [];
+  // Earlier checkpoints have a result path but no publication inventory.
+  // Reserve the previous result during redo without granting export rights.
+  if (!item.isSuccessful && !item.hasRedoResult) return const [];
   return [
     for (final artifact in publishedPhotoOutputArtifactsFor(item))
       artifact.path,
@@ -619,7 +629,7 @@ PhotoQueuePlanSnapshot buildPhotoQueuePlanSnapshot(
           }
         }
       }
-      for (final published in _protectedPublishedPaths(other)) {
+      for (final published in protectedPhotoOutputPaths(other)) {
         final publishedIsDirectory =
             FileSystemEntity.typeSync(published, followLinks: false) ==
                 FileSystemEntityType.directory ||
