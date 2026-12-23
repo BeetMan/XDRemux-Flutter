@@ -26,17 +26,34 @@ void main() {
     expect(out, '${tempDir.path}/IMG_1 (2).heic');
   });
 
-  test('existing keepPath does not count as a collision (in-place organize)', () {
-    final src = File('${tempDir.path}/IMG_1.heic')..writeAsBytesSync([1]);
+  test('a live pair reserves one stem across both extensions', () {
+    File('${tempDir.path}/A.MOV').writeAsStringSync('KEEP');
+    Directory('${tempDir.path}/A (2).HEIC').createSync();
+    final reserved = {'${tempDir.path}/A (3).mov'.toLowerCase()};
     final out = organizeAvoidCollision(
       tempDir.path,
-      'IMG_1',
-      '.heic',
-      {},
-      keepPath: src.path,
+      'A',
+      '.HEIC',
+      reserved,
+      live: true,
     );
-    expect(out, src.path);
+    expect(out, '${tempDir.path}/A (4).HEIC');
   });
+
+  test(
+    'existing keepPath does not count as a collision (in-place organize)',
+    () {
+      final src = File('${tempDir.path}/IMG_1.heic')..writeAsBytesSync([1]);
+      final out = organizeAvoidCollision(
+        tempDir.path,
+        'IMG_1',
+        '.heic',
+        {},
+        keepPath: src.path,
+      );
+      expect(out, src.path);
+    },
+  );
 
   test('reserved names force a suffix even when files do not exist yet', () {
     final first = organizeAvoidCollision(tempDir.path, 'IMG_1', '.heic', {});
