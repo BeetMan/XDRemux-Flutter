@@ -787,7 +787,7 @@ fn staged(scratch: &Scratch, spec: Spec, name: &str) -> (PathBuf, Vec<u8>, PathB
     (source, bytes, target)
 }
 
-/// A genuinely decodable ISO HDR HEIC (real HEVC primary and monochrome
+/// A genuinely decodable ISO HDR HEIC (real HEVC primary and neutral-chroma
 /// gain tiles, real 62-byte tmap), built through the public writers.
 /// Styles addition now decodes the primary and the gain map for the
 /// linear thumbnail (plan 0.5.0-C), so the positive Styles tests need
@@ -827,9 +827,7 @@ fn minimal_exif_tiff() -> Vec<u8> {
 }
 
 /// Primary tiles + gain tiles + tmap payloads of a file, for "HDR layers
-/// untouched" comparisons on real writer output (whose gain pixi declares
-/// RGB over a monochrome stream, so the strict structure validator —
-/// rightly — refuses it; see `iso_source` admission notes).
+/// untouched" comparisons on real writer output.
 fn hdr_payloads(data: &[u8]) -> Vec<Vec<u8>> {
     let meta = xdremux_core::isobmff::parse_source_meta(data).expect("parses");
     let tmap = meta
@@ -1046,9 +1044,9 @@ fn styles_are_added_around_untouched_hdr_layers() {
         described_by_exif(&bytes),
         "the Exif item still describes the primary image and the tone map"
     );
-    // (The strict structure validator rejects this writer's gain pixi —
-    // RGB declared over a monochrome stream — so bit-depth assertions on
-    // the real fixture go through `verify` admission instead, above.)
+    let structure =
+        validate_gain_map_structure(&styled).expect("Styles preserves valid LHDR coding");
+    assert_eq!(structure.luma_bit_depth, 8);
 
     // Styles 2 to 3 keeps them too.
     let upgraded = scratch.0.join("styles3.heic");
@@ -1235,8 +1233,8 @@ fn a_batch_of_runs_agrees_with_a_single_run() {
 /// Files this app has written are standard ISO HDR HEICs themselves: the
 /// client recognises them as converted outputs, so the default request,
 /// which changes nothing, must export them again instead of failing or
-/// rebuilding them. This holds for the clean output, whose gain map is a
-/// monochrome stream declared RGB in `pixi`.
+/// rebuilding them. The preference for newly encoded 4:4:4 maps must
+/// also leave an existing 4:2:0 gain map unchanged.
 #[test]
 fn outputs_of_this_app_are_exported_again_as_they_are() {
     let scratch = Scratch::new("own-outputs");
@@ -1248,7 +1246,9 @@ fn outputs_of_this_app_are_exported_again_as_they_are() {
         assert_eq!(plan["convertible"], true, "{label}: {plan}");
         assert_eq!(plan["classification"]["hdrKind"], "iso", "{label}");
         let target = scratch.0.join(format!("{label}-again.heic"));
-        let report = convert(&output, &target, config(0, 0, 0));
+        let mut request = config(0, 0, 0);
+        request.strict_tmap = 0x80; // prefer 4:4:4 for newly encoded maps
+        let report = convert(&output, &target, request);
         assert!(
             report.success,
             "{label}: {}",
@@ -1432,7 +1432,7 @@ fn iso_hdr_converts_to_oppo_compat_with_lossless_primary_and_markers() {
 
     assert!(
         !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&source_bytes),
-        "Apple-mode ISO HDR source starts monochrome and without OPPO Exif flag"
+        "Apple-mode ISO HDR source has a compact tmap and no OPPO Exif flag"
     );
 
     let plan = plan_for(&source, OPPO);

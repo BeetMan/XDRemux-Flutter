@@ -63,7 +63,7 @@ pub(crate) fn classify(source: &[u8]) -> IsoSource {
     // it is. The check is the one `xdremux_verify_output` runs on a written
     // file, so what is admitted is what would verify. Only the coding
     // declarations stay the file's own, since its bytes are kept as they are
-    // (this app's clean output declares an RGB `pixi` over a monochrome
+    // (older clean outputs declared an RGB `pixi` over a monochrome
     // gain-map stream, see `iso_validate::validate_gain_map_graph`).
     match iso_validate::validate_gain_map_graph(source) {
         Ok(_) => IsoSource::Hdr(meta),
@@ -411,12 +411,10 @@ mod tests {
 
     #[test]
     fn a_mono_gain_map_declared_as_rgb_is_still_admitted() {
-        // With OPPO compatibility off this writer codes the gain map as a
-        // monochrome stream and declares RGB in `pixi`. The same file is a
-        // finished ISO HDR HEIC for `xdremux_verify_output`, so it must be
-        // admitted here too; the strict coding check is for reports only.
+        // Older Apple exports declared an RGB pixi over a monochrome
+        // stream. Their gain graph remains valid for byte-preserving export.
         use crate::isobmff_write::graph_fixture;
-        let built = graph_fixture::write_graph_output(
+        let mut built = graph_fixture::write_graph_output(
             &[
                 graph_fixture::image("hvc1", 64, false, Vec::new()),
                 graph_fixture::image("hvc1", 48, true, Vec::new()),
@@ -425,19 +423,15 @@ mod tests {
         );
         let meta = crate::isobmff::parse_source_meta(&built).expect("parse output");
         let (_, gain) = crate::isobmff::primary_tone_map(&meta).expect("gain-map graph");
-        let associated = meta
-            .ipma_entries
-            .iter()
-            .find(|entry| entry.item_id == gain)
-            .expect("gain-map associations");
-        let pixi = associated
-            .associations
-            .iter()
-            .filter_map(|(index, _)| meta.props.iter().find(|property| property.index == *index))
-            .find(|property| property.ptype == "pixi")
-            .expect("gain-map pixi");
-        // Box header (8), version and flags (4), then the channel count.
-        assert_eq!(pixi.raw[12], 3, "the gain map is declared RGB");
+        let tile = crate::isobmff::gain_map_tiles(&meta.refs, gain)[0];
+        let hvcc = &crate::isobmff::item_property(&meta, tile, "hvcC")
+            .unwrap()
+            .raw;
+        let offset = built
+            .windows(hvcc.len())
+            .position(|bytes| bytes == hvcc)
+            .unwrap();
+        built[offset + 24] &= !3; // historical chroma_format_idc = 0
         assert!(
             crate::iso_validate::validate_gain_map_structure(&built).is_err(),
             "the strict coding check refuses the monochrome carrier"

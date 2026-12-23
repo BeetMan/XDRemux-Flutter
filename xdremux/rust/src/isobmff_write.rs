@@ -127,10 +127,8 @@ pub fn write_lhdr_iso_output(
         (gainmap, mask_width, mask_height)
     };
 
-    // Gain-map pixels: match the Python reference. The underlying tile data is
-    // monochrome (the OPPO mask is a single channel) and the HEVC stream is
-    // encoded gray — pyref's decoded gain-map stream is `gray` with no colour
-    // VUI. Only the container pixi declares RGB; do not force RGB encoding.
+    // Keep the LHDR mask as a single plane for Apple output. The encoder
+    // fills neutral chroma so the stream agrees with the RGB pixi.
     let (hevc_pixels, pixel_bytes): (&[u8], usize) = if oppo_compat.wants_oppo_rgb() {
         // OPPO Gallery reads a 4:2:0 RGB stream; replicate gray → RGB.
         let n_pixels = (gain_width * gain_height) as usize;
@@ -155,7 +153,7 @@ pub fn write_lhdr_iso_output(
         pixel_bytes,
         gain_width as usize * pixel_bytes,
         &parsed,
-        oppo_compat.wants_oppo_compat() || cfg!(target_env = "ohos"),
+        true, // 4:2:0, like the hardware tile path
     )?;
 
     // ISO metadata
@@ -1654,11 +1652,8 @@ fn assemble_bytes(
     let pixi10_i = append_property(PIXI_RGB10_BOX);
     let base_clli_i = append_property(&cfg.base_clli);
     let tmap_clli_i = append_property(&cfg.tmap_clli);
-    // Gain map pixi always declares RGB, matching the Python reference
-    // (write_heic_passthrough appends PIXI_RGB8_BOX for the gain map even
-    // when the underlying data is monochrome). Google Photos' Ultra HDR
-    // detection keys on the declared channel count: a pixi of 1 (mono)
-    // makes it refuse the gain-map item, while RGB is accepted.
+    // Google Photos recognises Ultra HDR from an RGB pixi, even for
+    // LHDR masks whose encoded chroma planes are neutral.
     let gain_pixi_i = append_property(PIXI_RGB8_BOX);
     let gain_tile_colr_i = cfg
         .gain_colr
@@ -3309,6 +3304,9 @@ mod tests {
 
         let written = std::fs::read(&tmp).expect("read generated HEIC");
         std::fs::remove_file(&tmp).expect("remove generated HEIC");
+        let gain = crate::iso_validate::validate_gain_map_structure(&written)
+            .expect("LHDR gain-map declarations match the coded tiles");
+        assert_eq!((gain.channel_count, gain.chroma_format_idc), (3, 1));
         isobmff::parse_source_meta(&written).expect("parse generated HEIC metadata")
     }
 
@@ -3325,9 +3323,7 @@ mod tests {
 
     #[test]
     fn gain_map_properties_match_iso_and_oppo_channel_layouts() {
-        // Both the clean (ISO) and OPPO paths declare the gain map pixi as RGB
-        // (matching the Python reference), even when the clean gain-map data
-        // is monochrome — Google Photos keys on the declared channel count.
+        // Check both LHDR layouts, including their individual colour tags.
         let mono = write_minimal_lhdr_for_properties(OppoCompat::Off);
         let mono_grid_id = mono
             .items
@@ -4673,8 +4669,7 @@ mod tests {
             cases.len(),
             "every case writes a different chain: {written_chains:?}"
         );
-        // Apple mode stores the gain map as a monochrome plane, OPPO mode as
-        // three colour channels: both must put it in the same display frame.
+        // Both LHDR input layouts must land in the same display frame.
         for oppo_compat in [OppoCompat::Off, OppoCompat::On] {
             for (label, exif_orientation, chain, bright) in &cases {
                 let (label, exif_orientation, bright) = (*label, *exif_orientation, *bright);
