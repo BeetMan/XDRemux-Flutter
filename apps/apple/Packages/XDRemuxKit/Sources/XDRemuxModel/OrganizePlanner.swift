@@ -14,6 +14,8 @@ public enum OrganizePlanner {
         /// Capture-mode folder from `xdremux_classify` (`folderName`), nil when
         /// the photo could not be categorized.
         public var folderName: String?
+        public var modeKey: String?
+        public var metadataStatus: String?
         /// Same-stem MOV that validated as this photo's Live Photo pair.
         public var pairedVideoURL: URL?
 
@@ -47,7 +49,7 @@ public enum OrganizePlanner {
     /// planned copy nor taken by an existing file other than `keep` itself
     /// (organizing a photo into its own folder is not a collision).
     public static func avoidCollision(directory: URL, stem: String, ext: String,
-                                      reserved: Set<String>, keep: URL?,
+                                      reserved: Set<String>, keep: URL?, live: Bool = false,
                                       exists: (URL) -> Bool) -> URL {
         func collides(_ candidate: URL) -> Bool {
             if reserved.contains(candidate.path.lowercased()) { return true }
@@ -58,7 +60,13 @@ public enum OrganizePlanner {
         let dotExt = ext.isEmpty ? "" : "." + ext
         var candidate = directory.appendingPathComponent(stem + dotExt)
         var n = 2
-        while collides(candidate) {
+        func occupied(_ photo: URL) -> Bool {
+            if collides(photo) { return true }
+            guard live else { return false }
+            let base = photo.deletingPathExtension()
+            return collides(base.appendingPathExtension("mov")) || collides(base.appendingPathExtension("MOV"))
+        }
+        while occupied(candidate) {
             candidate = directory.appendingPathComponent("\(stem) (\(n))\(dotExt)")
             n += 1
         }
@@ -70,7 +78,6 @@ public enum OrganizePlanner {
     public static func plan(_ items: [Item], root: URL, layout: Layout,
                             exists: (URL) -> Bool) -> [Entry] {
         var reserved = Set<String>()
-        var videoReserved = Set<String>()
         return items.map { item in
             var dir = root.appendingPathComponent(item.isLivePhoto ? layout.liveFolder : layout.stillFolder, isDirectory: true)
             if let folder = item.folderName, !folder.isEmpty {
@@ -78,17 +85,16 @@ public enum OrganizePlanner {
             }
             let stem = item.sourceURL.deletingPathExtension().lastPathComponent
             let ext = item.sourceURL.pathExtension
-            let destination = avoidCollision(directory: dir, stem: stem, ext: ext, reserved: reserved,
-                                             keep: item.sourceURL, exists: exists)
+            let directory = dir.standardizedFileURL.path
+            let duplicate = item.sourceURL.deletingLastPathComponent().standardizedFileURL.path == directory &&
+                (item.pairedVideoURL.map { $0.deletingLastPathComponent().standardizedFileURL.path == directory } ?? true)
+            let destination = duplicate ? item.sourceURL : avoidCollision(
+                directory: dir, stem: stem, ext: ext, reserved: reserved, keep: nil, live: item.isLivePhoto, exists: exists)
             reserved.insert(destination.path.lowercased())
-            var videoDestination: URL?
-            if let video = item.pairedVideoURL {
-                let v = avoidCollision(directory: dir, stem: stem, ext: "mov", reserved: videoReserved,
-                                       keep: video, exists: exists)
-                videoReserved.insert(v.path.lowercased())
-                videoDestination = v
+            let videoDestination = item.pairedVideoURL.map { video in
+                duplicate ? video : destination.deletingPathExtension().appendingPathExtension("mov")
             }
-            let duplicate = destination.standardizedFileURL.path == item.sourceURL.standardizedFileURL.path
+            if let videoDestination { reserved.insert(videoDestination.path.lowercased()) }
             return Entry(item: item, destination: destination, videoDestination: videoDestination, isDuplicate: duplicate)
         }
     }
@@ -102,23 +108,16 @@ public enum OrganizePlanner {
         }
     }
 
-    /// Copies each planned entry; duplicates are skipped, the paired MOV is
-    /// copied only when it moves. `copy` creates parent folders as needed.
-    public static func execute(_ entries: [Entry], copy: (URL, URL) throws -> Void,
-                               progress: (Int, Int) -> Void = { _, _ in }) -> Outcome {
+    /// The copy operation publishes one whole asset, including its paired MOV.
+    public static func execute(_ entries: [Entry], copy: (Entry) async throws -> Void) async -> Outcome {
         var outcome = Outcome()
-        for (index, entry) in entries.enumerated() {
-            defer { progress(index + 1, entries.count) }
+        for entry in entries {
             if entry.isDuplicate { outcome.skipped += 1; continue }
             do {
-                try copy(entry.item.sourceURL, entry.destination)
-                if let video = entry.item.pairedVideoURL, let target = entry.videoDestination,
-                   video.standardizedFileURL.path != target.standardizedFileURL.path {
-                    try copy(video, target)
-                }
+                try await copy(entry)
                 outcome.copied += 1
             } catch {
-                outcome.failed.append((entry.item.sourceURL, String(describing: error)))
+                outcome.failed.append((entry.item.sourceURL, error.localizedDescription))
             }
         }
         return outcome

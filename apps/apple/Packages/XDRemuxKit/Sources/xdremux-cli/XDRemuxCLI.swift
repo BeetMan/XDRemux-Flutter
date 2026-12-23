@@ -18,8 +18,8 @@ struct XDRemuxCLI: AsyncParsableCommand {
             editable in Apple Photos. Rust core \(XDRemuxEngine.coreVersion()).
             """,
         version: XDRemuxEngine.coreVersion(),
-        subcommands: [Convert.self, EditCopy.self, Writeback.self, Inspect.self, Plan.self, Classify.self, Details.self,
-                      Verify.self, Capabilities.self],
+        subcommands: [Convert.self, EditCopy.self, Writeback.self, Inspect.self, Plan.self, Classify.self, Categorize.self,
+                      Details.self, Verify.self, Capabilities.self],
         defaultSubcommand: Convert.self)
 }
 

@@ -87,7 +87,8 @@ public protocol MotionPhotoBackend: Sendable {
 /// `publishLivePhotoPair(replace: false)` found a file at one of its output
 /// paths (`message` names it); nothing was replaced. Another job may have
 /// taken the name since it was chosen.
-public struct LivePhotoTargetExists: Error, Equatable, Sendable {
+public struct LivePhotoTargetExists: LocalizedError, Equatable, Sendable {
+    public var errorDescription: String? { message }
     public var message: String
     public init(message: String) { self.message = message }
 }
