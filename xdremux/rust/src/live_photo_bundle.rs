@@ -182,13 +182,28 @@ fn validate_plist_value(reader: &mut Reader<&[u8]>, first: Event<'_>) -> Result<
                 let value = text.as_str();
                 let valid = match tag {
                     "integer" => {
-                        value.parse::<i64>().is_ok()
-                            || value.parse::<u64>().is_ok()
-                            || value
-                                .strip_prefix("0x")
-                                .is_some_and(|hex| u64::from_str_radix(hex, 16).is_ok())
+                        let space = [' ', '\t', '\n', '\r'];
+                        let number = value.trim_start_matches(space);
+                        let negative = number.starts_with('-');
+                        let digits = number
+                            .strip_prefix(['+', '-'])
+                            .unwrap_or(number)
+                            .trim_start_matches(space);
+                        let (digits, radix) = match digits
+                            .strip_prefix("0x")
+                            .or_else(|| digits.strip_prefix("0X"))
+                        {
+                            Some(hex) => (hex, 16),
+                            None => (digits, 10),
+                        };
+                        !digits.starts_with('+')
+                            && u64::from_str_radix(digits, radix)
+                                .is_ok_and(|n| !negative || n <= i64::MIN.unsigned_abs())
                     }
-                    "real" => value.parse::<f64>().is_ok(),
+                    "real" => value
+                        .trim_start_matches([' ', '\t', '\n', '\r'])
+                        .parse::<f64>()
+                        .is_ok(),
                     "true" | "false" => value.is_empty(),
                     "date" => {
                         let format = b"0000-00-00T00:00:00Z";
@@ -811,6 +826,8 @@ mod tests {
             "<string>1<!-- note --><![CDATA[0]]></string>",
         );
         assert!(validate_metadata_plist(invalid_version.as_bytes()).is_err());
+        let numeric = "<key>Count</key><integer> 7</integer><key>Exposure</key><real>\n 1.5</real><key>Flags</key><integer>+ 0Xff</integer>";
+        assert!(validate_metadata_plist(doc(numeric).as_bytes()).is_ok());
         for invalid in [
             "<string>A<!-- note -->B</string>",
             "<integer><![CDATA[7]]></integer>",
@@ -821,6 +838,10 @@ mod tests {
             "<data><![CDATA[MTIz]]></data>",
             "<true><![CDATA[]]></true>",
             "<integer>letters</integer>",
+            "<integer> 7 </integer>",
+            "<integer>+-4</integer>",
+            "<integer>0x+F</integer>",
+            "<real>1.5 </real>",
             "<integer/>",
             "<real>not-a-number</real>",
             "<array><integer>1a</integer></array>",
