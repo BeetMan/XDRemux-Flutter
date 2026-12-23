@@ -26,8 +26,17 @@ struct Categorize: AsyncParsableCommand {
         let engine = XDRemuxEngine.shared
         let scan: OrganizeScan
         let root = URL(fileURLWithPath: output).standardizedFileURL
-        let sources = inputs.map { URL(fileURLWithPath: $0).standardizedFileURL }
-        let inPlace = sources.first { DefaultConversionFileSystem().sameFile($0, root) }
+        let fs = DefaultConversionFileSystem()
+        var inPlace: URL?
+        var sources = [URL]()
+        for path in inputs {
+            let source = URL(fileURLWithPath: path).standardizedFileURL
+            if fs.sameFile(source, root) {
+                if inPlace != nil { continue }
+                inPlace = source
+            }
+            sources.append(source)
+        }
         let excluded = inPlace.map { input in
             Set(["静态照片", "实况照片", "Still Photos", "Live Photos"].map {
                 input.appendingPathComponent($0, isDirectory: true)

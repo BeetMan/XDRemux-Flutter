@@ -80,6 +80,15 @@ class Categorize(unittest.TestCase):
             source = Path(row["source"]).resolve().relative_to(self.src.resolve())
             self.assertNotIn(source.parts[0], categories)
 
+    def test_multiple_spellings_of_in_place_root_are_scanned_once(self):
+        if not (self.root / "INPUT").exists():
+            self.skipTest("case-sensitive filesystem")
+        (self.src / "a.jpg").write_bytes(b"source")
+        (self.src / "Still Photos").mkdir()
+        (self.src / "Still Photos/old.jpg").write_bytes(b"KEEP")
+        preview = self.report("input", "INPUT", "-o", "Input", "-r", "--dry-run")
+        self.assertEqual([Path(row["source"]).name for row in preview["items"]], ["a.jpg"])
+
     def test_unreadable_subdirectory_is_reported_without_losing_siblings(self):
         (self.src / "a.jpg").write_bytes(b"source")
         blocked = self.src / "unreadable"
