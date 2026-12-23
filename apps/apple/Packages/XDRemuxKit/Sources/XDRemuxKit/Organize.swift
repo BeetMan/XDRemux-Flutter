@@ -1,15 +1,22 @@
 import Foundation
 import XDRemuxModel
 
+public struct OrganizeScan: Sendable {
+    public let entries: [OrganizePlanner.Entry]
+    public let errors: [String]
+}
+
 extension XDRemuxEngine {
     /// Discover originals once. Explicit stills also look up their sibling MOVs.
     public func organizePlan(inputs: [URL], output: URL, layout: OrganizePlanner.Layout,
-                             recursive: Bool, progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws
-        -> [OrganizePlanner.Entry] {
+                             recursive: Bool, excluding: Set<URL> = [],
+                             progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws
+        -> OrganizeScan {
         let fm = FileManager.default
         let root = output.standardizedFileURL
         let imageTypes = Set(["heic", "heif", "jpg", "jpeg"])
-        let categories = Set(["静态照片", "实况照片", "Still Photos", "Live Photos", layout.stillFolder, layout.liveFolder])
+        let outputID = try? root.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        var errors = [String]()
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
         var photos = Set<URL>()
         var movies = Set<URL>()
@@ -29,16 +36,23 @@ extension XDRemuxEngine {
                 let child = url.standardizedFileURL
                 let ext = child.pathExtension.lowercased()
                 if moviesOnly && ext != "mov" { continue }
-                let values = try child.resourceValues(forKeys: keys)
-                if values.isSymbolicLink == true { continue }
-                if values.isDirectory == true {
-                    guard recursive, !moviesOnly, ext != "pvt", values.isPackage != true,
-                          child.path != root.path,
-                          directory.path != root.path || !categories.contains(child.lastPathComponent) else { continue }
-                    try scan(child)
-                } else if values.isRegularFile == true {
-                    if ext == "mov" { movies.insert(child) }
-                    else if imageTypes.contains(ext) { photos.insert(child) }
+                if excluding.contains(child) { continue }
+                do {
+                    let values = try child.resourceValues(forKeys: keys)
+                    if values.isSymbolicLink == true { continue }
+                    if values.isDirectory == true {
+                        guard recursive, !moviesOnly, ext != "pvt", values.isPackage != true,
+                              child.path != root.path else { continue }
+                        if let outputID,
+                           let id = try? child.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+                           id.isEqual(outputID) { continue }
+                        try scan(child)
+                    } else if values.isRegularFile == true {
+                        if ext == "mov" { movies.insert(child) }
+                        else if imageTypes.contains(ext) { photos.insert(child) }
+                    }
+                } catch {
+                    errors.append("\(child.path) — \(error.localizedDescription)")
                 }
             }
         }
@@ -86,7 +100,9 @@ extension XDRemuxEngine {
             items.append(item)
             await progress(Double(items.count) / Double(photos.count))
         }
-        return OrganizePlanner.plan(items, root: root, layout: layout) { fm.fileExists(atPath: $0.path) }
+        let entries = OrganizePlanner.plan(items, root: root, layout: layout,
+                                           exists: DefaultConversionFileSystem().entryExists)
+        return OrganizeScan(entries: entries, errors: errors)
     }
 
     /// A preview never grants permission to replace a destination.

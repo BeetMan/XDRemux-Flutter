@@ -30,6 +30,9 @@ struct OrganizeView: View {
                 if let status = model.status {
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                 }
+                if !model.scanErrors.isEmpty {
+                    Text(model.scanErrors.joined(separator: "\n")).font(.footnote).foregroundStyle(.red)
+                }
                 if model.scanning {
                     ProgressView(value: model.progress)
                 }
@@ -100,6 +103,8 @@ final class OrganizeModel {
     var busy: Bool { scanning || copying }
     private(set) var failures: [URL: String] = [:]
     private var copied = Set<URL>()
+    private var published = Set<URL>()
+    private(set) var scanErrors: [String] = []
     private var scopedURLs: [URL] = []
     private let engine = XDRemuxEngine.shared
 
@@ -108,6 +113,7 @@ final class OrganizeModel {
     }
 
     func scan(_ root: URL) async {
+        if inputRoot?.standardizedFileURL != root.standardizedFileURL { published.removeAll() }
         releaseAccess()
         if root.startAccessingSecurityScopedResource() { scopedURLs.append(root) }
         inputRoot = root
@@ -125,6 +131,7 @@ final class OrganizeModel {
     private func refresh() async {
         guard let inputRoot else { return }
         scanning = true
+        scanErrors = []
         progress = 0
         groups = []
         failures = [:]
@@ -133,8 +140,10 @@ final class OrganizeModel {
         defer { scanning = false }
         let plan: [OrganizePlanner.Entry]
         do {
-            plan = try await engine.organizePlan(inputs: [inputRoot], output: outputRoot ?? inputRoot,
-                                                 layout: layout, recursive: true) { progress = $0 }
+            let scan = try await engine.organizePlan(inputs: [inputRoot], output: outputRoot ?? inputRoot,
+                                                 layout: layout, recursive: true, excluding: published) { progress = $0 }
+            plan = scan.entries
+            scanErrors = scan.errors
         } catch {
             status = error.localizedDescription
             return
@@ -168,6 +177,8 @@ final class OrganizeModel {
         let skipped = outcome.skipped + entries.count - pending.count
         for entry in pending where !entry.isDuplicate && failures[entry.item.sourceURL] == nil {
             copied.insert(entry.item.sourceURL)
+            published.insert(entry.destination.standardizedFileURL)
+            if let video = entry.videoDestination { published.insert(video.standardizedFileURL) }
         }
         progress = 1
         status = L("完成：\(outcome.copied) 张已复制，\(skipped) 张跳过，\(outcome.failed.count) 张失败")

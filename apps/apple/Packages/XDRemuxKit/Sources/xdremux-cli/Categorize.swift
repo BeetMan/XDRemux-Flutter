@@ -24,15 +24,25 @@ struct Categorize: AsyncParsableCommand {
 
     mutating func run() async throws {
         let engine = XDRemuxEngine.shared
-        let plan: [OrganizePlanner.Entry]
+        let scan: OrganizeScan
+        let root = URL(fileURLWithPath: output).standardizedFileURL
+        let sources = inputs.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        let inPlace = sources.contains { $0.path == root.path }
+        let excluded = inPlace ? Set(["静态照片", "实况照片"].map {
+            root.appendingPathComponent($0, isDirectory: true)
+        }) : []
         do {
-            plan = try await engine.organizePlan(
-                inputs: inputs.map { URL(fileURLWithPath: $0) }, output: URL(fileURLWithPath: output),
-                layout: .init(stillFolder: "静态照片", liveFolder: "实况照片"), recursive: recursive)
+            scan = try await engine.organizePlan(
+                inputs: sources, output: root,
+                layout: .init(stillFolder: "静态照片", liveFolder: "实况照片"), recursive: recursive, excluding: excluded)
         } catch {
             throw ValidationError(error.localizedDescription)
         }
-        guard !plan.isEmpty else { throw ValidationError("No HEIC, HEIF or JPEG images found.") }
+        let plan = scan.entries
+        if !json {
+            for error in scan.errors { FileHandle.standardError.write(Data((error + "\n").utf8)) }
+        }
+        guard !plan.isEmpty || !scan.errors.isEmpty else { throw ValidationError("No HEIC, HEIF or JPEG images found.") }
 
         var failures: [URL: String] = [:]
         if !dryRun {
@@ -73,10 +83,10 @@ struct Categorize: AsyncParsableCommand {
         }
         if json {
             emitJSON(["schema_version": 1, "command": "categorize", "plan_id": UUID().uuidString,
-                      "processed": rows.count, "copied": counts["copied", default: 0],
+                      "scan_errors": scan.errors, "processed": rows.count, "copied": counts["copied", default: 0],
                       "dry_run": counts["dry-run", default: 0], "duplicates": counts["duplicate", default: 0],
                       "failed": counts["failed", default: 0], "items": rows])
         }
-        if !failures.isEmpty { throw ExitCode.failure }
+        if !failures.isEmpty || !scan.errors.isEmpty { throw ExitCode.failure }
     }
 }

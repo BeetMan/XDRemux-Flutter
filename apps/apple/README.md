@@ -81,7 +81,9 @@ on the original uses the next available suffix. Remove `--dry-run` to write the 
 
 `categorize --json` emits one receipt per invocation. Counts are in files. Each image
 and paired video share an `asset_id` within the receipt. A failed pair counts as two
-failed files. A copy failure exits 1 after processing the remaining assets.
+failed files. The command reports unreadable subdirectories in `scan_errors` and
+continues processing accessible files. A scan or copy failure exits 1 after processing
+the remaining assets.
 
 The app also accepts `XDRemux --import <files…> [--convert-all] [--round-trip]` at launch for scripting;
 the files must be readable from inside the app sandbox (e.g. its container's `Documents`). Finder

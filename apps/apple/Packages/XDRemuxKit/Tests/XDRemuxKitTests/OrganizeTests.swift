@@ -25,10 +25,10 @@ final class OrganizeTests: XCTestCase {
         try write("d/live.PVT/preview.HEIC")
         try write("out/nested/previous.jpg")
         let out = root.appendingPathComponent("out")
-        let shallow = try await engine.organizePlan(inputs: [root], output: out, layout: layout, recursive: false)
+        let shallow = try await engine.organizePlan(inputs: [root], output: out, layout: layout, recursive: false).entries
         XCTAssertEqual(shallow.map { $0.item.sourceURL.lastPathComponent }, ["a.jpg"])
         let plan = try await engine.organizePlan(inputs: [root, root.appendingPathComponent("a.jpg")],
-                                                output: out, layout: layout, recursive: true)
+                                                output: out, layout: layout, recursive: true).entries
         XCTAssertEqual(plan.map { $0.item.sourceURL.lastPathComponent }, ["a.jpg", "b.heic"])
         XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent(layout.stillFolder).path))
         try write("out/静态照片/a.jpg")
@@ -59,8 +59,9 @@ final class OrganizeTests: XCTestCase {
         try add(b + ".HEIC", "wrong.HEIC")
         try add(a + ".MOV", "wrong.mov")
         try write("实况照片/A.mov")
-        try write("实况照片/A (2).HEIC")
-        let plan = try await engine.organizePlan(inputs: [root], output: root, layout: layout, recursive: true)
+        let occupied = root.appendingPathComponent("实况照片/A (2).HEIC")
+        try fm.createSymbolicLink(at: occupied, withDestinationURL: root.appendingPathComponent("missing"))
+        let plan = try await engine.organizePlan(inputs: [root], output: root, layout: layout, recursive: true).entries
         XCTAssertEqual(plan.map { $0.destination.lastPathComponent }, ["A (3).HEIC", "A (4).HEIC", "wrong.HEIC"])
         XCTAssertNil(plan.last?.videoDestination)
         let pairs = plan.filter { $0.item.isLivePhoto }
@@ -73,7 +74,10 @@ final class OrganizeTests: XCTestCase {
         let live = root.appendingPathComponent(layout.liveFolder)
         let names = try fm.contentsOfDirectory(atPath: live.path)
         XCTAssertEqual(Set(names), ["A.mov", "A (2).HEIC", "A (3).mov", "A (4).HEIC"])
-        for name in names { XCTAssertEqual(try Data(contentsOf: live.appendingPathComponent(name)), Data("KEEP".utf8)) }
+        XCTAssertTrue(try fm.destinationOfSymbolicLink(atPath: occupied.path).hasSuffix("/missing"))
+        for name in names where name != occupied.lastPathComponent {
+            XCTAssertEqual(try Data(contentsOf: live.appendingPathComponent(name)), Data("KEEP".utf8))
+        }
         try fm.removeItem(at: live.appendingPathComponent("A (3).mov"))
         try fm.removeItem(at: live.appendingPathComponent("A (4).HEIC"))
         let result = await engine.copyOrganized(pairs)
@@ -87,7 +91,9 @@ final class OrganizeTests: XCTestCase {
             let valid = try await engine.livePhotoPairValid(still: pair.destination.path, video: video.path)
             XCTAssertTrue(valid)
         }
-        let again = try await engine.organizePlan(inputs: [root], output: root, layout: layout, recursive: true)
-        XCTAssertEqual(again.count, 3)
+        let published = Set(plan.flatMap { [$0.destination, $0.videoDestination].compactMap { $0 } })
+        let again = try await engine.organizePlan(inputs: [root], output: root.appendingPathComponent("other"),
+                                                 layout: layout, recursive: true, excluding: published)
+        XCTAssertEqual(again.entries.map(\.item), plan.map(\.item))
     }
 }

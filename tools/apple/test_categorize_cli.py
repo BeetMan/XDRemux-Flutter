@@ -64,6 +64,31 @@ class Categorize(unittest.TestCase):
         copied = applied["items"][0]["destination"]
         self.assertEqual(self.report(copied, "-o", out)["duplicates"], 1)
 
+    def test_output_alias_and_in_place_categories_are_excluded(self):
+        (self.src / "a.jpg").write_bytes(b"source")
+        (self.src / "Export").mkdir()
+        (self.src / "Export/previous.jpg").write_bytes(b"KEEP")
+        if (self.src / "export").exists():
+            report = self.report("input", "-o", "input/export", "-r")
+            self.assertEqual(report["copied"], 1)
+        (self.src / "静态照片").mkdir()
+        (self.src / "静态照片/previous.jpg").write_bytes(b"KEEP")
+        preview = self.report("input", "-o", "input", "-r", "--dry-run")
+        self.assertFalse(any(Path(r["source"]).resolve().parent == (self.src / "静态照片").resolve() for r in preview["items"]))
+
+    def test_unreadable_subdirectory_is_reported_without_losing_siblings(self):
+        (self.src / "a.jpg").write_bytes(b"source")
+        blocked = self.src / "unreadable"
+        blocked.mkdir()
+        self.addCleanup(blocked.chmod, 0o700)
+        blocked.chmod(0)
+        if os.access(blocked, os.R_OK):
+            self.skipTest("process can read mode-000 directories")
+        report = self.report("input", "-o", "out", "-r", code=1)
+        self.assertEqual(report["copied"], 1)
+        self.assertIn("unreadable", report["scan_errors"][0])
+        self.assertEqual(Path(report["items"][0]["destination"]).read_bytes(), b"source")
+
     def test_failure_does_not_stop_other_folders(self):
         (self.src / "a.jpg").write_bytes(b"Oplus_2048")
         (self.src / "b.jpg").write_bytes(b"Oplus_16")
