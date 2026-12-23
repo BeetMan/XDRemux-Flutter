@@ -117,6 +117,9 @@ class _OrganizePageState extends State<OrganizePage> {
   final List<_OrganizeItem> _items = [];
   String? _inputDir;
   String? _outputDir;
+  bool _explicitOutput = false;
+  // Only files copied from this selection are excluded on a destination change.
+  final _published = <Uri>{};
   bool _scanning = false;
   bool _copying = false;
   String _statusText = t(
@@ -146,8 +149,9 @@ class _OrganizePageState extends State<OrganizePage> {
             ),
           );
     if (dir == null || !mounted) return;
+    if (dir != _inputDir) _published.clear();
     _inputDir = dir;
-    _outputDir = dir;
+    if (!_explicitOutput) _outputDir = dir;
     await _scanDirectory(Directory(dir));
   }
 
@@ -155,7 +159,7 @@ class _OrganizePageState extends State<OrganizePage> {
     final dir = await FilePicker.getDirectoryPath(
       dialogTitle: t('选择分类输出目录', 'Choose the categorized output directory'),
     );
-    if (!mounted || dir == null || dir == _outputDir) return;
+    if (!mounted || dir == null) return;
     if (_inBundle(Directory(dir))) {
       setState(
         () => _statusText = t(
@@ -165,6 +169,8 @@ class _OrganizePageState extends State<OrganizePage> {
       );
       return;
     }
+    _explicitOutput = true;
+    if (dir == _outputDir) return;
     final input = _inputDir;
     _outputDir = dir;
     // A different destination changes which subtrees can supply a MOV.
@@ -177,16 +183,10 @@ class _OrganizePageState extends State<OrganizePage> {
   Stream<File> _photosAndMovies(Directory dir, Uri output) async* {
     await for (final entry in dir.list(followLinks: false)) {
       if (entry is File) {
-        yield entry;
+        if (!_published.contains(entry.absolute.uri)) yield entry;
       } else if (entry is Directory &&
           entry.absolute.uri != output &&
           !_inBundle(entry)) {
-        if (dir.absolute.uri == output &&
-            {'静态照片', '实况照片', 'Still Photos', 'Live Photos'}.contains(
-              entry.uri.pathSegments.where((s) => s.isNotEmpty).last,
-            )) {
-          continue;
-        }
         yield* _photosAndMovies(entry, output);
       }
     }
@@ -394,6 +394,10 @@ class _OrganizePageState extends State<OrganizePage> {
           }
         } else {
           await _copyOriginal(item.sourcePath, dest.path);
+        }
+        _published.add(dest.absolute.uri);
+        if (item.isLivePhoto) {
+          _published.add(File(item.pairedVideoDestination!).absolute.uri);
         }
         item.copyState = 'copied';
         copied++;

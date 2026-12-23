@@ -81,13 +81,13 @@ void main() {
       write('README', 'notes');
       write('x.PVT/inside.HEIC', 'in bundle');
       write('静态照片/previous.jpg', 'previous');
-      await scan(tester, 2, 0);
+      await scan(tester, 3, 0);
       final old = write('静态照片/A.HEIC', 'KEEP');
-      await copy(tester, 1, 0, 1);
+      await copy(tester, 1, 1, 1);
       expect(old.readAsStringSync(), 'KEEP');
       expect(file('静态照片/B.jpg').readAsStringSync(), 'second');
       old.deleteSync();
-      await copy(tester, 1, 1, 0);
+      await copy(tester, 1, 2, 0);
       expect(old.readAsStringSync(), 'original');
       expect(file('静态照片/inside.HEIC').existsSync(), isFalse);
       expect(file('A.HEIC').readAsStringSync(), 'original');
@@ -132,6 +132,34 @@ void main() {
     expect(src.parent.listSync(), hasLength(1));
   });
 
+  testWidgets(
+    'switching output and rescanning keep only the selected originals',
+    (tester) async {
+      write('Still Photos/trip/a.jpg', 'a');
+      write('实况照片/trip/b.jpg', 'b');
+      await scan(tester, 2, 0);
+      await copy(tester, 2, 0, 0);
+
+      final export = Directory(file('export').path)..createSync();
+      final picker = FilePickerPlatform.instance;
+      addTearDown(() => FilePickerPlatform.instance = picker);
+      FilePickerPlatform.instance = _OutputPicker(export.path);
+      await tester.tap(find.byIcon(Icons.output));
+      await tester.pump();
+      await waitFor(tester, '共 2 张照片');
+      await copy(tester, 2, 0, 0);
+      expect(Directory(file('export/静态照片').path).listSync(), hasLength(2));
+
+      write('c.jpg', 'c');
+      await tester.tap(find.text('选择照片目录'));
+      await tester.pump();
+      await waitFor(tester, '共 3 张照片');
+      await copy(tester, 3, 0, 0);
+      expect(file('export/静态照片/c.jpg').readAsStringSync(), 'c');
+      expect(file('静态照片/c.jpg').existsSync(), isFalse);
+    },
+  );
+
   testWidgets('missing input leaves no reserved destination', (tester) async {
     final src = write('gone.jpg', 'data');
     await scan(tester, 1, 0);
@@ -170,6 +198,19 @@ void main() {
     }
   }, skip: !bundle.existsSync());
 
+  testWidgets('a pre-existing Live Photos folder can supply a matching MOV', (
+    tester,
+  ) async {
+    add('$a.HEIC', 'X.HEIC');
+    add('$a.MOV', 'Live Photos/X.MOV');
+    add('$b.HEIC', 'Live Photos/Y.HEIC');
+    add('$b.mov', 'Live Photos/Y.mov');
+    await scan(tester, 2, 2);
+    await copy(tester, 2, 0, 0);
+    expect(file('实况照片/X.mov').existsSync(), isTrue);
+    expect(file('实况照片/Y.mov').existsSync(), isTrue);
+  }, skip: !available);
+
   testWidgets(
     'same-name Live Photos in two folders keep both originals and matching MOVs',
     (tester) async {
@@ -181,9 +222,9 @@ void main() {
       add('$a.MOV', 'wrong.MOV');
       final old = write('实况照片/A.mov', 'KEEP');
       write('实况照片/A (2).HEIC', 'OTHER');
-      await scan(tester, 3, 2);
+      await scan(tester, 4, 2);
       expect(find.textContaining('A (3).HEIC + A (3).mov'), findsOneWidget);
-      await copy(tester, 3, 0, 0);
+      await copy(tester, 4, 0, 0);
       expect(old.readAsStringSync(), 'KEEP');
       expect(file('实况照片/A (2).HEIC').readAsStringSync(), 'OTHER');
       final sizes = <int>{};
@@ -207,9 +248,11 @@ void main() {
       expect(sizes, {File('$a.MOV').lengthSync(), File('$b.mov').lengthSync()});
       expect(file('静态照片/wrong.HEIC').existsSync(), isTrue);
       expect(file('静态照片/wrong.mov').existsSync(), isFalse);
-      await copy(tester, 0, 3, 0);
+      await copy(tester, 0, 4, 0);
       await tester.pumpWidget(const SizedBox.shrink());
-      await scan(tester, 3, 2);
+      // The new session can see the originals and four in-place assets.
+      await scan(tester, 8, 4);
+      expect(find.byIcon(Icons.skip_next), findsNWidgets(4));
     },
     skip: !available,
   );
