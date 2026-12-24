@@ -5,6 +5,8 @@
 //! appended while the returned gain-map graph and metadata remain intact.
 
 use crate::container;
+use crate::exif::ExifOrientation;
+use crate::heif_item_decode::ItemTransform;
 use crate::hevc;
 use crate::isobmff::{self, BoxHeader, IlocEntry, IpmaEntry, IrefEntry};
 
@@ -586,50 +588,127 @@ pub fn restore_visible_watermark(donor: &[u8], returned: &[u8]) -> Result<Vec<u8
     Ok(output)
 }
 
+struct WritebackFrame {
+    size: (u32, u32),
+    orientation: ExifOrientation,
+    gain_transform: Option<ExifOrientation>,
+}
+
+/// The stored grid extent can be smaller than its padded tiles. The donor's
+/// gain map and watermark both refer to this untransformed pixel grid.
+fn writeback_frame(data: &[u8]) -> Result<WritebackFrame, String> {
+    let meta = isobmff::parse_source_meta(data)?;
+    let id = meta.primary_id;
+    let primary = meta
+        .items
+        .iter()
+        .find(|item| item.item_id == id)
+        .ok_or("writeback primary image is missing")?;
+    let (w, h) = if primary.itype == "grid" {
+        let payload = crate::iso_validate::read_item_payload(data, &meta, id)?;
+        let (_, _, w, h) = crate::iso_validate::parse_grid_payload(&payload)?;
+        (w, h)
+    } else {
+        isobmff::primary_image_dimensions(&meta)
+            .ok_or("writeback primary dimensions are missing")?
+    };
+    let chain = crate::heif_item_decode::item_transform_chain(&meta, id)
+        .map_err(|_| "unsupported crop or orientation for HDR writeback")?;
+    let exif = crate::exif::read_heif_exif_orientation(
+        data,
+        &meta.items,
+        &meta.iloc_entries,
+        isobmff::find_idat_box(data).as_ref(),
+    )?;
+    let orientation = if chain.is_empty() {
+        exif
+    } else {
+        crate::heif_item_decode::transform_chain_orientation(&chain)?
+    };
+    // An explicit zero turn with non-normal EXIF tells the ISO writer
+    // to rotate the gain pixels separately from the already upright base.
+    let zero_rotation = chain.as_slice() == [ItemTransform::Rotation(0)];
+    let gain_transform = crate::gain_map_needs_orientation(exif, zero_rotation).then_some(exif);
+    Ok(WritebackFrame {
+        size: (w, h),
+        orientation,
+        gain_transform,
+    })
+}
+
+pub(crate) fn check_gain_map_frame(donor: &[u8], returned: &[u8]) -> Result<(), String> {
+    let original = writeback_frame(donor)?;
+    let edit = writeback_frame(returned)?;
+    if original.size != edit.size {
+        let (dw, dh) = original.size;
+        let (rw, rh) = edit.size;
+        return Err(format!(
+            "donor/returned storage dimensions differ: {dw}x{dh} vs {rw}x{rh}. Keep the original size and orientation to reuse the HDR gain map."
+        ));
+    }
+    if original.orientation != edit.orientation || original.gain_transform != edit.gain_transform {
+        return Err("donor/returned orientations differ. Export the edit without rotating or mirroring the pixels to reuse the original HDR gain map.".into());
+    }
+    Ok(())
+}
+
+/// The camera reserves watermark pixels in storage coordinates. heif-oxide
+/// applies container transforms but not EXIF. Undo only those transforms so
+/// re-encoding into the same grid does not rotate or mirror the pixels twice.
+fn canvas_rgba(data: &[u8], role: &str) -> Result<(Vec<u8>, u32, u32), String> {
+    let meta = isobmff::parse_source_meta(data)?;
+    let mut chain = crate::heif_item_decode::item_transform_chain(&meta, meta.primary_id)?;
+    // heif-oxide 0.1.0 flips left/right for imir=0 and top/bottom for
+    // imir=1, opposite to HEIF. Invert the actual decoder operation here.
+    for transform in &mut chain {
+        if let ItemTransform::Mirror(axis) = transform {
+            *axis ^= 1;
+        }
+    }
+    let orientation = crate::heif_item_decode::transform_chain_orientation(&chain)?;
+    let image = heif_oxide::decode_bytes(data).map_err(|e| format!("decode {role} HEIF: {e:?}"))?;
+    let (w, h) = (image.width, image.height);
+    let rgba = image.to_rgba8();
+    drop(image);
+    if orientation == crate::exif::ExifOrientation::Normal {
+        return Ok((rgba, w, h));
+    }
+    crate::isobmff_write::orient_gainmap_pixels(
+        &rgba,
+        w,
+        h,
+        4,
+        w as usize * 4,
+        crate::isobmff_write::inverse_orientation(orientation),
+    )
+}
+
 /// Rebuild the returned raster while preserving its HDR auxiliary graph.
 /// The donor tail is attached by the caller; the returned primary ID and tmap
 /// graph must remain intact so HDR compatibility is not lost.
 pub fn restore_on_donor_graph(donor: &[u8], returned: &[u8]) -> Result<Vec<u8>, String> {
     let t = std::time::Instant::now();
-    let donor_image =
-        heif_oxide::decode_bytes(donor).map_err(|error| format!("decode donor HEIF: {error:?}"))?;
+    let (donor_rgba, dw, dh) = canvas_rgba(donor, "donor")?;
     record_phase("decode_donor", t);
     let t = std::time::Instant::now();
-    let returned_image = heif_oxide::decode_bytes(returned)
-        .map_err(|error| format!("decode returned HEIF: {error:?}"))?;
+    let (mut returned_rgba, rw, rh) = canvas_rgba(returned, "returned")?;
     record_phase("decode_returned", t);
-    if donor_image.width != returned_image.width || donor_image.height != returned_image.height {
+    if (dw, dh) != (rw, rh) {
         return Err(format!(
-            "donor/returned dimensions differ: {}x{} vs {}x{}",
-            donor_image.width, donor_image.height, returned_image.width, returned_image.height
+            "watermark canvas dimensions differ: {dw}x{dh} vs {rw}x{rh}"
         ));
     }
-    // The returned raster already contains the watermark, but it is filtered.
-    // Restore only donor watermark pixels before writing onto the donor graph;
-    // preserving the graph alone is not enough when the watermark is baked in.
-    let donor_rgba = donor_image.to_rgba8();
-    let mut returned_rgba = returned_image.to_rgba8();
     let t = std::time::Instant::now();
-    restore_watermark_canvas(
-        donor,
-        &donor_rgba,
-        &mut returned_rgba,
-        returned_image.width,
-        returned_image.height,
-    )?;
+    restore_watermark_canvas(donor, &donor_rgba, &mut returned_rgba, rw, rh)?;
+    drop(donor_rgba);
     record_phase("composite", t);
     let rgb: Vec<u8> = returned_rgba
         .chunks_exact(4)
         .flat_map(|pixel| pixel[..3].iter().copied())
         .collect();
+    drop(returned_rgba);
     let returned_base = container::strip_oppo_tail(returned);
-    let rewritten = rewrite_primary_grid_in_place(
-        &returned_base,
-        &rgb,
-        returned_image.width,
-        returned_image.height,
-        true,
-    )?;
+    let rewritten = rewrite_primary_grid_in_place(&returned_base, &rgb, rw, rh, true)?;
     // Keep the returned primary ID: the returned tmap/gain-map graph is tied
     // to it. OPPO tail compatibility is supplied separately by the donor tail.
     Ok(rewritten)
@@ -810,7 +889,7 @@ fn make_oppo_native_tmap(
 /// Replace the existing donor primary tiles without changing the primary ID
 /// or the donor's iref/iinf graph. Photos' thumbnail renderer uses those
 /// relationships to discover the private OPPO watermark overlay.
-fn rewrite_primary_grid_in_place(
+pub(crate) fn rewrite_primary_grid_in_place(
     source: &[u8],
     rgb: &[u8],
     width: u32,

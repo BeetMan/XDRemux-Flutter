@@ -295,8 +295,10 @@ char *xdremux_diagnose_portrait(const char *input_path);
 
 /**
  * Portable returned-photo writeback for platforms without ImageIO.
- * Mode 0 preserves the returned Apple file; mode 1 restores the donor's
- * visible watermark canvas and appends its complete OPPO footer.
+ * Mode 0 keeps the Apple Styles writeback and mode 1 keeps the donor's OPPO
+ * footer. In either mode the visible watermark canvas is restored from the
+ * donor only when `restore_watermark != 0` and the donor actually has a
+ * rendered watermark. Without a donor, only mode 0 with restoration off is valid.
  */
 char *xdremux_writeback_returned_photo(const char *original_path,
                                        const char *returned_path,

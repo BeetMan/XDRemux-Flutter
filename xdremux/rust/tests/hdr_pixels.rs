@@ -889,44 +889,9 @@ fn decode_jpeg(ff: &Ffmpeg, jpeg: &[u8], colour: bool) -> R<Plane> {
 // Gain-map reconstruction (ISO 21496-1)
 // ---------------------------------------------------------------------------
 
-fn gain_log2(code: f32, channel: usize, meta: &IsoMeta) -> f32 {
-    let channel = if meta.channel_count == 1 { 0 } else { channel };
-    let pick = |values: &[f32], fallback: f32| values.get(channel).copied().unwrap_or(fallback);
-    let gamma = pick(&meta.gamma, 1.0);
-    let gamma = if gamma > 0.0 { gamma } else { 1.0 };
-    let min = pick(&meta.gain_map_min, 0.0);
-    let max = pick(&meta.gain_map_max, 0.0);
-    min + (max - min) * code.clamp(0.0, 1.0).powf(1.0 / gamma)
-}
-
-fn weight(headroom: f32, meta: &IsoMeta) -> f32 {
-    // IsoMeta stores both capacities in stops. Only the display ratio is linear.
-    let low = meta.hdr_capacity_min;
-    let high = meta.hdr_capacity_max;
-    if (high - low).abs() < 1e-6 {
-        return if headroom.log2() >= high { 1.0 } else { 0.0 };
-    }
-    ((headroom.log2() - low) / (high - low)).clamp(0.0, 1.0)
-}
-
-fn scene(base_linear: f32, gain: f32, weight: f32, channel: usize, meta: &IsoMeta) -> f32 {
-    if meta.base_rendition_is_hdr {
-        return base_linear;
-    }
-    let channel = if meta.channel_count == 1 { 0 } else { channel };
-    let pick = |values: &[f32], fallback: f32| values.get(channel).copied().unwrap_or(fallback);
-    ((base_linear + pick(&meta.offset_sdr, 0.0)) * (weight * gain).exp2()
-        - pick(&meta.offset_hdr, 0.0))
-    .max(0.0)
-}
-
-fn to_linear(value: f32) -> f32 {
-    if value <= 0.04045 {
-        value / 12.92
-    } else {
-        ((value + 0.055) / 1.055).powf(2.4)
-    }
-}
+#[path = "common/hdr_reconstruction.rs"]
+mod hdr_reconstruction;
+use hdr_reconstruction::{gain_log2, scene, to_linear, weight};
 
 // ---------------------------------------------------------------------------
 // The two sides of a comparison
@@ -1533,7 +1498,7 @@ fn scene_stats(reference: &Side, output: &Side, headroom: f32) -> SceneStats {
                     &ga.meta,
                 ));
                 values.1[channel] = f64::from(scene(
-                    linear,
+                    to_linear(output.base.at(x, y, channel)),
                     gain_log2(gb.plane.at(bx, by, cb), cb, &gb.meta),
                     wo,
                     cb,
@@ -1989,6 +1954,11 @@ fn compare(
             converted.gain.matrix
         ),
     );
+    // A size mismatch already failed the primary check. There is no
+    // corresponding output pixel to sample for the reconstruction.
+    if !difference.is_finite() {
+        return Ok(());
+    }
     for headroom in headrooms(&reference.gain.meta) {
         let stats = scene_stats(&reference, &converted, headroom);
         let weight_reference = weight(headroom, &reference.gain.meta);
@@ -2405,6 +2375,13 @@ fn display_ratios_map_to_stops_and_signed_errors_count_equally() {
         assert!((stats.mean - 0.5).abs() < 1e-5);
         assert!((stats.p999 - 1.0).abs() < 1e-5);
     }
+    let mut original = side(0.0);
+    original.base.data[0] = 0.0;
+    let mut lifted = side(0.0);
+    lifted.base.data[0] = 0.1;
+    let stats = scene_stats(&original, &lifted, 1.0);
+    assert!((stats.black_lift - f64::from(to_linear(0.1))).abs() < 1e-6);
+    assert!(stats.mean > 0.03 && stats.p999 > 0.1);
 }
 
 #[test]

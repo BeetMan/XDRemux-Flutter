@@ -402,7 +402,10 @@ struct Writeback: AsyncParsableCommand {
                 restoreWatermark: restoreWatermark, outputRoot: root, scratchRoot: scratch, backend: XDRemuxEngine.shared)
             if format.json {
                 emitJSON(["returned": returned, "donor": donor as Any, "output": url.path, "success": true,
+                          "outputMode": mode.rawValue, "outputValid": true,
                           "rasterWatermarkRestored": report.rasterWatermarkRestored as Any,
+                          "requestedRasterWatermark": report.requestedRasterWatermark as Any,
+                          "watermarkMetadataPreserved": report.watermarkMetadataPreserved as Any,
                           "restoredOppoEntries": report.restoredOppoEntries as Any,
                           "exifGrafted": report.exifGrafted as Any, "timingsMs": report.timingsMs as Any])
             } else {
@@ -418,8 +421,14 @@ struct Writeback: AsyncParsableCommand {
             case RoundTripError.outputMissing: message = "core reported success but wrote no file"
             default: message = readableCLIError(error)
             }
-            if format.json { emitJSON(["returned": returned, "success": false, "error": message]) }
-            else { console.write("写回失败：\(message)\n") }
+            if format.json {
+                emitJSON(["returned": returned, "donor": donor as Any, "success": false, "error": message,
+                          "outputMode": mode.rawValue, "outputValid": false,
+                          "requestedRasterWatermark": restoreWatermark, "rasterWatermarkRestored": false,
+                          "watermarkMetadataPreserved": false, "restoredOppoEntries": [], "exifGrafted": false])
+            } else {
+                console.write("写回失败：\(message)\n")
+            }
             throw ExitCode(1)
         }
     }

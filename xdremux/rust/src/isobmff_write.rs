@@ -392,7 +392,7 @@ pub fn write_uhdr_iso_output_with_color_space(
 // Standard ISO 21496-1 HDR HEIC → OPPO-compatible HEIC (lossless primary)
 // ---------------------------------------------------------------------------
 
-fn inverse_orientation(orientation: ExifOrientation) -> ExifOrientation {
+pub(crate) fn inverse_orientation(orientation: ExifOrientation) -> ExifOrientation {
     match orientation {
         ExifOrientation::Rotate90Clockwise => ExifOrientation::Rotate90CounterClockwise,
         ExifOrientation::Rotate90CounterClockwise => ExifOrientation::Rotate90Clockwise,

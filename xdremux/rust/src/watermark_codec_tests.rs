@@ -228,3 +228,47 @@ fn device_name_alone_is_not_a_rendered_watermark() {
         assert!(container::has_rendered_watermark(&file), "{name}");
     }
 }
+
+#[test]
+fn writeback_restores_storage_pixels_for_both_mirror_axes_in_either_order() {
+    use crate::isobmff_write::graph_fixture::{image, make_graph_heic_with_properties};
+
+    let (w, h) = (96, 64);
+    let rgb: Vec<u8> = (0..h)
+        .flat_map(|y| (0..w).flat_map(move |x| [x as u8 * 2, y as u8 * 3, 40]))
+        .collect();
+    let (stream, chroma) = hevc::encode_tiles(&[&rgb], w, h, 3, true, hevc::HevcContent::Primary)
+        .unwrap()
+        .into_single()
+        .unwrap();
+    let hvcc = hevc::extract_hvcc_config_with_chroma(&stream, chroma).unwrap();
+    let payload = hevc::hevc_byte_stream_to_length_prefixed(&hevc::drop_parameter_nals(&stream));
+    let frame = |transforms: &[Vec<u8>]| {
+        let mut coded = image("hvc1", 0, false, vec![]);
+        coded.payload = payload.clone();
+        let mut props = isobmff::make_ispe_box(w, h);
+        props.extend(isobmff::make_box(b"hvcC", &hvcc));
+        coded.assocs = vec![(4, true), (5, true)];
+        for (i, transform) in transforms.iter().enumerate() {
+            props.extend_from_slice(transform);
+            coded.assocs.push((i as u32 + 6, true));
+        }
+        make_graph_heic_with_properties(&[coded], &props)
+    };
+    let (expected, width, height) = canvas_rgba(&frame(&[]), "original").unwrap();
+    assert_eq!((width, height), (w, h));
+    assert_ne!(expected[0], expected[expected.len() - 4]);
+    for axis in [0, 1] {
+        let mirror = isobmff::make_imir_box(axis);
+        let turn = isobmff::make_irot_box(1);
+        for chain in [
+            vec![mirror.clone()],
+            vec![turn.clone(), mirror.clone()],
+            vec![mirror, turn],
+        ] {
+            let (pixels, width, height) = canvas_rgba(&frame(&chain), "returned").unwrap();
+            assert_eq!((width, height), (w, h));
+            assert!(pixels == expected, "incorrect storage pixels for {chain:?}");
+        }
+    }
+}

@@ -92,6 +92,9 @@ public enum RoundTrip {
         if restoreWatermark && donor == nil { throw RoundTripError.donorRequired }
         let name = returnedName ?? returned.lastPathComponent
         let published = finalURL(returnedName: name, outputMode: outputMode, outputRoot: outputRoot)
+        if fileSystem.sameFile(published, returned) || donor.map({ fileSystem.sameFile(published, $0) }) == true {
+            throw ConversionJobError.samePath
+        }
         let scratchDir = scratchRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let temp = scratchDir.appendingPathComponent(published.lastPathComponent)
         try fileSystem.createDirectory(scratchDir)
@@ -103,8 +106,7 @@ public enum RoundTrip {
         guard report.isUsable else { throw RoundTripError.writebackFailed(report.errorMessage ?? (report.outputValid == false ? "输出校验失败" : nil)) }
         guard fileSystem.fileExists(temp) else { throw RoundTripError.outputMissing }
         try fileSystem.createDirectory(published.deletingLastPathComponent())
-        if fileSystem.fileExists(published) { try fileSystem.removeItem(published) }
-        try fileSystem.moveItem(from: temp, to: published)
+        try fileSystem.publishFile(from: temp, to: published)
         return (published, report)
     }
 }

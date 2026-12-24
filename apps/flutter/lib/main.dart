@@ -24,6 +24,7 @@ import 'services/foreground_service.dart';
 import 'services/notification_service.dart';
 import 'services/tray_service.dart';
 import 'services/update_service.dart';
+import 'services/apple_oppo_workflow_service.dart';
 import 'services/xdremux_service.dart';
 import 'services/checkpoint_service.dart';
 import 'services/transfer/transfer_models.dart';
@@ -2263,6 +2264,10 @@ class HomePageState extends State<HomePage>
       'oppo-no-depth' => t(
         '这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。',
         'This photo has no original depth data. Use the original portrait or turn off Portrait Mode to convert HDR.',
+      ),
+      'oppo-portrait-depth-truncated' => t(
+        '这张 OPPO 人像的景深数据不完整或已损坏。请使用相机原图，或关闭「人像模式」继续转换 HDR。',
+        'This OPPO portrait has incomplete or damaged depth data. Use the camera original or turn off Portrait Mode to convert HDR.',
       ),
       _ => null,
     };
@@ -7370,6 +7375,15 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   String? _writebackDonorPath;
   String? _writebackReturnedPath;
   bool _writebackRunning = false;
+  bool _writebackRestoreWatermark = true;
+
+  ({bool canRestore, bool restore, bool passthrough}) get _writebackOptions =>
+      AppleOppoWorkflowService.writebackOptions(
+        outputMode: _cfg.outputMode,
+        restoreWatermark: _writebackRestoreWatermark,
+        hasDonor: _writebackDonorPath != null,
+        isIOS: false,
+      );
 
   @override
   void initState() {
@@ -7533,6 +7547,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         returnedPath: returned,
         outputPath: output,
         outputMode: _cfg.outputMode,
+        restoreWatermark: _writebackOptions.restore,
       );
       if (!mounted) return;
       final success = result['success'] == true;
@@ -7782,8 +7797,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         title: Text(_t('一帧影像，动用两台手机', 'One Frame, Two Phones')),
                         subtitle: Text(
                           _t(
-                            '用 OPPO 原始照片提供兼容信息，再用 iPhone/Apple 照片完成编辑和回传。',
-                            'Use the OPPO original for compatibility metadata, then edit and return it through iPhone/Apple Photos.',
+                            '在 iPhone「照片」中编辑并回传 HEIC。使用 OPPO 原片 HDR 时请勿裁剪或缩放。',
+                            'Edit in Photos on iPhone and return the HEIC. Keep the original framing and size to reuse the OPPO HDR gain map.',
                           ),
                         ),
                         children: [
@@ -7795,8 +7810,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                             subtitle: Text(
                               _writebackDonorPath ??
                                   _t(
-                                    'OPPO 兼容输出必需；Apple 标准输出可留空',
-                                    'Required for OPPO Standard output; optional for Apple Standard output',
+                                    'OPPO 兼容模式需要原片。Apple 标准模式可留空。',
+                                    'Required for OPPO Compatible. Optional for Apple Standard.',
                                   ),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
@@ -7844,16 +7859,44 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                   : (value) => _setOutputMode(value.first),
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            t(
-                              _cfg.outputMode == OutputMode.oppo
-                                  ? 'OPPO 兼容：需要 OPPO 原始照片；恢复原机水印、元数据和尾部数据。'
-                                  : 'Apple 标准：保留 iPhone/Apple 照片结果，不写回 OPPO 信息。',
-                              _cfg.outputMode == OutputMode.oppo
-                                  ? 'OPPO Compatible: requires the OPPO original; restores the original watermark, metadata, and tail data.'
-                                  : 'Apple Standard: keeps the iPhone/Apple Photos result without writing OPPO metadata or tail data.',
+                          SwitchListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              _t(
+                                '按 OPPO 原始照片恢复可见原机水印',
+                                'Restore visible original watermark from OPPO source',
+                              ),
                             ),
+                            subtitle: Text(
+                              !_writebackOptions.canRestore
+                                  ? _t(
+                                      '选择 OPPO 原始照片后可恢复可见水印。',
+                                      'Select the OPPO original to restore its visible watermark.',
+                                    )
+                                  : _writebackOptions.restore
+                                  ? _t(
+                                      '仅在原片有可见水印时恢复。',
+                                      'Restores a visible watermark if present.',
+                                    )
+                                  : _t('保留回传画面。', 'Keeps the returned image.'),
+                            ),
+                            value: _writebackOptions.restore,
+                            onChanged: _writebackRunning || !_writebackOptions.canRestore
+                                ? null
+                                : (value) => setState(() {
+                                    _writebackRestoreWatermark = value;
+                                  }),
+                          ),
+                          Text(
+                            _cfg.outputMode == OutputMode.oppo
+                                ? _t(
+                                    'OPPO 兼容模式保留原片的相机尾部数据。',
+                                    'OPPO Compatible keeps the original camera footer.',
+                                  )
+                                : _t(
+                                    'Apple 标准模式不附加 OPPO 尾部。',
+                                    'Apple Standard does not add an OPPO footer.',
+                                  ),
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),

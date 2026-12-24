@@ -9,7 +9,8 @@ struct RoundTripView: View {
     @Bindable var library: LibraryModel
     @State private var model: RoundTripModel
     @Environment(\.dismiss) private var dismiss
-    @State private var importing: RoundTripModel.Slot?
+    @State private var importing: RoundTripModel.Slot = .donor
+    @State private var pickingPhoto = false
 
     init(library: LibraryModel) {
         self.library = library
@@ -20,13 +21,16 @@ struct RoundTripView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("一次摄影风格转换生成 Apple 编辑副本，在 iPhone 上编辑后回传，由 Rust 恢复原机水印与 OPPO 元数据。普通批量转换队列不参与此流程。")
+                    Text("用 OPPO 原片生成 Apple 编辑副本。在 iPhone 上编辑后，选回导出的 HEIC，单独生成最终照片。")
                         .font(.callout).foregroundStyle(.secondary)
 
                     StepCard(step: 1, title: "选择 OPPO 原始照片",
                              description: "建议选择未经转换的 OPPO 原始照片；它也是后续恢复原机水印和元数据的来源。",
                              fileName: model.donor?.lastPathComponent) {
-                        Button("选择照片…") { importing = .donor }
+                        Button("选择照片…") {
+                            importing = .donor
+                            pickingPhoto = true
+                        }
                     }
 
                     StepCard(step: 2, title: "生成 Apple 照片摄影风格编辑副本",
@@ -43,13 +47,16 @@ struct RoundTripView: View {
                     }
 
                     StepCard(step: 3, title: "在 iPhone 上编辑",
-                             description: "把上一步的文件传到 iPhone，在 Apple 照片中调整后导出（保留 HEIC）并选回这里。macOS 可直接从 Apple 照片拖到此窗口。",
+                             description: "在 iPhone「照片」中编辑副本并导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。Mac 上可从「照片」直接拖入回传文件。",
                              fileName: model.returned?.lastPathComponent) {
-                        Button("选择 iPhone 回传照片…") { importing = .returned }
+                        Button("选择 iPhone 回传照片…") {
+                            importing = .returned
+                            pickingPhoto = true
+                        }
                     }
 
-                    StepCard(step: 4, title: "恢复原机水印并生成最终输出",
-                             description: "OPPO 兼容恢复 OPPO 兼容结构、元数据和尾部数据；Apple 标准保留 Apple 照片结果且不写入 OPPO 私有信息，可按开关恢复可见原机水印。",
+                    StepCard(step: 4, title: "生成最终输出",
+                             description: "OPPO 兼容需要原片并保留相机尾部数据。Apple 标准可仅用回传照片。选好原片后，两种格式都能选择是否恢复可见水印。",
                              fileName: model.finalOutput?.lastPathComponent) {
                         Picker("输出", selection: $model.outputMode) {
                             Text("OPPO 兼容").tag(OutputMode.oppo)
@@ -57,6 +64,7 @@ struct RoundTripView: View {
                         }
                         .pickerStyle(.segmented)
                         Toggle("按 OPPO 原始照片恢复可见原机水印", isOn: $model.restoreWatermark)
+                            .disabled(model.donor == nil)
                         Button(model.busy == .writeback ? L("处理中…") : L("生成最终输出")) {
                             Task { await model.writeback() }
                         }
@@ -64,7 +72,9 @@ struct RoundTripView: View {
                         .disabled(model.returned == nil || model.busy != nil)
                         if let report = model.report {
                             InfoGrid {
+                                InfoRow("恢复水印", report.requestedRasterWatermark.map { $0 ? L("开启") : L("关闭") })
                                 InfoRow("原机水印", report.rasterWatermarkRestored.map { $0 ? L("已恢复") : L("未恢复") })
+                                InfoRow("保留水印元数据", report.watermarkMetadataPreserved.map { $0 ? L("是") : L("否") })
                                 InfoRow("OPPO 条目", report.restoredOppoEntries?.joined(separator: ", "))
                                 InfoRow("EXIF", report.exifGrafted == true ? L("已从原图移植") : nil)
                             }
@@ -81,6 +91,7 @@ struct RoundTripView: View {
                         Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     }
                 }
+                .disabled(model.busy != nil)
                 .padding(Layout.pagePadding)
                 .frame(maxWidth: 720, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -89,14 +100,14 @@ struct RoundTripView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
-            .fileImporter(isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } }),
-                          allowedContentTypes: [.heic, .heif, .jpeg], allowsMultipleSelection: false) { result in
-                guard let slot = importing, case .success(let urls) = result, let url = urls.first else { return }
+            .fileImporter(isPresented: $pickingPhoto, allowedContentTypes: [.heic, .heif, .jpeg]) { result in
+                guard case .success(let url) = result else { return }
+                let slot = importing
                 Task { await model.assign(url, to: slot) }
             }
             #if os(macOS)
             .dropDestination(for: URL.self) { urls, _ in
-                guard let url = urls.first else { return false }
+                guard model.busy == nil, let url = urls.first else { return false }
                 Task { await model.assign(url, to: model.donor == nil ? .donor : .returned) }
                 return true
             }
@@ -119,8 +130,20 @@ final class RoundTripModel {
     var returned: URL?
     var finalOutput: URL?
     var report: WritebackReport?
-    var outputMode: OutputMode
-    var restoreWatermark = true
+    var outputMode: OutputMode {
+        didSet {
+            if outputMode != oldValue { clearWriteback() }
+        }
+    }
+    private var prefersWatermark = true
+    var restoreWatermark: Bool {
+        get { donor != nil && prefersWatermark }
+        set {
+            guard donor != nil, newValue != prefersWatermark else { return }
+            prefersWatermark = newValue
+            clearWriteback()
+        }
+    }
     var busy: Busy?
     var status: String?
     var error: String?
@@ -133,18 +156,26 @@ final class RoundTripModel {
         outputMode = library.config.outputMode
     }
 
+    private func clearWriteback() {
+        finalOutput = nil
+        report = nil
+        status = nil
+        error = nil
+    }
+
     /// Copies the picked file into the sandbox inputs folder (security scope
     /// held only for the copy), like the library import.
     func assign(_ url: URL, to slot: Slot) async {
-        error = nil
+        guard busy == nil else { return }
         do {
             let copy = try library.materialise(url)
+            clearWriteback()
             switch slot {
             case .donor:
-                donor = copy; editCopy = nil; finalOutput = nil; report = nil
+                donor = copy; editCopy = nil
                 status = L("已选择 OPPO 原始照片：\(url.lastPathComponent)")
             case .returned:
-                returned = copy; finalOutput = nil; report = nil
+                returned = copy
                 status = L("已选择 iPhone 回传照片：\(url.lastPathComponent)")
             }
         } catch {
@@ -172,9 +203,13 @@ final class RoundTripModel {
     func writeback() async {
         guard let returned, busy == nil else { return }
         if outputMode == .oppo && donor == nil { error = L("OPPO 兼容输出必须保留 OPPO 原始照片。"); return }
-        if restoreWatermark && donor == nil { error = L("需要恢复原机水印时必须保留 OPPO 原始照片。"); return }
-        busy = .writeback; error = nil; status = L("正在写回回传照片…")
-        defer { busy = nil }
+        clearWriteback()
+        busy = .writeback
+        status = L("正在写回回传照片…")
+        defer {
+            busy = nil
+            if error != nil { status = nil }
+        }
         do {
             let (url, report) = try await RoundTrip.writeback(
                 donor: donor, returned: returned, returnedName: library.sourceName(of: returned),

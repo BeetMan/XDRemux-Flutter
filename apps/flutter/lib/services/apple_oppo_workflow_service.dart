@@ -53,6 +53,23 @@ class AppleOppoWorkflowService {
     return outputPath;
   }
 
+  /// Without an original, Apple output keeps the returned image. iOS can
+  /// retain the returned file itself whenever restoration is off.
+  static ({bool canRestore, bool restore, bool passthrough}) writebackOptions({
+    required OutputMode outputMode,
+    required bool restoreWatermark,
+    required bool hasDonor,
+    required bool isIOS,
+  }) {
+    final apple = outputMode == OutputMode.apple;
+    final restore = hasDonor && restoreWatermark;
+    return (
+      canRestore: hasDonor,
+      restore: restore,
+      passthrough: isIOS && apple && !restore,
+    );
+  }
+
   static Future<Map<String, dynamic>> writebackReturnedPhoto({
     required String? donorPath,
     required String returnedPath,
@@ -109,18 +126,21 @@ class AppleOppoWorkflowService {
       );
     }
     onStatus?.call(t('正在保留 Apple 回传文件…', 'Preserving the Apple returned file…'));
-    await returned.copy(outputPath);
-    final thumbnail = await XdRemuxService.generateThumbnail(outputPath);
-    if (thumbnail == null || thumbnail.isEmpty) {
-      try {
-        await File(outputPath).delete();
-      } catch (_) {}
-      throw AppleOppoWorkflowException(
-        t(
-          'Apple 照片回传文件无法由 iOS ImageIO 读取。',
-          'The Apple Photos returned file cannot be read by iOS ImageIO.',
-        ),
-      );
+    final staging = await File(outputPath).parent.createTemp('.writeback-');
+    try {
+      final copy = await returned.copy('${staging.path}/returned.heic');
+      final thumbnail = await XdRemuxService.generateThumbnail(copy.path);
+      if (thumbnail == null || thumbnail.isEmpty) {
+        throw AppleOppoWorkflowException(
+          t(
+            'Apple 照片回传文件无法由 iOS ImageIO 读取。',
+            'The Apple Photos returned file cannot be read by iOS ImageIO.',
+          ),
+        );
+      }
+      await copy.rename(outputPath);
+    } finally {
+      await staging.delete(recursive: true);
     }
     return <String, dynamic>{
       'outputPath': outputPath,

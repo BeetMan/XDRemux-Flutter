@@ -29,9 +29,9 @@ OPPO 相机的可见水印是**烘焙在主图像素里**的（不是渲染层�
 - `watermark.color` / `watermark.device`：颜色 / 机型文案数据
 - `watermark.master.params`：大师模式布局描述（内部含 `hassel_style_master_mode_1` 等标记，体积可达 45KB，内嵌 JPEG `src.image` 条目与之配套）
 
-一个典型的 Find X8 Ultra 大师模式样张会恢复全部 12 个尾部条目：`basictone.info`、`filter.info`、`hdr.transform.data`、`local.uhdr.gainmap.data`、`local.uhdr.gainmap.info`、`master.mode.preset.info`、`private.emptyspace`、`src.image`、`watermark.color`、`watermark.device`、`watermark.master.params`、`watermark.params`。
+一张 Find X8 Ultra 大师模式原片的尾部包含 12 个条目，包括`basictone.info`、`filter.info`、`hdr.transform.data`、`local.uhdr.gainmap.data`、`local.uhdr.gainmap.info`、`master.mode.preset.info`、`private.emptyspace`、`src.image`、`watermark.color`、`watermark.device`、`watermark.master.params`、`watermark.params`。
 
-尾部重建时 payload 逐字节复制，只重算 manifest 偏移和总长（见 `AppleWatermarkTailBridge.repackedCompleteTail` 与 Rust 侧对应逻辑）。写回前必须剥离回传文件自带的旧 footer，避免新旧冲突。
+OPPO 兼容写回时，先剥离返图旧尾部，再复制原片尾部。为避免对已编辑的画面重复调色，Rust 在清单中将 `filter.info`、`filtEr.info`、`basictone.info`、`basictone.vig.table` 和 `master.mode.preset.info` 的首字节改为 `x`，保留载荷及偏移。回执 `restoredOppoEntries` 只列出有效名称，重复写回时同样排除这些占位名，保留其他以 `x` 开头的条目。Apple 标准模式不附加 OPPO 尾部。
 
 ## 3. PNG 载荷型：画布几何
 
@@ -142,7 +142,7 @@ Find X7 Ultra 实测：PNG 3688×218，左右 inset 204、上下 inset 111 → �
 
 即标准水印呈现"灰框软字"的观感。如果写回时用标准的全范围 BT.709 编码（数据本身"正确"），水印会渲染成更黑更硬的"黑框白字"，与原图并排立刻看出差异。
 
-因此写回路径必须用 `x265_encode_tiles_oppo_sdr`（`hevc.rs`）：
+写回路径使用 `encode_tiles_oppo_sdr`（`hevc.rs`）。
 
 - RGB → YUV 用 **BT.601 limited-range** 系数（`rgb_to_yuv444_limited601`）
 - x265 参数：`range=full`、`colormatrix=smpte170m`、`colorprim=bt470bg`、`transfer=iec61966-2-1`
@@ -154,14 +154,8 @@ Find X7 Ultra 实测：PNG 3688×218，左右 inset 204、上下 inset 111 → �
 
 ## 6. 与写回管线的衔接
 
-`restore_visible_watermark`（watermark_codec.rs）整体流程：
+`xdremux_writeback_returned_photo` 在有原片时使用原片的 UHDR 增益图和回传画面。原片和返图须有相同的主图存储宽高、显示方向和增益图像素变换。网格取实际输出尺寸，方向取主图旋转和镜像链，缺少变换属性时回退到 EXIF。EXIF 方向 6 与 HEIF 的 `irot=3` 等价。若返图已把旋转写入像素，显示宽高虽然相同，增益图仍会错位，因此两种水印设置下都拒绝写回。
 
-1. 解码 donor 与回传文件（尺寸不一致 → 失败关闭）
-2. 优先 PNG 载荷路径：`watermark_canvas_rect` → 复制画布区
-3. 其次读存储的画面矩形：`stored_frame_picture_rect` → 复制矩形以外的整圈边框（§4.4）
-4. 回退边框带检测：`detect_frame_bands` → 复制带区
-5. 合成光栅 → 512×512 tile → `x265_encode_tiles_oppo_sdr`（4:2:0）
-6. `rewrite_primary_grid`：追加新 tile、新 grid item、pitm 切换、iloc/idat/iref 重建
-7. 剥离旧 footer → 追加恢复的 OPPO 完整尾部
+用户开启恢复且原片有可见水印时调用 `restore_on_donor_graph`。该函数先撤销解码器应用的旋转和镜像，回到原始存储坐标。随后按 PNG 画布、存储的画面矩形、边框带的优先顺序确定需要恢复的区域，再用 `rewrite_primary_grid_in_place` 重写主图图块，保留原有主图 ID 和引用关系。
 
-新 tile 的关联属性（ipma）继承回传文件首 tile 模板并替换 hvcC；新 grid 继承回传文件的 grid 模板。继承的 nclx colr（BT.601、full-range=1）与上述编码约定一致，无需改写。
+Apple 标准输出重建摄影风格，OPPO 兼容输出附加相机尾部。两者分别报告开关、实际恢复及水印元数据保留情况。见[写回水印与回执验证](../validation/v1.5.0-batch3-a-writeback-watermark.md)。

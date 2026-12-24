@@ -565,7 +565,7 @@ fn depth_curve_is_rejected_when_absent_or_all_zero() {
 #[test]
 fn curve_derived_scale_is_accepted_by_the_decision() {
     let decision = pd::ScaleDecision::CurveDerived(0.008);
-    assert_eq!(decision.scale(), Some(0.008));
+    assert_eq!(decision.scale(), 0.008);
 }
 
 // --- disparity plane construction -------------------------------------------
@@ -666,6 +666,108 @@ fn manifest_file(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
+fn selfie_centroid_tracks_the_near_subject_in_clean_and_mirrored_frames() {
+    let mut config = [0u8; 544];
+    config[..4].copy_from_slice(&1.2f32.to_le_bytes());
+    config[4..8].copy_from_slice(&80u32.to_le_bytes());
+    config[8..12].copy_from_slice(&60u32.to_le_bytes());
+    config[64..68].copy_from_slice(&320u32.to_le_bytes());
+    config[68..72].copy_from_slice(&240u32.to_le_bytes());
+    let mut depth = vec![232; 80 * 60];
+    let mut mask = vec![0; 80 * 62];
+    for y in 34..=46 {
+        depth[y * 80 + 14..=y * 80 + 26].fill(56);
+        mask[y * 80 + 14..=y * 80 + 26].fill(254);
+    }
+    // The camera's two trailing rows do not belong to the image.
+    mask[80 * 60..].fill(255);
+    let input = manifest_file(&[
+        ("front.depth", &depth),
+        ("front.depth.config", &config),
+        ("front.segment", &mask),
+    ]);
+    let parsed = parse_depth(&input).unwrap();
+    let cfg = parsed.config.unwrap();
+    assert_eq!((cfg.focus_x, cfg.focus_y), (80, 160));
+    let point = (cfg.focus_x as f64 / 320., cfg.focus_y as f64 / 240.);
+    let (disp, ..) = build_disparity(&parsed.ranks, 1, 2.1 / 255., true);
+    for (flip, frame, rect, expected) in [
+        (false, (240, 320), None, (160., 240.)),
+        (true, (280, 400), Some((20, 40, 240, 320)), (100., 280.)),
+    ] {
+        let placement = PortraitPlacement::new(frame, rect, (60, 80));
+        let focus = placement.focus(orient_focus(point, 3, flip));
+        assert!((focus.0 * frame.0 as f64 - expected.0).abs() < 1e-6);
+        assert!((focus.1 * frame.1 as f64 - expected.1).abs() < 1e-6);
+        for plane in [&disp, &parsed.portrait] {
+            let (oriented, w, h) = orient_plane(plane, 80, 60, 3, flip);
+            let (placed, w, h) = placement.place(&oriented, w, h);
+            let at = |x: f64, y: f64| {
+                placed[(y * h as f64) as usize * w as usize + (x * w as f64) as usize]
+            };
+            assert!(at(focus.0, focus.1) >= 250);
+            assert_eq!(at(1. - focus.0, focus.1), 0);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires XDREMUX_OPPO_FOCUS_DIR with four OPPO portrait originals"]
+fn oppo_portrait_primary_xmp_matches_display_focus() {
+    let dir = std::path::PathBuf::from(std::env::var_os("XDREMUX_OPPO_FOCUS_DIR").unwrap());
+    let framed = std::env::var("XDREMUX_PORTRAIT_OPPO_BASE").as_deref() == Ok("1");
+    let out = std::env::temp_dir().join(format!("xdremux-focus-{}.heic", std::process::id()));
+    // Focus in primary pixels, measured independently from the source mask
+    // centroid (front) and rear.depth.config (rear), then rotated into view.
+    let front = if framed {
+        (5200, 8724, 2590, 5956)
+    } else {
+        (2464, 3280, 1237, 2437)
+    };
+    let rear = if framed {
+        (3244, 5444, 1626, 2802)
+    } else {
+        (3072, 4096, 1540, 2128)
+    };
+    for (file, (w, h, x, y)) in [
+        ("IMG20260807145722.heic", front),
+        ("IMG20260807151235.heic", rear),
+        ("IMG20260807212931.heic", (3072, 4096, 1588, 2405)),
+        ("uhdr-portrait-02.heic", (3072, 4096, 842, 1993)),
+    ] {
+        let report = crate::pipeline::run_pipeline(
+            dir.join(file).to_str().unwrap(),
+            out.to_str().unwrap(),
+            r#"{"outputMode":"apple","applePortrait":true}"#,
+            0,
+        );
+        assert_eq!(report["success"], true, "{file}: {report}");
+        assert_eq!(report["verified"], serde_json::json!(["iso", "portrait"]));
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        let meta = isobmff::parse_source_meta(&bytes).unwrap();
+        assert_eq!(base_primary_dims(&meta).unwrap(), (w, h), "{file}");
+        let id = find_primary_xmp_item(&meta, meta.primary_id).unwrap();
+        let xmp = String::from_utf8(read_item_payload(&bytes, &meta, id).unwrap()).unwrap();
+        for (tag, scale, expected) in [("stArea:x", w, x), ("stArea:y", h, y)] {
+            let value = xmp
+                .split_once(&format!("<{tag}>"))
+                .unwrap()
+                .1
+                .split_once('<')
+                .unwrap()
+                .0
+                .parse::<f64>()
+                .unwrap();
+            assert!(
+                (value * scale as f64 - expected as f64).abs() < 0.5,
+                "{file} {tag}={value}"
+            );
+        }
+    }
+}
+
+#[test]
 fn front_depth_inverts_near_values_and_keeps_the_person_mask() {
     let mut config = vec![0u8; 544];
     config[..4].copy_from_slice(&1.2f32.to_le_bytes());
@@ -683,10 +785,7 @@ fn front_depth_inverts_near_values_and_keeps_the_person_mask() {
     let parsed = parse_depth(&file).expect("front depth");
     assert_eq!((parsed.width, parsed.height), (4, 2));
     assert_eq!(parsed.ranks, vec![199, 199, 5, 5, 199, 199, 5, 5]);
-    assert_eq!(
-        parsed.portrait.as_deref(),
-        Some(&[0u8, 0, 254, 254, 0, 0, 254, 254][..])
-    );
+    assert_eq!(parsed.portrait, [0u8, 0, 254, 254, 0, 0, 254, 254]);
     assert!(matches!(
         parsed.decision,
         pd::ScaleDecision::FrontStretch(_)
@@ -752,10 +851,7 @@ fn front_depth_without_a_segment_takes_low_values_as_the_person() {
     let file = manifest_file(&[("front.depth", &depth), ("front.depth.config", &config)]);
     let parsed = parse_depth(&file).expect("front depth");
     assert_eq!(parsed.ranks, depth.to_vec());
-    assert_eq!(
-        parsed.portrait.as_deref(),
-        Some(&[0u8, 0, 254, 254, 0, 0, 254, 254][..])
-    );
+    assert_eq!(parsed.portrait, [0u8, 0, 254, 254, 0, 0, 254, 254]);
 }
 
 #[test]
