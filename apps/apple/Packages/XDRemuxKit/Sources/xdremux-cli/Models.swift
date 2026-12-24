@@ -63,7 +63,7 @@ private struct ListModels: AsyncParsableCommand {
 
 private struct VerifyModels: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "verify", abstract: "Verify local weights, open ONNX sessions and test YuNet when present.",
+        commandName: "verify", abstract: "Verify local weights, open ONNX sessions and run each available Styles adapter.",
         discussion: "Set ORT_DYLIB_PATH to select an ONNX Runtime library.")
     @OptionGroup var options: ModelOptions
     @Option(name: .long, help: "Profile to verify.")

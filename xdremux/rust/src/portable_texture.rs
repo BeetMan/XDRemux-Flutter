@@ -9,6 +9,7 @@ use crate::{
     texture_styles::{self, EncodedMask},
     PortableRuntime, PortableSession,
 };
+pub(crate) use face::run_face_landmarks;
 use face::Face;
 use serde_json::{json, Value};
 use std::{path::Path, time::Instant};
@@ -283,6 +284,10 @@ impl PortableTexture {
         let mut stages = serde_json::Map::new();
         let t = Instant::now();
         let (base, mode, seed) = prepare_base(input, output)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create output parent {}: {e}", parent.display()))?;
+        }
         stages.insert("prepareBase".into(), json!(t.elapsed().as_millis()));
         let t = Instant::now();
         crate::verify_photographic_styles_strict(&base, 2)?;
@@ -550,14 +555,22 @@ mod tests {
             ),
         ] {
             let input = root.join(file);
-            let output = out.join(input.file_name().unwrap());
+            let output = out
+                .join(mode)
+                .join("nested")
+                .join(input.file_name().unwrap());
             let report = backend
                 .convert(input.to_str().unwrap(), output.to_str().unwrap(), false)
                 .unwrap();
             assert_eq!(report["mode"], mode);
             assert_eq!(report["detected"], detected);
             assert_eq!(report["people"].as_array().unwrap().len(), count);
-            let target = std::fs::read(output).unwrap();
+            let target = std::fs::read(&output).unwrap();
+            assert!(backend
+                .convert(input.to_str().unwrap(), output.to_str().unwrap(), false)
+                .unwrap_err()
+                .contains("output already exists"));
+            assert_eq!(std::fs::read(&output).unwrap(), target);
             compare_hdr(&std::fs::read(input).unwrap(), &target);
             check_face_mattes(&target, &report);
         }

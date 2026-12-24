@@ -85,19 +85,42 @@ impl ModelRoleSpec {
 
 // The graph can accept symbolic dimensions even when an adapter is fixed.
 // Check the effective preprocessing before starting any expensive sessions.
-fn check_preprocessing(role: &str, spec: &ModelRoleSpec) -> Result<(), String> {
-    let (kind, dim, nhwc, mean, std) = match role {
-        "person" => ("modnet", 512, false, [0.5; 3], [0.5; 3]),
+fn check_styles_adapter(role: &str, spec: &ModelRoleSpec, graph: &OnnxGraph) -> Result<(), String> {
+    use crate::portable_infer::{MODNET_INPUT, SELFIE_INPUT, SKY_INPUT, YUNET_INPUT};
+    let (kind, input_name, dim, nhwc, mean, std) = match role {
+        "person" => ("modnet", Some(MODNET_INPUT), 512, false, [0.5; 3], [0.5; 3]),
         "sky" => (
             "u2net_sky",
+            Some(SKY_INPUT),
             320,
             false,
             [0.485, 0.456, 0.406],
             [0.229, 0.224, 0.225],
         ),
-        "face_detect" => ("yunet", 640, false, [0.; 3], [1. / 255.; 3]),
-        "face_landmarks" => ("mediapipe_face_landmarker", 256, true, [0.; 3], [1.; 3]),
-        "selfie_multiclass" => ("mediapipe_selfie_multiclass", 256, true, [0.; 3], [1.; 3]),
+        "face_detect" => (
+            "yunet",
+            Some(YUNET_INPUT),
+            640,
+            false,
+            [0.; 3],
+            [1. / 255.; 3],
+        ),
+        "face_landmarks" => (
+            "mediapipe_face_landmarker",
+            None,
+            256,
+            true,
+            [0.; 3],
+            [1.; 3],
+        ),
+        "selfie_multiclass" => (
+            "mediapipe_selfie_multiclass",
+            Some(SELFIE_INPUT),
+            256,
+            true,
+            [0.; 3],
+            [1.; 3],
+        ),
         _ => return Err(format!("unknown texture role {role}")),
     };
     if spec.kind != kind
@@ -113,6 +136,26 @@ fn check_preprocessing(role: &str, spec: &ModelRoleSpec) -> Result<(), String> {
     if spec.mean.unwrap_or(mean) != mean || spec.std.unwrap_or(std) != std {
         return Err(format!(
             "{role}: Portable texture requires mean {mean:?} and std {std:?}"
+        ));
+    }
+    let [input] = graph.inputs.as_slice() else {
+        return Err(format!("{role}: expected one input"));
+    };
+    if let Some(name) = input_name {
+        if input.name != name {
+            return Err(format!(
+                "{role}: adapter requires input '{name}', graph exposes '{}'",
+                input.name
+            ));
+        }
+    }
+    if matches!(input.shape.first(), Some(ShapeDim::Value(n)) if *n != 1) {
+        return Err(format!("{role}: adapter requires batch size 1"));
+    }
+    // run_f32 supplies and extracts ONNX FLOAT tensors, including side outputs.
+    if input.elem_type != 1 || graph.outputs.iter().any(|o| o.elem_type != 1) {
+        return Err(format!(
+            "{role}: adapter requires float32 inputs and outputs"
         ));
     }
     Ok(())
@@ -727,7 +770,7 @@ pub(crate) fn verify_role(
     let graph = read_onnx_graph(BufReader::new(file), size)?;
     let contract = check_role_contract(spec, &graph)?;
     if CORE_STYLES_ROLES.contains(&role) {
-        check_preprocessing(role, spec)?;
+        check_styles_adapter(role, spec, &graph)?;
     }
 
     Ok(VerifiedModelFile {
@@ -1097,6 +1140,45 @@ mod tests {
             output_names: Vec::new(),
             note: None,
         }
+    }
+
+    #[test]
+    fn matching_manifest_cannot_override_modnet_adapter_contract() {
+        let mut spec = base_spec("person.onnx", "Apache-2.0", "");
+        spec.kind = "modnet".into();
+        spec.input_height = Some(512);
+        spec.input_width = Some(512);
+        spec.input_name = Some("image".into());
+        let tensor = |name: &str, channels| TensorInfo {
+            name: name.into(),
+            elem_type: 1,
+            shape: vec![
+                ShapeDim::Param("batch".into()),
+                ShapeDim::Value(channels),
+                ShapeDim::Param("height".into()),
+                ShapeDim::Param("width".into()),
+            ],
+        };
+        let mut graph = OnnxGraph {
+            inputs: vec![tensor("image", 3)],
+            outputs: vec![tensor("output", 1)],
+        };
+        check_role_contract(&spec, &graph).unwrap();
+        assert!(check_styles_adapter("person", &spec, &graph)
+            .unwrap_err()
+            .contains("requires input 'input'"));
+        graph.inputs[0].name = "input".into();
+        spec.input_name = None;
+        check_styles_adapter("person", &spec, &graph).unwrap();
+        graph.inputs[0].shape[0] = ShapeDim::Value(2);
+        assert!(check_styles_adapter("person", &spec, &graph)
+            .unwrap_err()
+            .contains("batch"));
+        graph.inputs[0].shape[0] = ShapeDim::Value(1);
+        graph.outputs[0].elem_type = 10;
+        assert!(check_styles_adapter("person", &spec, &graph)
+            .unwrap_err()
+            .contains("float32"));
     }
 
     fn write_manifest(dir: &Path, profile: &str, roles: BTreeMap<&str, ModelRoleSpec>) {

@@ -1,7 +1,7 @@
 //! Diagnostics for the local model inventory. Listing reads only models.json.
-use crate::portable_infer::run_yunet_detection;
 use crate::portable_models::{read_manifest, verify_role, CORE_STYLES_ROLES};
 use crate::PortableRuntime;
+use crate::{portable_infer, portable_texture};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -86,11 +86,27 @@ pub(crate) fn report(
                 .load_session(decoder)
                 .map_err(|e| format!("{role} decoder: {e}"))?;
         }
-        if role == "face_detect" && file.spec.kind == "yunet" {
-            run_yunet_detection(&session, &[0; 16 * 16 * 3], 16, 16)
-                .map_err(|e| format!("{role}: {e}"))?;
-            yunet = true;
+        // Exercise the actual conversion adapters, including dynamic outputs.
+        // A blank detector result must not skip the landmark model.
+        let rgb = &[0; 16 * 16 * 3];
+        match role.as_str() {
+            "person" => portable_infer::run_modnet_portrait(&session, rgb, 16, 16).map(drop),
+            "sky" => portable_infer::run_sky_segmentation(&session, rgb, 16, 16).map(drop),
+            "face_detect" => {
+                yunet = true;
+                portable_infer::run_yunet_detection(&session, rgb, 16, 16).map(drop)
+            }
+            "selfie_multiclass" => {
+                portable_infer::run_selfie_multiclass(&session, rgb, 16, 16).map(drop)
+            }
+            "face_landmarks" => {
+                portable_texture::run_face_landmarks(&session, vec![0.; 256 * 256 * 3])
+                    .map_err(|e| format!("{role}: {e}"))?;
+                Ok(())
+            }
+            _ => Ok(()),
         }
+        .map_err(|e| format!("{role}: {e}"))?;
         loaded.push(file.role);
     }
     Ok(json!({
