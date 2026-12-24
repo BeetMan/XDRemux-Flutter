@@ -535,8 +535,8 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
             step: 3,
             title: t('在 iPhone 上编辑', 'Edit on iPhone'),
             description: Platform.isIOS
-                ? t('生成编辑副本后分享至 Apple 照片或“文件”，在 iPhone 上完成调整并回传。', 'After generating the edit copy, share it to Apple Photos or Files, finish adjustments on iPhone and return it.')
-                : t('把上一步生成的文件传到 iPhone，在 Apple 照片中完成调整并导出/回传。', 'Transfer the file from the previous step to iPhone, finish adjustments in Apple Photos and export/return it.'),
+                ? t('将副本分享至「照片」或「文件」，编辑后导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。', 'Share the copy to Photos or Files, then edit and export as HEIC. Keep the original framing and size to reuse its HDR gain map.')
+                : t('将副本传到 iPhone，在「照片」中编辑并导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。', 'Edit the copy in Photos on your iPhone and export it as HEIC. Keep the original framing and size to reuse its HDR gain map.'),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

@@ -101,6 +101,67 @@ fn decode_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
     (w, h, img.to_rgba8())
 }
 
+#[test]
+fn writeback_checks_the_displayed_grid_not_the_tile_or_auxiliary_size() {
+    use isobmff_write::graph_fixture::{image, make_graph_heic_with_properties};
+    let grid = |width, height, turns| {
+        let mut primary = image("grid", 0, false, vec![]);
+        primary.payload = isobmff::make_grid_box(512, 512, 2, 2, width, height)[8..].to_vec();
+        primary.assocs.push((4, true));
+        make_graph_heic_with_properties(&[primary], &isobmff::make_irot_box(turns))
+    };
+    let donor = grid(900, 720, 0);
+    watermark_codec::check_gain_map_frame(&donor, &grid(720, 900, 1)).unwrap();
+    for cropped in [grid(880, 720, 0), grid(900, 700, 0), grid(900, 720, 1)] {
+        let error = watermark_codec::check_gain_map_frame(&donor, &cropped).unwrap_err();
+        assert!(error.contains("dimensions differ"), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "requires private writeback fixtures via XDREMUX_WRITEBACK_FIXTURE_DIR"]
+fn writeback_cropped_return_cannot_reuse_the_original_gain_map() {
+    let root = PathBuf::from(std::env::var("XDREMUX_WRITEBACK_FIXTURE_DIR").unwrap());
+    let out = root.join("rust-test-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let donor = root.join("wm/donor.heic");
+    let (width, height, rgba) = decode_rgba(&root.join("wm/returned.heic"));
+    let rgb: Vec<u8> = rgba
+        .chunks_exact(width as usize * 4)
+        .flat_map(|row| row[128 * 4..].chunks_exact(4))
+        .flat_map(|px| px[..3].iter().copied())
+        .collect();
+    drop(rgba);
+    let cropped = container_build::build_heic_grid(&rgb, width - 128, height)
+        .unwrap()
+        .data;
+    drop(rgb);
+    let image = heif_oxide::decode_bytes(&cropped).unwrap();
+    assert_eq!((image.width, image.height), (width - 128, height));
+    drop(image);
+    let returned = out.join("cropped.heic");
+    let target = out.join("cropped-final.heic");
+    std::fs::write(&returned, &cropped).unwrap();
+    std::fs::write(&target, b"KEEP").unwrap();
+    for mode in [1, 0] {
+        for restore in [0, 1] {
+            let report = call_writeback(Some(&donor), &returned, &target, mode, restore);
+            assert_eq!(report["success"], false, "{report}");
+            assert!(
+                report["errorMessage"]
+                    .as_str()
+                    .unwrap()
+                    .contains("dimensions differ"),
+                "{report}"
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"KEEP");
+        }
+    }
+    let report = call_writeback(None, &returned, &target, 0, 0);
+    assert_eq!(report["success"], true, "{report}");
+    assert_eq!(std::fs::read(&target).unwrap(), cropped);
+}
+
 /// Real-sample matrix, opt-in:
 /// `XDREMUX_WRITEBACK_FIXTURE_DIR` points to a directory containing
 /// `wm/{donor,returned}.heic`, `nowm/{donor,returned}.heic` and

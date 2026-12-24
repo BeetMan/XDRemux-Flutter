@@ -1182,6 +1182,9 @@ fn xdremux_writeback_returned_photo_impl(
                 .filter(|bytes| !bytes.is_empty())
                 .ok_or("donor photo has no UHDR gain-map payload (LHDR writeback unsupported)")?;
 
+            // Both modes reuse the spatial gain map even when restoration is off.
+            watermark_codec::check_gain_map_frame(&donor, &output)?;
+
             // Both outputs use the edited primary and the donor's ISO/UHDR
             // graph. Restore the canvas before replacing the old gain map.
             if should_restore_raster_watermark(

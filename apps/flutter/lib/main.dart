@@ -7797,8 +7797,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         title: Text(_t('一帧影像，动用两台手机', 'One Frame, Two Phones')),
                         subtitle: Text(
                           _t(
-                            '用 OPPO 原始照片提供兼容信息，再用 iPhone/Apple 照片完成编辑和回传。',
-                            'Use the OPPO original for compatibility metadata, then edit and return it through iPhone/Apple Photos.',
+                            '在 iPhone「照片」中编辑并回传 HEIC。使用 OPPO 原片 HDR 时请勿裁剪或缩放。',
+                            'Edit in Photos on iPhone and return the HEIC. Keep the original framing and size to reuse the OPPO HDR gain map.',
                           ),
                         ),
                         children: [

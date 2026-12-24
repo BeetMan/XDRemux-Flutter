@@ -47,7 +47,7 @@ struct RoundTripView: View {
                     }
 
                     StepCard(step: 3, title: "在 iPhone 上编辑",
-                             description: "把上一步的文件传到 iPhone，在 Apple 照片中调整后导出（保留 HEIC）并选回这里。macOS 可直接从 Apple 照片拖到此窗口。",
+                             description: "在 iPhone「照片」中编辑副本并导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。Mac 上可从「照片」直接拖入回传文件。",
                              fileName: model.returned?.lastPathComponent) {
                         Button("选择 iPhone 回传照片…") {
                             importing = .returned

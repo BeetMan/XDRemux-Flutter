@@ -2626,18 +2626,18 @@
         }
       }
     },
-    "把上一步的文件传到 iPhone，在 Apple 照片中调整后导出（保留 HEIC）并选回这里。macOS 可直接从 Apple 照片拖到此窗口。": {
+    "在 iPhone「照片」中编辑副本并导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。Mac 上可从「照片」直接拖入回传文件。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Move the file from the previous step to an iPhone, adjust it in Apple Photos, export it as HEIC and pick it here. On a Mac you can drag it straight from Apple Photos into this window."
+            "value": "Edit the copy in Photos on your iPhone and export it as HEIC. Keep the original framing and size to reuse its HDR gain map. On Mac, drag the export here from Photos."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "把上一步的文件传到 iPhone，在 Apple 照片中调整后导出（保留 HEIC）并选回这里。macOS 可直接从 Apple 照片拖到此窗口。"
+            "value": "在 iPhone「照片」中编辑副本并导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。Mac 上可从「照片」直接拖入回传文件。"
           }
         }
       }

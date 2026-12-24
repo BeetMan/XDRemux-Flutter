@@ -586,6 +586,40 @@ pub fn restore_visible_watermark(donor: &[u8], returned: &[u8]) -> Result<Vec<u8
     Ok(output)
 }
 
+/// Dimensions in the displayed frame, without decoding the raster. A grid's
+/// output can be smaller than its tiled canvas or a tile's ispe.
+fn writeback_dimensions(data: &[u8]) -> Result<(u32, u32), String> {
+    let meta = isobmff::parse_source_meta(data)?;
+    let id = meta.primary_id;
+    let primary = meta
+        .items
+        .iter()
+        .find(|item| item.item_id == id)
+        .ok_or("writeback primary image is missing")?;
+    let (w, h) = if primary.itype == "grid" {
+        let payload = crate::iso_validate::read_item_payload(data, &meta, id)?;
+        let (_, _, w, h) = crate::iso_validate::parse_grid_payload(&payload)?;
+        (w, h)
+    } else {
+        isobmff::primary_image_dimensions(&meta)
+            .ok_or("writeback primary dimensions are missing")?
+    };
+    let chain = crate::heif_item_decode::item_transform_chain(&meta, id)
+        .map_err(|_| "unsupported crop or orientation for HDR writeback")?;
+    Ok(crate::heif_item_decode::transform_chain_orientation(&chain)?.output_dimensions(w, h))
+}
+
+pub(crate) fn check_gain_map_frame(donor: &[u8], returned: &[u8]) -> Result<(), String> {
+    let (dw, dh) = writeback_dimensions(donor)?;
+    let (rw, rh) = writeback_dimensions(returned)?;
+    if (dw, dh) != (rw, rh) {
+        return Err(format!(
+            "donor/returned dimensions differ: {dw}x{dh} vs {rw}x{rh}. Export the edit without cropping or resizing to reuse the original HDR gain map."
+        ));
+    }
+    Ok(())
+}
+
 /// Rebuild the returned raster while preserving its HDR auxiliary graph.
 /// The donor tail is attached by the caller; the returned primary ID and tmap
 /// graph must remain intact so HDR compatibility is not lost.
