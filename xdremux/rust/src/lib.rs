@@ -50,6 +50,7 @@ pub mod xiaomi_details;
 // separate native Rust path until the Photos conformance surface is stable.
 mod apple_note_payload;
 pub mod apple_texture;
+pub mod portable_texture;
 pub mod semantic_mattes;
 pub mod styles_attach;
 pub mod styles_bplist;

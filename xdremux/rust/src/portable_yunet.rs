@@ -1,29 +1,9 @@
-//! YuNet face detector stride-wise decoder and the 478-point face-landmark
-//! input contract for the portable (ONNX) path.
+//! YuNet emits class, objectness, box and keypoint tensors at strides 8,
+//! 16 and 32. Decode each stride before applying non-maximum suppression.
 //!
-//! Research baseline: `wt-portable-styles3/docs/research/portable-styles3-20261213.md`
-//! §3.1–3.3. The OpenCV Zoo YuNet model exposes 12 outputs (stride 8/16/32,
-//! each with `cls`, `obj`, `bbox`, `kps`); the generic first-output parser
-//! cannot build boxes. This decoder walks every stride, scores
-//! `sqrt(cls * obj)`, decodes center/offset, restores width/height by
-//! `exp`, applies IoU NMS, and decodes the five keypoints.
-//!
-//! Input conventions (verified against the research diagnostics):
-//! - Detector: fixed 640×640, NCHW `[1,3,640,640]`, **BGR** channel order
-//!   (OpenCV training convention), float32 pixel scale **0–255** (no `/255`,
-//!   no mean/std subtraction). This 0–255 convention applies **only** to this
-//!   specific `face_detection_yunet_2023mar.onnx` detector; do not apply it to
-//!   other models. The research spike recorded 0 faces on RGB input and 1 face
-//!   (confidence 0.8398) once only the detector input was swapped to BGR;
-//!   landmark crops still use the original RGB.
-//! - Landmark: 478-point Face Mesh V2, **NHWC** `[N,256,256,3]`, RGB,
-//!   0–255. The 2023mar ONNX audit confirms this contract; upstream's example
-//!   manifest declared 192×192 without `nhwc`, which fails on shape mismatch
-//!   once detection actually reaches the landmark model.
-//!
-//! Coordinates: all boxes and keypoints are normalized `0..=1`, top-left
-//! origin, x horizontal, y vertical, in the display-oriented raster handed to
-//! the detector (the caller orients EXIF rotation before inference).
+//! The detector takes 640×640 BGR in NCHW order at 0–255. The 478-point
+//! landmark model takes 256×256 RGB crops in NHWC order at 0–1.
+//! Boxes and keypoints are normalized to the upright image, top left first.
 
 use crate::portable_models::ModelRoleSpec;
 

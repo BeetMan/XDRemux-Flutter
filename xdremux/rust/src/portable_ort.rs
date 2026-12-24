@@ -233,6 +233,11 @@ impl PortableRuntime {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        self.sessions.lock().unwrap().len()
+    }
+
     /// Load (or reuse) a session for the model file.
     pub fn load_session(&self, model_path: &Path) -> Result<PortableSession, PortableInferError> {
         let env = self.environment()?;
@@ -243,32 +248,31 @@ impl PortableRuntime {
             .to_string_lossy()
             .into_owned();
 
-        {
-            let guard = self
-                .sessions
-                .lock()
-                .map_err(|e| PortableInferError::SessionRun(format!("session lock: {e}")))?;
-            if guard.contains_key(&key) {
-                return Ok(PortableSession {
-                    sessions: Arc::clone(&self.sessions),
-                    key: key.clone(),
-                });
-            }
-        }
-
-        let session = Session::builder(&env)
-            .map_err(|e| PortableInferError::SessionLoad(e.to_string()))?
-            .commit_from_file(model_path)
-            .map_err(|e| {
-                PortableInferError::SessionLoad(format!("load model {}: {e}", model_path.display()))
-            })?;
-
-        {
-            let mut guard = self
-                .sessions
-                .lock()
-                .map_err(|e| PortableInferError::SessionRun(format!("session lock: {e}")))?;
-            guard.insert(key.clone(), session);
+        // A first portrait may request several large sessions. Keep creation
+        // under the same lock as inference to avoid two copies of one model.
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|e| PortableInferError::SessionRun(format!("session lock: {e}")))?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = sessions.entry(key.clone()) {
+            // The models run serially. A separate arena and retained allocation
+            // pattern per model otherwise hold several workspaces between photos.
+            let session = Session::builder(&env)
+                .map_err(|e| PortableInferError::SessionLoad(e.to_string()))?
+                .with_execution_providers([ort::ep::CPU::default()
+                    .with_arena_allocator(false)
+                    .build()])
+                .map_err(|e| PortableInferError::SessionLoad(e.to_string()))?
+                .with_memory_pattern(false)
+                .map_err(|e| PortableInferError::SessionLoad(e.to_string()))?
+                .commit_from_file(model_path)
+                .map_err(|e| {
+                    PortableInferError::SessionLoad(format!(
+                        "load model {}: {e}",
+                        model_path.display()
+                    ))
+                })?;
+            slot.insert(session);
         }
 
         Ok(PortableSession {

@@ -864,7 +864,7 @@ fn extract_skin_carrier(codec_heic: &[u8]) -> Result<ExtractedCarrier, String> {
     })
 }
 
-fn find_existing_aux_by_uri(meta: &isobmff::ParsedMeta, uri: &str) -> Option<u32> {
+pub(crate) fn find_existing_aux_by_uri(meta: &isobmff::ParsedMeta, uri: &str) -> Option<u32> {
     for item in &meta.items {
         if let Some(ipma) = meta.ipma_entries.iter().find(|e| e.item_id == item.item_id) {
             for &(idx, _) in &ipma.associations {
@@ -1309,6 +1309,342 @@ pub(crate) fn inspect_existing_styles3_state(data: &[u8]) -> Result<ExistingStyl
     }
 }
 
+/// Explicit redo replaces only the texture graph. The source file, HDR,
+/// Styles 2 and independent portrait resources stay untouched.
+pub(crate) fn texture_base_for_redo(
+    data: &[u8],
+    meta: &isobmff::ParsedMeta,
+) -> Result<Option<(Vec<u8>, Option<u64>)>, String> {
+    let mut remove = match inspect_existing_styles3_state(data)? {
+        ExistingStyles3State::Absent => return Ok(None),
+        ExistingStyles3State::InvalidPartial(reason) => return Err(reason),
+        ExistingStyles3State::StandardPlaceholders { item_ids, .. } => item_ids,
+        ExistingStyles3State::CompleteNonPlaceholder => {
+            crate::verify_photographic_styles_strict(data, 3)?;
+            let mut ids: HashSet<_> = collect_texture_style_items(meta).into_iter().collect();
+            for (id, _, uri) in collect_semantic_aux_items(meta) {
+                if uri == PERSON_INSTANCES_URI
+                    || crate::semantic_mattes::SEMANTIC_MATTE_URNS.contains(&uri.as_str())
+                {
+                    ids.insert(id);
+                }
+            }
+            ids
+        }
+    };
+    let seed = collect_texture_style_items(meta).first().and_then(|&id| {
+        let bytes = iso_validate::read_item_payload(data, meta, id).ok()?;
+        crate::styles_bplist::read_dict(&bytes)
+            .ok()?
+            .into_iter()
+            .find_map(|(k, v)| match (k.as_str(), v) {
+                ("FilmGrainSeed", PlistValue::Int(seed)) => Some(seed),
+                _ => None,
+            })
+    });
+    let hair = find_existing_aux_by_uri(meta, HAIR_MATTE_URI);
+    // Remove fsinc references and private tiles of the replaced items, never
+    // shared tiles or a metadata item also describing an unrelated resource.
+    for r in &meta.refs {
+        if r.rtype == "cdsc"
+            && r.to.iter().any(|id| remove.contains(id))
+            && r.to
+                .iter()
+                .all(|id| remove.contains(id) || Some(*id) == hair)
+            && meta
+                .items
+                .iter()
+                .any(|i| i.item_id == r.from && i.itype == "mime")
+        {
+            let xmp = iso_validate::read_item_payload(data, meta, r.from)?;
+            if has_subslice(&xmp, b"fsincMattes")
+                || has_subslice(&xmp, b"http://ns.apple.com/fsinc/1.0/")
+            {
+                // Only discard a hair matte produced as part of this texture set.
+                remove.extend(&r.to);
+                remove.insert(r.from);
+            }
+        }
+    }
+    let tiles: Vec<_> = meta
+        .refs
+        .iter()
+        .filter(|r| r.rtype == "dimg" && remove.contains(&r.from))
+        .flat_map(|r| r.to.iter().copied())
+        .filter(|id| {
+            !meta
+                .refs
+                .iter()
+                .any(|r| !remove.contains(&r.from) && r.to.contains(id))
+        })
+        .collect();
+    remove.extend(tiles);
+    Ok(Some((strip_items_for_texture_redo(data, &remove)?, seed)))
+}
+
+/// Strip replaced texture items in the texture redo path and compact the old
+/// `mdat` payload so bytes owned exclusively by removed items (and stale
+/// unreferenced payload ranges left by earlier appends) are not carried
+/// forward. `strip_items_from_heif` used by other pipelines is left unchanged.
+pub(crate) fn strip_items_for_texture_redo(
+    data: &[u8],
+    remove_ids: &HashSet<u32>,
+) -> Result<Vec<u8>, String> {
+    if remove_ids.is_empty() {
+        return Ok(data.to_vec());
+    }
+    if let Some(out) = strip_items_reclaim_mdat(data, remove_ids)? {
+        return Ok(out);
+    }
+    strip_items_from_heif(data, remove_ids)
+}
+
+/// Returns `Ok(None)` when the file layout is outside the recognizable
+/// single-`mdat`-after-`meta` layout (caller then falls back to non-reclaiming
+/// stripping). Kept item payloads and shared extents are preserved verbatim.
+fn strip_items_reclaim_mdat(
+    data: &[u8],
+    remove_ids: &HashSet<u32>,
+) -> Result<Option<Vec<u8>>, String> {
+    let top = parse_boxes(data, 0, data.len());
+    if top.iter().any(|b| b.data_end > data.len()) {
+        return Ok(None);
+    }
+    let mdat_boxes: Vec<&isobmff::BoxHeader> = top.iter().filter(|b| b.btype == *b"mdat").collect();
+    if mdat_boxes.len() != 1 {
+        return Ok(None);
+    }
+    let mdat_box = mdat_boxes[0];
+    let Some(meta_box) = top.iter().find(|b| b.btype == *b"meta") else {
+        return Ok(None);
+    };
+    if meta_box.data_end > mdat_box.box_start || mdat_box.data_start - mdat_box.box_start != 8 {
+        return Ok(None);
+    }
+
+    let parsed = isobmff::parse_source_meta(data)?;
+    let kept_items: Vec<&isobmff::ItemInfo> = parsed
+        .items
+        .iter()
+        .filter(|i| !remove_ids.contains(&i.item_id))
+        .collect();
+    if kept_items.is_empty() {
+        return Ok(None);
+    }
+    let max_item_id = kept_items.iter().map(|i| i.item_id).max().unwrap_or(0);
+    let iprp_box = build_iprp_for_items(&parsed, |id| !remove_ids.contains(&id), &[]);
+    let infe_boxes: Vec<Vec<u8>> = kept_items.iter().map(|i| i.raw_infe.clone()).collect();
+    let iinf_ver = parsed
+        .iinf_version
+        .max(if infe_boxes.len() > u16::MAX as usize {
+            1
+        } else {
+            0
+        });
+    let iinf_box = isobmff::make_iinf_box(iinf_ver, &infe_boxes);
+
+    let kept_irefs: Vec<IrefEntry> = parsed
+        .refs
+        .iter()
+        .filter(|r| !remove_ids.contains(&r.from))
+        .filter_map(|r| {
+            let to: Vec<u32> =
+                r.to.iter()
+                    .copied()
+                    .filter(|id| !remove_ids.contains(id))
+                    .collect();
+            if to.is_empty() {
+                None
+            } else {
+                Some(IrefEntry {
+                    rtype: r.rtype.clone(),
+                    from: r.from,
+                    to,
+                })
+            }
+        })
+        .collect();
+    let orig_iref_ver = parse_boxes(data, meta_box.data_start + 4, meta_box.data_end)
+        .into_iter()
+        .find(|b| &b.btype == b"iref")
+        .map(|b| data[b.data_start])
+        .unwrap_or(0);
+    let iref_ver = orig_iref_ver.max(if max_item_id > u16::MAX as u32 { 1 } else { 0 });
+    let iref_box = make_iref_full_box(iref_ver, &kept_irefs);
+    let preserved = extract_preserved_meta_children(data, meta_box);
+    if preserved.pitm.is_empty() {
+        return Ok(None);
+    }
+
+    // Collect file-offset mdat extents of kept items and verify all other
+    // file-offset extents lie inside non-meta, non-mdat boxes.
+    let (ms0, me0) = (mdat_box.data_start as u64, mdat_box.data_end as u64);
+    let mut intervals: Vec<(u64, u64)> = Vec::new();
+    for ent in &parsed.iloc_entries {
+        if remove_ids.contains(&ent.item_id)
+            || ent.construction_method != 0
+            || ent.data_reference_index != 0
+        {
+            continue;
+        }
+        for &(off, len) in &ent.extents {
+            if len == 0 || off.checked_add(len).is_none() || off + len > data.len() as u64 {
+                return Ok(None);
+            }
+            if off >= ms0 && off + len <= me0 {
+                intervals.push((off, off + len));
+            } else {
+                let in_plain_box = top.iter().any(|b| {
+                    &b.btype != b"meta"
+                        && &b.btype != b"mdat"
+                        && (b.box_start as u64) <= off
+                        && (off + len) <= b.data_end as u64
+                });
+                if !in_plain_box {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    if intervals.is_empty() {
+        return Ok(None);
+    }
+    intervals.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(intervals.len());
+    for (s, e) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+
+    let mut new_mdat_payload = Vec::new();
+    let mut merged_rel: Vec<(u64, u64, u64)> = Vec::with_capacity(merged.len());
+    for (s, e) in &merged {
+        let rel = new_mdat_payload.len() as u64;
+        new_mdat_payload.extend_from_slice(&data[*s as usize..*e as usize]);
+        merged_rel.push((*s, *e, rel));
+    }
+    let new_mdat_box_size = 8 + new_mdat_payload.len();
+    if new_mdat_box_size >= u32::MAX as usize {
+        return Ok(None);
+    }
+
+    // Pass 1: dummy iloc with unmapped offsets (same byte width as final iloc).
+    let dummy_entries: Vec<IlocEntry> = parsed
+        .iloc_entries
+        .iter()
+        .filter(|ent| !remove_ids.contains(&ent.item_id))
+        .cloned()
+        .collect();
+    let dummy_iloc = make_iloc_box(&dummy_entries);
+    let new_meta_len =
+        rebuild_meta_box_with_iloc(&preserved, &iinf_box, &iref_box, &iprp_box, &dummy_iloc).len();
+
+    // Ordered mapping blocks (old_start, old_end, new_start) for every retained
+    // region of the file outside dropped mdat gaps.
+    let mut blocks: Vec<(u64, u64, u64)> = Vec::new();
+    let mut cursor_old = 0u64;
+    let mut cursor_new = 0u64;
+    for b in &top {
+        let bs = b.box_start as u64;
+        let be = b.data_end as u64;
+        if cursor_old < bs {
+            blocks.push((cursor_old, bs, cursor_new));
+            cursor_new += bs - cursor_old;
+        }
+        if &b.btype == b"meta" {
+            blocks.push((bs, be, cursor_new));
+            cursor_new += new_meta_len as u64;
+        } else if &b.btype == b"mdat" {
+            blocks.push((bs, b.data_start as u64, cursor_new));
+            cursor_new += 8;
+            for &(s, e, _) in &merged_rel {
+                blocks.push((s, e, cursor_new));
+                cursor_new += e - s;
+            }
+        } else {
+            blocks.push((bs, be, cursor_new));
+            cursor_new += be - bs;
+        }
+        cursor_old = be;
+    }
+    if cursor_old < data.len() as u64 {
+        blocks.push((cursor_old, data.len() as u64, cursor_new));
+    }
+
+    let map_extent = |off: u64, len: u64| -> Option<(u64, u64)> {
+        for &(bs, be, ns) in &blocks {
+            if bs <= off && off + len <= be {
+                let mapped = ns + (off - bs);
+                if mapped + len < u32::MAX as u64 {
+                    return Some((mapped, len));
+                }
+                return None;
+            }
+        }
+        None
+    };
+
+    let mut final_entries = Vec::with_capacity(dummy_entries.len());
+    for ent in &parsed.iloc_entries {
+        if remove_ids.contains(&ent.item_id) {
+            continue;
+        }
+        if ent.construction_method != 0 || ent.data_reference_index != 0 {
+            final_entries.push(ent.clone());
+            continue;
+        }
+        let mut extents = Vec::with_capacity(ent.extents.len());
+        for &(off, len) in &ent.extents {
+            let Some(mapped) = map_extent(off, len) else {
+                return Ok(None);
+            };
+            extents.push(mapped);
+        }
+        final_entries.push(IlocEntry {
+            item_id: ent.item_id,
+            construction_method: ent.construction_method,
+            data_reference_index: ent.data_reference_index,
+            extents,
+        });
+    }
+    let final_iloc = make_iloc_box(&final_entries);
+    if final_iloc.len() != dummy_iloc.len() {
+        return Ok(None);
+    }
+    let final_meta =
+        rebuild_meta_box_with_iloc(&preserved, &iinf_box, &iref_box, &iprp_box, &final_iloc);
+    if final_meta.len() != new_meta_len {
+        return Ok(None);
+    }
+
+    let mut out = Vec::new();
+    cursor_old = 0;
+    for b in &top {
+        if (cursor_old as usize) < b.box_start {
+            out.extend_from_slice(&data[cursor_old as usize..b.box_start]);
+        }
+        if &b.btype == b"meta" {
+            out.extend_from_slice(&final_meta);
+        } else if &b.btype == b"mdat" {
+            write_u32be(new_mdat_box_size as u32, &mut out);
+            out.extend_from_slice(b"mdat");
+            out.extend_from_slice(&new_mdat_payload);
+        } else {
+            out.extend_from_slice(&data[b.box_start..b.data_end]);
+        }
+        cursor_old = b.data_end as u64;
+    }
+    if (cursor_old as usize) < data.len() {
+        out.extend_from_slice(&data[cursor_old as usize..]);
+    }
+    Ok(Some(out))
+}
+
 pub(crate) fn strip_items_from_heif(
     data: &[u8],
     remove_ids: &HashSet<u32>,
@@ -1434,6 +1770,142 @@ pub fn assemble_texture_styles_heif(
     if has_texture_style_metadata(source) {
         return Err("assemble: source already carries Photographic Styles 3 metadata".into());
     }
+    let extract = |input: &[TextureMaskCarrier]| {
+        input
+            .iter()
+            .map(|m| {
+                Ok(EncodedMask {
+                    auxiliary_type: m.auxiliary_type.clone(),
+                    instance_reference_key: m.instance_reference_key.clone(),
+                    carrier: extract_skin_carrier(&m.codec_heic)?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()
+    };
+    assemble_encoded_masks(
+        source,
+        plist_bytes,
+        extract(part_masks)?,
+        extract(instance_masks)?,
+    )
+}
+
+/// A coded matte from a native carrier or the in-process HEVC encoder.
+pub(crate) struct EncodedMask {
+    auxiliary_type: String,
+    instance_reference_key: Option<String>,
+    carrier: ExtractedCarrier,
+}
+
+impl EncodedMask {
+    pub(crate) fn from_l8(
+        uri: &str,
+        key: Option<String>,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        let (payload, hvcc) = crate::semantic_mattes::encode_gray(pixels, width, height)?;
+        Ok(Self {
+            auxiliary_type: uri.into(),
+            instance_reference_key: key,
+            carrier: ExtractedCarrier {
+                item_type: *b"hvc1",
+                payload,
+                width,
+                height,
+                tiles: vec![],
+                props: vec![
+                    (isobmff::make_ispe_box(width, height), false),
+                    (isobmff::PIXI_MONO8_BOX.to_vec(), false),
+                    (make_box(b"hvcC", &hvcc), true),
+                ],
+            },
+        })
+    }
+
+    /// Encode multiple same-size 8-bit mattes in one HEVC encoder session.
+    ///
+    /// All masks in Portable conversion share one matte size, so running them
+    /// through a single `encode_tiles` batch avoids opening a separate encoder
+    /// session per mask and shares one `hvcC` parameter-set record.
+    pub(crate) fn from_l8_batch(
+        items: &[(String, Option<String>, Vec<u8>)],
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<Self>, String> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        if items.len() == 1 {
+            let (uri, key, pixels) = &items[0];
+            return Ok(vec![Self::from_l8(
+                uri,
+                key.clone(),
+                pixels,
+                width,
+                height,
+            )?]);
+        }
+        for (_, _, pixels) in items {
+            if pixels.len() != (width as usize) * (height as usize) {
+                return Err("matte batch: pixel buffer size does not match extent".into());
+            }
+        }
+        let refs: Vec<&[u8]> = items.iter().map(|(_, _, p)| p.as_slice()).collect();
+        let encoded = crate::hevc::encode_tiles(
+            &refs,
+            width,
+            height,
+            1,
+            false,
+            crate::hevc::HevcContent::Matte,
+        )
+        .map_err(|e| format!("matte batch HEVC encode: {e}"))?;
+        if encoded.streams.len() != items.len() {
+            return Err(format!(
+                "matte batch HEVC encode produced {} streams for {} mattes",
+                encoded.streams.len(),
+                items.len()
+            ));
+        }
+        let chroma = encoded.chroma_format_idc();
+        let hvcc = crate::hevc::extract_hvcc_config_with_chroma(&encoded.streams[0], chroma)
+            .ok_or("matte batch hvcC extraction failed")?;
+        let hvc_c_box = make_box(b"hvcC", &hvcc);
+        Ok(items
+            .iter()
+            .zip(&encoded.streams)
+            .map(|((uri, key, _), stream)| {
+                let idr = crate::hevc::drop_parameter_nals(stream);
+                let payload = crate::hevc::hevc_byte_stream_to_length_prefixed(&idr);
+                Self {
+                    auxiliary_type: uri.clone(),
+                    instance_reference_key: key.clone(),
+                    carrier: ExtractedCarrier {
+                        item_type: *b"hvc1",
+                        payload,
+                        width,
+                        height,
+                        tiles: vec![],
+                        props: vec![
+                            (isobmff::make_ispe_box(width, height), false),
+                            (isobmff::PIXI_MONO8_BOX.to_vec(), false),
+                            (hvc_c_box.clone(), true),
+                        ],
+                    },
+                }
+            })
+            .collect())
+    }
+}
+
+pub(crate) fn assemble_encoded_masks(
+    source: &[u8],
+    plist_bytes: &[u8],
+    part_masks: Vec<EncodedMask>,
+    instance_masks: Vec<EncodedMask>,
+) -> Result<Vec<u8>, String> {
     let (people_count, plist_keys) = validate_texture_plist_contract(plist_bytes)?;
     if people_count != instance_masks.len() {
         return Err(format!(
@@ -1443,7 +1915,7 @@ pub fn assemble_texture_styles_heif(
     }
 
     let mut seen_part_uris = HashSet::new();
-    for pm in part_masks {
+    for pm in &part_masks {
         if pm.instance_reference_key.is_some() {
             return Err(format!(
                 "assemble: part mask {} unexpectedly carries instance_reference_key",
@@ -1457,7 +1929,7 @@ pub fn assemble_texture_styles_heif(
             ));
         }
     }
-    let mut inst_by_key: HashMap<&str, &TextureMaskCarrier> = HashMap::new();
+    let mut inst_by_key = HashMap::new();
     for im in instance_masks {
         if im.auxiliary_type != PERSON_INSTANCES_URI {
             return Err(format!(
@@ -1471,7 +1943,7 @@ pub fn assemble_texture_styles_heif(
         if key.is_empty() || !key.is_ascii() {
             return Err(format!("assemble: invalid instance_reference_key '{key}'"));
         }
-        if inst_by_key.insert(key.as_str(), im).is_some() {
+        if inst_by_key.insert(key.clone(), im.carrier).is_some() {
             return Err(format!(
                 "assemble: duplicate instance_reference_key '{key}'"
             ));
@@ -1504,33 +1976,21 @@ pub fn assemble_texture_styles_heif(
         .ok_or("assemble: primary image missing ispe dimensions")?;
     let tmap_id = isobmff::primary_tone_map(&parsed).map(|(t, _)| t);
 
-    let primary_irot = parsed
+    // HEIF applies transforms in ipma order. Keep the same chain on all
+    // storage-aligned matte items, including mirror-before-rotate captures.
+    let mut transforms: Vec<_> = parsed
         .ipma_entries
         .iter()
         .find(|e| e.item_id == primary_id)
-        .and_then(|ip| {
-            ip.associations.iter().find_map(|&(idx, _)| {
-                parsed
-                    .props
-                    .get(idx as usize - 1)
-                    .filter(|p| &p.raw[4..8] == b"irot")
-                    .map(|p| p.raw.clone())
-            })
-        })
-        .unwrap_or_else(|| isobmff::make_irot_box(0));
-    let primary_imir = parsed
-        .ipma_entries
-        .iter()
-        .find(|e| e.item_id == primary_id)
-        .and_then(|ip| {
-            ip.associations.iter().find_map(|&(idx, _)| {
-                parsed
-                    .props
-                    .get(idx as usize - 1)
-                    .filter(|p| &p.raw[4..8] == b"imir")
-                    .map(|p| p.raw.clone())
-            })
-        });
+        .into_iter()
+        .flat_map(|ip| &ip.associations)
+        .filter_map(|&(idx, _)| parsed.props.iter().find(|p| p.index == idx))
+        .filter(|p| matches!(p.ptype.as_str(), "irot" | "imir"))
+        .map(|p| (p.raw.clone(), true))
+        .collect();
+    if transforms.is_empty() {
+        transforms.push((isobmff::make_irot_box(0), true));
+    }
 
     let targets_for_aux: Vec<u32> = match tmap_id {
         Some(t) => vec![primary_id, t],
@@ -1596,10 +2056,7 @@ pub fn assemble_texture_styles_heif(
                 out.push((pb.clone(), true));
             }
         }
-        out.push((primary_irot.clone(), true));
-        if let Some(ref imir) = primary_imir {
-            out.push((imir.clone(), true));
-        }
+        out.extend_from_slice(&transforms);
         out
     };
 
@@ -1610,7 +2067,7 @@ pub fn assemble_texture_styles_heif(
         {
             continue;
         }
-        let carrier = extract_skin_carrier(&pm.codec_heic)?;
+        let carrier = pm.carrier;
         verify_aspect_orientation_parity(
             primary_dims,
             (carrier.width, carrier.height),
@@ -1684,8 +2141,7 @@ pub fn assemble_texture_styles_heif(
     }
 
     for key in &plist_keys {
-        let im = inst_by_key[key.as_str()];
-        let carrier = extract_skin_carrier(&im.codec_heic)?;
+        let carrier = inst_by_key.remove(key).ok_or("missing instance carrier")?;
         verify_aspect_orientation_parity(
             primary_dims,
             (carrier.width, carrier.height),
@@ -2187,6 +2643,45 @@ pub fn apply_styles3_texture_with_contour_and_cancel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn batch_matte_encode_matches_single_session_shared_hvcc() {
+        let (w, h) = (64u32, 48u32);
+        let mk = |k: u8| -> Vec<u8> {
+            (0..(w * h) as usize)
+                .map(|i| ((i / (k as usize + 3)) % 255) as u8)
+                .collect()
+        };
+        let items = vec![
+            ("uri.part.0".to_string(), None, mk(1)),
+            ("uri.part.1".to_string(), None, mk(7)),
+            (
+                "uri.inst".to_string(),
+                Some("DerivedVisionInstance1".into()),
+                mk(19),
+            ),
+        ];
+        let batch = EncodedMask::from_l8_batch(&items, w, h).unwrap();
+        assert_eq!(batch.len(), 3);
+        for (b, (uri, key, _)) in batch.iter().zip(&items) {
+            assert_eq!(b.auxiliary_type, uri.as_str());
+            assert_eq!(&b.instance_reference_key, key);
+            assert_eq!((b.carrier.width, b.carrier.height), (w, h));
+            assert!(!b.carrier.payload.is_empty());
+        }
+        let hvcc = |m: &EncodedMask| -> Vec<u8> {
+            m.carrier
+                .props
+                .iter()
+                .find(|(p, _)| p.iter().skip(4).take(4).eq(b"hvcC"))
+                .unwrap()
+                .0
+                .clone()
+        };
+        assert_eq!(hvcc(&batch[0]), hvcc(&batch[1]));
+        assert_eq!(hvcc(&batch[1]), hvcc(&batch[2]));
+        assert_ne!(batch[0].carrier.payload, batch[1].carrier.payload);
+    }
+
     use super::*;
 
     #[test]
@@ -2255,5 +2750,418 @@ mod tests {
         assert!(verify_aspect_orientation_parity((4032, 3024), (1024, 768), "skin").is_ok());
         assert!(verify_aspect_orientation_parity((4032, 3024), (768, 1024), "skin").is_err());
         assert!(verify_aspect_orientation_parity((1000, 1000), (768, 1024), "skin").is_ok());
+    }
+
+    struct SyntheticItem {
+        id: u32,
+        itype: [u8; 4],
+        cm: u16,
+        exts: Vec<(u64, u64)>,
+    }
+
+    fn build_synthetic_heif(
+        items: &[SyntheticItem],
+        mdat_payload: &[u8],
+        idat_bytes: &[u8],
+        primary_id: u16,
+        refs: &[IrefEntry],
+        trailing_box: &[u8],
+        mdat_first: bool,
+    ) -> Vec<u8> {
+        let ftyp = make_box(b"ftyp", b"heic\0\0\0\0mif1heic");
+        let pitm = make_box(
+            b"pitm",
+            &[0, 0, 0, 0, (primary_id >> 8) as u8, primary_id as u8],
+        );
+        let ispe = isobmff::make_ispe_box(64, 64);
+        let mut ipco = ispe.clone();
+        ipco.extend_from_slice(&isobmff::make_ispe_box(16, 16));
+        let ipma_entries: Vec<IpmaEntry> = items
+            .iter()
+            .map(|it| IpmaEntry {
+                item_id: it.id,
+                associations: vec![(1, true)],
+            })
+            .collect();
+        let iprp = make_box(
+            b"iprp",
+            &[
+                make_box(b"ipco", &ipco),
+                make_box(b"ipma", &isobmff::make_ipma_payload(0, ipma_entries.iter())),
+            ]
+            .concat(),
+        );
+        let infes: Vec<Vec<u8>> = items
+            .iter()
+            .map(|it| make_infe_box_full(it.id, &it.itype, 0, "", "", false))
+            .collect();
+        let iinf = isobmff::make_iinf_box(0, &infes);
+        let iref = make_iref_full_box(0, refs);
+        let mut idat = Vec::new();
+        if !idat_bytes.is_empty() {
+            idat = make_box(b"idat", idat_bytes);
+        }
+
+        let build_meta = |iloc_bytes: &[u8]| {
+            let mut inner = vec![0u8; 4]; // meta version/flags
+            inner.extend_from_slice(&pitm);
+            inner.extend_from_slice(&iinf);
+            inner.extend_from_slice(&iref);
+            inner.extend_from_slice(&iprp);
+            inner.extend_from_slice(&idat);
+            inner.extend_from_slice(iloc_bytes);
+            make_box(b"meta", &inner)
+        };
+
+        // Build once with placeholder offsets of identical byte width to find mdat start.
+        let dummy_ilocs: Vec<IlocEntry> = items
+            .iter()
+            .map(|it| IlocEntry {
+                item_id: it.id,
+                construction_method: it.cm,
+                data_reference_index: 0,
+                extents: it.exts.clone(),
+            })
+            .collect();
+        let meta0 = build_meta(&make_iloc_box(&dummy_ilocs));
+        let trailing = if trailing_box.is_empty() {
+            Vec::new()
+        } else {
+            make_box(b"free", trailing_box)
+        };
+        let mdat_hdr_len = 8usize;
+        let meta_pos = if mdat_first {
+            ftyp.len() + 8 + mdat_payload.len()
+        } else {
+            ftyp.len()
+        };
+        let mdat_data_start = if mdat_first {
+            ftyp.len() + mdat_hdr_len
+        } else {
+            meta_pos + meta0.len() + mdat_hdr_len
+        };
+        let mdat_box = make_box(b"mdat", mdat_payload);
+
+        let real_ilocs: Vec<IlocEntry> = items
+            .iter()
+            .map(|it| IlocEntry {
+                item_id: it.id,
+                construction_method: it.cm,
+                data_reference_index: 0,
+                extents: it
+                    .exts
+                    .iter()
+                    .map(|&(off, len)| {
+                        let abs = if it.cm == 1 {
+                            off
+                        } else {
+                            mdat_data_start as u64 + off
+                        };
+                        (abs, len)
+                    })
+                    .collect(),
+            })
+            .collect();
+        let meta1 = build_meta(&make_iloc_box(&real_ilocs));
+        assert_eq!(
+            meta1.len(),
+            meta0.len(),
+            "iloc width must be value-independent"
+        );
+
+        let mut out = ftyp;
+        if mdat_first {
+            out.extend_from_slice(&mdat_box);
+            out.extend_from_slice(&meta1);
+        } else {
+            out.extend_from_slice(&meta1);
+            out.extend_from_slice(&mdat_box);
+        }
+        out.extend_from_slice(&trailing);
+        out
+    }
+
+    #[test]
+    fn texture_redo_reclaims_exclusive_mdat_and_preserves_shared_and_kept() {
+        let mut mdat = Vec::new();
+        mdat.extend(std::iter::repeat(0xA1u8).take(100)); // 0..100 primary
+        mdat.extend(std::iter::repeat(0xB2u8).take(20)); // 100..120 removed exclusive
+        mdat.extend(std::iter::repeat(0xB5u8).take(60)); // 120..180 shared with kept item 5
+        mdat.extend(std::iter::repeat(0xB2u8).take(70)); // 180..250 removed exclusive
+        mdat.extend(std::iter::repeat(0xC3u8).take(100)); // 250..350 removed matte
+        mdat.extend(std::iter::repeat(0xD4u8).take(50)); // 350..400 hair matte (kept)
+        mdat.extend(std::iter::repeat(0xE5u8).take(40)); // 400..440 fully shared by kept 6 and removed 7
+        mdat.extend(std::iter::repeat(0xEEu8).take(30)); // 440..470 unreferenced stale bytes
+
+        let idat_bytes = b"idat-payload-xyz".to_vec();
+        let items = vec![
+            SyntheticItem {
+                id: 1,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(0, 100)],
+            },
+            SyntheticItem {
+                id: 2,
+                itype: *b"uri ",
+                cm: 0,
+                exts: vec![(100, 150)],
+            },
+            SyntheticItem {
+                id: 3,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(250, 100)],
+            },
+            SyntheticItem {
+                id: 4,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(350, 50)],
+            },
+            SyntheticItem {
+                id: 5,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(120, 60), (10, 10)],
+            },
+            SyntheticItem {
+                id: 6,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(400, 40)],
+            },
+            SyntheticItem {
+                id: 7,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(400, 40)],
+            },
+            SyntheticItem {
+                id: 8,
+                itype: *b"uri ",
+                cm: 1,
+                exts: vec![(2, 10)],
+            },
+        ];
+        let refs = vec![
+            IrefEntry {
+                rtype: "cdsc".into(),
+                from: 2,
+                to: vec![1],
+            },
+            IrefEntry {
+                rtype: "auxl".into(),
+                from: 3,
+                to: vec![1],
+            },
+            IrefEntry {
+                rtype: "auxl".into(),
+                from: 4,
+                to: vec![1],
+            },
+            IrefEntry {
+                rtype: "cdsc".into(),
+                from: 5,
+                to: vec![1, 2],
+            },
+            IrefEntry {
+                rtype: "dimg".into(),
+                from: 7,
+                to: vec![6],
+            },
+        ];
+        let src = build_synthetic_heif(&items, &mdat, &idat_bytes, 1, &refs, b"trail", false);
+        let orig_meta = isobmff::parse_source_meta(&src).unwrap();
+        let mut expected_kept = HashMap::new();
+        for it in items.iter().filter(|i| ![2u32, 3, 7].contains(&i.id)) {
+            expected_kept.insert(
+                it.id,
+                iso_validate::read_item_payload(&src, &orig_meta, it.id).unwrap(),
+            );
+        }
+
+        let remove: HashSet<u32> = [2u32, 3, 7].into_iter().collect();
+        let out = strip_items_for_texture_redo(&src, &remove).unwrap();
+        let out_meta = isobmff::parse_source_meta(&out).unwrap();
+        assert!(out.len() < src.len());
+        // Reclaimed: [100..120) 20B + [180..250) 70B + [250..350) 100B + 30B stale = 220B
+        // (60B at [120..180) shared by kept item 5 and 40B at [400..440) shared by kept item 6 stay).
+        let out_mdat_hdr = parse_boxes(&out, 0, out.len())
+            .into_iter()
+            .find(|b| b.btype == *b"mdat")
+            .unwrap();
+        let src_mdat_hdr = parse_boxes(&src, 0, src.len())
+            .into_iter()
+            .find(|b| b.btype == *b"mdat")
+            .unwrap();
+        assert_eq!(
+            (src_mdat_hdr.data_end - src_mdat_hdr.data_start)
+                - (out_mdat_hdr.data_end - out_mdat_hdr.data_start),
+            220,
+            "only unreferenced/removed-exclusive mdat bytes are reclaimed"
+        );
+        for id in [1u32, 4, 5, 6, 8] {
+            let got = iso_validate::read_item_payload(&out, &out_meta, id).unwrap();
+            assert_eq!(got, expected_kept[&id], "kept item {id} payload changed");
+        }
+        assert!(!out_meta.items.iter().any(|i| remove.contains(&i.item_id)));
+        assert!(!out_meta
+            .iloc_entries
+            .iter()
+            .any(|e| remove.contains(&e.item_id)));
+        assert!(!out_meta
+            .ipma_entries
+            .iter()
+            .any(|e| remove.contains(&e.item_id)));
+        assert!(out_meta
+            .refs
+            .iter()
+            .all(|r| { !remove.contains(&r.from) && r.to.iter().all(|id| !remove.contains(id)) }));
+        // Kept refs survive: auxl 4->1 and cdsc 5->1.
+        assert!(out_meta
+            .refs
+            .iter()
+            .any(|r| r.rtype == "auxl" && r.from == 4 && r.to == vec![1]));
+        assert!(out_meta
+            .refs
+            .iter()
+            .any(|r| r.rtype == "cdsc" && r.from == 5 && r.to == vec![1]));
+
+        // Physically confirm removed unique markers and stale bytes are gone from mdat.
+        let out_mdat = parse_boxes(&out, 0, out.len())
+            .into_iter()
+            .find(|b| b.btype == *b"mdat")
+            .unwrap();
+        let out_payload = &out[out_mdat.data_start..out_mdat.data_end];
+        assert!(!has_subslice(out_payload, &vec![0xB2u8; 30]));
+        assert!(!has_subslice(out_payload, &vec![0xC3u8; 30]));
+        assert!(!has_subslice(out_payload, &vec![0xEEu8; 20]));
+        // Shared segment is still present and referenced.
+        assert!(has_subslice(out_payload, &vec![0xB5u8; 60]));
+        assert!(has_subslice(out_payload, &vec![0xE5u8; 30]));
+
+        // Old non-reclaiming strip kept the removed bytes; confirm difference.
+        let old_strip = strip_items_from_heif(&src, &remove).unwrap();
+        assert!(old_strip.len() > out.len() + 150);
+
+        // Also verify non-reclaiming fallback when a kept extent lies inside meta (not in mdat/plain boxes).
+    }
+
+    #[test]
+    fn texture_redo_reclaims_non_mdat_kept_box_and_falls_back_cleanly() {
+        // mdat before meta layout is non-recognizable: fallback must still strip cleanly
+        // and keep all retained item payloads readable.
+        let mut mdat = Vec::new();
+        mdat.extend(std::iter::repeat(0x11u8).take(80));
+        mdat.extend(std::iter::repeat(0x22u8).take(120));
+        let items = vec![
+            SyntheticItem {
+                id: 1,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(0, 80)],
+            },
+            SyntheticItem {
+                id: 2,
+                itype: *b"uri ",
+                cm: 0,
+                exts: vec![(80, 120)],
+            },
+        ];
+        let src = build_synthetic_heif(
+            &items,
+            &mdat,
+            &[],
+            1,
+            &[IrefEntry {
+                rtype: "auxl".into(),
+                from: 2,
+                to: vec![1],
+            }],
+            b"",
+            true,
+        );
+        let remove: HashSet<u32> = [2u32].into_iter().collect();
+        // Force non-recognizable mdat header (simulate size != 8 by testing via strip_items_reclaim_mdat directly).
+        assert!(strip_items_reclaim_mdat(&src, &remove).unwrap().is_none());
+        let out = strip_items_for_texture_redo(&src, &remove).unwrap();
+        let out_meta = isobmff::parse_source_meta(&out).unwrap();
+        assert_eq!(
+            iso_validate::read_item_payload(&out, &out_meta, 1).unwrap(),
+            vec![0x11u8; 80]
+        );
+        assert!(!out_meta.items.iter().any(|i| i.item_id == 2));
+
+        // Kept item with an extent in a non-mdat top-level box (trailing free box).
+        // Place trailing bytes after mdat and add item 3 pointing into them.
+        let mut mdat2 = vec![0x11u8; 80];
+        mdat2.extend(vec![0x22u8; 120]);
+        let trailing_payload = vec![0x77u8; 40];
+        // Compute offsets iteratively: build once to find trailing payload absolute offset.
+        let items_pre = vec![
+            SyntheticItem {
+                id: 1,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(0, 80)],
+            },
+            SyntheticItem {
+                id: 2,
+                itype: *b"uri ",
+                cm: 0,
+                exts: vec![(80, 120)],
+            },
+            SyntheticItem {
+                id: 3,
+                itype: *b"Exif",
+                cm: 0,
+                exts: vec![(0, 40)],
+            },
+        ];
+        let probe = build_synthetic_heif(&items_pre, &mdat2, &[], 1, &[], &trailing_payload, false);
+        let top = parse_boxes(&probe, 0, probe.len());
+        let free_box = top.iter().find(|b| b.btype == *b"free").unwrap();
+        let mdat_box = top.iter().find(|b| b.btype == *b"mdat").unwrap();
+        let rel_off = (free_box.data_start - mdat_box.data_start) as u64;
+        let items2 = vec![
+            SyntheticItem {
+                id: 1,
+                itype: *b"hvc1",
+                cm: 0,
+                exts: vec![(0, 80)],
+            },
+            SyntheticItem {
+                id: 2,
+                itype: *b"uri ",
+                cm: 0,
+                exts: vec![(80, 120)],
+            },
+            SyntheticItem {
+                id: 3,
+                itype: *b"Exif",
+                cm: 0,
+                exts: vec![(rel_off, 40)],
+            },
+        ];
+        let src2 = build_synthetic_heif(&items2, &mdat2, &[], 1, &[], &trailing_payload, false);
+        let out2 = strip_items_for_texture_redo(&src2, &remove).unwrap();
+        let out_meta2 = isobmff::parse_source_meta(&out2).unwrap();
+        assert_eq!(
+            iso_validate::read_item_payload(&out2, &out_meta2, 1).unwrap(),
+            vec![0x11u8; 80]
+        );
+        assert_eq!(
+            iso_validate::read_item_payload(&out2, &out_meta2, 3).unwrap(),
+            trailing_payload
+        );
+        let m2_out = parse_boxes(&out2, 0, out2.len())
+            .into_iter()
+            .find(|b| b.btype == *b"mdat")
+            .unwrap();
+        assert_eq!(
+            (mdat2.len() as usize) - (m2_out.data_end - m2_out.data_start),
+            120
+        );
     }
 }

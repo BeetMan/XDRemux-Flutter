@@ -35,7 +35,7 @@ pub fn run_yunet_detection(
     decode_yunet_faces(&yunet_outputs, 640, 640).map_err(|e| PortableInferError::SessionRun(e))
 }
 
-/// Two 256×256 u8 mattes from the MediaPipe selfie multiclass segmenter.
+/// 256×256 u8 mattes from the MediaPipe selfie multiclass segmenter.
 ///
 /// Class layout (per the model card / selfie README): 0 background, 1 hair,
 /// 2 body skin, 3 face skin, 4 clothes, 5 others. `person` is the union of
@@ -43,10 +43,12 @@ pub fn run_yunet_detection(
 pub struct SelfieMasks {
     pub person: Vec<u8>,
     pub skin: Vec<u8>,
+    pub hair: Vec<u8>,
+    pub face_skin: Vec<u8>,
 }
 
 /// Run the selfie multiclass segmenter. Input is NHWC 256×256 RGB scaled to
-/// −1..1 (`(x/255 − 0.5) / 0.5`); output `Identity` is `[1,256,256,6]`
+/// 0..1 for the standard profile; output `Identity` is `[1,256,256,6]`
 /// class logits, softmaxed per pixel. Mattes are native 256×256 u8.
 pub fn run_selfie_multiclass(
     session: &PortableSession,
@@ -76,6 +78,8 @@ pub fn run_selfie_multiclass(
 
     let mut person = vec![0u8; npix];
     let mut skin = vec![0u8; npix];
+    let mut hair = vec![0u8; npix];
+    let mut face_skin = vec![0u8; npix];
     for p in 0..npix {
         let mut max = f32::NEG_INFINITY;
         for c in 0..6 {
@@ -91,12 +95,19 @@ pub fn run_selfie_multiclass(
         if sum <= 0.0 {
             continue;
         }
+        hair[p] = (255.0 * probs[1] / sum).round() as u8;
+        face_skin[p] = (255.0 * probs[3] / sum).round() as u8;
         let person_prob = (probs[1] + probs[2] + probs[3] + probs[4]) / sum;
         let skin_prob = (probs[2] + probs[3]) / sum;
         person[p] = (person_prob.clamp(0.0, 1.0) * 255.0).round() as u8;
         skin[p] = (skin_prob.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
-    Ok(SelfieMasks { person, skin })
+    Ok(SelfieMasks {
+        person,
+        skin,
+        hair,
+        face_skin,
+    })
 }
 
 /// Run the U²-Net style sky segmenter. Input is NCHW 320×320 RGB with ImageNet

@@ -892,11 +892,6 @@ pub fn generate_linear_thumbnail_and_light_maps_with_chain(
 
     let (rgb, w, h) = decode_primary_rgb8(source_heic)?;
 
-    // Undo the primary's full transform chain (reverse order: mirrors are
-    // self-inverse, rotations invert CW) to reach coded/storage
-    // coordinates — the frame the gain map and the stored thumbnail share.
-    let (rgb_storage, sw, sh) = undo_transform_chain_rgb8(rgb.clone(), w, h, chain);
-
     // Light map "c" (tone guide) comes from the displayed primary; map "d"
     // (linear guide) is derived below from the resized scene-linear raster
     // that the linear thumbnail encodes, per plan 0.5.0-C2. With a mirror
@@ -906,10 +901,14 @@ pub fn generate_linear_thumbnail_and_light_maps_with_chain(
     let has_mirror = chain
         .iter()
         .any(|op| matches!(op, ItemTransform::Mirror(_)));
-    let light_c = if has_mirror {
-        compute_presentation_light_maps(&rgb_storage, sw, sh).0
+    let (rgb_storage, sw, sh, light_c) = if has_mirror {
+        let (storage, sw, sh) = undo_transform_chain_rgb8(rgb, w, h, chain);
+        let lc = compute_presentation_light_maps(&storage, sw, sh).0;
+        (storage, sw, sh, lc)
     } else {
-        compute_storage_light_maps(&rgb, w, h, orientation).0
+        let lc = compute_storage_light_maps(&rgb, w, h, orientation).0;
+        let (storage, sw, sh) = undo_transform_chain_rgb8(rgb, w, h, chain);
+        (storage, sw, sh, lc)
     };
 
     let (rgb, w, h) = (rgb_storage, sw, sh);
@@ -919,37 +918,19 @@ pub fn generate_linear_thumbnail_and_light_maps_with_chain(
     // decode log over sRGB (double transfer -> washed-out style preview).
     // With a gain plane, each channel reconstructs independently through
     // ISO 21496-1 §6.3 (a monochrome plane applies its one gain to all three).
-    let linearize = |gain_map: Option<&GainMapPlane<'_>>| -> Vec<f32> {
-        let mut linear = Vec::with_capacity(rgb.len());
-        for (pixel_index, chunk) in rgb.chunks_exact(3).enumerate() {
-            let x = (pixel_index % w as usize) as u32;
-            let y = (pixel_index / w as usize) as u32;
-            for (channel, &sample) in chunk.iter().enumerate() {
-                let base = crate::apple_log::srgb8_to_linear(sample) as f32;
-                linear.push(match gain_map {
-                    Some(plane) => plane.scene_sample(base, x, y, w, h, channel),
-                    None => base,
-                });
-            }
-        }
-        linear
-    };
-
+    //
     // Native geometry contract: long edge capped, both edges even, coded
     // aspect preserved (no 4:3 crop), never upscaled.
     let (out_w, out_h) = fitted_even_dimensions(w, h, LINEAR_THUMBNAIL_MAX_SIZE)?;
-    let resized = area_resize_linear_rgb(&linearize(gain_map), w, h, out_w, out_h)?;
+    // Fuse linearization with the area-covered average in one pass through a
+    // 256-entry transfer table so we never allocate two full-resolution f32
+    // linear rasters (hundreds of MiB each at 24 MP).
+    let (resized, primary_resized) =
+        area_resize_scene_and_primary(&rgb, w, h, gain_map, out_w, out_h)?;
     // "d" tracks the linear thumbnail itself: 32×32 storage-order cell means
     // of the scene-linear luma (relative to the same baseline exposure the
     // Apple Log encode divides by), with the existing d calibration.
     let light_d = light_map_d_from_scene(&resized, out_w, out_h, baseline_exposure)?;
-    // The Styles fits pair the scene-linear thumbnail with the displayed
-    // primary at the same footprint. One full-resolution buffer at a time.
-    let primary_resized = if gain_map.is_some() {
-        area_resize_linear_rgb(&linearize(None), w, h, out_w, out_h)?
-    } else {
-        resized.clone()
-    };
     // Fits run in display order (upstream `bb66981b`); replay the primary's
     // transform chain forward on the small storage buffers.
     let (fit_w, fit_h, scene_display) =
@@ -1059,32 +1040,34 @@ pub(crate) fn decode_primary_rgb8(source_heic: &[u8]) -> Result<(Vec<u8>, u32, u
         &source_heic[..good_end]
     };
 
-    let image = heif_oxide::decode_bytes(decodable)
+    let mut image = heif_oxide::decode_bytes(decodable)
         .map_err(|e| format!("linear thumb: decode primary: {e:?}"))?;
-    let (rgb, w, h) = match &image.pixels {
-        heif_oxide::Pixels::Rgb8(v) => (v.clone(), image.width, image.height),
-        heif_oxide::Pixels::Rgba8(v) => (
-            v.chunks_exact(4)
-                .flat_map(|p| p[..3].iter().copied())
-                .collect(),
-            image.width,
-            image.height,
-        ),
-        heif_oxide::Pixels::Rgb16(v) => (
-            v.chunks_exact(3)
-                .flat_map(|p| p.iter().map(|&s| (s >> 8) as u8))
-                .collect(),
-            image.width,
-            image.height,
-        ),
-        heif_oxide::Pixels::Rgba16(v) => (
-            v.chunks_exact(4)
-                .flat_map(|p| p[..3].iter().map(|&s| (s >> 8) as u8))
-                .collect(),
-            image.width,
-            image.height,
-        ),
-    };
+    let (width, height) = (image.width, image.height);
+    let (rgb, w, h) =
+        match std::mem::replace(&mut image.pixels, heif_oxide::Pixels::Rgb8(Vec::new())) {
+            heif_oxide::Pixels::Rgb8(v) => (v, width, height),
+            heif_oxide::Pixels::Rgba8(v) => (
+                v.chunks_exact(4)
+                    .flat_map(|p| p[..3].iter().copied())
+                    .collect(),
+                width,
+                height,
+            ),
+            heif_oxide::Pixels::Rgb16(v) => (
+                v.chunks_exact(3)
+                    .flat_map(|p| p.iter().map(|&s| (s >> 8) as u8))
+                    .collect(),
+                width,
+                height,
+            ),
+            heif_oxide::Pixels::Rgba16(v) => (
+                v.chunks_exact(4)
+                    .flat_map(|p| p[..3].iter().map(|&s| (s >> 8) as u8))
+                    .collect(),
+                width,
+                height,
+            ),
+        };
     if w == 0 || h == 0 {
         return Err("linear thumb: decoded primary has zero extent".into());
     }
@@ -1287,6 +1270,358 @@ pub fn fitted_even_dimensions(
         scaled.clamp(2.0, maximum) as u32
     };
     Ok((even(width), even(height)))
+}
+
+/// One-pass linearize + area-covered average for the scene-linear raster and
+/// (when a gain plane is present) the displayed primary linear raster.
+///
+/// `srgb8_to_linear` is a pure function of the 8-bit sample, so a 256-entry
+/// lookup table is bit-identical to calling it per sample. Accumulating in
+/// `f64` in the same row-major `(sy, sx)` order as [`area_resize_linear_rgb`]
+/// keeps the arithmetic identical without materializing full-size f32 planes.
+pub fn area_resize_scene_and_primary(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    plane: Option<&GainMapPlane<'_>>,
+    target_width: u32,
+    target_height: u32,
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let (width, height) = (width as usize, height as usize);
+    let (target_width, target_height) = (target_width as usize, target_height as usize);
+    if width == 0 || height == 0 || target_width == 0 || target_height == 0 {
+        return Err("linear thumb resize: zero extent".into());
+    }
+    if rgb.len() != width * height * 3 {
+        return Err(format!(
+            "linear thumb resize: rgb raster has {} samples for {width}x{height}x3",
+            rgb.len()
+        ));
+    }
+    let mut lut = [0.0f32; 256];
+    for (sample, slot) in lut.iter_mut().enumerate() {
+        *slot = crate::apple_log::srgb8_to_linear(sample as u8) as f32;
+    }
+
+    // Precompute `exp2(G(code))` per gain-map channel. `gain_log2_at` is a pure
+    // function of the integer gain code and the constant channel parameters,
+    // so evaluating `exp2` once per possible code is bit-identical to calling
+    // `scene_sample` per pixel while avoiding tens of millions of `powf`/`exp2`.
+    struct GainLut<'a> {
+        stride: usize,
+        factors: Vec<f32>,
+        off_sdr: [f32; 3],
+        off_hdr: [f32; 3],
+        channels: usize,
+        row_stride: usize,
+        gx_map: Vec<usize>,
+        gy_map: Vec<usize>,
+        samples: &'a [u16],
+    }
+    let gain_lut: Option<GainLut<'_>> = match plane {
+        Some(p) if !p.base_rendition_is_hdr => {
+            let max_code = p.max_code().max(1.0);
+            let stride = max_code as usize + 1;
+            let nch = (p.channels.max(1) as usize).min(3);
+            let mut factors = vec![0.0f32; stride * nch];
+            for (c, factor_chunk) in factors.chunks_exact_mut(stride).enumerate() {
+                let params = p.params[c.min(p.params.len().saturating_sub(1))];
+                let diff = params.max_log2 - params.min_log2;
+                let inv_gamma = 1.0 / params.gamma;
+                for (code, slot) in factor_chunk.iter_mut().enumerate() {
+                    let norm = (code as f32 / max_code).clamp(0.0, 1.0);
+                    let gain_log2 = params.min_log2 + diff * norm.powf(inv_gamma);
+                    *slot = gain_log2.exp2();
+                }
+            }
+            let mut off_sdr = [0.0f32; 3];
+            let mut off_hdr = [0.0f32; 3];
+            for c in 0..3 {
+                let params = p.params[c.min(p.params.len().saturating_sub(1))];
+                off_sdr[c] = params.offset_sdr;
+                off_hdr[c] = params.offset_hdr;
+            }
+            let gw = p.width as usize;
+            let gh = p.height as usize;
+            let gx_map = (0..width)
+                .map(|x| {
+                    ((x as u64 * gw as u64) / width as u64).min(gw.saturating_sub(1) as u64)
+                        as usize
+                })
+                .collect();
+            let gy_map = (0..height)
+                .map(|y| {
+                    ((y as u64 * gh as u64) / height as u64).min(gh.saturating_sub(1) as u64)
+                        as usize
+                })
+                .collect();
+            Some(GainLut {
+                stride,
+                factors,
+                off_sdr,
+                off_hdr,
+                channels: p.channels.max(1) as usize,
+                row_stride: gw * p.channels.max(1) as usize,
+                gx_map,
+                gy_map,
+                samples: &p.samples,
+            })
+        }
+        _ => None,
+    };
+
+    if width == target_width && height == target_height {
+        let mut scene = vec![0.0f32; width * height * 3];
+        let mut prim = vec![0.0f32; width * height * 3];
+        for (px, chunk) in rgb.chunks_exact(3).enumerate() {
+            for c in 0..3 {
+                let b = lut[chunk[c] as usize];
+                prim[px * 3 + c] = b;
+                scene[px * 3 + c] = match &gain_lut {
+                    Some(g) => {
+                        let ch_i = if g.channels == 1 { 0 } else { c };
+                        let gx = g.gx_map[px % width];
+                        let gy = g.gy_map[px / width];
+                        let code = g.samples[gy * g.row_stride + gx * g.channels + ch_i] as usize;
+                        let factor = g.factors[ch_i * g.stride + code.min(g.stride - 1)];
+                        (b + g.off_sdr[c]) * factor - g.off_hdr[c]
+                    }
+                    None => b,
+                };
+            }
+        }
+        return Ok((scene, prim));
+    }
+
+    // Precompute horizontal overlap weights for every destination column.
+    let x_spans: Vec<(usize, Vec<f64>)> = (0..target_width)
+        .map(|tx| {
+            let x0 = tx as f64 * width as f64 / target_width as f64;
+            let x1 = (tx + 1) as f64 * width as f64 / target_width as f64;
+            let sx0 = x0.floor() as usize;
+            let sx1 = (x1.ceil() as usize).min(width);
+            let w = (sx0..sx1)
+                .map(|sx| ((sx + 1) as f64).min(x1) - (sx as f64).max(x0))
+                .collect();
+            (sx0, w)
+        })
+        .collect();
+
+    let mut scene_out = vec![0.0f32; target_width * target_height * 3];
+    let mut prim_out = vec![0.0f32; target_width * target_height * 3];
+    for ty in 0..target_height {
+        let y0 = ty as f64 * height as f64 / target_height as f64;
+        let y1 = (ty + 1) as f64 * height as f64 / target_height as f64;
+        let sy_start = y0.floor() as usize;
+        let sy_end = (y1.ceil() as usize).min(height);
+        for tx in 0..target_width {
+            let (sx0, xw) = &x_spans[tx];
+            let sx0 = *sx0;
+            let mut scene_acc = [0.0f64; 3];
+            let mut prim_acc = [0.0f64; 3];
+            let mut coverage = 0.0f64;
+            for sy in sy_start..sy_end {
+                let y_cov = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
+                if y_cov <= 0.0 {
+                    continue;
+                }
+                let row_base = gain_lut.as_ref().map(|g| g.gy_map[sy] * g.row_stride);
+                for (i, &x_cov) in xw.iter().enumerate() {
+                    let weight = x_cov * y_cov;
+                    let sx = sx0 + i;
+                    let off = (sy * width + sx) * 3;
+                    for c in 0..3 {
+                        let base = lut[rgb[off + c] as usize];
+                        prim_acc[c] += f64::from(base) * weight;
+                        let s_val = match (&gain_lut, row_base) {
+                            (Some(g), Some(rb)) => {
+                                let ch_i = if g.channels == 1 { 0 } else { c };
+                                let code =
+                                    g.samples[rb + g.gx_map[sx] * g.channels + ch_i] as usize;
+                                let factor = g.factors[ch_i * g.stride + code.min(g.stride - 1)];
+                                (base + g.off_sdr[c]) * factor - g.off_hdr[c]
+                            }
+                            _ => base,
+                        };
+                        scene_acc[c] += f64::from(s_val) * weight;
+                    }
+                    coverage += weight;
+                }
+            }
+            if coverage <= 0.0 {
+                return Err("linear thumb resize: destination pixel has no coverage".into());
+            }
+            let dst = (ty * target_width + tx) * 3;
+            for c in 0..3 {
+                let sv = scene_acc[c] / coverage;
+                let pv = prim_acc[c] / coverage;
+                if !sv.is_finite() || !pv.is_finite() {
+                    return Err("linear thumb resize: non-finite sample".into());
+                }
+                scene_out[dst + c] = sv as f32;
+                prim_out[dst + c] = pv as f32;
+            }
+        }
+    }
+    if plane.is_none() {
+        prim_out = scene_out.clone();
+    }
+    Ok((scene_out, prim_out))
+}
+
+/// Decode the primary image straight into a fitted, area-averaged RGB8 raster
+/// capped at `max_edge` on the long edge. For upright `grid` primaries this
+/// decodes and downsamples one tile at a time, never holding full-resolution
+/// decoded planes or the stitched 24 MP RGB frame in memory. Other layouts
+/// fall back to [`decode_primary_rgb8`] + [`box_resize`].
+pub(crate) fn decode_primary_rgb8_downsampled(
+    source: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+    max_edge: u32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let fallback = || -> Result<(Vec<u8>, u32, u32), String> {
+        let (rgb, w, h) = decode_primary_rgb8(source)?;
+        let (tw, th) = fitted_even_dimensions(w, h, max_edge)?;
+        let out = if (tw, th) == (w, h) {
+            rgb
+        } else {
+            box_resize(&rgb, w, h, tw, th)
+        };
+        Ok((out, tw, th))
+    };
+
+    let Some(primary) = meta.items.iter().find(|i| i.item_id == meta.primary_id) else {
+        return fallback();
+    };
+    if primary.itype != "grid" {
+        return fallback();
+    }
+    let chain = crate::heif_item_decode::item_transform_chain(meta, meta.primary_id)?;
+    if crate::heif_item_decode::transform_chain_orientation(&chain)?.to_u16() != 1 {
+        return fallback();
+    }
+    let grid_payload = crate::iso_validate::read_item_payload(source, meta, meta.primary_id)?;
+    let (rows, columns, out_w, out_h) = crate::iso_validate::parse_grid_payload(&grid_payload)?;
+    let tile_ids: Vec<u32> = meta
+        .refs
+        .iter()
+        .filter(|r| r.from == meta.primary_id && r.rtype == "dimg")
+        .flat_map(|r| r.to.iter().copied())
+        .collect();
+    if rows == 0
+        || columns == 0
+        || tile_ids.len() != (rows * columns) as usize
+        || out_w == 0
+        || out_h == 0
+    {
+        return fallback();
+    }
+    let (tw, th) = fitted_even_dimensions(out_w, out_h, max_edge)?;
+    if (tw, th) == (out_w, out_h) {
+        return fallback();
+    }
+    let (tw_u, th_u) = (tw as usize, th as usize);
+    let (out_w_u, out_h_u) = (out_w as usize, out_h as usize);
+
+    // Accumulate exact area weights via per-source-pixel splatting (each source
+    // pixel overlaps at most 2 destination bins per axis when downscaling).
+    let mut acc = vec![0.0f64; tw_u * th_u * 3];
+    let mut weights = vec![0.0f64; tw_u * th_u];
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8);
+    let mut tile_w = 0usize;
+    let mut tile_h = 0usize;
+    for (wave_idx, wave) in tile_ids.chunks(workers).enumerate() {
+        let mut slots: Vec<Option<Result<crate::heif_item_decode::ComponentImage, String>>> =
+            Vec::new();
+        slots.resize_with(wave.len(), || None);
+        std::thread::scope(|scope| {
+            for (tile_id, slot) in wave.iter().zip(slots.iter_mut()) {
+                scope.spawn(move || {
+                    *slot = Some(crate::heif_item_decode::decode_item_components8(
+                        source, meta, *tile_id,
+                    ));
+                });
+            }
+        });
+        for (wave_offset, slot) in slots.into_iter().enumerate() {
+            let index = wave_idx * workers + wave_offset;
+            let comp = slot.expect("tile wave slot filled")?;
+            if comp.channels != 3 || comp.width == 0 || comp.height == 0 {
+                return fallback();
+            }
+            if index == 0 {
+                tile_w = comp.width as usize;
+                tile_h = comp.height as usize;
+            }
+            let column = index % columns as usize;
+            let row = index / columns as usize;
+            let origin_x = column * tile_w;
+            let origin_y = row * tile_h;
+            if origin_x >= out_w_u || origin_y >= out_h_u {
+                continue;
+            }
+            let cw = tile_w.min(out_w_u - origin_x);
+            let ch = tile_h.min(out_h_u - origin_y);
+            if (comp.width as usize) < cw || (comp.height as usize) < ch {
+                return fallback();
+            }
+            let comp_w = comp.width as usize;
+            let x_cols: Vec<(usize, usize, f64, f64)> = (0..cw)
+                .map(|lx| {
+                    let gx = origin_x + lx;
+                    let sx0 = gx as f64 * tw as f64 / out_w as f64;
+                    let sx1 = (gx + 1) as f64 * tw as f64 / out_w as f64;
+                    let dx0 = (sx0.floor() as usize).min(tw_u - 1);
+                    let dx1 = (((sx1 - 1e-9).floor() as usize).max(dx0)).min(tw_u - 1);
+                    (dx0, dx1, sx0, sx1)
+                })
+                .collect();
+            for ly in 0..ch {
+                let gy = origin_y + ly;
+                let sy0 = gy as f64 * th as f64 / out_h as f64;
+                let sy1 = (gy + 1) as f64 * th as f64 / out_h as f64;
+                let dy0 = (sy0.floor() as usize).min(th_u - 1);
+                let dy1 = (((sy1 - 1e-9).floor() as usize).max(dy0)).min(th_u - 1);
+                for lx in 0..cw {
+                    let (dx0, dx1, sx0, sx1) = x_cols[lx];
+                    let s_at = (ly * comp_w + lx) * 3;
+                    let r = comp.pixels[s_at] as f64;
+                    let g = comp.pixels[s_at + 1] as f64;
+                    let b = comp.pixels[s_at + 2] as f64;
+                    for dy in dy0..=dy1 {
+                        let wy = ((dy + 1) as f64).min(sy1) - (dy as f64).max(sy0);
+                        if wy <= 0.0 {
+                            continue;
+                        }
+                        for dx in dx0..=dx1 {
+                            let wx = ((dx + 1) as f64).min(sx1) - (dx as f64).max(sx0);
+                            let w = wx * wy;
+                            if w <= 0.0 {
+                                continue;
+                            }
+                            let d_idx = dy * tw_u + dx;
+                            weights[d_idx] += w;
+                            acc[d_idx * 3] += r * w;
+                            acc[d_idx * 3 + 1] += g * w;
+                            acc[d_idx * 3 + 2] += b * w;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = vec![0u8; tw_u * th_u * 3];
+    for i in 0..tw_u * th_u {
+        if weights[i] > 0.0 {
+            out[i * 3] = (acc[i * 3] / weights[i]).round().clamp(0.0, 255.0) as u8;
+            out[i * 3 + 1] = (acc[i * 3 + 1] / weights[i]).round().clamp(0.0, 255.0) as u8;
+            out[i * 3 + 2] = (acc[i * 3 + 2] / weights[i]).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Ok((out, tw, th))
 }
 
 /// Area-covered mean resample in linear light (f32, interleaved RGB).
@@ -1615,6 +1950,76 @@ pub fn light_map_d_from_scene(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fused_scene_and_primary_resize_matches_reference_bit_exact() {
+        let (w, h) = (73u32, 41u32);
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for i in 0..(w * h) {
+            rgb.push(((i * 37) % 256) as u8);
+            rgb.push(((i * 91 + 17) % 256) as u8);
+            rgb.push(((i * 53 + 201) % 256) as u8);
+        }
+        let ref_linearize = |plane: Option<&GainMapPlane<'_>>| -> Vec<f32> {
+            let mut out = Vec::new();
+            for (pi, ch) in rgb.chunks_exact(3).enumerate() {
+                let x = (pi % w as usize) as u32;
+                let y = (pi / w as usize) as u32;
+                for (c, &s) in ch.iter().enumerate() {
+                    let base = crate::apple_log::srgb8_to_linear(s) as f32;
+                    out.push(match plane {
+                        Some(p) => p.scene_sample(base, x, y, w, h, c),
+                        None => base,
+                    });
+                }
+            }
+            out
+        };
+        for (tw, th) in [(32u32, 20u32), (w, h)] {
+            for plane_opt in [None] {
+                let (s, p) = area_resize_scene_and_primary(&rgb, w, h, plane_opt, tw, th).unwrap();
+                let rs = area_resize_linear_rgb(&ref_linearize(None), w, h, tw, th).unwrap();
+                assert_eq!(s, rs);
+                assert_eq!(p, rs);
+            }
+            // Monochrome and RGB gain planes at different resolutions.
+            for (gw, gh, gch) in [
+                (19usize, 13usize, 1usize),
+                (19, 13, 3),
+                (w as usize, h as usize, 1),
+            ] {
+                let params = vec![
+                    GainChannelParams {
+                        min_log2: -1.25,
+                        max_log2: 2.5,
+                        gamma: 1.7,
+                        offset_sdr: 0.004,
+                        offset_hdr: 0.01,
+                    };
+                    gch.min(3)
+                ];
+                let samples: Vec<u16> = (0..gw * gh * gch)
+                    .map(|i| ((i * 131 + 7) % 1024) as u16)
+                    .collect();
+                let plane = GainMapPlane {
+                    samples: &samples,
+                    width: gw as u32,
+                    height: gh as u32,
+                    channels: gch as u8,
+                    bit_depth: 10,
+                    params: &params,
+                    base_rendition_is_hdr: false,
+                };
+                let (s, p) =
+                    area_resize_scene_and_primary(&rgb, w, h, Some(&plane), tw, th).unwrap();
+                let rs =
+                    area_resize_linear_rgb(&ref_linearize(Some(&plane)), w, h, tw, th).unwrap();
+                let rp = area_resize_linear_rgb(&ref_linearize(None), w, h, tw, th).unwrap();
+                assert_eq!(s, rs, "scene mismatch gw={gw} gch={gch} tw={tw}");
+                assert_eq!(p, rp, "primary mismatch gw={gw} gch={gch} tw={tw}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

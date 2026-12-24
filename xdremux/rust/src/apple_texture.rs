@@ -951,25 +951,8 @@ pub fn infer_texture_styles_with_cancel(
     }
     timings.statistics_ms = t_s.elapsed().as_millis() as u64;
 
-    // Build Standard output binary plist (Tuning = Studio, final Preset = Standard, caller grain_seed)
-    let mut plist_obj = serde_json::Map::new();
-    plist_obj.insert("Preset".into(), json!("Standard"));
-    plist_obj.insert("CaptureType".into(), json!("LF"));
-    plist_obj.insert("CaptureMode".into(), json!("Still"));
-    plist_obj.insert("PortType".into(), json!("PortTypeBack"));
-    plist_obj.insert("HardwareModel".into(), json!("iPhone19,2"));
-    plist_obj.insert("TextureStylePeopleDataVersion".into(), json!(3u64));
-    plist_obj.insert("FilmGrainSeed".into(), json!(grain_seed));
     let people_count = people_plist_vals.len();
-    if !people_plist_vals.is_empty() {
-        plist_obj.insert(
-            "TextureStylePostProcessedPeopleData".into(),
-            Value::Array(people_plist_vals),
-        );
-    }
-    let mut writer = BplistWriter::new();
-    let root = writer.add_json_value(&Value::Object(plist_obj))?;
-    let plist_bytes = writer.finish(root);
+    let plist_bytes = texture_plist_bytes(grain_seed, people_plist_vals)?;
 
     // Collect/encode L8 codec carriers aligned to primary storage orientation
     let t_e = Instant::now();
@@ -1139,6 +1122,30 @@ pub fn encode_l8_plane_with_native_adapter(
         cancel_handle,
     )?;
     std::fs::read(&heic_path).map_err(|e| format!("encode_l8: read contour heic: {e}"))
+}
+
+pub(crate) fn texture_plist_bytes(
+    grain_seed: u64,
+    people_plist_vals: Vec<Value>,
+) -> Result<Vec<u8>, String> {
+    // Build Standard output binary plist (Tuning = Studio, final Preset = Standard, caller grain_seed)
+    let mut plist_obj = serde_json::Map::new();
+    plist_obj.insert("Preset".into(), json!("Standard"));
+    plist_obj.insert("CaptureType".into(), json!("LF"));
+    plist_obj.insert("CaptureMode".into(), json!("Still"));
+    plist_obj.insert("PortType".into(), json!("PortTypeBack"));
+    plist_obj.insert("HardwareModel".into(), json!("iPhone19,2"));
+    plist_obj.insert("TextureStylePeopleDataVersion".into(), json!(3u64));
+    plist_obj.insert("FilmGrainSeed".into(), json!(grain_seed));
+    if !people_plist_vals.is_empty() {
+        plist_obj.insert(
+            "TextureStylePostProcessedPeopleData".into(),
+            Value::Array(people_plist_vals),
+        );
+    }
+    let mut writer = BplistWriter::new();
+    let root = writer.add_json_value(&Value::Object(plist_obj))?;
+    Ok(writer.finish(root))
 }
 
 fn mask_carrier_dims(w: u32, h: u32) -> (u32, u32) {
