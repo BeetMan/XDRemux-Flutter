@@ -10,6 +10,7 @@ private final class FakeFS: ConversionFileSystem, @unchecked Sendable {
     /// Symbolic links that point nowhere: `fileExists` is false, `entryExists` true.
     var danglingLinks: Set<String> = []
     var log: [String] = []
+    var failMove = false
 
     func fileExists(_ url: URL) -> Bool { lock.withLock { files.contains(url.path) } }
     func entryExists(_ url: URL) -> Bool {
@@ -18,6 +19,7 @@ private final class FakeFS: ConversionFileSystem, @unchecked Sendable {
     func createDirectory(_ url: URL) throws { lock.withLock { dirs.insert(url.path); log.append("mkdir \(url.lastPathComponent)") } }
     func moveItem(from: URL, to: URL) throws {
         try lock.withLock {
+            if failMove { throw CocoaError(.fileWriteOutOfSpace) }
             guard files.remove(from.path) != nil else { throw CocoaError(.fileNoSuchFile) }
             files.insert(to.path); log.append("mv \(from.lastPathComponent) -> \(to.lastPathComponent)")
         }
@@ -764,6 +766,39 @@ final class RoundTripTests: XCTestCase {
         XCTAssertEqual(url.path, "/out/IMG_1234.oppo-final.heic")
         XCTAssertEqual(r.restoredOppoEntries, ["oplus"])
         XCTAssertEqual(fs.files, ["/out/IMG_1234.oppo-final.heic"])
+    }
+
+    func testWritebackRejectsPublishedDonorAsTarget() async {
+        let fs = FakeFS()
+        let existing = RoundTrip.finalURL(returnedName: returned.lastPathComponent, outputMode: .oppo, outputRoot: out)
+        fs.files = [existing.path]
+        do {
+            _ = try await RoundTrip.writeback(donor: existing, returned: returned, outputMode: .oppo, restoreWatermark: true,
+                                              outputRoot: out, scratchRoot: scratch,
+                                              backend: FakeWriteback(fs: fs, report: WritebackReport(success: true)), fileSystem: fs)
+            XCTFail()
+        } catch { XCTAssertEqual(error as? ConversionJobError, .samePath) }
+        XCTAssertEqual(fs.files, [existing.path])
+        XCTAssertTrue(fs.log.isEmpty)
+    }
+
+    func testFailedPublicationKeepsPreviousResultForRetry() async throws {
+        let fs = FakeFS()
+        let existing = RoundTrip.finalURL(returnedName: returned.lastPathComponent, outputMode: .apple, outputRoot: out)
+        fs.files = [existing.path]
+        let backend = FakeWriteback(fs: fs, report: WritebackReport(success: true, outputValid: true))
+        fs.failMove = true
+        do {
+            _ = try await RoundTrip.writeback(donor: nil, returned: returned, outputMode: .apple, restoreWatermark: false,
+                                              outputRoot: out, scratchRoot: scratch, backend: backend, fileSystem: fs)
+            XCTFail()
+        } catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteOutOfSpace) }
+        XCTAssertEqual(fs.files, [existing.path])
+        fs.failMove = false
+        let (url, _) = try await RoundTrip.writeback(donor: nil, returned: returned, outputMode: .apple, restoreWatermark: false,
+                                                    outputRoot: out, scratchRoot: scratch, backend: backend, fileSystem: fs)
+        XCTAssertEqual(url, existing)
+        XCTAssertEqual(fs.files, [existing.path])
     }
 
     func testInvalidOutputIsRejected() async {

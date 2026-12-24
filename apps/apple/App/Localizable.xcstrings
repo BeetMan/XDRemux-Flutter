@@ -431,18 +431,18 @@
         }
       }
     },
-    "OPPO 兼容恢复 OPPO 兼容结构、元数据和尾部数据；Apple 标准保留 Apple 照片结果且不写入 OPPO 私有信息，可按开关恢复可见原机水印。": {
+    "OPPO 兼容需要原片并保留相机尾部数据。Apple 标准可仅用回传照片。选好原片后，两种格式都能选择是否恢复可见水印。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPPO Compatible restores the OPPO structure, metadata and private tail. Apple Standard keeps the Apple Photos result without OPPO private data; the visible camera watermark can be restored with the switch."
+            "value": "OPPO Compatible requires the original and keeps its camera data. Apple Standard can use the returned photo alone. With an original, either format can restore the visible watermark."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "OPPO 兼容恢复 OPPO 兼容结构、元数据和尾部数据；Apple 标准保留 Apple 照片结果且不写入 OPPO 私有信息，可按开关恢复可见原机水印。"
+            "value": "OPPO 兼容需要原片并保留相机尾部数据。Apple 标准可仅用回传照片。选好原片后，两种格式都能选择是否恢复可见水印。"
           }
         }
       }
@@ -562,18 +562,18 @@
         }
       }
     },
-    "一次摄影风格转换生成 Apple 编辑副本，在 iPhone 上编辑后回传，由 Rust 恢复原机水印与 OPPO 元数据。普通批量转换队列不参与此流程。": {
+    "用 OPPO 原片生成 Apple 编辑副本。在 iPhone 上编辑后，选回导出的 HEIC，单独生成最终照片。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "One Photographic Styles conversion makes an Apple edit copy. Edit it on an iPhone, bring it back, and the Rust core restores the camera watermark and OPPO metadata. The regular batch queue is not involved."
+            "value": "Make an Apple edit copy from the OPPO original. Edit it on iPhone, then select the exported HEIC to create the final photo."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一次摄影风格转换生成 Apple 编辑副本，在 iPhone 上编辑后回传，由 Rust 恢复原机水印与 OPPO 元数据。普通批量转换队列不参与此流程。"
+            "value": "用 OPPO 原片生成 Apple 编辑副本。在 iPhone 上编辑后，选回导出的 HEIC，单独生成最终照片。"
           }
         }
       }
@@ -1374,6 +1374,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "原始照片"
+          }
+        }
+      }
+    },
+    "恢复水印": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore watermark"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复水印"
+          }
+        }
+      }
+    },
+    "保留水印元数据": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watermark metadata kept"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留水印元数据"
           }
         }
       }
@@ -2526,22 +2558,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "恢复 OPPO 兼容结构、元数据和 OPPO 私有尾部数据，照片在 ColorOS 图库里像原机照片。"
-          }
-        }
-      }
-    },
-    "恢复原机水印并生成最终输出": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore the camera watermark and make the final output"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复原机水印并生成最终输出"
           }
         }
       }
@@ -4414,22 +4430,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "重试需要先重新连接并确认同一台设备。"
-          }
-        }
-      }
-    },
-    "需要恢复原机水印时必须保留 OPPO 原始照片。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restoring the camera watermark needs the OPPO original to stay selected."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要恢复原机水印时必须保留 OPPO 原始照片。"
           }
         }
       }

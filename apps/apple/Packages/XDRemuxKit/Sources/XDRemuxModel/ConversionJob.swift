@@ -161,10 +161,15 @@ public protocol ConversionFileSystem: Sendable {
     func sameFile(_ a: URL, _ b: URL) -> Bool
     func createDirectory(_ url: URL) throws
     func moveItem(from: URL, to: URL) throws
+    /// Publish a verified file without deleting an earlier result on failure.
+    func publishFile(from source: URL, to destination: URL) throws
     func removeItem(_ url: URL) throws
 }
 
 extension ConversionFileSystem {
+    public func publishFile(from source: URL, to destination: URL) throws {
+        try moveItem(from: source, to: destination)
+    }
     public func entryExists(_ url: URL) -> Bool { fileExists(url) }
     public func sameFile(_ a: URL, _ b: URL) -> Bool {
         a.standardizedFileURL == b.standardizedFileURL
@@ -196,6 +201,18 @@ public struct DefaultConversionFileSystem: ConversionFileSystem {
     }
     public func moveItem(from: URL, to: URL) throws { try FileManager.default.moveItem(at: from, to: to) }
     public func removeItem(_ url: URL) throws { try FileManager.default.removeItem(at: url) }
+
+    public func publishFile(from source: URL, to destination: URL) throws {
+        guard entryExists(destination) else {
+            try moveItem(from: source, to: destination)
+            return
+        }
+        guard try destination.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: destination.path])
+        }
+        // Stage on the destination volume, even when scratch is on another disk.
+        try saveCopies([source], to: destination.deletingLastPathComponent(), primaryName: destination.lastPathComponent)
+    }
 
     /// A save panel confirms replacement of a single item. A folder
     /// selection for a pair or split videos grants no such confirmation.
