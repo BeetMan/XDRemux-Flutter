@@ -9,6 +9,11 @@ use crate::portable_ort::{PortableInferError, PortableSession};
 use crate::portable_preprocess::{resize_gray_f32, rgb8_to_tensor_f32, yunet_bgr_0_255_tensor};
 use crate::portable_yunet::{decode_yunet_faces, YunetFace, YunetOutput};
 
+pub(crate) const YUNET_INPUT: &str = "input";
+pub(crate) const SELFIE_INPUT: &str = "input_29";
+pub(crate) const SKY_INPUT: &str = "input.1";
+pub(crate) const MODNET_INPUT: &str = "input";
+
 /// Run YuNet face detection on an RGB8 raster.
 ///
 /// `rgb8` is `src_w * src_h * 3` in RGB order. The detector is the
@@ -21,7 +26,7 @@ pub fn run_yunet_detection(
 ) -> Result<Vec<YunetFace>, PortableInferError> {
     let tensor = yunet_bgr_0_255_tensor(rgb8, src_w, src_h)
         .map_err(|e| PortableInferError::TensorInput(e))?;
-    let outputs = session.run_f32("input", &[1, 3, 640, 640], tensor, None)?;
+    let outputs = session.run_f32(YUNET_INPUT, &[1, 3, 640, 640], tensor, None)?;
 
     let yunet_outputs: Vec<YunetOutput> = outputs
         .iter()
@@ -60,19 +65,18 @@ pub fn run_selfie_multiclass(
         rgb8, src_w, src_h, 256, 256, [0.0; 3], [1.0; 3], false, true, true,
     )
     .map_err(PortableInferError::TensorInput)?;
-    let outputs = session.run_f32("input_29", &[1, 256, 256, 3], tensor, None)?;
+    let outputs = session.run_f32(SELFIE_INPUT, &[1, 256, 256, 3], tensor, None)?;
     let out = outputs
         .iter()
         .find(|o| o.name == "Identity")
-        .or_else(|| outputs.first())
+        .or_else(|| (outputs.len() == 1).then(|| &outputs[0]))
         .ok_or_else(|| PortableInferError::SessionRun("selfie output missing".to_owned()))?;
 
     let npix = 256 * 256;
-    if out.data.len() != npix * 6 {
+    if out.shape != [1, 256, 256, 6] {
         return Err(PortableInferError::SessionRun(format!(
-            "selfie output has {} values; expected {}",
-            out.data.len(),
-            npix * 6
+            "selfie output shape {:?}; expected [1, 256, 256, 6]",
+            out.shape
         )));
     }
 
@@ -132,18 +136,17 @@ pub fn run_sky_segmentation(
         true,
     )
     .map_err(PortableInferError::TensorInput)?;
-    let outputs = session.run_f32("input.1", &[1, 3, 320, 320], tensor, None)?;
+    let outputs = session.run_f32(SKY_INPUT, &[1, 3, 320, 320], tensor, None)?;
     let out = outputs
         .iter()
         .find(|o| o.name == "1959")
-        .or_else(|| outputs.first())
+        .or_else(|| (outputs.len() == 1).then(|| &outputs[0]))
         .ok_or_else(|| PortableInferError::SessionRun("sky output missing".to_owned()))?;
 
-    if out.data.len() != 320 * 320 {
+    if out.shape != [1, 1, 320, 320] {
         return Err(PortableInferError::SessionRun(format!(
-            "sky output has {} values; expected {}",
-            out.data.len(),
-            320 * 320
+            "sky output shape {:?}; expected [1, 1, 320, 320]",
+            out.shape
         )));
     }
     let matte =
@@ -166,18 +169,17 @@ pub fn run_modnet_portrait(
         rgb8, src_w, src_h, 512, 512, [0.5; 3], [0.5; 3], false, false, true,
     )
     .map_err(PortableInferError::TensorInput)?;
-    let outputs = session.run_f32("input", &[1, 3, 512, 512], tensor, None)?;
+    let outputs = session.run_f32(MODNET_INPUT, &[1, 3, 512, 512], tensor, None)?;
     let out = outputs
         .iter()
         .find(|o| o.name == "output")
-        .or_else(|| outputs.first())
+        .or_else(|| (outputs.len() == 1).then(|| &outputs[0]))
         .ok_or_else(|| PortableInferError::SessionRun("modnet output missing".to_owned()))?;
 
-    if out.data.len() != 512 * 512 {
+    if out.shape != [1, 1, 512, 512] {
         return Err(PortableInferError::SessionRun(format!(
-            "modnet output has {} values; expected {}",
-            out.data.len(),
-            512 * 512
+            "modnet output shape {:?}; expected [1, 1, 512, 512]",
+            out.shape
         )));
     }
     let matte =
@@ -330,7 +332,7 @@ mod tests {
         token.cancel().expect("terminate request");
 
         let tensor = vec![0.0_f32; 3 * 640 * 640];
-        match session.run_f32("input", &[1, 3, 640, 640], tensor, Some(&token)) {
+        match session.run_f32(YUNET_INPUT, &[1, 3, 640, 640], tensor, Some(&token)) {
             Err(e) => assert!(e.is_cancelled(), "expected Cancelled, got {e}"),
             Ok(_) => panic!("cancelled run should fail"),
         }

@@ -1548,7 +1548,11 @@ pub(crate) fn decode_primary_rgb8_downsampled(
         });
         for (wave_offset, slot) in slots.into_iter().enumerate() {
             let index = wave_idx * workers + wave_offset;
-            let comp = slot.expect("tile wave slot filled")?;
+            // A tile may lack the grid's ICC profile. The full decoder
+            // resolves the primary's color declaration for the whole image.
+            let Ok(comp) = slot.expect("tile wave slot filled") else {
+                return fallback();
+            };
             if comp.channels != 3 || comp.width == 0 || comp.height == 0 {
                 return fallback();
             }
@@ -1950,6 +1954,48 @@ pub fn light_map_d_from_scene(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires XDREMUX_PORTABLE_MEDIA_ROOT"]
+    fn portable_grid_falls_back_when_a_tile_requires_the_primary_icc() {
+        use crate::isobmff::{make_box, parse_source_meta, PropertyInfo};
+        let root =
+            std::path::PathBuf::from(std::env::var_os("XDREMUX_PORTABLE_MEDIA_ROOT").unwrap());
+        let source =
+            std::fs::read(root.join("test-media/sources/cast-study/cast1_琥珀/IMG_3754.HEIC"))
+                .unwrap();
+        let mut meta = parse_source_meta(&source).unwrap();
+        let tile = meta
+            .refs
+            .iter()
+            .find(|r| r.from == meta.primary_id && r.rtype == "dimg")
+            .unwrap()
+            .to[0];
+        // Give the tile a Display P3 declaration without its own profile.
+        let index = meta.props.len() as u32 + 1;
+        meta.props.push(PropertyInfo {
+            index,
+            ptype: "colr".into(),
+            raw: make_box(b"colr", b"nclx\x00\x0c\x00\x0d\x00\x01\x80"),
+        });
+        let entry = meta
+            .ipma_entries
+            .iter_mut()
+            .find(|e| e.item_id == tile)
+            .unwrap();
+        entry
+            .associations
+            .retain(|&(i, _)| meta.props[i as usize - 1].ptype != "colr");
+        entry.associations.push((index, false));
+        let err = crate::heif_item_decode::decode_item_components8(&source, &meta, tile)
+            .err()
+            .unwrap();
+        assert!(err.contains("no ICC profile"), "{err}");
+        let (actual, w, h) = super::decode_primary_rgb8_downsampled(&source, &meta, 256).unwrap();
+        let (full, sw, sh) = super::decode_primary_rgb8(&source).unwrap();
+        assert_eq!((w, h), super::fitted_even_dimensions(sw, sh, 256).unwrap());
+        assert!(actual == super::box_resize(&full, sw, sh, w, h));
+    }
+
     #[test]
     fn fused_scene_and_primary_resize_matches_reference_bit_exact() {
         let (w, h) = (73u32, 41u32);

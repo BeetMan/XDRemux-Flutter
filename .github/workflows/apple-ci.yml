@@ -101,7 +101,7 @@ jobs:
           cat "$fw/BUILD_RECORD.txt"
           grep -q '^hevc_backend=vt$' "$fw/BUILD_RECORD.txt"
           for lib in "$fw"/macos-*/libXDRemuxCore.a "$fw"/ios-*-simulator/libXDRemuxCore.a; do
-            lipo -verify_arch arm64 "$lib"
+            lipo "$lib" -verify_arch arm64
             tools/apple/check_vt_core.sh "$lib"
           done
 

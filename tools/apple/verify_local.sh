@@ -61,7 +61,7 @@ step() {
 check_slices() {
   local fw=apps/apple/Frameworks/XDRemuxCore.xcframework lib
   for lib in "$fw"/macos-*/libXDRemuxCore.a "$fw"/ios-*-simulator/libXDRemuxCore.a; do
-    lipo -verify_arch arm64 "$lib" || return 1
+    lipo "$lib" -verify_arch arm64 || return 1
     tools/apple/check_vt_core.sh "$lib" || return 1
   done
 }

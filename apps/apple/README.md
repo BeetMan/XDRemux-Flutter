@@ -91,7 +91,8 @@ the remaining assets.
 
 `models list` reads only `models.json`. Set `XDREMUX_MODELS_DIR` or pass `--models-dir`
 to override it. `models verify` checks the weights and graph settings for the selected
-profile, opens ONNX Runtime sessions and runs a test detection when YuNet is present.
+profile, opens ONNX Runtime sessions and runs each available Styles adapter on a
+small test image. The landmark adapter runs even when the detector finds no face.
 Set `ORT_DYLIB_PATH` to choose a local runtime. Research models such as Depth Pro 2
 require `--allow-research-models`. Neither command downloads models.
 

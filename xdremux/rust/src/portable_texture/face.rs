@@ -78,6 +78,37 @@ impl Crop {
     }
 }
 
+pub(crate) fn run_face_landmarks(
+    session: &PortableSession,
+    tensor: Vec<f32>,
+) -> Result<(f64, Vec<f32>), String> {
+    let names = session.input_names().map_err(|e| e.to_string())?;
+    let input = names.first().ok_or("missing face landmark input")?;
+    let out = session
+        .run_f32(input, &[1, 256, 256, 3], tensor, None)
+        .map_err(|e| e.to_string())?;
+    let presence_logit = *out
+        .iter()
+        .find(|t| t.name == "Identity_1" && t.data.len() == 1)
+        .and_then(|t| t.data.first())
+        .filter(|x| x.is_finite())
+        .ok_or("expected face presence logit (Identity_1)")? as f64;
+    let values = out
+        .into_iter()
+        .find(|t| {
+            matches!(
+                t.shape.as_slice(),
+                [1, 1, 1, 1434] | [1, 1434] | [1, 478, 3]
+            )
+        })
+        .ok_or("expected 478 3D face landmarks")?
+        .data;
+    if values.iter().any(|c| !c.is_finite()) {
+        return Err("non-finite face landmark".into());
+    }
+    Ok((presence_logit, values))
+}
+
 impl Face {
     pub fn infer(
         detection: &YunetFace,
@@ -107,25 +138,7 @@ impl Face {
         session: &PortableSession,
         crop: &Crop,
     ) -> Result<Self, String> {
-        let names = session.input_names().map_err(|e| e.to_string())?;
-        let input = names.first().ok_or("missing face landmark input")?;
-        let out = session
-            .run_f32(input, &[1, 256, 256, 3], crop.tensor(image), None)
-            .map_err(|e| e.to_string())?;
-        let presence_logit =
-            *out.iter()
-                .find(|t| t.name == "Identity_1" && t.data.len() == 1)
-                .and_then(|t| t.data.first())
-                .filter(|x| x.is_finite())
-                .ok_or("expected face presence logit (Identity_1)")? as f64;
-        let values = &out
-            .iter()
-            .find(|t| t.data.len() == 478 * 3)
-            .ok_or("expected 478 3D face landmarks")?
-            .data;
-        if values.iter().any(|c| !c.is_finite()) {
-            return Err("non-finite face landmark".into());
-        }
+        let (presence_logit, values) = run_face_landmarks(session, crop.tensor(image))?;
         let points = VISION.map(|idx| {
             let [x, y] = crop.image_point(
                 values[3 * idx] as f64 / 256.,
