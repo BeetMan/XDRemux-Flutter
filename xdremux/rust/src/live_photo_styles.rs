@@ -1850,45 +1850,26 @@ fn matte_role(tag: &[u8]) -> &str {
     }
 }
 
-/// Face-info record for one frame's observation.
-///
-/// Vision writes our binary plist for every successful request, including
-/// an empty face list. The detector supplies no native camera state.
-/// The U3 and Portable paths retain their existing no-face record.
+/// Version 3 live-photo-info stores a little-endian face array before the
+/// other observation counts and camera state. Each face belongs to the
+/// current frame (zero time offset). The detectors supply no tracking IDs,
+/// so the identifiers distinguish boxes within this sample only.
 fn face_record_payload(observation: &FrameObservation) -> Vec<u8> {
-    if observation.faces.is_empty() && observation.source != ObservationSource::AppleVision {
-        return LIVE_PHOTO_INFO_RECORD.to_vec();
-    }
-    let mut w = BplistWriter::new();
-    let mut face_refs = Vec::with_capacity(observation.faces.len());
-    for face in &observation.faces {
-        let bx = w.add_real(face.bbox_xywh[0] as f64);
-        let by = w.add_real(face.bbox_xywh[1] as f64);
-        let bw = w.add_real(face.bbox_xywh[2] as f64);
-        let bh = w.add_real(face.bbox_xywh[3] as f64);
-        let conf_ref = w.add_real(face.confidence as f64);
-        let mut entries = vec![
-            (w.add_str("bbox_x"), bx),
-            (w.add_str("bbox_y"), by),
-            (w.add_str("bbox_w"), bw),
-            (w.add_str("bbox_h"), bh),
-            (w.add_str("confidence"), conf_ref),
-        ];
-        if let Some([pitch, yaw, roll]) = face.pose_deg {
-            for (key, value) in [
-                ("pose_pitch", pitch),
-                ("pose_yaw", yaw),
-                ("pose_roll", roll),
-            ] {
-                entries.push((w.add_str(key), w.add_real(value as f64)));
-            }
+    let faces = &observation.faces;
+    let mut record = Vec::with_capacity(LIVE_PHOTO_INFO_RECORD.len() + 32 * faces.len());
+    record.extend_from_slice(&LIVE_PHOTO_INFO_RECORD[..44]);
+    record.extend_from_slice(&(faces.len() as u32).to_le_bytes());
+    for (index, face) in faces.iter().enumerate() {
+        record.extend_from_slice(&0i64.to_le_bytes());
+        for component in face.bbox_xywh {
+            record.extend_from_slice(&component.to_le_bytes());
         }
-        face_refs.push(w.add_dict(&entries));
+        record.extend_from_slice(&(index as u32 + 1).to_le_bytes());
+        record.extend_from_slice(&0u16.to_le_bytes());
+        record.extend_from_slice(&7u16.to_le_bytes()); // Face entry flags.
     }
-    let faces_ref = w.add_array(&face_refs);
-    let key_ref = w.add_str("faces");
-    let top = w.add_dict(&[(key_ref, faces_ref)]);
-    w.finish(top)
+    record.extend_from_slice(&LIVE_PHOTO_INFO_RECORD[48..]);
+    record
 }
 
 /// Each track takes its decoder configuration from its first encoded
@@ -1984,7 +1965,7 @@ const LIVE_PHOTO_INFO_KEY_BODY: [u8; 554] = [
     0x79, 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
-/// Portable no-face record, version 3 with face count 0 and opaque camera state.
+/// Native v3 template for a frame with no observations, including opaque camera state.
 #[rustfmt::skip]
 const LIVE_PHOTO_INFO_RECORD: [u8; 136] = [
     0x03, 0x00, 0x00, 0x00, 0xd8, 0xd2, 0x23, 0x3c, 0xff, 0x94, 0x72, 0x5e, 0x26, 0x00, 0x00, 0x00,

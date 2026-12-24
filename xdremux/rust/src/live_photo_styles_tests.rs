@@ -2,8 +2,6 @@ use super::*;
 use crate::linear_thumbnail::MovieLinearThumbnail;
 use crate::live_photo::sample_pts_seconds;
 use crate::motion_photo_export::media_pts_to_movie_timeline_us;
-use crate::styles_bplist::read_dict;
-use crate::styles_bplist::PlistValue as BplistValue;
 
 const CID: &str = "01234567-89AB-4DEF-8DEF-0123456789AB";
 
@@ -1168,31 +1166,47 @@ fn synthetic_sequence_path() -> std::path::PathBuf {
 }
 
 fn record_faces(payload: &[u8]) -> Vec<[f32; 4]> {
-    if !payload.starts_with(b"bplist00") {
-        return Vec::new();
-    }
-    let Ok(dict) = read_dict(payload) else {
-        return Vec::new();
-    };
-    let Some((_, BplistValue::Array(faces))) = dict.iter().find(|(k, _)| k == "faces") else {
-        return Vec::new();
-    };
-    faces
-        .iter()
-        .map(|f| {
-            let BplistValue::Dict(entries) = f else {
-                return [0f32; 4];
-            };
-            let get = |k: &str| {
-                entries
-                    .iter()
-                    .find(|(kk, _)| kk == k)
-                    .and_then(|(_, v)| v.as_number())
-                    .unwrap_or(0.0) as f32
-            };
-            [get("bbox_x"), get("bbox_y"), get("bbox_w"), get("bbox_h")]
+    assert_eq!(&payload[..4], &3u32.to_le_bytes());
+    let count = u32::from_le_bytes(payload[44..48].try_into().unwrap()) as usize;
+    assert_eq!(payload.len(), 136 + 32 * count);
+    let end = 48 + 32 * count;
+    assert_eq!(&payload[end..], &LIVE_PHOTO_INFO_RECORD[48..]);
+    payload[48..end]
+        .chunks_exact(32)
+        .enumerate()
+        .map(|(i, face)| {
+            assert_eq!(&face[..8], &[0; 8]);
+            assert_eq!(&face[24..28], &(i as u32 + 1).to_le_bytes());
+            assert_eq!(&face[28..], &[0, 0, 7, 0]);
+            std::array::from_fn(|c| {
+                f32::from_le_bytes(face[8 + c * 4..12 + c * 4].try_into().unwrap())
+            })
         })
         .collect()
+}
+
+#[test]
+fn vision_and_portable_share_native_v3_records_across_subject_exits() {
+    let boxes = [[0.11, 0.24, 0.25, 0.5], [0.63, 0.3, 0.125, 0.2]];
+    for source in [
+        ObservationSource::AppleVision,
+        ObservationSource::U3Sequence,
+        ObservationSource::U3StillFrame,
+    ] {
+        let mut observation = empty_observation(source);
+        for bbox_xywh in boxes {
+            observation.faces.push(FaceObservation {
+                bbox_xywh,
+                confidence: 0.96,
+                pose_deg: Some([0., 5., 20.]),
+            });
+        }
+        let record = face_record_payload(&observation);
+        assert_eq!(record_faces(&record), boxes);
+        assert_eq!(&record[..44], &LIVE_PHOTO_INFO_RECORD[..44]);
+        observation.faces.clear();
+        assert_eq!(face_record_payload(&observation), LIVE_PHOTO_INFO_RECORD);
+    }
 }
 
 fn record_face_count(payload: &[u8]) -> usize {
@@ -1518,7 +1532,7 @@ fn real_u3_sequence_readback() {
     let n = observations.len();
     assert_eq!(n, seq.frames.len());
 
-    // Face count per frame, round-tripped through the written bplist record.
+    // Face count per frame, round-tripped through the written version 3 record.
     let counts: Vec<usize> = observations
         .iter()
         .map(face_record_payload)
@@ -1794,14 +1808,6 @@ fn u3_synthetic_matte_decode_back_via_ffmpeg() {
     assert!(distinct.len() >= 2, "decoded person mattes should differ");
 }
 
-fn empty_vision_record(record: &[u8]) -> bool {
-    read_dict(record).is_ok_and(|dict| {
-        dict.iter().any(|(key, value)| {
-            key == "faces" && matches!(value, BplistValue::Array(faces) if faces.is_empty())
-        })
-    })
-}
-
 #[test]
 fn vision_keeps_empty_observations_and_omits_unavailable_tracks() {
     let mov = synthetic_video();
@@ -1860,8 +1866,10 @@ fn vision_keeps_empty_observations_and_omits_unavailable_tracks() {
     assert_ne!(people[0], people[1]);
     let faces = track_sample_payloads(&out, moov, track(b"live-photo-info").unwrap());
     assert_eq!(record_face_count(&faces[0]), 1);
-    assert!(!contains(&faces[0], b"pose_pitch"));
-    assert!(faces[1..].iter().all(|f| empty_vision_record(f)));
+    assert_eq!(record_faces(&faces[0]), [[0.1, 0.2, 0.2, 0.3]]);
+    assert!(faces[1..]
+        .iter()
+        .all(|f| f.as_slice() == LIVE_PHOTO_INFO_RECORD));
 }
 
 #[cfg(target_os = "macos")]
@@ -1913,7 +1921,9 @@ fn apple_vision_observes_video_and_writes_valid_bundle() {
     assert!(center.iter().any(|&[x, y, w, h]| {
         (0.5..0.85).contains(&(1.0 - y - h * 0.5)) && (0.2..0.5).contains(&(x + w * 0.5))
     }));
-    assert!(faces[85..].iter().all(|f| empty_vision_record(f)));
+    assert!(faces[85..]
+        .iter()
+        .all(|f| f.as_slice() == LIVE_PHOTO_INFO_RECORD));
     for tag in MATTE_TAGS {
         let samples = payloads(tag);
         assert_eq!(samples.len(), 93);
