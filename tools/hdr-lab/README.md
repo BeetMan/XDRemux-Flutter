@@ -45,3 +45,5 @@ Android 阶段会唤醒设备，检查并按需安装测试 APK，将样片推�
 - 任何选中阶段执行失败、发现异常或像素超限时进程返回非零。报告分列各阶段结论。当前实测与已知偏差见 [1.5 HDR 基线](../../docs/validation/v1.5.0-hdr-lab-20261222.md)。
 
 实验室调用 [Rust 示例](../../xdremux/rust/examples/hdr_lab.rs)，不参与常规客户端打包。`oppo_tail.py` 的 `list`、`extract` 和 `inject` 可用于检查、提取或构造 OPPO 尾部变体，常规 OPPO 兼容输出由主线转换管线直接生成。
+
+跨版本对照见 [U7b 解码基线](../../docs/validation/v1.5.0-u7b-decode.md)。配套回归按 JPEG 95、75 两档比较双层解码与重建结果，并核对 HEIC 主图码流、实况视频和封面时间。
