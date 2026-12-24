@@ -403,6 +403,8 @@ struct Writeback: AsyncParsableCommand {
             if format.json {
                 emitJSON(["returned": returned, "donor": donor as Any, "output": url.path, "success": true,
                           "rasterWatermarkRestored": report.rasterWatermarkRestored as Any,
+                          "requestedRasterWatermark": report.requestedRasterWatermark as Any,
+                          "watermarkMetadataPreserved": report.watermarkMetadataPreserved as Any,
                           "restoredOppoEntries": report.restoredOppoEntries as Any,
                           "exifGrafted": report.exifGrafted as Any, "timingsMs": report.timingsMs as Any])
             } else {

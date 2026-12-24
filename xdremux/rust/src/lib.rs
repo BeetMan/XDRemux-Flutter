@@ -1095,8 +1095,10 @@ fn xdremux_diagnose_portrait_impl(input_path: *const c_char) -> *mut c_char {
 }
 
 /// Portable returned-photo writeback for platforms without ImageIO.
-/// Mode 0 preserves the returned Apple file; mode 1 restores the donor's
-/// visible watermark canvas and appends its complete OPPO footer.
+/// Mode 0 keeps the Apple Styles writeback and mode 1 keeps the donor's OPPO
+/// footer. In either mode the visible watermark canvas is restored from the
+/// donor only when `restore_watermark != 0` and the donor actually has a
+/// rendered watermark. Without a donor, only mode 0 with restoration off is valid.
 #[no_mangle]
 pub extern "C" fn xdremux_writeback_returned_photo(
     original_path: *const c_char,
@@ -1123,9 +1125,25 @@ fn xdremux_writeback_returned_photo_impl(
     output_mode: u8,
     restore_watermark: u8,
 ) -> *mut c_char {
+    let mode = match output_mode {
+        0 => "apple",
+        1 => "oppo",
+        _ => "unknown",
+    };
     let result = (|| -> Result<serde_json::Value, String> {
         if returned_path.is_null() || output_path.is_null() {
             return Err("returned/output path is missing".into());
+        }
+        if output_mode > 1 {
+            return Err("unknown returned-photo output mode".into());
+        }
+        if original_path.is_null() {
+            if output_mode == 1 {
+                return Err("OPPO output requires the untouched donor photo".into());
+            }
+            if restore_watermark != 0 {
+                return Err("watermark restoration requires the untouched donor photo".into());
+            }
         }
         let returned_path = unsafe { CStr::from_ptr(returned_path) }
             .to_str()
@@ -1139,136 +1157,81 @@ fn xdremux_writeback_returned_photo_impl(
             return Err("returned photo is not a readable HEIF/HEIC container".into());
         }
 
-        let (output, watermark_metadata, entries, raster_restored, exif_grafted) = match output_mode
-        {
-            0 => {
-                // Apple standard writeback deliberately creates a new Styles
-                // recipe instead of trying to preserve the flattened Photos
-                // return recipe. When an untouched donor is available, first
-                // rebuild the returned primary in the donor's ISO/UHDR graph,
-                // restore the donor's complete watermark canvas, and then
-                // append a fresh Rust-generated Apple Styles graph.
-                if !original_path.is_null() {
-                    let donor_path = unsafe { CStr::from_ptr(original_path) }
-                        .to_str()
-                        .map_err(|_| "original path is not valid UTF-8".to_string())?;
-                    let donor = std::fs::read(donor_path)
-                        .map_err(|e| format!("cannot read donor photo: {e}"))?;
-                    let extracted = container::extract_lhdr_from_bytes(&donor)?;
-                    let gainmap = extracted
-                        .gainmap_data
-                        .as_deref()
-                        .ok_or("donor photo has no UHDR gain-map payload")?;
-                    let mut source = container::strip_oppo_tail(&returned);
-                    let has_watermark = container::has_rendered_watermark(&donor);
-                    if restore_watermark != 0 && has_watermark {
-                        let t = std::time::Instant::now();
-                        source = watermark_codec::restore_on_donor_graph(&donor, &source)?;
-                        watermark_codec::record_phase("restore_canvas", t);
-                    }
-                    container::disable_apple_filter_recipe(&mut source);
-                    let source = watermark_codec::strip_existing_gain_map_graph(&source)?;
-                    let iso_path = format!("{output_path}.apple-iso-{}", std::process::id());
-                    let t = std::time::Instant::now();
-                    isobmff_write::write_uhdr_iso_output(
-                        &source,
-                        gainmap,
-                        &extracted.meta_floats,
-                        OppoCompat::Iso,
-                        OppoCameraTail::Off,
-                        &iso_path,
-                    )?;
-                    let base = std::fs::read(&iso_path)
-                        .map_err(|e| format!("read Apple ISO intermediate: {e}"))?;
-                    let _ = std::fs::remove_file(&iso_path);
-                    watermark_codec::record_phase("iso_write", t);
-                    let t = std::time::Instant::now();
-                    // The donor's gain pixels are already decoded above; hand
-                    // them to the thumbnail so the fresh Styles preview
-                    // carries the restored HDR (plan 0.5.0-C), instead of an
-                    // SDR-only preview over an HDR primary.
-                    let gain_map = thumbnail_gain_map(&extracted, &source)?;
-                    let gain_plane = gain_map.as_ref().map(|g| g.plane());
-                    let mut styled =
-                        styles_native::styles_native_with_gain_map(&base, gain_plane.as_ref())
-                            .map_err(|e| format!("Rust Apple Styles writeback: {e}"))?;
-                    watermark_codec::record_phase("styles", t);
-                    // Apple Photos return files drop the Exif item; graft the
-                    // donor's Exif (incl. GPS) back onto the final output.
-                    let exif_grafted = isobmff_write::graft_exif_item(&mut styled, &donor)
-                        .map_err(|e| format!("Exif graft: {e}"))?;
-                    (styled, false, Vec::new(), has_watermark, exif_grafted)
-                } else {
-                    (
-                        container::strip_oppo_tail(&returned),
-                        false,
-                        Vec::new(),
-                        false,
-                        false,
-                    )
-                }
+        if paths_refer_to_same_file(returned_path, output_path) {
+            return Err("writeback output must differ from the returned photo".into());
+        }
+        let mut output = container::strip_oppo_tail(&returned);
+        let mut raster_restored = false;
+        let mut watermark_metadata = false;
+        let mut entries = Vec::new();
+        let mut exif_grafted = false;
+        if !original_path.is_null() {
+            let donor_path = unsafe { CStr::from_ptr(original_path) }
+                .to_str()
+                .map_err(|_| "original path is not valid UTF-8".to_string())?;
+            if paths_refer_to_same_file(donor_path, output_path) {
+                return Err("writeback output must differ from the donor photo".into());
             }
-            1 => {
-                if original_path.is_null() {
-                    return Err("OPPO output requires the untouched donor photo".into());
-                }
-                let donor_path = unsafe { CStr::from_ptr(original_path) }
-                    .to_str()
-                    .map_err(|_| "original path is not valid UTF-8".to_string())?;
-                let donor = std::fs::read(donor_path)
-                    .map_err(|e| format!("cannot read donor photo: {e}"))?;
-                // Rebuild the returned primary inside the same ISO/UHDR
-                // graph family as a direct OPPO-compatible conversion. The
-                // returned Apple file already contains a 62-byte tmap graph;
-                // retaining it and merely appending the camera footer leaves
-                // OPPO Gallery on the wrong routing path.
-                let extracted = container::extract_lhdr_from_bytes(&donor)?;
-                let gainmap = extracted
-                    .gainmap_data
-                    .as_deref()
-                    .ok_or("donor photo has no UHDR gain-map payload")?;
-                let mut source = container::strip_oppo_tail(&returned);
-                if container::has_rendered_watermark(&donor) {
-                    // Restore the donor canvas before rebuilding the ISO graph.
-                    // The canvas helper handles both rectangular and frame-style
-                    // watermark layouts, including non-standard shapes.
-                    let t = std::time::Instant::now();
-                    source = watermark_codec::restore_on_donor_graph(&donor, &source)?;
-                    watermark_codec::record_phase("restore_canvas", t);
-                }
-                container::disable_apple_filter_recipe(&mut source);
-                let source = watermark_codec::strip_existing_gain_map_graph(&source)?;
-                let iso_path = format!("{output_path}.oppo-iso-{}", std::process::id());
+            let donor =
+                std::fs::read(donor_path).map_err(|e| format!("cannot read donor photo: {e}"))?;
+            let extracted = container::extract_lhdr_from_bytes(&donor)
+                .map_err(|e| format!("cannot read donor UHDR gain-map: {e}"))?;
+            let gainmap = extracted
+                .gainmap_data
+                .as_deref()
+                .filter(|bytes| !bytes.is_empty())
+                .ok_or("donor photo has no UHDR gain-map payload (LHDR writeback unsupported)")?;
+
+            // Both outputs use the edited primary and the donor's ISO/UHDR
+            // graph. Restore the canvas before replacing the old gain map.
+            if should_restore_raster_watermark(
+                restore_watermark,
+                container::has_rendered_watermark(&donor),
+            ) {
                 let t = std::time::Instant::now();
-                isobmff_write::write_uhdr_iso_output(
-                    &source,
-                    gainmap,
-                    &extracted.meta_floats,
-                    OppoCompat::Iso,
-                    OppoCameraTail::Off,
-                    &iso_path,
-                )?;
-                watermark_codec::record_phase("iso_write", t);
-                let mut base = std::fs::read(&iso_path)
-                    .map_err(|e| format!("read OPPO ISO intermediate: {e}"))?;
-                let _ = std::fs::remove_file(&iso_path);
-                // Graft the donor Exif (incl. GPS) before appending the camera
-                // tail: grafting shifts absolute mdat offsets, the tail is
-                // positioned at EOF afterwards.
-                let exif_grafted = isobmff_write::graft_exif_item(&mut base, &donor)
-                    .map_err(|e| format!("Exif graft: {e}"))?;
+                output = watermark_codec::restore_on_donor_graph(&donor, &output)?;
+                raster_restored = true;
+                watermark_codec::record_phase("restore_canvas", t);
+            }
+            container::disable_apple_filter_recipe(&mut output);
+            let source = watermark_codec::strip_existing_gain_map_graph(&output)?;
+            let iso_path = format!("{output_path}.{mode}-iso-{}", std::process::id());
+            let t = std::time::Instant::now();
+            let iso_result = isobmff_write::write_uhdr_iso_output(
+                &source,
+                gainmap,
+                &extracted.meta_floats,
+                OppoCompat::Iso,
+                OppoCameraTail::Off,
+                &iso_path,
+            )
+            .and_then(|()| {
+                std::fs::read(&iso_path).map_err(|e| format!("read {mode} ISO intermediate: {e}"))
+            });
+            let _ = std::fs::remove_file(&iso_path);
+            output = iso_result?;
+            watermark_codec::record_phase("iso_write", t);
+
+            if output_mode == 0 {
+                // Build a fresh Apple Styles recipe with an HDR preview.
+                let t = std::time::Instant::now();
+                let gain_map = thumbnail_gain_map(&extracted, &source)?;
+                let gain_plane = gain_map.as_ref().map(|g| g.plane());
+                output = styles_native::styles_native_with_gain_map(&output, gain_plane.as_ref())
+                    .map_err(|e| format!("Rust Apple Styles writeback: {e}"))?;
+                watermark_codec::record_phase("styles", t);
+            }
+            // Exif grafting shifts mdat offsets, so append the camera footer last.
+            exif_grafted = isobmff_write::graft_exif_item(&mut output, &donor)
+                .map_err(|e| format!("Exif graft: {e}"))?;
+            if output_mode == 1 {
                 let tail = container::get_oppo_tail_without_display_filter_keep_local(&donor)
                     .ok_or("donor photo has no OPPO camera footer")?;
-                let names = container::tail_entry_names(&donor);
-                let has_watermark = container::has_watermark_entries(&donor);
-                base.extend_from_slice(&tail);
-                (base, has_watermark, names, false, exif_grafted)
+                entries = container::restored_oppo_entry_names(&tail);
+                watermark_metadata = container::has_watermark_entries(&tail);
+                output.extend_from_slice(&tail);
             }
-            _ => return Err("unknown returned-photo output mode".into()),
-        };
-        // Apple mode writes a fresh Rust Styles recipe. OPPO mode intentionally
-        // keeps the donor's exact camera tail instead.
-        let timings = crate::watermark_codec::take_phase_timings();
+        }
         if !is_heif_container(&output) {
             return Err("writeback output is not a readable HEIF container".into());
         }
@@ -1283,32 +1246,47 @@ fn xdremux_writeback_returned_photo_impl(
         .map_err(|e| format!("write writeback output: {e}"))?;
         Ok(serde_json::json!({
             "success": true,
-            "outputMode": if output_mode == 1 { "oppo" } else { "apple" },
+            "outputMode": mode,
             "outputValid": true,
             "rasterWatermarkRestored": raster_restored,
             "exifGrafted": exif_grafted,
             "watermarkMetadataPreserved": watermark_metadata,
             "requestedRasterWatermark": restore_watermark != 0,
             "restoredOppoEntries": entries,
-            "timingsMs": timings,
             "errorMessage": serde_json::Value::Null,
         }))
     })();
-    let report = result.unwrap_or_else(|error| {
+    let mut report = result.unwrap_or_else(|error| {
         serde_json::json!({
             "success": false,
+            "outputMode": mode,
             "outputValid": false,
             "rasterWatermarkRestored": false,
+            "requestedRasterWatermark": restore_watermark != 0,
             "watermarkMetadataPreserved": false,
+            "restoredOppoEntries": [],
+            "exifGrafted": false,
             "errorMessage": error,
         })
     });
+    // A failed canvas or ISO write may have recorded phases on this worker.
+    report["timingsMs"] = watermark_codec::take_phase_timings();
     serde_json::to_string(&report)
         .ok()
         .and_then(|json| CString::new(json).ok())
         .map(CString::into_raw)
         .unwrap_or(ptr::null_mut())
 }
+
+/// Raster watermark restoration happens only on explicit request and when the
+/// donor actually carries a rendered watermark (not just `watermark.device`).
+fn should_restore_raster_watermark(restore_watermark: u8, donor_has_rendered: bool) -> bool {
+    restore_watermark != 0 && donor_has_rendered
+}
+
+#[cfg(test)]
+#[path = "writeback_tests.rs"]
+mod writeback_tests;
 
 fn is_heif_container(data: &[u8]) -> bool {
     let boxes = isobmff::parse_boxes(data, 0, data.len());

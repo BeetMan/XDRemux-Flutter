@@ -810,7 +810,7 @@ fn make_oppo_native_tmap(
 /// Replace the existing donor primary tiles without changing the primary ID
 /// or the donor's iref/iinf graph. Photos' thumbnail renderer uses those
 /// relationships to discover the private OPPO watermark overlay.
-fn rewrite_primary_grid_in_place(
+pub(crate) fn rewrite_primary_grid_in_place(
     source: &[u8],
     rgb: &[u8],
     width: u32,

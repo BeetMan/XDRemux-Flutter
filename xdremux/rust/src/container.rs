@@ -291,21 +291,35 @@ pub fn get_oppo_tail_without_display_adjustments(data: &[u8]) -> Option<Vec<u8>>
     Some(tail)
 }
 
+const WRITEBACK_DISPLAY_RECIPES: &[&str] = &[
+    "filter.info",
+    "filtEr.info",
+    "basictone.info",
+    "basictone.vig.table",
+    "master.mode.preset.info",
+];
+
 /// Keep the donor watermark/container and local HDR payload, but disable
 /// only display recipes that would recolor an already-rendered returned raster.
 pub fn get_oppo_tail_without_display_filter_keep_local(data: &[u8]) -> Option<Vec<u8>> {
     let tail_start = find_qti_box_start(data)?;
     let raw_tail = &data[tail_start..];
     let mut tail = raw_tail.to_vec();
-    let names = [
-        "filter.info",
-        "filtEr.info",
-        "basictone.info",
-        "basictone.vig.table",
-        "master.mode.preset.info",
-    ];
-    neutralize_named_tail_entries(&mut tail, &names)?;
+    neutralize_named_tail_entries(&mut tail, WRITEBACK_DISPLAY_RECIPES)?;
     Some(tail)
+}
+
+/// An earlier writeback may have already replaced the first byte of a recipe
+/// name with `x`. Exclude those exact placeholders, including on repeat writes.
+pub(crate) fn restored_oppo_entry_names(tail: &[u8]) -> Vec<String> {
+    let mut names = tail_entry_names(tail);
+    names.retain(|name| match name.strip_prefix('x') {
+        Some(suffix) => !WRITEBACK_DISPLAY_RECIPES
+            .iter()
+            .any(|recipe| &recipe[1..] == suffix),
+        None => true,
+    });
+    names
 }
 
 /// Keep the donor watermark/container and HDR transform, but disable only
@@ -1433,6 +1447,45 @@ mod tests {
         assert!(payload
             .windows(b"\"filter\"".len())
             .any(|window| window == b"\"filter\""));
+    }
+
+    #[test]
+    fn writeback_device_metadata_alone_has_no_visible_watermark() {
+        let mut donor = 13_u32.to_be_bytes().to_vec();
+        donor.extend_from_slice(b"QTI Debug");
+        donor.extend(make_manifest_tail(&[("watermark.device", b"Find X10")]));
+        assert!(has_watermark_entries(&donor));
+        assert!(!has_rendered_watermark(&donor));
+        assert_eq!(restored_oppo_entry_names(&donor), ["watermark.device"]);
+    }
+
+    #[test]
+    fn writeback_receipt_lists_only_active_donor_entries_in_manifest_order() {
+        let mut donor = 13_u32.to_be_bytes().to_vec();
+        donor.extend_from_slice(b"QTI Debug");
+        donor.extend(make_manifest_tail(&[
+            ("filter.info", b"filter"),
+            ("watermark.params", b"watermark"),
+            ("filtEr.info", b"apple"),
+            ("basictone.info", b"tone"),
+            ("hdr.transform.data", b"transform"),
+            ("basictone.vig.table", b"vig"),
+            ("master.mode.preset.info", b"preset"),
+            ("xilter.info.extra", b"vendor"),
+            ("local.uhdr.gainmap.data", b"gain"),
+            ("local.uhdr.gainmap.info", b"info"),
+        ]));
+        let expected = [
+            "watermark.params",
+            "hdr.transform.data",
+            "xilter.info.extra",
+            "local.uhdr.gainmap.data",
+            "local.uhdr.gainmap.info",
+        ];
+        let first = get_oppo_tail_without_display_filter_keep_local(&donor).unwrap();
+        let second = get_oppo_tail_without_display_filter_keep_local(&first).unwrap();
+        assert_eq!(restored_oppo_entry_names(&first), expected);
+        assert_eq!(restored_oppo_entry_names(&second), expected);
     }
 
     #[test]
