@@ -12,6 +12,7 @@
 //! f-number mapping, and Photos tolerates a wide plausible range.
 
 use serde_json::{json, Map, Value};
+use std::ops::Range;
 
 pub(crate) const HEADER_SIZE: usize = 768;
 
@@ -77,8 +78,7 @@ struct PlaneStats {
     mean: f64,
 }
 
-fn plane_stats(data: &[u8], offset: usize, count: usize) -> Option<PlaneStats> {
-    let plane = data.get(offset..offset + count)?;
+fn plane_stats(plane: &[u8]) -> PlaneStats {
     let mut minimum = u8::MAX;
     let mut maximum = 0u8;
     let mut zero_count = 0usize;
@@ -91,12 +91,12 @@ fn plane_stats(data: &[u8], offset: usize, count: usize) -> Option<PlaneStats> {
         }
         sum += v as u64;
     }
-    Some(PlaneStats {
+    PlaneStats {
         minimum,
         maximum,
         zero_count,
-        mean: sum as f64 / count.max(1) as f64,
-    })
+        mean: sum as f64 / plane.len() as f64,
+    }
 }
 
 impl PlaneStats {
@@ -180,19 +180,15 @@ pub(crate) enum ScaleDecision {
     /// across the Apple reference span; there is no producer scale to pass
     /// through.
     FrontStretch(f64),
-    /// Cannot calibrate (missing config / distance / focus data).
-    Unavailable(String),
 }
 
 impl ScaleDecision {
-    /// The chosen scale value, when available.
-    pub(crate) fn scale(&self) -> Option<f64> {
+    pub(crate) fn scale(&self) -> f64 {
         match self {
             Self::Passthrough(v)
             | Self::CalibratedP50(v)
             | Self::CurveDerived(v)
-            | Self::FrontStretch(v) => Some(*v),
-            Self::Unavailable(_) => None,
+            | Self::FrontStretch(v) => *v,
         }
     }
 
@@ -217,10 +213,6 @@ impl ScaleDecision {
                 "mode": "front-stretch",
                 "scale": s,
                 "rationale": "front.depth 8-bit map stretched across the Apple reference disparity span",
-            }),
-            Self::Unavailable(reason) => json!({
-                "mode": "unavailable",
-                "reason": reason,
             }),
         }
     }
@@ -371,48 +363,228 @@ pub(crate) fn percentile(sorted: &[u8], fraction: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)] as f64
 }
 
-/// Front-camera portrait: `front.depth` is raw 8-bit gray whose byte count
-/// equals the width and height stored as integers at offsets 4 and 8.
-fn front_depth_diagnostic(data: &[u8]) -> Option<Value> {
-    let depth = crate::container::extract_tail_entry(data, "front.depth")?;
-    let config = crate::container::extract_tail_entry(data, "front.depth.config")?;
-    let version = read_f32le(&config, 0)?;
-    if !version.is_finite() || !(1.0..3.0).contains(&version) {
-        return None;
-    }
-    let width = read_u32le(&config, 4)? as usize;
-    let height = read_u32le(&config, 8)? as usize;
-    if width == 0 || height == 0 || depth.len() != width.checked_mul(height)? {
-        return None;
-    }
-    let f_number = read_f32le(&config, config.len().saturating_sub(4))
-        .filter(|v| v.is_finite() && (1.0..=22.0).contains(v));
-    Some(json!({
-        "version": version,
-        "width": width,
-        "height": height,
-        "bytes": depth.len(),
-        "segmentBytes": crate::container::extract_tail_entry(data, "front.segment").map(|b| b.len()),
-        "hairBytes": crate::container::extract_tail_entry(data, "front.hair.mask").map(|b| b.len()),
-        "currentFNumber": f_number,
-    }))
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) struct PortraitRejection {
     code: &'static str,
     pub message: &'static str,
 }
 
-pub(crate) fn oppo_portrait_rejection(data: &[u8], names: &[String]) -> Option<PortraitRejection> {
-    if names.is_empty()
-        || names
-            .iter()
-            .any(|n| matches!(n.as_str(), "rear.depth" | "front.depth"))
+const INCOMPLETE_DEPTH: PortraitRejection = PortraitRejection {
+    code: "oppo-portrait-depth-truncated",
+    message:
+        "这张 OPPO 人像的景深数据不完整或已损坏。请使用相机原图，或关闭「人像模式」继续转换 HDR。",
+};
+
+pub(crate) struct FrontDepth {
+    pub depth: Vec<u8>,
+    pub config: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+    pub version: f32,
+    pub f_number: Option<f32>,
+    pub segment: Option<Vec<u8>>,
+    pub hair: Option<Vec<u8>>,
+}
+
+pub(crate) struct RearDepth {
+    pub decoded: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+    pub ranks: Range<usize>,
+    pub hair: Option<Range<usize>>,
+    pub portrait: Range<usize>,
+    pub pet: Option<Range<usize>>,
+    compressed_len: usize,
+    pub config: Option<ConfigSummary>,
+    config_len: Option<usize>,
+    pub decision: ScaleDecision,
+    embedded_scale: f64,
+    disparity_minimum: u16,
+    disparity_maximum: u16,
+    pub exponentiation: u8,
+    focal_length: f64,
+    stereo_baseline: f64,
+}
+
+pub(crate) enum OppoDepth {
+    Front(FrontDepth),
+    Rear(RearDepth),
+}
+
+pub(crate) fn source_dimensions(
+    image: Option<(u32, u32)>,
+    config: Option<&ConfigSummary>,
+) -> (u32, u32) {
+    // The focus is in full-resolution image pixels. The config canvas is a
+    // preview-sized fallback for captures that omit src.image.
+    image
+        .or_else(|| config.map(|c| (c.canvas_width.max(0) as u32, c.canvas_height.max(0) as u32)))
+        .unwrap_or((0, 0))
+}
+
+fn read_rear_depth(data: &[u8]) -> Result<RearDepth, PortraitRejection> {
+    use crate::container::extract_tail_entry;
+    let compressed = extract_tail_entry(data, "rear.depth").ok_or(INCOMPLETE_DEPTH)?;
+    let decoded = zstd::decode_all(compressed.as_slice()).map_err(|_| INCOMPLETE_DEPTH)?;
+    let width = read_u32le(&decoded, 0).ok_or(INCOMPLETE_DEPTH)? as usize;
+    let height = read_u32le(&decoded, 4).ok_or(INCOMPLETE_DEPTH)? as usize;
+    if decoded.len() < HEADER_SIZE
+        || !(1..=16_384).contains(&width)
+        || !(1..=16_384).contains(&height)
     {
-        return None;
+        return Err(INCOMPLETE_DEPTH);
     }
-    let edited = crate::container::extract_tail_entry(data, "edit.project.config")
+
+    // The camera packs only the flagged planes, in hair/person/pet order.
+    // The Apple portrait graph requires a person matte on rear captures.
+    let mut cursor = HEADER_SIZE;
+    let mut take = || {
+        let start = cursor;
+        cursor += width * height;
+        if cursor > decoded.len() {
+            return Err(INCOMPLETE_DEPTH);
+        }
+        Ok(start..cursor)
+    };
+    let ranks = take()?;
+    let hair = (decoded[0x24] != 0).then(&mut take).transpose()?;
+    if decoded[0x25] == 0 {
+        return Err(INCOMPLETE_DEPTH);
+    }
+    let portrait = take()?;
+    let pet = (decoded[0x26] != 0).then(&mut take).transpose()?;
+
+    let config_bytes = extract_tail_entry(data, "rear.depth.config");
+    let config = parse_config(config_bytes.as_deref());
+    let embedded_scale = read_f32le(&decoded, 0x18).ok_or(INCOMPLETE_DEPTH)? as f64;
+    let focal_length = read_f32le(&decoded, 0x1c).ok_or(INCOMPLETE_DEPTH)? as f64;
+    let stereo_baseline = read_f32le(&decoded, 0x20).ok_or(INCOMPLETE_DEPTH)? as f64;
+    let disparity_minimum = read_u16le(&decoded, 0x2e).ok_or(INCOMPLETE_DEPTH)?;
+    let disparity_maximum = read_u16le(&decoded, 0x30).ok_or(INCOMPLETE_DEPTH)?;
+    let exponentiation = decoded[0x32];
+    let quantization_valid =
+        disparity_maximum > disparity_minimum && (1..=2).contains(&exponentiation);
+    // Only the physical fallback needs the full-resolution image dimensions
+    // during planning. A usable producer scale is independent of the config.
+    let decision = if quantization_valid && usable_producer_scale(embedded_scale) {
+        ScaleDecision::Passthrough(embedded_scale)
+    } else {
+        let maximum = decoded[ranks.clone()].iter().copied().max().unwrap_or(0);
+        if maximum == 0 {
+            return Err(INCOMPLETE_DEPTH);
+        }
+        if let Some(scale) = config_bytes.as_deref().and_then(scale_from_depth_curve) {
+            ScaleDecision::CurveDerived(scale)
+        } else {
+            let cfg = config.as_ref().ok_or(INCOMPLETE_DEPTH)?;
+            let distance = cfg.object_distance.ok_or(INCOMPLETE_DEPTH)?;
+            if focal_length <= 0.0 || stereo_baseline <= 0.0 {
+                return Err(INCOMPLETE_DEPTH);
+            }
+            let image = extract_tail_entry(data, "src.image").and_then(|b| image_dimensions(&b));
+            let focus = focus_window_ranks(
+                &decoded,
+                width,
+                height,
+                cfg,
+                source_dimensions(image, Some(cfg)),
+            )
+            .ok_or(INCOMPLETE_DEPTH)?;
+            let scale = scale_for_rank(
+                percentile(&focus, 0.5),
+                maximum as u32,
+                focal_length,
+                stereo_baseline,
+                distance as f64,
+            );
+            if !scale.is_finite() || scale <= 0.0 {
+                return Err(INCOMPLETE_DEPTH);
+            }
+            ScaleDecision::CalibratedP50(scale)
+        }
+    };
+    Ok(RearDepth {
+        decoded,
+        width,
+        height,
+        ranks,
+        hair,
+        portrait,
+        pet,
+        compressed_len: compressed.len(),
+        config,
+        config_len: config_bytes.as_ref().map(Vec::len),
+        decision,
+        embedded_scale,
+        focal_length,
+        stereo_baseline,
+        disparity_minimum,
+        disparity_maximum,
+        exponentiation,
+    })
+}
+
+/// Planning, diagnostics and conversion use the same camera layout. Only a
+/// source without an OPPO manifest falls through to other input policies.
+pub(crate) fn read_oppo_depth(
+    data: &[u8],
+    names: &[String],
+) -> Result<Option<OppoDepth>, PortraitRejection> {
+    use crate::container::extract_tail_entry;
+
+    if names.is_empty() {
+        return Ok(None);
+    }
+    if names.iter().any(|n| n == "rear.depth") {
+        return read_rear_depth(data).map(|rear| Some(OppoDepth::Rear(rear)));
+    }
+    if names.iter().any(|n| n == "front.depth") {
+        let depth = extract_tail_entry(data, "front.depth").ok_or(INCOMPLETE_DEPTH)?;
+        let config = extract_tail_entry(data, "front.depth.config").ok_or(INCOMPLETE_DEPTH)?;
+        let version = read_f32le(&config, 0).ok_or(INCOMPLETE_DEPTH)?;
+        let width = read_u32le(&config, 4).ok_or(INCOMPLETE_DEPTH)? as usize;
+        let height = read_u32le(&config, 8).ok_or(INCOMPLETE_DEPTH)? as usize;
+        if !(1.0..3.0).contains(&version)
+            || !(1..=8192).contains(&width)
+            || !(1..=8192).contains(&height)
+            || depth.len() != width * height
+        {
+            return Err(INCOMPLETE_DEPTH);
+        }
+        // Only an absent mask may fall back to inference. A declared mask
+        // whose payload cannot be read is part of the damaged capture.
+        let mask = |key: &str| {
+            names
+                .iter()
+                .any(|name| name == key)
+                .then(|| extract_tail_entry(data, key).ok_or(INCOMPLETE_DEPTH))
+                .transpose()
+        };
+        // Some front cameras append two unused rows to the person mask.
+        let segment = mask("front.segment")?;
+        if segment
+            .as_ref()
+            .is_some_and(|m| m.len() != depth.len() && m.len() != width * (height + 2))
+        {
+            return Err(INCOMPLETE_DEPTH);
+        }
+        let hair = mask("front.hair.mask")?;
+        if hair.as_ref().is_some_and(|m| m.len() != depth.len()) {
+            return Err(INCOMPLETE_DEPTH);
+        }
+        let f_number = read_f32le(&config, config.len() - 4).filter(|v| (1.0..=22.0).contains(v));
+        return Ok(Some(OppoDepth::Front(FrontDepth {
+            depth,
+            config,
+            version,
+            width,
+            height,
+            segment,
+            hair,
+            f_number,
+        })));
+    }
+    let edited = extract_tail_entry(data, "edit.project.config")
         .and_then(|bytes| {
             serde_json::from_slice::<Vec<Value>>(bytes.strip_suffix(&[0]).unwrap_or(&bytes)).ok()
         })
@@ -421,7 +593,7 @@ pub(crate) fn oppo_portrait_rejection(data: &[u8], names: &[String]) -> Option<P
                 .iter()
                 .any(|e| e["effectName"] == "PortraitBlurEffect")
         });
-    Some(if edited {
+    Err(if edited {
         PortraitRejection {
             code: "oppo-edited-no-depth",
             message: "这张 OPPO 相册编辑版没有保留原始景深。请使用相机原图，或关闭「人像模式」继续转换 HDR。",
@@ -432,6 +604,10 @@ pub(crate) fn oppo_portrait_rejection(data: &[u8], names: &[String]) -> Option<P
             message: "这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。",
         }
     })
+}
+
+pub(crate) fn oppo_portrait_rejection(data: &[u8], names: &[String]) -> Option<PortraitRejection> {
+    read_oppo_depth(data, names).err()
 }
 
 /// Full diagnostic + calibration report for one OPPO HEIC.
@@ -445,80 +621,79 @@ pub(crate) fn portrait_depth_report(data: &[u8]) -> Result<Value, String> {
     report.insert("available".into(), json!(false));
     report.insert("safeToTransform".into(), json!(false));
     report.insert("classification".into(), json!("missing-rear-depth"));
-    if let Some(reason) = oppo_portrait_rejection(data, &names) {
-        report.insert("portraitRejection".into(), json!(reason.code));
-    }
     report.insert("resources".into(), json!(names));
-
-    let Some(compressed) = crate::container::extract_tail_entry(data, "rear.depth") else {
-        if let Some(front) = front_depth_diagnostic(data) {
+    let rear = match read_oppo_depth(data, &names) {
+        Err(reason) => {
+            report.insert("portraitRejection".into(), json!(reason.code));
+            if reason == INCOMPLETE_DEPTH {
+                report.insert("classification".into(), json!("invalid-depth"));
+            }
+            return Ok(Value::Object(report));
+        }
+        Ok(None) => return Ok(Value::Object(report)),
+        Ok(Some(OppoDepth::Front(front))) => {
             report.insert("available".into(), json!(true));
             report.insert("safeToTransform".into(), json!(true));
             report.insert("classification".into(), json!("front-depth"));
-            report.insert("front".into(), front);
+            report.insert(
+                "front".into(),
+                json!({
+                    "version": front.version,
+                    "width": front.width,
+                    "height": front.height,
+                    "bytes": front.depth.len(),
+                    "segmentBytes": front.segment.as_ref().map(Vec::len),
+                    "hairBytes": front.hair.as_ref().map(Vec::len),
+                    "currentFNumber": front.f_number,
+                }),
+            );
             let scale = APPLE_REFERENCE_SPAN / 255.0;
             report.insert(
                 "calibration".into(),
                 json!({ "decision": ScaleDecision::FrontStretch(scale).json() }),
             );
+            return Ok(Value::Object(report));
         }
-        return Ok(Value::Object(report));
+        Ok(Some(OppoDepth::Rear(rear))) => rear,
     };
-    let config_data = crate::container::extract_tail_entry(data, "rear.depth.config");
-
-    let decoded = zstd::decode_all(compressed.as_slice())
-        .map_err(|e| format!("rear.depth zstd decompress: {e}"))?;
+    let config = rear.config;
+    let decoded = rear.decoded;
+    let (width, height) = (rear.width, rear.height);
+    let plane_size = rear.ranks.len();
     report.insert("decodedBytes".into(), json!(decoded.len()));
     report.insert(
         "resourceLengths".into(),
         json!({
-            "rear.depth": compressed.len(),
-            "rear.depth.config": config_data.as_ref().map(|c| c.len()),
+            "rear.depth": rear.compressed_len,
+            "rear.depth.config": rear.config_len,
         }),
     );
 
-    // ---- header -----------------------------------------------------------
-    if decoded.len() < HEADER_SIZE {
-        return Err("decoded rear.depth shorter than 768-byte header".into());
-    }
-    let width = read_u32le(&decoded, 0).ok_or("header truncated")? as usize;
-    let height = read_u32le(&decoded, 4).ok_or("header truncated")? as usize;
-    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
-        return Err("decoded rear.depth dimensions invalid".into());
-    }
-    let plane_size = width * height;
-    if decoded.len() < HEADER_SIZE + plane_size {
-        return Err("decoded rear.depth rank plane truncated".into());
-    }
-
     let raw_scale = read_u32le(&decoded, 0x18).ok_or("header truncated")?;
-    let embedded_scale = f32::from_bits(raw_scale) as f64;
-    let focal_length = read_f32le(&decoded, 0x1c).ok_or("header truncated")? as f64;
-    let stereo_baseline = read_f32le(&decoded, 0x20).ok_or("header truncated")? as f64;
-    let disparity_minimum = read_u16le(&decoded, 0x2e).ok_or("header truncated")?;
-    let disparity_maximum = read_u16le(&decoded, 0x30).ok_or("header truncated")?;
-    let exponentiation = decoded[0x32];
-    let hair_present = decoded[0x24] != 0;
-    let portrait_present = decoded[0x25] != 0;
-    let pet_present = decoded[0x26] != 0;
+    let RearDepth {
+        embedded_scale,
+        focal_length,
+        stereo_baseline,
+        disparity_minimum,
+        disparity_maximum,
+        exponentiation,
+        decision,
+        ..
+    } = rear;
+    let rank_stats = plane_stats(&decoded[rear.ranks]);
 
-    let rank_stats =
-        plane_stats(&decoded, HEADER_SIZE, plane_size).ok_or("rank plane truncated")?;
-
-    // ---- planes ------------------------------------------------------------
     let mut planes = Map::new();
     planes.insert("rank".into(), rank_stats.json(plane_size));
-    let mut cursor = HEADER_SIZE + plane_size;
-    for (present, name) in [
-        (hair_present, "hair"),
-        (portrait_present, "portrait"),
-        (pet_present, "pet"),
+    for (range, name) in [
+        (rear.hair.as_ref(), "hair"),
+        (Some(&rear.portrait), "portrait"),
+        (rear.pet.as_ref(), "pet"),
     ] {
-        if present {
-            if let Some(stats) = plane_stats(&decoded, cursor, plane_size) {
-                planes.insert(name.into(), stats.json(plane_size));
-            }
-            cursor += plane_size;
+        if let Some(range) = range {
+            planes.insert(
+                name.into(),
+                plane_stats(&decoded[range.clone()]).json(plane_size),
+            );
         }
     }
 
@@ -534,55 +709,9 @@ pub(crate) fn portrait_depth_report(data: &[u8]) -> Result<Value, String> {
         "rear-depth-invalid-quantization"
     };
 
-    let config = parse_config(config_data.as_deref());
-    // The focus point lives in full-res source-image coordinates; the config
-    // canvas is a small preview space, so read the real dims from src.image
-    // (falling back to the canvas when src.image is absent).
     let src_dims =
         crate::container::extract_tail_entry(data, "src.image").and_then(|b| image_dimensions(&b));
-    let source_dims = src_dims
-        .or_else(|| {
-            config
-                .as_ref()
-                .map(|c| (c.canvas_width.max(0) as u32, c.canvas_height.max(0) as u32))
-        })
-        .unwrap_or((0, 0));
-
-    let decision: ScaleDecision = if quantization_valid && usable_producer_scale(embedded_scale) {
-        ScaleDecision::Passthrough(embedded_scale)
-    } else if let Some(scale) = config_data.as_deref().and_then(scale_from_depth_curve) {
-        ScaleDecision::CurveDerived(scale)
-    } else if let (Some(cfg), true) = (&config, rank_stats.maximum > 0) {
-        match cfg.object_distance {
-            Some(dist) if dist > 0 && focal_length > 0.0 && stereo_baseline > 0.0 => {
-                match focus_window_ranks(&decoded, width, height, cfg, source_dims) {
-                    Some(ranks) => {
-                        let p50 = percentile(&ranks, 0.50);
-                        let scale = scale_for_rank(
-                            p50,
-                            rank_stats.maximum as u32,
-                            focal_length,
-                            stereo_baseline,
-                            dist as f64,
-                        );
-                        if scale.is_finite() && scale > 0.0 {
-                            ScaleDecision::CalibratedP50(scale)
-                        } else {
-                            ScaleDecision::Unavailable(
-                                "p50 formula produced non-finite scale".into(),
-                            )
-                        }
-                    }
-                    None => ScaleDecision::Unavailable("focus window out of range".into()),
-                }
-            }
-            _ => ScaleDecision::Unavailable(
-                "missing objectDistance/focalLength/stereoBaseline".into(),
-            ),
-        }
-    } else {
-        ScaleDecision::Unavailable("no config or empty rank plane".into())
-    };
+    let source_dims = source_dimensions(src_dims, config.as_ref());
 
     // Diagnostic candidates (kept for parity with the Swift report).
     let mut calibration = Map::new();
@@ -640,9 +769,9 @@ pub(crate) fn portrait_depth_report(data: &[u8]) -> Result<Value, String> {
             "rawScaleFloat32": embedded_scale,
             "focalLengthPixels": focal_length,
             "stereoBaseline": stereo_baseline,
-            "hairPlanePresent": hair_present,
-            "portraitPlanePresent": portrait_present,
-            "petPlanePresent": pet_present,
+            "hairPlanePresent": rear.hair.is_some(),
+            "portraitPlanePresent": true,
+            "petPlanePresent": rear.pet.is_some(),
             "disparityMinimum": disparity_minimum,
             "disparityMaximum": disparity_maximum,
             "disparityExponentiation": exponentiation,
@@ -676,11 +805,41 @@ pub(crate) fn cmd_portrait_depth(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{portrait_depth_report, usable_producer_scale};
+    use super::*;
+    use crate::container::test_support::tail_file;
+
+    fn rear_record(flags: [u8; 3]) -> Vec<u8> {
+        let planes = 1 + flags.iter().filter(|f| **f != 0).count();
+        let mut data = vec![0; HEADER_SIZE + 8 * 8 * planes];
+        data[..4].copy_from_slice(&8u32.to_le_bytes());
+        data[4..8].copy_from_slice(&8u32.to_le_bytes());
+        data[0x18..0x1c].copy_from_slice(&0.008_f32.to_le_bytes());
+        data[0x30..0x32].copy_from_slice(&255u16.to_le_bytes());
+        data[0x32] = 1;
+        data[0x24..0x27].copy_from_slice(&flags);
+        data[HEADER_SIZE..HEADER_SIZE + 64].fill(128);
+        data
+    }
+
+    fn assert_incomplete(photo: &[u8]) {
+        let names = crate::container::tail_entry_names(photo);
+        assert_eq!(
+            oppo_portrait_rejection(photo, &names),
+            Some(INCOMPLETE_DEPTH)
+        );
+        let report = portrait_depth_report(photo).unwrap();
+        assert_eq!(report["portraitRejection"], "oppo-portrait-depth-truncated");
+        assert_eq!(report["available"], false);
+        assert_eq!(report["safeToTransform"], false);
+        assert_eq!(
+            crate::portrait::run_portrait(photo, &[], crate::portrait::BaseOrigin::OppoPrimary)
+                .unwrap_err(),
+            INCOMPLETE_DEPTH.message,
+        );
+    }
 
     #[test]
     fn edited_portrait_requires_depth_even_with_an_edit_recipe() {
-        use crate::container::test_support::tail_file;
         let config = (
             "edit.project.config",
             &b"[{\"effectName\":\"PortraitBlurEffect\"}]\0"[..],
@@ -695,12 +854,138 @@ mod tests {
             portrait_depth_report(&ordinary).unwrap()["portraitRejection"],
             "oppo-no-depth"
         );
-        for depth in ["front.depth", "rear.depth"] {
-            let photo = tail_file(&[config, (depth, b"depth")]);
+        let record = zstd::encode_all(&rear_record([0, 1, 0])[..], 0).unwrap();
+        let rear = tail_file(&[config, ("rear.depth", &record)]);
+        assert_eq!(
+            oppo_portrait_rejection(&rear, &crate::container::tail_entry_names(&rear)),
+            None
+        );
+    }
+
+    #[test]
+    fn rear_rank_and_every_flagged_plane_must_fit() {
+        let decoded = rear_record([1, 1, 1]);
+        let compress =
+            |data: &[u8]| tail_file(&[("rear.depth", &zstd::encode_all(data, 0).unwrap())]);
+        let complete = compress(&decoded);
+        let report = portrait_depth_report(&complete).unwrap();
+        assert_eq!(report["available"], true);
+        for name in ["rank", "hair", "portrait", "pet"] {
+            assert!(report["planes"][name].is_object());
+        }
+        for last in 1..=4 {
+            assert_incomplete(&compress(&decoded[..HEADER_SIZE + last * 64 - 1]));
+        }
+        // A rank plane alone cannot supply an Apple person matte.
+        assert_incomplete(&compress(&rear_record([0, 0, 0])));
+    }
+
+    #[test]
+    fn rear_depth_needs_a_usable_scale_even_when_the_planes_are_complete() {
+        let mut record = rear_record([0, 1, 0]);
+        let compress = |data: &[u8]| zstd::encode_all(data, 0).unwrap();
+        let photo = tail_file(&[("rear.depth", &compress(&record))]);
+        assert_eq!(
+            portrait_depth_report(&photo).unwrap()["calibration"]["decision"]["mode"],
+            "passthrough"
+        );
+
+        record[0x18..0x1c].fill(0);
+        record[0x30..0x33].fill(0);
+        let rear = compress(&record);
+        assert_incomplete(&tail_file(&[("rear.depth", &rear)]));
+        let mut config = vec![0; 320];
+        config[..4].copy_from_slice(&1.2f32.to_le_bytes());
+        config[38 * 4..39 * 4].copy_from_slice(&10f32.to_le_bytes());
+        let photo = tail_file(&[("rear.depth", &rear), ("rear.depth.config", &config)]);
+        assert_eq!(
+            portrait_depth_report(&photo).unwrap()["calibration"]["decision"]["mode"],
+            "curve-derived"
+        );
+        record[HEADER_SIZE..HEADER_SIZE + 64].fill(0);
+        assert_incomplete(&tail_file(&[
+            ("rear.depth", &compress(&record)),
+            ("rear.depth.config", &config),
+        ]));
+    }
+
+    #[test]
+    fn rear_depth_can_use_the_physical_focus_window_when_the_curve_is_missing() {
+        let mut record = rear_record([0, 1, 0]);
+        record[0x18..0x1c].fill(0);
+        record[0x1c..0x20].copy_from_slice(&2800f32.to_le_bytes());
+        record[0x20..0x24].copy_from_slice(&7f32.to_le_bytes());
+        let compressed = zstd::encode_all(&record[..], 0).unwrap();
+        let mut config = vec![0; 320];
+        config[..4].copy_from_slice(&1.2f32.to_le_bytes());
+        for (offset, value) in [(4, 80i32), (8, 60), (12, 40), (16, 30), (296, 800)] {
+            config[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let photo = tail_file(&[("rear.depth", &compressed), ("rear.depth.config", &config)]);
+        assert_eq!(
+            portrait_depth_report(&photo).unwrap()["calibration"]["decision"]["mode"],
+            "calibrated-p50"
+        );
+        config[12..16].copy_from_slice(&100i32.to_le_bytes());
+        assert_incomplete(&tail_file(&[
+            ("rear.depth", &compressed),
+            ("rear.depth.config", &config),
+        ]));
+    }
+
+    #[test]
+    fn unreadable_rear_depth_keeps_the_rejection_in_diagnostics() {
+        assert_incomplete(&tail_file(&[("rear.depth", b"not-a-zstd-payload")]));
+        let short = zstd::encode_all(&[0u8; 12][..], 0).unwrap();
+        assert_incomplete(&tail_file(&[("rear.depth", &short)]));
+    }
+
+    fn front_config() -> [u8; 12] {
+        let mut config = [0u8; 12];
+        config[0..4].copy_from_slice(&1.2f32.to_le_bytes());
+        config[4..8].copy_from_slice(&4u32.to_le_bytes());
+        config[8..12].copy_from_slice(&2u32.to_le_bytes());
+        config
+    }
+
+    #[test]
+    fn front_depth_checks_dimensions_and_optional_masks_before_conversion() {
+        let config = front_config();
+        let depth = ("front.depth", &[56u8; 8][..]);
+        let layout = ("front.depth.config", &config[..]);
+        assert_incomplete(&tail_file(&[depth]));
+        assert_incomplete(&tail_file(&[layout, ("front.depth", &[56; 7])]));
+        for mask in ["front.segment", "front.hair.mask"] {
+            assert_incomplete(&tail_file(&[depth, layout, (mask, &[254; 7])]));
+        }
+        for len in [8, 16] {
+            let front = tail_file(&[depth, layout, ("front.segment", &vec![254; len])]);
             assert_eq!(
-                super::oppo_portrait_rejection(&photo, &crate::container::tail_entry_names(&photo)),
-                None
+                portrait_depth_report(&front).unwrap()["safeToTransform"],
+                true
             );
+        }
+    }
+
+    #[test]
+    fn declared_front_masks_must_be_readable() {
+        let config = front_config();
+        let depth = ("front.depth", &[56u8; 8][..]);
+        let layout = ("front.depth.config", &config[..]);
+        let bare = tail_file(&[depth, layout]);
+        assert_eq!(
+            portrait_depth_report(&bare).unwrap()["safeToTransform"],
+            true
+        );
+        for mask in ["front.segment", "front.hair.mask"] {
+            let mut front = tail_file(&[(mask, &[254; 8]), depth, layout]);
+            // The first entry starts 28 bytes before the manifest. Offset
+            // 98 points before the file, leaving the name and size intact.
+            let field = br#""offset":28"#;
+            let index = front.windows(field.len()).position(|w| w == field).unwrap();
+            front[index + field.len() - 2] = b'9';
+            assert!(crate::container::extract_tail_entry(&front, mask).is_none());
+            assert_incomplete(&front);
         }
     }
 
@@ -725,5 +1010,45 @@ mod tests {
         assert!(!usable_producer_scale(-0.0075));
         assert!(!usable_producer_scale(f64::NAN));
         assert!(!usable_producer_scale(f64::INFINITY));
+    }
+
+    #[test]
+    #[ignore = "requires XDREMUX_OPPO_PORTRAIT, XDREMUX_OPPO_EDITED and XDREMUX_OPPO_TRUNCATED"]
+    fn oppo_portrait_pipeline_preserves_rejected_targets() {
+        let out = std::env::temp_dir().join(format!("xdremux-depth-{}.heic", std::process::id()));
+        let path = out.to_str().unwrap();
+        for (key, reason) in [
+            ("XDREMUX_OPPO_PORTRAIT", None),
+            ("XDREMUX_OPPO_EDITED", Some("oppo-edited-no-depth")),
+            (
+                "XDREMUX_OPPO_TRUNCATED",
+                Some("oppo-portrait-depth-truncated"),
+            ),
+        ] {
+            let input = std::env::var(key).expect(key);
+            let report = portrait_depth_report(&std::fs::read(&input).unwrap()).unwrap();
+            assert_eq!(report["portraitRejection"].as_str(), reason);
+            for portrait in [true, false] {
+                let config = json!({"outputMode": "apple", "applePortrait": portrait}).to_string();
+                let plan = crate::pipeline::plan_output(&input, &config);
+                let rejected = portrait && reason.is_some();
+                assert_eq!(plan["convertible"], !rejected, "{key}: {plan}");
+                if rejected {
+                    std::fs::write(&out, b"KEEP").unwrap();
+                }
+                let run = crate::pipeline::run_pipeline(&input, path, &config, 0);
+                assert_eq!(run["success"], !rejected, "{key}: {run}");
+                if rejected {
+                    assert!(run["errorMessage"].is_string());
+                    assert_eq!(plan["convertError"], run["errorMessage"]);
+                    assert_eq!(std::fs::read(&out).unwrap(), b"KEEP");
+                } else if portrait {
+                    assert_eq!(run["verified"], json!(["iso", "portrait"]));
+                } else {
+                    assert_eq!(run["verified"], json!(["iso"]));
+                }
+                std::fs::remove_file(&out).unwrap();
+            }
+        }
     }
 }

@@ -74,80 +74,49 @@ const DISTORTION_CENTER_X: f64 = 2105.552734375;
 const DISTORTION_CENTER_Y: f64 = 1589.492919921875;
 const PIXEL_SIZE_MM: f64 = 0.002546086957;
 
-/// Structured parse of the rear.depth payload (depth header + full planes).
+/// Validated depth and matte planes in source coordinates.
 struct DepthData {
     width: usize,
     height: usize,
     ranks: Vec<u8>,
     hair: Option<Vec<u8>>,
-    portrait: Option<Vec<u8>>,
-    embedded_scale: f64,
+    portrait: Vec<u8>,
     exponentiation: u8,
-    disparity_minimum: u16,
-    disparity_maximum: u16,
     near_object_detected: bool,
-    focal_length: f64,
-    stereo_baseline: f64,
     config: Option<pd::ConfigSummary>,
     decision: pd::ScaleDecision,
     src_dims: (u32, u32),
 }
 
 fn parse_depth(source: &[u8]) -> Result<DepthData, String> {
-    if crate::container::extract_tail_entry(source, "rear.depth").is_some() {
-        return parse_rear_depth(source);
+    let names = crate::container::tail_entry_names(source);
+    match pd::read_oppo_depth(source, &names).map_err(|r| r.message.to_owned())? {
+        Some(pd::OppoDepth::Front(front)) => Ok(parse_front_depth(source, front)),
+        Some(pd::OppoDepth::Rear(rear)) => Ok(parse_rear_depth(source, rear)),
+        None => Err("no rear.depth or front.depth tail entry (not an OPPO portrait photo?)".into()),
     }
-    parse_front_depth(source)
 }
 
-/// Front-camera portrait. `front.depth` is raw 8-bit gray, `front.segment`
-/// is the person mask, and `front.hair.mask` is the hair mask. The config's
-/// first two integers are the depth width and height. Which end of the gray
-/// scale is near is read from the person mask, see [front_near_is_high].
-fn parse_front_depth(source: &[u8]) -> Result<DepthData, String> {
-    let depth = crate::container::extract_tail_entry(source, "front.depth")
-        .ok_or("no rear.depth or front.depth tail entry (not an OPPO portrait photo?)")?;
-    let config_bytes = crate::container::extract_tail_entry(source, "front.depth.config")
-        .ok_or("front.depth is present but front.depth.config is missing")?;
-    let version = pd::read_f32le(&config_bytes, 0).ok_or("front.depth.config truncated")?;
-    if !version.is_finite() || !(1.0..3.0).contains(&version) {
-        return Err(format!(
-            "front.depth.config version {version} is not a front-camera layout"
-        ));
-    }
-    let width = pd::read_u32le(&config_bytes, 4).ok_or("front.depth.config truncated")? as usize;
-    let height = pd::read_u32le(&config_bytes, 8).ok_or("front.depth.config truncated")? as usize;
-    if width == 0 || height == 0 || width > 8_192 || height > 8_192 {
-        return Err("front.depth dimensions invalid".into());
-    }
+fn parse_front_depth(source: &[u8], front: pd::FrontDepth) -> DepthData {
+    let pd::FrontDepth {
+        depth,
+        config: config_bytes,
+        version,
+        width,
+        height,
+        f_number,
+        segment,
+        hair,
+    } = front;
     let plane = width * height;
-    if depth.len() != plane {
-        return Err(format!(
-            "front.depth is {} bytes, config says {width}x{height}",
-            depth.len()
-        ));
-    }
-    let portrait = match crate::container::extract_tail_entry(source, "front.segment") {
-        Some(segment) if segment.len() == plane => Some(segment),
-        // Observed segment is the depth size plus two trailing rows.
-        Some(segment) if segment.len() == width * (height + 2) => Some(segment[..plane].to_vec()),
-        Some(segment) => {
-            return Err(format!(
-                "front.segment is {} bytes, expected {plane} or {}",
-                segment.len(),
-                width * (height + 2)
-            ));
-        }
-        None => Some(person_mask_from_near_depth(&depth)),
-    };
+    let mut portrait = segment.unwrap_or_else(|| person_mask_from_near_depth(&depth));
+    portrait.truncate(plane);
     // Rear ranks use 0 as near, so near gray values must end up low.
-    let ranks: Vec<u8> = if front_near_is_high(&depth, portrait.as_deref()) {
+    let ranks: Vec<u8> = if front_near_is_high(&depth, Some(&portrait)) {
         depth.iter().map(|value| 255 - value).collect()
     } else {
         depth
     };
-    let hair = crate::container::extract_tail_entry(source, "front.hair.mask")
-        .filter(|mask| mask.len() == plane);
     let src_dims = crate::container::extract_tail_entry(source, "src.image")
         .and_then(|bytes| pd::image_dimensions(&bytes))
         .or_else(|| {
@@ -156,28 +125,18 @@ fn parse_front_depth(source: &[u8]) -> Result<DepthData, String> {
             (w > 100 && h > 100 && w < 20_000 && h < 20_000).then_some((w, h))
         })
         .unwrap_or((width as u32, height as u32));
-    let f_number = pd::read_f32le(&config_bytes, config_bytes.len().saturating_sub(4))
-        .filter(|value| value.is_finite() && (1.0..=22.0).contains(value));
-    let (focus_x, focus_y) =
-        person_focus(portrait.as_deref().unwrap_or(&[]), width, height, src_dims);
-    let person_fraction = portrait
-        .as_deref()
-        .map(|mask| mask.iter().filter(|byte| **byte >= 128).count() as f64 / plane as f64)
-        .unwrap_or(0.0);
+    let (focus_x, focus_y) = person_focus(&portrait, width, height, src_dims);
+    let person_fraction =
+        portrait.iter().filter(|byte| **byte >= 128).count() as f64 / plane as f64;
     let scale = pd::APPLE_REFERENCE_SPAN / 255.0;
-    Ok(DepthData {
+    DepthData {
         width,
         height,
         ranks,
         hair,
         portrait,
-        embedded_scale: 0.0,
         exponentiation: 1,
-        disparity_minimum: 0,
-        disparity_maximum: 0,
         near_object_detected: person_fraction > 0.08,
-        focal_length: 0.0,
-        stereo_baseline: 0.0,
         config: Some(pd::ConfigSummary {
             version,
             canvas_width: src_dims.0 as i32,
@@ -190,7 +149,7 @@ fn parse_front_depth(source: &[u8]) -> Result<DepthData, String> {
         }),
         decision: pd::ScaleDecision::FrontStretch(scale),
         src_dims,
-    })
+    }
 }
 
 /// Whether high `front.depth` values are near. The person is the near subject
@@ -258,122 +217,22 @@ fn person_focus(mask: &[u8], width: usize, height: usize, src: (u32, u32)) -> (i
     )
 }
 
-fn parse_rear_depth(source: &[u8]) -> Result<DepthData, String> {
-    let compressed = crate::container::extract_tail_entry(source, "rear.depth")
-        .ok_or("no rear.depth tail entry (not an OPPO portrait photo?)")?;
-    let config_bytes = crate::container::extract_tail_entry(source, "rear.depth.config");
-    let decoded =
-        zstd::decode_all(compressed.as_slice()).map_err(|e| format!("rear.depth zstd: {e}"))?;
-    if decoded.len() < pd::HEADER_SIZE {
-        return Err("rear.depth shorter than 768-byte header".into());
-    }
-    let width = pd::read_u32le(&decoded, 0).ok_or("header truncated")? as usize;
-    let height = pd::read_u32le(&decoded, 4).ok_or("header truncated")? as usize;
-    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
-        return Err("rear.depth dimensions invalid".into());
-    }
-    let plane_size = width * height;
-    if decoded.len() < pd::HEADER_SIZE + plane_size {
-        return Err("rank plane truncated".into());
-    }
-    let ranks = decoded[pd::HEADER_SIZE..pd::HEADER_SIZE + plane_size].to_vec();
-    let hair_present = decoded[0x24] != 0;
-    let portrait_present = decoded[0x25] != 0;
-    let pet_present = decoded[0x26] != 0;
-    let mut cursor = pd::HEADER_SIZE + plane_size;
-    let mut take = |present: bool| -> Option<Vec<u8>> {
-        if !present {
-            return None;
-        }
-        let plane = decoded.get(cursor..cursor + plane_size).map(|p| p.to_vec());
-        cursor += plane_size;
-        plane
-    };
-    let hair = take(hair_present);
-    let portrait = take(portrait_present);
-    let _pet = take(pet_present);
-
-    let raw_scale = pd::read_u32le(&decoded, 0x18).ok_or("header truncated")?;
-    let embedded_scale = f32::from_bits(raw_scale) as f64;
-    let focal_length = pd::read_f32le(&decoded, 0x1c).ok_or("header truncated")? as f64;
-    let stereo_baseline = pd::read_f32le(&decoded, 0x20).ok_or("header truncated")? as f64;
-    let near_object_detected = decoded[0x27] != 0;
-    let disparity_minimum = pd::read_u16le(&decoded, 0x2e).ok_or("header truncated")?;
-    let disparity_maximum = pd::read_u16le(&decoded, 0x30).ok_or("header truncated")?;
-    let exponentiation = decoded[0x32];
-
-    let config = pd::parse_config(config_bytes.as_deref());
-    let src_dims = crate::container::extract_tail_entry(source, "src.image")
-        .and_then(|b| pd::image_dimensions(&b))
-        .or_else(|| {
-            config
-                .as_ref()
-                .map(|c| (c.canvas_width.max(0) as u32, c.canvas_height.max(0) as u32))
-        })
-        .unwrap_or((0, 0));
-
-    // Calibration decision (same rule as the diagnostic): passthrough when
-    // producer quantization is valid, otherwise the p50 physical fallback.
-    let quantization_valid =
-        disparity_maximum > disparity_minimum && (1..=2).contains(&exponentiation);
-    let rank_max = ranks.iter().copied().max().unwrap_or(0);
-    let decision = if quantization_valid && pd::usable_producer_scale(embedded_scale) {
-        pd::ScaleDecision::Passthrough(embedded_scale)
-    } else if rank_max > 0 {
-        // The empty-rank gate applies to every calibrated path, and the curve
-        // is preferred over the physical reconstruction when available.
-        if let Some(scale) = config_bytes.as_deref().and_then(pd::scale_from_depth_curve) {
-            pd::ScaleDecision::CurveDerived(scale)
-        } else {
-            let cfg = config.as_ref();
-            let dist = cfg.and_then(|c| c.object_distance).filter(|&d| d > 0);
-            match (cfg, dist) {
-                (Some(cfg), Some(dist)) if focal_length > 0.0 && stereo_baseline > 0.0 => {
-                    match pd::focus_window_ranks(&decoded, width, height, cfg, src_dims) {
-                        Some(sorted) => {
-                            let p50 = pd::percentile(&sorted, 0.50);
-                            let scale = pd::scale_for_rank(
-                                p50,
-                                rank_max as u32,
-                                focal_length,
-                                stereo_baseline,
-                                dist as f64,
-                            );
-                            if scale.is_finite() && scale > 0.0 {
-                                pd::ScaleDecision::CalibratedP50(scale)
-                            } else {
-                                pd::ScaleDecision::Unavailable("p50 formula non-finite".into())
-                            }
-                        }
-                        None => pd::ScaleDecision::Unavailable("focus window out of range".into()),
-                    }
-                }
-                _ => pd::ScaleDecision::Unavailable(
-                    "missing objectDistance/focalLength/stereoBaseline".into(),
-                ),
-            }
-        }
-    } else {
-        pd::ScaleDecision::Unavailable("empty rank plane".into())
-    };
-
-    Ok(DepthData {
-        width,
-        height,
-        ranks,
-        hair,
-        portrait,
-        embedded_scale,
-        exponentiation,
-        disparity_minimum,
-        disparity_maximum,
-        near_object_detected,
-        focal_length,
-        stereo_baseline,
-        config,
-        decision,
+fn parse_rear_depth(source: &[u8], rear: pd::RearDepth) -> DepthData {
+    let image = crate::container::extract_tail_entry(source, "src.image")
+        .and_then(|b| pd::image_dimensions(&b));
+    let src_dims = pd::source_dimensions(image, rear.config.as_ref());
+    DepthData {
+        width: rear.width,
+        height: rear.height,
+        ranks: rear.decoded[rear.ranks].to_vec(),
+        hair: rear.hair.map(|range| rear.decoded[range].to_vec()),
+        portrait: rear.decoded[rear.portrait].to_vec(),
+        exponentiation: rear.exponentiation,
+        near_object_detected: rear.decoded[0x27] != 0,
+        config: rear.config,
+        decision: rear.decision,
         src_dims,
-    })
+    }
 }
 
 /// Per-pixel disparity: near - pow(rank/255, exp) * span, quantized linearly
@@ -1113,16 +972,13 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
         | pd::ScaleDecision::CurveDerived(value)
         | pd::ScaleDecision::FrontStretch(value) => *value,
         pd::ScaleDecision::CalibratedP50(value) => *value * ZERO_QUANTIZATION_CALIBRATION,
-        pd::ScaleDecision::Unavailable(reason) => {
-            return Err(format!("no usable disparity scale: {reason}"));
-        }
     };
     // Debug escape hatch: keep the raw recovered scale.
     if std::env::var("XDREMUX_PORTRAIT_SCALE_UNCALIBRATED")
         .map(|v| v == "1")
         .unwrap_or(false)
     {
-        scale = depth.decision.scale().unwrap_or(scale);
+        scale = depth.decision.scale();
     }
     eprintln!(
         "portrait: depth {}x{}, scale={:.7} ({:?})",
@@ -1203,11 +1059,7 @@ pub fn run_portrait(input: &[u8], base: &[u8], origin: BaseOrigin) -> Result<Vec
     let disparity_xmp = disparity_xmp(f64::from(float_min).into(), float_max, &rend_b64, aperture);
 
     // ---- mattes -------------------------------------------------------------
-    let person_plane = depth
-        .portrait
-        .as_ref()
-        .ok_or("rear.depth has no portrait (person) plane")?;
-    let (person_up, mu_w, mu_h) = upscale2x(person_plane, depth.width, depth.height);
+    let (person_up, mu_w, mu_h) = upscale2x(&depth.portrait, depth.width, depth.height);
     let hair_up = depth
         .hair
         .as_ref()

@@ -2264,6 +2264,10 @@ class HomePageState extends State<HomePage>
         '这张照片缺少原始景深。请使用人像原图，或关闭「人像模式」继续转换 HDR。',
         'This photo has no original depth data. Use the original portrait or turn off Portrait Mode to convert HDR.',
       ),
+      'oppo-portrait-depth-truncated' => t(
+        '这张 OPPO 人像的景深数据不完整或已损坏。请使用相机原图，或关闭「人像模式」继续转换 HDR。',
+        'This OPPO portrait has incomplete or damaged depth data. Use the camera original or turn off Portrait Mode to convert HDR.',
+      ),
       _ => null,
     };
   }
