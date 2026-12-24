@@ -1,6 +1,7 @@
 //! Explicit, reusable Portable still-photo conversion and video observations. Loading the five ONNX
 //! sessions is opt-in and never part of the default pipeline.
 mod face;
+mod live;
 
 use crate::{
     apple_texture, heif_item_decode, isobmff, linear_thumbnail, live_photo_publish, pipeline,
@@ -266,16 +267,13 @@ impl PortableTexture {
                 });
             }
         }
-        let (mut selfie, portrait, mut sky) = self.segment(&image)?;
+        let (selfie, portrait, mut sky) = self.segment(&image)?;
         // A black transition can retain a few RGB code values after YUV
         // compression. The sky network labels that featureless frame as sky.
         if image.rgb.iter().all(|&v| v <= 3) {
             sky.fill(0);
         }
-        for (i, person) in selfie.person.iter_mut().enumerate() {
-            *person = (*person).min(portrait[i]).min(255 - sky[i]);
-            selfie.skin[i] = selfie.skin[i].min(*person);
-        }
+        let (person, skin) = self.live_people(&image, selfie, &portrait, &sky)?;
         let matte = |bytes| MatteRaster {
             width: SIDE as u32,
             height: SIDE as u32,
@@ -283,8 +281,8 @@ impl PortableTexture {
             bytes,
         };
         Ok(FrameObservation {
-            person: matte(selfie.person),
-            skin: matte(selfie.skin),
+            person: matte(person),
+            skin: matte(skin),
             sky: matte(sky),
             faces,
             mask_stats: Vec::new(),
