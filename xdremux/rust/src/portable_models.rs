@@ -1,7 +1,7 @@
 //! Local model inventory and ONNX graph contracts. Verify the files declared
 //! in models.json before initializing an ONNX Runtime session.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::{Component, Path, PathBuf};
@@ -272,6 +272,7 @@ pub struct TensorInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OnnxGraph {
+    /// Runtime inputs without an initializer-supplied default.
     pub inputs: Vec<TensorInfo>,
     pub outputs: Vec<TensorInfo>,
 }
@@ -445,14 +446,39 @@ fn parse_value_info(data: &[u8]) -> Result<TensorInfo, String> {
     })
 }
 
-// Only graph inputs and outputs are needed for the contract. Seek past
-// initializer payloads so the largest weight file never needs a heap copy.
+// An initializer may also appear in GraphProto.input. Read only its
+// TensorProto.name, seeking over the stored weight data in either field order.
+fn initializer_name(reader: &mut (impl Read + Seek), size: u64) -> Result<String, String> {
+    let mut tensor = Wire {
+        reader,
+        remaining: size,
+    };
+    let mut name = String::new();
+    while let Some((field, kind, len, _)) = tensor.header()? {
+        if (field, kind) == (8, 2) {
+            tensor
+                .reader
+                .by_ref()
+                .take(len)
+                .read_to_string(&mut name)
+                .map_err(|e| e.to_string())?;
+        } else {
+            tensor
+                .reader
+                .seek_relative(len as i64)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(name)
+}
+
 fn read_onnx_graph(reader: impl Read + Seek, size: u64) -> Result<OnnxGraph, String> {
     let mut model = Wire {
         reader,
         remaining: size,
     };
     let mut graph = OnnxGraph::default();
+    let mut defaults = BTreeSet::new();
     let mut info = Vec::new();
     while let Some((number, wire, len, _)) = model.header()? {
         if (number, wire) != (7, 2) {
@@ -468,6 +494,10 @@ fn read_onnx_graph(reader: impl Read + Seek, size: u64) -> Result<OnnxGraph, Str
         };
         while let Some((field, kind, size, _)) = fields.header()? {
             let list = match (field, kind) {
+                (5, 2) => {
+                    defaults.insert(initializer_name(fields.reader, size)?);
+                    continue;
+                }
                 (11, 2) => &mut graph.inputs,
                 (12, 2) => &mut graph.outputs,
                 _ => {
@@ -491,8 +521,9 @@ fn read_onnx_graph(reader: impl Read + Seek, size: u64) -> Result<OnnxGraph, Str
             list.push(parse_value_info(&info)?);
         }
     }
+    graph.inputs.retain(|i| !defaults.contains(&i.name));
     if graph.inputs.is_empty() {
-        return Err("ONNX graph declares no inputs".to_owned());
+        return Err("ONNX graph declares no required inputs".to_owned());
     }
     Ok(graph)
 }
@@ -1022,13 +1053,16 @@ mod tests {
 
     #[test]
     fn graph_reader_skips_initializers_and_respects_graph_boundary() {
-        // A 16 KiB tensor between input x and output y crosses the reader buffer.
+        // Weight w is declared before the image, with its name after 16 KiB
+        // of raw_data. Only x requires a runtime input.
         let mut bytes = vec![
-            0x08, 8, 0x3a, 0x8e, 0x80, 1, 0x5a, 3, 0x0a, 1, b'x', 0x2a, 0x80, 0x80, 1,
+            0x08, 8, 0x3a, 0x9a, 0x80, 1, 0x5a, 3, 0x0a, 1, b'w', 0x5a, 3, 0x0a, 1, b'x', 0x2a,
+            0x87, 0x80, 1, 0x4a, 0x80, 0x80, 1,
         ];
         bytes.resize(bytes.len() + 16384, 0xab);
-        bytes.extend([0x62, 3, 0x0a, 1, b'y', 0x42, 0]);
+        bytes.extend([0x42, 1, b'w', 0x62, 3, 0x0a, 1, b'y', 0x42, 0]);
         let parsed = parse_onnx_graph(&bytes).unwrap();
+        assert_eq!(parsed.inputs.len(), 1);
         assert_eq!(parsed.inputs[0].name, "x");
         assert_eq!(parsed.outputs[0].name, "y");
         let reader = BufReader::with_capacity(4, Cursor::new(&bytes));
@@ -1170,6 +1204,11 @@ mod tests {
         graph.inputs[0].name = "input".into();
         spec.input_name = None;
         check_styles_adapter("person", &spec, &graph).unwrap();
+        graph.inputs.push(tensor("other", 3));
+        assert!(check_styles_adapter("person", &spec, &graph)
+            .unwrap_err()
+            .contains("one input"));
+        graph.inputs.pop();
         graph.inputs[0].shape[0] = ShapeDim::Value(2);
         assert!(check_styles_adapter("person", &spec, &graph)
             .unwrap_err()
