@@ -119,15 +119,19 @@ fn writeback_falls_back_to_exif_only_without_a_container_transform() {
     let donor = frame(6, None);
     let edit = frame(1, Some(isobmff::make_irot_box(3)));
     watermark_codec::check_gain_map_frame(&donor, &edit).unwrap();
-    for transform in [isobmff::make_irot_box(0), isobmff::make_imir_box(1)] {
-        let unrotated = frame(6, Some(transform));
-        watermark_codec::check_gain_map_frame(&frame(1, None), &unrotated).unwrap();
-        assert!(watermark_codec::check_gain_map_frame(&donor, &unrotated).is_err());
+    let mirror = frame(6, Some(isobmff::make_imir_box(1)));
+    watermark_codec::check_gain_map_frame(&frame(2, None), &mirror).unwrap();
+    let upright = frame(1, None);
+    let baked = frame(6, Some(isobmff::make_irot_box(0)));
+    watermark_codec::check_gain_map_frame(&baked, &baked).unwrap();
+    for changed in [mirror, baked, frame(3, None)] {
+        let error = watermark_codec::check_gain_map_frame(&upright, &changed).unwrap_err();
+        assert!(error.contains("orientations differ"), "{error}");
     }
 }
 
 #[test]
-fn writeback_checks_the_displayed_grid_not_the_tile_or_auxiliary_size() {
+fn writeback_checks_storage_grid_and_orientation_even_when_display_sizes_match() {
     use isobmff_write::graph_fixture::{image, make_graph_heic_with_properties};
     let grid = |width, height, turns| {
         let mut primary = image("grid", 0, false, vec![]);
@@ -136,8 +140,13 @@ fn writeback_checks_the_displayed_grid_not_the_tile_or_auxiliary_size() {
         make_graph_heic_with_properties(&[primary], &isobmff::make_irot_box(turns))
     };
     let donor = grid(900, 720, 0);
-    watermark_codec::check_gain_map_frame(&donor, &grid(720, 900, 1)).unwrap();
-    for cropped in [grid(880, 720, 0), grid(900, 700, 0), grid(900, 720, 1)] {
+    watermark_codec::check_gain_map_frame(&donor, &grid(900, 720, 0)).unwrap();
+    for turns in [1, 2, 3] {
+        let error =
+            watermark_codec::check_gain_map_frame(&donor, &grid(900, 720, turns)).unwrap_err();
+        assert!(error.contains("orientations differ"), "{error}");
+    }
+    for cropped in [grid(880, 720, 0), grid(900, 700, 0), grid(720, 900, 1)] {
         let error = watermark_codec::check_gain_map_frame(&donor, &cropped).unwrap_err();
         assert!(error.contains("dimensions differ"), "{error}");
     }

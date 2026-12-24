@@ -5,6 +5,8 @@
 //! appended while the returned gain-map graph and metadata remain intact.
 
 use crate::container;
+use crate::exif::ExifOrientation;
+use crate::heif_item_decode::ItemTransform;
 use crate::hevc;
 use crate::isobmff::{self, BoxHeader, IlocEntry, IpmaEntry, IrefEntry};
 
@@ -586,9 +588,15 @@ pub fn restore_visible_watermark(donor: &[u8], returned: &[u8]) -> Result<Vec<u8
     Ok(output)
 }
 
-/// Dimensions in the displayed frame, without decoding the raster. A grid's
-/// output can be smaller than its tiled canvas or a tile's ispe.
-fn writeback_dimensions(data: &[u8]) -> Result<(u32, u32), String> {
+struct WritebackFrame {
+    size: (u32, u32),
+    orientation: ExifOrientation,
+    gain_transform: Option<ExifOrientation>,
+}
+
+/// The stored grid extent can be smaller than its padded tiles. The donor's
+/// gain map and watermark both refer to this untransformed pixel grid.
+fn writeback_frame(data: &[u8]) -> Result<WritebackFrame, String> {
     let meta = isobmff::parse_source_meta(data)?;
     let id = meta.primary_id;
     let primary = meta
@@ -606,27 +614,40 @@ fn writeback_dimensions(data: &[u8]) -> Result<(u32, u32), String> {
     };
     let chain = crate::heif_item_decode::item_transform_chain(&meta, id)
         .map_err(|_| "unsupported crop or orientation for HDR writeback")?;
-    // An explicit container transform, including irot=0, overrides EXIF.
+    let exif = crate::exif::read_heif_exif_orientation(
+        data,
+        &meta.items,
+        &meta.iloc_entries,
+        isobmff::find_idat_box(data).as_ref(),
+    )?;
     let orientation = if chain.is_empty() {
-        crate::exif::read_heif_exif_orientation(
-            data,
-            &meta.items,
-            &meta.iloc_entries,
-            isobmff::find_idat_box(data).as_ref(),
-        )?
+        exif
     } else {
         crate::heif_item_decode::transform_chain_orientation(&chain)?
     };
-    Ok(orientation.output_dimensions(w, h))
+    // An explicit zero turn with non-normal EXIF tells the ISO writer
+    // to rotate the gain pixels separately from the already upright base.
+    let zero_rotation = chain.as_slice() == [ItemTransform::Rotation(0)];
+    let gain_transform = crate::gain_map_needs_orientation(exif, zero_rotation).then_some(exif);
+    Ok(WritebackFrame {
+        size: (w, h),
+        orientation,
+        gain_transform,
+    })
 }
 
 pub(crate) fn check_gain_map_frame(donor: &[u8], returned: &[u8]) -> Result<(), String> {
-    let (dw, dh) = writeback_dimensions(donor)?;
-    let (rw, rh) = writeback_dimensions(returned)?;
-    if (dw, dh) != (rw, rh) {
+    let original = writeback_frame(donor)?;
+    let edit = writeback_frame(returned)?;
+    if original.size != edit.size {
+        let (dw, dh) = original.size;
+        let (rw, rh) = edit.size;
         return Err(format!(
-            "donor/returned dimensions differ: {dw}x{dh} vs {rw}x{rh}. Export the edit without cropping or resizing to reuse the original HDR gain map."
+            "donor/returned storage dimensions differ: {dw}x{dh} vs {rw}x{rh}. Keep the original size and orientation to reuse the HDR gain map."
         ));
+    }
+    if original.orientation != edit.orientation || original.gain_transform != edit.gain_transform {
+        return Err("donor/returned orientations differ. Export the edit without rotating or mirroring the pixels to reuse the original HDR gain map.".into());
     }
     Ok(())
 }
@@ -636,7 +657,14 @@ pub(crate) fn check_gain_map_frame(donor: &[u8], returned: &[u8]) -> Result<(), 
 /// re-encoding into the same grid does not rotate or mirror the pixels twice.
 fn canvas_rgba(data: &[u8], role: &str) -> Result<(Vec<u8>, u32, u32), String> {
     let meta = isobmff::parse_source_meta(data)?;
-    let chain = crate::heif_item_decode::item_transform_chain(&meta, meta.primary_id)?;
+    let mut chain = crate::heif_item_decode::item_transform_chain(&meta, meta.primary_id)?;
+    // heif-oxide 0.1.0 flips left/right for imir=0 and top/bottom for
+    // imir=1, opposite to HEIF. Invert the actual decoder operation here.
+    for transform in &mut chain {
+        if let ItemTransform::Mirror(axis) = transform {
+            *axis ^= 1;
+        }
+    }
     let orientation = crate::heif_item_decode::transform_chain_orientation(&chain)?;
     let image = heif_oxide::decode_bytes(data).map_err(|e| format!("decode {role} HEIF: {e:?}"))?;
     let (w, h) = (image.width, image.height);

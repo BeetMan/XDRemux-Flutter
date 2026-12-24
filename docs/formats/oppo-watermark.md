@@ -154,8 +154,8 @@ Find X7 Ultra 实测：PNG 3688×218，左右 inset 204、上下 inset 111 → �
 
 ## 6. 与写回管线的衔接
 
-`xdremux_writeback_returned_photo` 在有原片时使用原片的 UHDR 增益图和回传画面。写回前按主图 ID 读取实际网格或单张图像的尺寸，优先采用主图旋转和镜像链，缺少变换属性时读取 EXIF 方向，再比较显示宽高。尺寸不同会拒绝复用增益图，水印开关不影响此判定。
+`xdremux_writeback_returned_photo` 在有原片时使用原片的 UHDR 增益图和回传画面。原片和返图须有相同的主图存储宽高、显示方向和增益图像素变换。网格取实际输出尺寸，方向取主图旋转和镜像链，缺少变换属性时回退到 EXIF。EXIF 方向 6 与 HEIF 的 `irot=3` 等价。若返图已把旋转写入像素，显示宽高虽然相同，增益图仍会错位，因此两种水印设置下都拒绝写回。
 
-用户开启恢复且原片有可见水印时调用 `restore_on_donor_graph`。该函数校验尺寸，按 PNG 画布、存储的画面矩形、边框带的优先顺序确定需要恢复的区域，再用 `rewrite_primary_grid_in_place` 重写主图图块，保留原有主图 ID 和引用关系。
+用户开启恢复且原片有可见水印时调用 `restore_on_donor_graph`。该函数先撤销解码器应用的旋转和镜像，回到原始存储坐标。随后按 PNG 画布、存储的画面矩形、边框带的优先顺序确定需要恢复的区域，再用 `rewrite_primary_grid_in_place` 重写主图图块，保留原有主图 ID 和引用关系。
 
 Apple 标准输出重建摄影风格，OPPO 兼容输出附加相机尾部。两者分别报告开关、实际恢复及水印元数据保留情况。见[写回水印与回执验证](../validation/v1.5.0-batch3-a-writeback-watermark.md)。
