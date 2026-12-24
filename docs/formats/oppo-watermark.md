@@ -154,7 +154,7 @@ Find X7 Ultra 实测：PNG 3688×218，左右 inset 204、上下 inset 111 → �
 
 ## 6. 与写回管线的衔接
 
-`xdremux_writeback_returned_photo` 在有原片时使用原片的 UHDR 增益图和回传画面。写回前按主图 ID 读取实际网格或单张图像的尺寸，应用旋转后比较两张照片的显示宽高。尺寸不同会拒绝复用增益图，水印开关不影响此判定。
+`xdremux_writeback_returned_photo` 在有原片时使用原片的 UHDR 增益图和回传画面。写回前按主图 ID 读取实际网格或单张图像的尺寸，优先采用主图旋转和镜像链，缺少变换属性时读取 EXIF 方向，再比较显示宽高。尺寸不同会拒绝复用增益图，水印开关不影响此判定。
 
 用户开启恢复且原片有可见水印时调用 `restore_on_donor_graph`。该函数校验尺寸，按 PNG 画布、存储的画面矩形、边框带的优先顺序确定需要恢复的区域，再用 `rewrite_primary_grid_in_place` 重写主图图块，保留原有主图 ID 和引用关系。
 

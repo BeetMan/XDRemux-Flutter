@@ -102,6 +102,31 @@ fn decode_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
 }
 
 #[test]
+fn writeback_falls_back_to_exif_only_without_a_container_transform() {
+    use isobmff_write::graph_fixture::{
+        exif_with_orientation, image, make_graph_heic_with_properties,
+    };
+    let frame = |exif, transform: Option<Vec<u8>>| {
+        let mut primary = image("hvc1", 16, false, vec![]);
+        if transform.is_some() {
+            primary.assocs.push((4, true));
+        }
+        make_graph_heic_with_properties(
+            &[primary, exif_with_orientation(vec![1], exif)],
+            &transform.unwrap_or_default(),
+        )
+    };
+    let donor = frame(6, None);
+    let edit = frame(1, Some(isobmff::make_irot_box(3)));
+    watermark_codec::check_gain_map_frame(&donor, &edit).unwrap();
+    for transform in [isobmff::make_irot_box(0), isobmff::make_imir_box(1)] {
+        let unrotated = frame(6, Some(transform));
+        watermark_codec::check_gain_map_frame(&frame(1, None), &unrotated).unwrap();
+        assert!(watermark_codec::check_gain_map_frame(&donor, &unrotated).is_err());
+    }
+}
+
+#[test]
 fn writeback_checks_the_displayed_grid_not_the_tile_or_auxiliary_size() {
     use isobmff_write::graph_fixture::{image, make_graph_heic_with_properties};
     let grid = |width, height, turns| {
