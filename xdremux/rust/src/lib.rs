@@ -9,6 +9,7 @@ pub mod categorize;
 pub mod codec_capabilities;
 pub mod container;
 pub mod container_build;
+pub mod dng_recognize;
 pub mod edr;
 pub mod exif;
 mod ffi_guard;

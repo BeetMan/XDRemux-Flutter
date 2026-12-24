@@ -377,6 +377,15 @@ pub fn parse_exif_orientation(exif_blob: &[u8]) -> Result<ExifOrientation, Strin
         .ok_or("Exif TIFF offset is outside the Exif item or not a TIFF header")?
     };
 
+    // ImageIO treats missing or invalid orientation (e.g. OPPO X9s Pro's 0)
+    // as upright. Format recognizers may require the original value.
+    match explicit_tiff_orientation(tiff)? {
+        Some(value @ 1..=8) => ExifOrientation::from_u16(value as u16),
+        _ => Ok(ExifOrientation::Normal),
+    }
+}
+
+pub(crate) fn explicit_tiff_orientation(tiff: &[u8]) -> Result<Option<u32>, String> {
     if tiff.len() < 8 {
         return Err("Exif TIFF header is truncated".into());
     }
@@ -391,7 +400,7 @@ pub fn parse_exif_orientation(exif_blob: &[u8]) -> Result<ExifOrientation, Strin
 
     let ifd0_offset = read_tiff_u32(tiff, 4, little_endian)? as usize;
     if ifd0_offset == 0 {
-        return Ok(ExifOrientation::Normal);
+        return Ok(None);
     }
     let entry_count = read_tiff_u16(tiff, ifd0_offset, little_endian)? as usize;
     let entries_start = ifd0_offset
@@ -426,18 +435,9 @@ pub fn parse_exif_orientation(exif_blob: &[u8]) -> Result<ExifOrientation, Strin
                 ))
             }
         };
-        // Out-of-range values (OPPO X9s Pro exports write 0, and writers in
-        // the wild also emit 9+) are clamped to Normal, matching ImageIO and
-        // the Swift reference — both treat an invalid orientation as 1
-        // instead of failing the whole conversion.
-        return Ok(match value {
-            1..=8 => ExifOrientation::from_u16(value as u16)
-                .expect("EXIF orientation 1..=8 is always valid"),
-            _ => ExifOrientation::Normal,
-        });
+        return Ok(Some(value));
     }
-
-    Ok(ExifOrientation::Normal)
+    Ok(None)
 }
 
 fn read_tiff_u16(data: &[u8], offset: usize, little_endian: bool) -> Result<u16, String> {
