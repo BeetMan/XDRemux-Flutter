@@ -370,10 +370,10 @@ pub fn run_pipeline(input: &str, output: &str, config_json: &str, handle: u32) -
     crate::hevc::HevcBackend::scoped(encoder, || run_with_config(input, output, &cfg, handle))
 }
 
-struct TempStageFile(std::path::PathBuf);
+pub(crate) struct TempStageFile(pub(crate) std::path::PathBuf);
 
 impl TempStageFile {
-    fn for_output(output: &str) -> Result<Self, String> {
+    pub(crate) fn for_output(output: &str) -> Result<Self, String> {
         static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let out_path = std::path::Path::new(output);
         let parent = out_path

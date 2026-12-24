@@ -61,7 +61,7 @@ step() {
 check_slices() {
   local fw=apps/apple/Frameworks/XDRemuxCore.xcframework lib
   for lib in "$fw"/macos-*/libXDRemuxCore.a "$fw"/ios-*-simulator/libXDRemuxCore.a; do
-    lipo -verify_arch arm64 "$lib" || return 1
+    lipo "$lib" -verify_arch arm64 || return 1
     tools/apple/check_vt_core.sh "$lib" || return 1
   done
 }
@@ -71,6 +71,8 @@ cli_smoke() {
   swift build -c release --product xdremux || return 1
   .build/release/xdremux --version || return 1
   .build/release/xdremux capabilities || return 1
+  python3 ../../../../tools/apple/test_categorize_cli.py || return 1
+  python3 ../../../../tools/apple/test_models_cli.py || return 1
   head -c 4096 /dev/urandom > "$LOG_DIR/garbage.heic"
   # A garbage file must be rejected.
   ! .build/release/xdremux inspect "$LOG_DIR/garbage.heic"

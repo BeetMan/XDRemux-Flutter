@@ -101,7 +101,7 @@ jobs:
           cat "$fw/BUILD_RECORD.txt"
           grep -q '^hevc_backend=vt$' "$fw/BUILD_RECORD.txt"
           for lib in "$fw"/macos-*/libXDRemuxCore.a "$fw"/ios-*-simulator/libXDRemuxCore.a; do
-            lipo -verify_arch arm64 "$lib"
+            lipo "$lib" -verify_arch arm64
             tools/apple/check_vt_core.sh "$lib"
           done
 
@@ -116,6 +116,7 @@ jobs:
           .build/release/xdremux --version
           .build/release/xdremux capabilities
           python3 "$GITHUB_WORKSPACE/tools/apple/test_categorize_cli.py"
+          python3 "$GITHUB_WORKSPACE/tools/apple/test_models_cli.py"
           head -c 4096 /dev/urandom > "$RUNNER_TEMP/garbage.heic"
           if .build/release/xdremux inspect "$RUNNER_TEMP/garbage.heic"; then exit 1; fi
 

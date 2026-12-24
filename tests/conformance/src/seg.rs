@@ -10,11 +10,34 @@
 //! runtime; final cross-platform packaging is an R6 question.
 
 use std::path::Path;
+use std::sync::OnceLock;
+
+use ort::environment::Environment;
+use ort::session::Session;
+use ort::value::Tensor;
 
 /// ADE20K class index for "sky".
 const SKY_CLASS: usize = 2;
 /// SegFormer-B0 ADE input resolution.
 const MODEL_SIZE: usize = 512;
+
+/// Lazily create the process-wide ONNX Runtime environment (ort rc.15 keeps an
+/// explicit `Environment`; the legacy global-environment API was removed).
+fn ort_env() -> Result<&'static Environment, String> {
+    static ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let dylib = std::env::var("ORT_DYLIB_PATH")
+            .unwrap_or_else(|_| "/opt/homebrew/lib/libonnxruntime.dylib".to_string());
+        ort::init_from(dylib)
+            .map_err(|e| format!("ort init: {e}"))?
+            .with_name("xdremux-conformance")
+            .with_telemetry(false)
+            .build()
+            .map_err(|e| format!("ort environment: {e}"))
+    })
+    .as_ref()
+    .map_err(|e| e.clone())
+}
 /// ImageNet normalization (SegformerImageProcessor defaults).
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -49,19 +72,13 @@ pub(crate) fn segment_sky(
         }
     }
 
-    ort::init_from(
-        std::env::var("ORT_DYLIB_PATH")
-            .unwrap_or_else(|_| "/opt/homebrew/lib/libonnxruntime.dylib".to_string()),
-    )
-    .map_err(|e| format!("ort init: {e}"))?
-    .commit();
-
-    let mut session = ort::session::Session::builder()
+    let env = ort_env()?;
+    let mut session = Session::builder(env)
         .map_err(|e| format!("session builder: {e}"))?
         .commit_from_file(model_path)
         .map_err(|e| format!("load model {}: {e}", model_path.display()))?;
 
-    let input_tensor = ort::value::Tensor::from_array(([1usize, 3, MODEL_SIZE, MODEL_SIZE], input))
+    let input_tensor = Tensor::from_array(([1usize, 3, MODEL_SIZE, MODEL_SIZE], input))
         .map_err(|e| format!("input tensor: {e}"))?;
     let outputs = session
         .run(ort::inputs![input_tensor])

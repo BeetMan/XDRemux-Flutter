@@ -53,6 +53,19 @@ public final class XDRemuxEngine: Sendable {
         try await run { try JSONReport(consuming: RustString(taking: xdremux_codec_capabilities())) }
     }
 
+    /// List a local manifest, or verify the given profile and open its ONNX sessions.
+    public func modelsReport(directory: String, profile: String? = nil,
+                             allowResearchModels: Bool = false) async throws -> JSONReport {
+        try await run {
+            try withCPath(directory) { dir in
+                let raw = profile.map { name in
+                    name.withCString { xdremux_models_report(dir, $0, allowResearchModels) }
+                } ?? xdremux_models_report(dir, nil, false)
+                return try JSONReport(consuming: RustString(taking: raw))
+            }
+        }
+    }
+
     /// `xdremux_classify`: capture-mode classification. Never throws for an
     /// unreadable file; inspect `status` instead.
     public func classify(path: String) async throws -> Classification {

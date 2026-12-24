@@ -716,10 +716,14 @@ fn apply_per_image_fit(
     style_state: &mut StyleStateOverride,
     fit_raster: &crate::styles_fit::StyleFitRaster,
 ) {
-    if let Ok(fitted) =
-        crate::styles_fit::fit_style_state(fit_raster, style_state.tag4, style_state.tag_h)
+    // Only the global tone curve (key 3) is taken into the plist; the local
+    // lattice (key 1) intentionally stays identity. Skipping the expensive
+    // 864-block local lattice solve here saves ~0.9 s and its large least-
+    // squares buffers on every Styles 2 build with bit-identical `gtc` bytes.
+    if let Ok(gtc) =
+        crate::styles_fit::fit_global_tone_curve(fit_raster, style_state.tag4, style_state.tag_h)
     {
-        style_state.gtc = fitted.global_tone_curve.data;
+        style_state.gtc = gtc;
     }
 }
 

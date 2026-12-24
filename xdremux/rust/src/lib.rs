@@ -34,6 +34,7 @@ pub mod live_photo;
 pub mod live_photo_bundle;
 mod live_photo_publish;
 pub mod live_photo_styles;
+mod model_report;
 pub mod motion_photo;
 pub mod motion_photo_export;
 pub mod oppo_details;
@@ -49,6 +50,7 @@ pub mod xiaomi_details;
 // separate native Rust path until the Photos conformance surface is stable.
 mod apple_note_payload;
 pub mod apple_texture;
+pub mod portable_texture;
 pub mod semantic_mattes;
 pub mod styles_attach;
 pub mod styles_bplist;
@@ -69,6 +71,28 @@ mod portrait_consts;
 mod portrait_depth;
 mod portrait_graft;
 mod portrait_scaffold;
+
+// U3 portable ONNX path: manifest/registry, offline gate, ort session wrapper,
+// and the YuNet face decoder + 478-point landmark input contract.
+pub mod portable_infer;
+pub mod portable_models;
+pub mod portable_ort;
+pub mod portable_preprocess;
+pub mod portable_yunet;
+
+pub use portable_models::{
+    audit_profile, evaluate_portable_backend, load_and_verify_profile, parse_onnx_graph,
+    ModelProfileSpec, ModelRoleSpec, ModelsManifest, OnnxContractReport, OnnxGraph,
+    PortableBackendStatus, RoleVerificationSummary, ShapeDim, TensorInfo, TensorLayout,
+    VerifiedModelFile, VerifiedProfile,
+};
+pub use portable_ort::{
+    CancelToken, ModelOutput, PortableInferError, PortableRuntime, PortableSession, SessionReport,
+};
+pub use portable_yunet::{
+    decode_yunet_faces, validate_landmark_478_contract, YunetFace, YunetOutput,
+};
+
 pub mod watermark_codec;
 
 #[cfg(xdremux_hevc_x265)]
@@ -173,6 +197,44 @@ fn xdremux_version_impl() -> *mut c_char {
 pub extern "C" fn xdremux_codec_capabilities() -> *mut c_char {
     ffi_guard::catch_or(ptr::null_mut(), || {
         CString::new(codec_capabilities::report().to_string())
+            .ok()
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// List profiles in models.json (NULL profile) or verify a named local profile.
+/// Only verification opens ONNX Runtime. Free the JSON with xdremux_free_string.
+#[no_mangle]
+pub extern "C" fn xdremux_models_report(
+    models_dir: *const c_char,
+    profile: *const c_char,
+    allow_research_models: bool,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let result = (|| {
+            let directory = if models_dir.is_null() {
+                ""
+            } else {
+                unsafe { CStr::from_ptr(models_dir) }
+                    .to_str()
+                    .map_err(|_| "models_dir is not valid UTF-8")?
+            };
+            let profile = if profile.is_null() {
+                None
+            } else {
+                Some(
+                    unsafe { CStr::from_ptr(profile) }
+                        .to_str()
+                        .map_err(|_| "profile is not valid UTF-8")?,
+                )
+            };
+            model_report::report(directory, profile, allow_research_models)
+        })();
+        let value = result.unwrap_or_else(
+            |reason| serde_json::json!({ "success": false, "errorMessage": reason }),
+        );
+        CString::new(value.to_string())
             .ok()
             .map(CString::into_raw)
             .unwrap_or(ptr::null_mut())

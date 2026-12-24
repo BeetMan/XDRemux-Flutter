@@ -531,22 +531,41 @@ pub struct FittedStyleState {
 /// they must be the values written into the same file. The writer uses only
 /// `global_tone_curve`; `style_data` is the diagnostic key 1 lattice (see the
 /// module doc).
-pub fn fit_style_state(
+fn scaled_thumbnail(
     raster: &StyleFitRaster,
     baseline_exposure: f64,
     base_gain: f64,
-) -> Result<FittedStyleState, String> {
+) -> Result<Vec<f32>, String> {
     if !(baseline_exposure.is_finite() && baseline_exposure > 0.0 && base_gain.is_finite()) {
         return Err(format!(
             "styles fit: invalid scale (baseline {baseline_exposure}, base gain {base_gain})"
         ));
     }
     let scale = base_gain / baseline_exposure;
-    let thumbnail: Vec<f32> = raster
+    Ok(raster
         .scene_linear
         .iter()
         .map(|&v| (f64::from(v) * scale).clamp(0.0, 1.0) as f32)
-        .collect();
+        .collect())
+}
+
+/// Fit only the global tone curve (`styleMetadata` key 3) without computing the
+/// unused key-1 local style lattice.
+pub(crate) fn fit_global_tone_curve(
+    raster: &StyleFitRaster,
+    baseline_exposure: f64,
+    base_gain: f64,
+) -> Result<Vec<u8>, String> {
+    let thumbnail = scaled_thumbnail(raster, baseline_exposure, base_gain)?;
+    Ok(monotonic_global_tone_curve(&thumbnail, &raster.primary_linear)?.data)
+}
+
+pub fn fit_style_state(
+    raster: &StyleFitRaster,
+    baseline_exposure: f64,
+    base_gain: f64,
+) -> Result<FittedStyleState, String> {
+    let thumbnail = scaled_thumbnail(raster, baseline_exposure, base_gain)?;
     let global_tone_curve = monotonic_global_tone_curve(&thumbnail, &raster.primary_linear)?;
     let style_data = revert_local_style_data(
         raster.width,

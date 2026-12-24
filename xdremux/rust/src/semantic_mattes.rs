@@ -49,7 +49,7 @@ fn make_box(btype: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 }
 
 /// Encode one 8-bit matte and return (length-prefixed HEVC, hvcC).
-fn encode_gray(pixels: &[u8], w: u32, h: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
+pub(crate) fn encode_gray(pixels: &[u8], w: u32, h: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
     let refs: Vec<&[u8]> = vec![pixels];
     let (stream, chroma) = encode_tiles(&refs, w, h, 1, false, crate::hevc::HevcContent::Matte)
         .map_err(|e| format!("matte HEVC encode: {e}"))?

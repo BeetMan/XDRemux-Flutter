@@ -30,6 +30,12 @@ flate2 = { version = "1.0", default-features = false, features = ["rust_backend"
 zstd = "0.13"
 png = "0.17"
 sha2 = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+# Portable ONNX inference: ONNX Runtime loaded dynamically at runtime
+# (load-dynamic, no compile-time link). The dylib is only opened when a
+# portable model session is actually requested; the default offline startup
+# and unit tests do not touch it. See `src/portable_ort.rs`.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }
 
 # Live Photo publication: no-replace rename, F_BARRIERFSYNC with an fsync
 # fallback (live_photo_publish.rs).
