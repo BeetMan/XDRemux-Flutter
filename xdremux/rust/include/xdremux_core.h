@@ -117,6 +117,14 @@ char *xdremux_version(void);
 char *xdremux_codec_capabilities(void);
 
 /**
+ * List profiles in models.json (NULL profile) or verify a named local profile.
+ * Only verification opens ONNX Runtime. Free the JSON with xdremux_free_string.
+ */
+char *xdremux_models_report(const char *models_dir,
+                            const char *profile,
+                            bool allow_research_models);
+
+/**
  * Choose the HEVC encoder for calls that carry no per-conversion config
  * (Live Photo, writeback, the legacy convert entry points). `name` is one of
  * `hevcEncoders` from `xdremux_codec_capabilities`; NULL or "" restores the

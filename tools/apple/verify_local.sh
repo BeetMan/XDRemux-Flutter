@@ -71,6 +71,8 @@ cli_smoke() {
   swift build -c release --product xdremux || return 1
   .build/release/xdremux --version || return 1
   .build/release/xdremux capabilities || return 1
+  python3 ../../../../tools/apple/test_categorize_cli.py || return 1
+  python3 ../../../../tools/apple/test_models_cli.py || return 1
   head -c 4096 /dev/urandom > "$LOG_DIR/garbage.heic"
   # A garbage file must be rejected.
   ! .build/release/xdremux inspect "$LOG_DIR/garbage.heic"

@@ -34,6 +34,7 @@ pub mod live_photo;
 pub mod live_photo_bundle;
 mod live_photo_publish;
 pub mod live_photo_styles;
+mod model_report;
 pub mod motion_photo;
 pub mod motion_photo_export;
 pub mod oppo_details;
@@ -195,6 +196,44 @@ fn xdremux_version_impl() -> *mut c_char {
 pub extern "C" fn xdremux_codec_capabilities() -> *mut c_char {
     ffi_guard::catch_or(ptr::null_mut(), || {
         CString::new(codec_capabilities::report().to_string())
+            .ok()
+            .map(CString::into_raw)
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// List profiles in models.json (NULL profile) or verify a named local profile.
+/// Only verification opens ONNX Runtime. Free the JSON with xdremux_free_string.
+#[no_mangle]
+pub extern "C" fn xdremux_models_report(
+    models_dir: *const c_char,
+    profile: *const c_char,
+    allow_research_models: bool,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let result = (|| {
+            let directory = if models_dir.is_null() {
+                ""
+            } else {
+                unsafe { CStr::from_ptr(models_dir) }
+                    .to_str()
+                    .map_err(|_| "models_dir is not valid UTF-8")?
+            };
+            let profile = if profile.is_null() {
+                None
+            } else {
+                Some(
+                    unsafe { CStr::from_ptr(profile) }
+                        .to_str()
+                        .map_err(|_| "profile is not valid UTF-8")?,
+                )
+            };
+            model_report::report(directory, profile, allow_research_models)
+        })();
+        let value = result.unwrap_or_else(
+            |reason| serde_json::json!({ "success": false, "errorMessage": reason }),
+        );
+        CString::new(value.to_string())
             .ok()
             .map(CString::into_raw)
             .unwrap_or(ptr::null_mut())

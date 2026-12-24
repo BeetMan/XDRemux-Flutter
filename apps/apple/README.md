@@ -58,6 +58,8 @@ cd apps/apple/Packages/XDRemuxKit && swift build -c release --product xdremux
 .build/release/xdremux categorize ~/Pictures/oppo -r -o ~/Pictures/sorted --dry-run --json
 .build/release/xdremux details photo.heic                                               # EXIF / HDR summary
 .build/release/xdremux verify out/*.heic                                                # decode + structure check
+.build/release/xdremux models list --models-dir ~/Models/xdremux --json
+.build/release/xdremux models verify --models-dir ~/Models/xdremux --model-profile standard --json
 .build/release/xdremux capabilities                                                     # encoder paths in this core
 .build/release/xdremux edit-copy oppo.heic                                              # round trip step 2 → oppo.apple-edit.heic
 .build/release/xdremux writeback returned.heic --donor oppo.heic -m oppo                # round trip step 4 → returned.oppo-final.heic
@@ -84,6 +86,35 @@ and paired video share an `asset_id` within the receipt. A failed pair counts as
 failed files. The command reports unreadable subdirectories in `scan_errors` and
 continues processing accessible files. A scan or copy failure exits 1 after processing
 the remaining assets.
+
+### Local model diagnostics
+
+`models list` reads only `models.json`. Set `XDREMUX_MODELS_DIR` or pass `--models-dir`
+to override it. `models verify` checks the weights and graph settings for the selected
+profile, opens ONNX Runtime sessions and runs a test detection when YuNet is present.
+Set `ORT_DYLIB_PATH` to choose a local runtime. Research models such as Depth Pro 2
+require `--allow-research-models`. Neither command downloads models.
+
+The default profile is `standard`. With `--json`, each invocation prints one report.
+A partial profile can pass verification. Check `missingStylesRoles` before using it
+for Styles 3. A profile containing just the detector returns a report like this.
+
+```json
+{
+  "success": true,
+  "profile": "standard",
+  "runtimeLibrary": "libonnxruntime.dylib",
+  "loadedRoles": ["face_detect"],
+  "missingStylesRoles": ["face_landmarks", "person", "sky", "selfie_multiclass"],
+  "yuNetRan": true
+}
+```
+
+Successful commands exit 0. Inventory, model and runtime errors exit 1 with
+`success: false` and an `errorMessage` in JSON mode. Ordinary conversions,
+Native, Standard and `categorize` do not load the runtime.
+
+### App launch options
 
 The app also accepts `XDRemux --import <files…> [--convert-all] [--round-trip]` at launch for scripting;
 the files must be readable from inside the app sandbox (e.g. its container's `Documents`). Finder

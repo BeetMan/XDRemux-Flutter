@@ -19,7 +19,7 @@ struct XDRemuxCLI: AsyncParsableCommand {
             """,
         version: XDRemuxEngine.coreVersion(),
         subcommands: [Convert.self, EditCopy.self, Writeback.self, Inspect.self, Plan.self, Classify.self, Categorize.self,
-                      Details.self, Verify.self, Capabilities.self],
+                      Details.self, Verify.self, Capabilities.self, Models.self],
         defaultSubcommand: Convert.self)
 }
 
