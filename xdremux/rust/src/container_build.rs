@@ -83,16 +83,13 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
     let first_tile: u32 = 3;
     let tile_ids: Vec<u32> = (0..tile_count as u32).map(|i| first_tile + i).collect();
 
-    // grid payload
-    let mut grid_payload: Vec<u8> = vec![0u8, 0, 0, 0];
-    grid_payload.push((rows - 1) as u8);
-    grid_payload.push((cols - 1) as u8);
+    // ImageGrid version 0, flag 1 selects 32-bit output dimensions.
+    let mut grid_payload = vec![0, 1, (rows - 1) as u8, (cols - 1) as u8];
     grid_payload.extend_from_slice(&width.to_be_bytes());
     grid_payload.extend_from_slice(&height.to_be_bytes());
 
     // mdat content: [grid_payload][tile0]...[tileN][exif_payload]
     let mut rel: usize = 0; // offsets relative to mdat content start
-    let grid_rel = rel;
     rel += grid_payload.len();
     let mut tile_rels: Vec<usize> = Vec::with_capacity(tile_count);
     for t in &tile_encoded {
@@ -141,7 +138,7 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
     };
     let iinf = {
         let mut body = vec![0u8, 0, 0, 0];
-        body.extend_from_slice(&(2 + tile_count as u32).to_be_bytes()[..2]);
+        body.extend_from_slice(&(2 + tile_count as u16).to_be_bytes());
         body.extend_from_slice(&isobmff::make_infe_box(1, "grid", 0));
         body.extend_from_slice(&isobmff::make_infe_box(exif_id, "Exif", 1));
         for &id in &tile_ids {
@@ -176,7 +173,6 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
     let ispe_grid = isobmff::make_ispe_box(width, height);
     let ispe_tile = isobmff::make_ispe_box(TILE, TILE);
     let pixi = isobmff::PIXI_RGB8_BOX;
-    // ipco: 1=ispe_grid, 2=ispe_tile, 3=pixi, 4=colr
     let hvcc_box = make_box(b"hvcC", &hvcc);
     // ipco: 1=ispe_grid, 2=hvcC, 3=ispe_tile, 4=pixi, 5=colr
     let ipco_payload: Vec<u8> = [
@@ -189,19 +185,12 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
     .concat();
     let ipco = make_box(b"ipco", &ipco_payload);
     let mut ipma_payload = vec![0u8, 0, 0, 0];
-    ipma_payload.extend_from_slice(&(2 + tile_count as u32).to_be_bytes());
-    // ImageIO pattern: ALL items share ALL properties
-    let all_assocs: Vec<(u32, bool)> = vec![
-        (1, true),  // ispe_grid
-        (2, true),  // hvcC
-        (3, true),  // ispe_tile
-        (4, false), // pixi
-        (5, false), // colr
-    ];
-    ipma_payload.extend_from_slice(&isobmff::make_ipma_entry(1, &all_assocs, 0));
-    ipma_payload.extend_from_slice(&isobmff::make_ipma_entry(exif_id, &all_assocs, 0));
+    ipma_payload.extend_from_slice(&(1 + tile_count as u32).to_be_bytes());
+    let grid_assocs = [(1, true), (4, false), (5, false)];
+    let tile_assocs = [(3, true), (2, true), (4, false), (5, false)];
+    ipma_payload.extend_from_slice(&isobmff::make_ipma_entry(1, &grid_assocs, 0));
     for &id in &tile_ids {
-        ipma_payload.extend_from_slice(&isobmff::make_ipma_entry(id, &all_assocs, 0));
+        ipma_payload.extend_from_slice(&isobmff::make_ipma_entry(id, &tile_assocs, 0));
     }
     let ipma = make_box(b"ipma", &ipma_payload);
     let idat = make_box(b"idat", &[]);
@@ -210,7 +199,6 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
     // mdat content: grid_payload | tile_encoded[0..n] | exif_payload
     // iloc entry offsets = absolute file offsets into mdat
     // meta children order: hdlr, dinf, pitm, iinf, iref, iprp, idat, iloc
-    let iloc_size = 8 + 4 + 2 + 2 + (2 + tile_count) * 16;
     let iprp = make_box(b"iprp", &[ipco.as_slice(), ipma.as_slice()].concat());
     let mk_meta = |iloc_box: &Vec<u8>| -> Vec<u8> {
         let mut body = vec![0u8, 0, 0, 0];
@@ -256,33 +244,21 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
         make_box(b"iloc", &p)
     };
 
-    // pass 1: meta with dummy iloc offsets → measure size
-    let iloc_p1 = mk_iloc(0, &[0usize; 40], 0);
-    let meta_p1 = mk_meta(&iloc_p1);
-    let ftyp_len = 28usize; // fixed: 4+4+4+4+4+4+4 = 28
-    let meta_size = meta_p1.len();
-    let mdat_off = ftyp_len + meta_size;
-    let mdat_content = mdat_off + 8; // after mdat header
-    let grid_abs = mdat_content;
-    let mut tile_abs: Vec<usize> = Vec::with_capacity(tile_count);
-    let mut cur = grid_abs + grid_payload_len;
-    for t in &tile_encoded {
-        tile_abs.push(cur);
-        cur += t.len();
+    // ---- ftyp ----
+    let mut ftyp_payload: Vec<u8> = Vec::new();
+    ftyp_payload.extend_from_slice(b"heic");
+    ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
+    for b in [b"mif1", b"heic", b"miaf"] {
+        ftyp_payload.extend_from_slice(b);
     }
-    let exif_abs = cur;
+    let ftyp = make_box(b"ftyp", &ftyp_payload);
 
-    // pass 2: real iloc
-    let iloc = mk_iloc(grid_abs, &tile_abs, exif_abs);
-    let meta = mk_meta(&iloc);
-    eprintln!(
-        "DBG meta_size={} actual={} iloc_size={} iloc_actual={} grid_payload={}",
-        meta_size,
-        meta.len(),
-        iloc_size,
-        iloc.len(),
-        grid_payload.len()
-    );
+    // All offsets are encoded in four bytes. Relative offsets give the
+    // exact iloc size before the absolute start of mdat is known.
+    let meta_size = mk_meta(&mk_iloc(0, &tile_rels, exif_rel)).len();
+    let grid_abs = ftyp.len() + meta_size + 8;
+    let tile_abs: Vec<_> = tile_rels.iter().map(|offset| grid_abs + offset).collect();
+    let meta = mk_meta(&mk_iloc(grid_abs, &tile_abs, grid_abs + exif_rel));
 
     // ---- mdat ----
     let mut mdat: Vec<u8> = Vec::new();
@@ -294,15 +270,6 @@ pub fn build_heic_grid(rgb: &[u8], width: u32, height: u32) -> Result<GridContai
         mdat.extend_from_slice(t);
     }
     mdat.extend_from_slice(&exif_payload);
-
-    // ---- ftyp ----
-    let mut ftyp_payload: Vec<u8> = Vec::new();
-    ftyp_payload.extend_from_slice(b"heic");
-    ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
-    for b in [b"mif1", b"heic", b"miaf"] {
-        ftyp_payload.extend_from_slice(b);
-    }
-    let ftyp = make_box(b"ftyp", &ftyp_payload);
 
     // ---- assemble ----
     let mut out: Vec<u8> = Vec::with_capacity(ftyp.len() + meta.len() + mdat.len());
