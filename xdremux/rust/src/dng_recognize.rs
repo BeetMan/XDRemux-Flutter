@@ -1326,19 +1326,25 @@ fn icc_srgb_curve(curve: &[u8]) -> bool {
     }
 }
 
-/// Analyze the preview strip as a real dual-layer JPEG and populate the preview
-/// and gain-map reports. Every failure emits a stable reason code.
-// Each SOS segment ends at the first entropy byte. The corresponding scan
-// extends through the encoded image data and any restart markers.
-fn has_scan_data(image: &JpegImage) -> bool {
+/// Each restart marker contributes exactly one non-FF byte, regardless of
+/// prefix padding. Any extra non-FF byte, including the 00 in FF 00, is data.
+fn has_scan_data(image: &JpegImage, preview: &[u8]) -> bool {
     image
         .segments
         .iter()
         .filter(|s| s.marker == 0xda)
         .zip(&image.scans)
-        .any(|(sos, scan)| scan.range.end > sos.range.end + 2 * scan.restart_marker_count)
+        .any(|(sos, scan)| {
+            preview[sos.range.end..scan.range.end]
+                .iter()
+                .filter(|&&byte| byte != 0xff)
+                .nth(scan.restart_marker_count)
+                .is_some()
+        })
 }
 
+/// Analyze the preview strip as a real dual-layer JPEG and populate the preview
+/// and gain-map reports. Every failure emits a stable reason code.
 fn analyze_preview_jpeg(
     preview: &[u8],
     declared_size: Option<(u32, u32)>,
@@ -1370,7 +1376,7 @@ fn analyze_preview_jpeg(
         }
     };
 
-    if !has_scan_data(&primary) {
+    if !has_scan_data(&primary, preview) {
         return AdmissionCheck::fail(
             ReasonCode::PreviewJpegInvalid,
             "preview JPEG has no image scan data",
@@ -1473,7 +1479,7 @@ fn analyze_preview_jpeg(
             );
         }
     };
-    if !has_scan_data(&gain_image) {
+    if !has_scan_data(&gain_image, preview) {
         return AdmissionCheck::fail(
             ReasonCode::GainMapMpfInvalid,
             "second JPEG has no image scan data",
@@ -2735,7 +2741,12 @@ mod tests {
             (false, ReasonCode::PreviewJpegInvalid),
             (true, ReasonCode::GainMapMpfInvalid),
         ] {
-            for keep_sos in [false, true] {
+            for (scan_data, has_data) in [
+                (None, false),
+                (Some(&[][..]), false),
+                (Some(&[0xff, 0xff, 0xd0][..]), false),
+                (Some(&[0xff, 0xff, 0xd0, 0xff, 0x00][..]), true),
+            ] {
                 let mut f = default_fixture();
                 let primary = scan_jpeg_image_at(&f.preview, 0).unwrap();
                 let image = if gain {
@@ -2743,11 +2754,13 @@ mod tests {
                 } else {
                     primary
                 };
-                // Replace the scan or its entropy bytes with a same-size comment.
-                // Both MPF entries, frame headers and image boundaries stay valid.
+                // A comment fills the rest of the original scan so the MPF
+                // offsets and both frame headers stay intact.
                 let sos = image.segments.iter().find(|s| s.marker == 0xda).unwrap();
-                let start = if keep_sos {
-                    sos.range.end
+                let start = if let Some(bytes) = scan_data {
+                    let start = sos.range.end;
+                    f.preview[start..start + bytes.len()].copy_from_slice(bytes);
+                    start + bytes.len()
                 } else {
                     sos.range.start
                 };
@@ -2755,12 +2768,16 @@ mod tests {
                 f.preview[start..start + 2].copy_from_slice(&[0xff, 0xfe]);
                 f.preview[start + 2..start + 4].copy_from_slice(&len.to_be_bytes());
                 let report = recognize_find_x9_ultra_dng(&build(&f));
-                assert_eq!(
-                    fail_codes(&report),
-                    [code],
-                    "gain={gain} keep_sos={keep_sos}"
-                );
-                assert!(report.gain_map.note.unwrap().contains("scan"));
+                if has_data {
+                    assert_eq!(report.status, AdmissionStatus::Candidate);
+                } else {
+                    assert_eq!(
+                        fail_codes(&report),
+                        [code],
+                        "gain={gain} scan_data={scan_data:?}"
+                    );
+                    assert!(report.gain_map.note.unwrap().contains("scan"));
+                }
             }
         }
     }
