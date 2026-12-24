@@ -1,6 +1,7 @@
-//! Explicit, reusable Portable still-photo conversion. Loading the five ONNX
+//! Explicit, reusable Portable still-photo conversion and video observations. Loading the five ONNX
 //! sessions is opt-in and never part of the default pipeline.
 mod face;
+mod live;
 
 use crate::{
     apple_texture, heif_item_decode, isobmff, linear_thumbnail, live_photo_publish, pipeline,
@@ -220,6 +221,77 @@ impl PortableTexture {
         })
     }
 
+    fn session(&self, role: &str) -> Result<PortableSession, String> {
+        self.runtime
+            .load_session(&self.profile.files[role].absolute_path)
+            .map_err(|e| format!("{role}: {e}"))
+    }
+
+    fn segment(&self, image: &Raster) -> Result<(SelfieMasks, Vec<u8>, Vec<u8>), String> {
+        let (rgb, w, h) = (&image.rgb, image.width, image.height);
+        let selfie =
+            portable_infer::run_selfie_multiclass(&self.session("selfie_multiclass")?, rgb, w, h)
+                .map_err(|e| format!("selfie_multiclass: {e}"))?;
+        let portrait = portable_infer::run_modnet_portrait(&self.session("person")?, rgb, w, h)
+            .map_err(|e| format!("person: {e}"))?;
+        let sky = portable_infer::run_sky_segmentation(&self.session("sky")?, rgb, w, h)
+            .map_err(|e| format!("sky: {e}"))?;
+        Ok((selfie, portrait, sky))
+    }
+
+    /// Observe an upright, visible RGB8 frame, in display coordinates. Each
+    /// call is independent: even when no face is visible, the frame may still
+    /// contain a body or sky. Never propagate a detection across a cut.
+    pub fn observe_live_frame(
+        &self,
+        rgb: Vec<u8>,
+        width: usize,
+        height: usize,
+        pts_us: i64,
+    ) -> Result<crate::live_photo_styles::FrameObservation, String> {
+        use crate::live_photo_styles::{
+            FaceObservation, FrameObservation, MatteRaster, ObservationSource,
+        };
+
+        let detections = portable_infer::run_yunet_detection(&self.detect, &rgb, width, height)
+            .map_err(|e| format!("face_detect: {e}"))?;
+        let image = Raster { rgb, width, height };
+        let mut faces = Vec::with_capacity(detections.len());
+        if !detections.is_empty() {
+            let landmarks = self.session("face_landmarks")?;
+            for detection in detections {
+                let face = Face::infer(&detection, &image, &landmarks)?;
+                faces.push(FaceObservation {
+                    bbox_xywh: face.bbox.map(|x| x as f32),
+                    confidence: detection.confidence as f32,
+                    pose_deg: face.reliable.then(|| face.pose.map(|x| x as f32)),
+                });
+            }
+        }
+        let (selfie, portrait, mut sky) = self.segment(&image)?;
+        // A black transition can retain a few RGB code values after YUV
+        // compression. The sky network labels that featureless frame as sky.
+        if image.rgb.iter().all(|&v| v <= 3) {
+            sky.fill(0);
+        }
+        let (person, skin) = self.live_people(&image, selfie, &portrait, &sky)?;
+        let matte = |bytes| MatteRaster {
+            width: SIDE as u32,
+            height: SIDE as u32,
+            stride: SIDE as u32,
+            bytes,
+        };
+        Ok(FrameObservation {
+            person: matte(person),
+            skin: matte(skin),
+            sky: matte(sky),
+            faces,
+            mask_stats: Vec::new(),
+            source: ObservationSource::U3Sequence,
+            presentation_timestamp_us: Some(pts_us),
+        })
+    }
+
     fn infer(&self, image: &Raster) -> Result<(usize, Vec<Face>, Mattes), String> {
         let (rgb, w, h) = (&image.rgb, image.width, image.height);
         let detections = portable_infer::run_yunet_detection(&self.detect, rgb, w, h)
@@ -228,23 +300,12 @@ impl PortableTexture {
         if detections.is_empty() {
             return Ok((0, Vec::new(), Mattes::blank(0)));
         }
-        let session = |role: &str| {
-            self.runtime
-                .load_session(&self.profile.files[role].absolute_path)
-                .map_err(|e| format!("{role}: {e}"))
-        };
-        let landmarks = session("face_landmarks")?;
+        let landmarks = self.session("face_landmarks")?;
         let mut faces = detections
             .iter()
             .map(|d| Face::infer(d, image, &landmarks))
             .collect::<Result<Vec<_>, _>>()?;
-        let selfie =
-            portable_infer::run_selfie_multiclass(&session("selfie_multiclass")?, rgb, w, h)
-                .map_err(|e| format!("selfie_multiclass: {e}"))?;
-        let portrait = portable_infer::run_modnet_portrait(&session("person")?, rgb, w, h)
-            .map_err(|e| format!("person: {e}"))?;
-        let sky = portable_infer::run_sky_segmentation(&session("sky")?, rgb, w, h)
-            .map_err(|e| format!("sky: {e}"))?;
+        let (selfie, portrait, sky) = self.segment(image)?;
         // Tiny background detections may have valid landmarks but no actual
         // face pixels in either segmentation. Exclude them before partitioning
         // the foreground so they cannot take pixels from another person.
@@ -429,6 +490,48 @@ mod tests {
             assert_eq!(backend.infer(&portrait).unwrap().1.len(), 2);
             assert_eq!(backend.runtime.session_count(), 5);
         }
+    }
+
+    #[test]
+    #[ignore = "requires ONNX Runtime and the local portrait and landscape fixtures"]
+    fn live_frames_keep_sky_across_face_transitions_and_reuse_sessions() {
+        let root =
+            std::path::PathBuf::from(std::env::var_os("XDREMUX_PORTABLE_MEDIA_ROOT").unwrap());
+        let models =
+            std::path::PathBuf::from(std::env::var_os("XDREMUX_PORTABLE_MODELS_DIR").unwrap());
+        let backend = PortableTexture::load(&models, "standard").unwrap();
+        let observe = |file: &str, pts| {
+            let bytes = std::fs::read(root.join(file)).unwrap();
+            let image =
+                Raster::decode(&bytes, &isobmff::parse_source_meta(&bytes).unwrap()).unwrap();
+            backend
+                .observe_live_frame(image.rgb, image.width, image.height, pts)
+                .unwrap()
+        };
+        let landscape = "test-media/sources/iphone-outdoor-live/IMG_3675/IMG_3675.HEIC";
+        let empty = observe(landscape, 0);
+        assert!(empty.faces.is_empty());
+        assert!(empty.sky.bytes.iter().any(|&v| v > 128));
+        assert_eq!(backend.runtime.session_count(), 4);
+
+        let people = observe(
+            "test-media/sources/iphone-18-pro-live/IMG_3265/IMG_3265.HEIC",
+            33333,
+        );
+        assert_eq!(people.faces.len(), 2);
+        assert_eq!(backend.runtime.session_count(), 5);
+        let dark = backend
+            .observe_live_frame(vec![2; 320 * 240 * 3], 320, 240, 66667)
+            .unwrap();
+        assert!(dark.faces.is_empty());
+        assert!(dark.sky.bytes.iter().all(|&v| v == 0));
+        let again = observe(landscape, 100000);
+        assert!(again.faces.is_empty());
+        assert_eq!(again.presentation_timestamp_us, Some(100000));
+        assert_eq!(empty.sky.bytes, again.sky.bytes);
+        assert_eq!(empty.person.bytes, again.person.bytes);
+        assert_eq!(empty.skin.bytes, again.skin.bytes);
+        assert_eq!(backend.runtime.session_count(), 5);
     }
 
     #[test]

@@ -4,8 +4,9 @@
 use std::ffi::{c_char, c_void, CStr};
 
 use super::{
-    mebx_sample, smartstyle_info_payload, MovieStyleLevel, StillStyles, StyleFrames, TrackSamples,
-    VideoTrack,
+    mebx_sample, smartstyle_info_payload, FaceObservation, FrameObservation, MatteRaster,
+    MovieStyleLevel, ObservationSource, StillStyles, StyleFrames, TrackSamples, VideoTrack,
+    MATTE_MAX_EDGE,
 };
 use crate::hevc::{self, HevcColor, HevcContent};
 
@@ -16,6 +17,63 @@ struct FrameTime {
     scale: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct VisionConfig {
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+    orientation: u32,
+    mask_width: u32,
+    mask_height: u32,
+}
+
+impl VisionConfig {
+    fn visible(video: &VideoTrack, level: MovieStyleLevel) -> Result<Self, String> {
+        let (w, h) = video.display_dimensions();
+        let (mask_width, mask_height) = if level >= MovieStyleLevel::Full {
+            crate::linear_thumbnail::fitted_even_dimensions(w, h, MATTE_MAX_EDGE)?
+        } else {
+            (0, 0)
+        };
+        let turns = video.display_cw_quarter_turns() as usize;
+        // CGImagePropertyOrientation: the four reflected orientations are
+        // horizontal flips of the upright display, after the quarter turns.
+        let orientation = if video.display_mirrored() {
+            [2, 5, 4, 7][turns]
+        } else {
+            [1, 6, 3, 8][turns]
+        };
+        Ok(Self {
+            left: video.crop.left,
+            top: video.crop.top,
+            width: video.crop.width,
+            height: video.crop.height,
+            orientation,
+            mask_width,
+            mask_height,
+        })
+    }
+}
+
+#[repr(C)]
+struct Face {
+    bbox_xywh: [f32; 4],
+    confidence: f32,
+    pose: [f32; 3],
+    has_pose: bool,
+}
+
+#[repr(C)]
+struct FrameAnalysis {
+    faces: *const Face,
+    count: usize,
+    person: *const u8,
+    skin: *const u8,
+    sky: *const u8,
+}
+
 extern "C" {
     fn xdremux_observe_live_style_video(
         movie: *const u8,
@@ -23,7 +81,8 @@ extern "C" {
         track_id: i32,
         width: u32,
         height: u32,
-        receive: extern "C" fn(*mut c_void, FrameTime, *const f32) -> bool,
+        config: VisionConfig,
+        receive: extern "C" fn(*mut c_void, FrameTime, *const f32, *const FrameAnalysis) -> bool,
         context: *mut c_void,
         end: *mut FrameTime,
         error: *mut c_char,
@@ -33,15 +92,66 @@ extern "C" {
 
 struct Observation {
     pixel_count: usize,
+    config: VisionConfig,
+    observations: Option<Vec<FrameObservation>>,
     frames: Vec<(FrameTime, Vec<f32>)>,
 }
 
-extern "C" fn receive_frame(context: *mut c_void, time: FrameTime, rgba: *const f32) -> bool {
+extern "C" fn receive_frame(
+    context: *mut c_void,
+    time: FrameTime,
+    rgba: *const f32,
+    analysis: *const FrameAnalysis,
+) -> bool {
     if crate::progress::is_cancelled() {
         return false;
     }
     // The synchronous decoder supplies one tightly packed RGBAf raster.
     let observation = unsafe { &mut *context.cast::<Observation>() };
+    if let Some(ref mut frames) = observation.observations {
+        let Some(analysis) = (unsafe { analysis.as_ref() }) else {
+            return false;
+        };
+        let (width, height) = (
+            observation.config.mask_width,
+            observation.config.mask_height,
+        );
+        // The synchronous callback receives one tightly packed L8 image per
+        // available role. Copy them before the per-frame autorelease pool drains.
+        let mask = |ptr: *const u8| {
+            if ptr.is_null() {
+                return MatteRaster::default();
+            }
+            MatteRaster {
+                width,
+                height,
+                stride: width,
+                bytes: unsafe { std::slice::from_raw_parts(ptr, (width * height) as usize) }
+                    .to_vec(),
+            }
+        };
+        let faces = if analysis.count == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(analysis.faces, analysis.count) }
+        };
+        frames.push(FrameObservation {
+            person: mask(analysis.person),
+            skin: mask(analysis.skin),
+            sky: mask(analysis.sky),
+            faces: faces
+                .iter()
+                .map(|face| FaceObservation {
+                    bbox_xywh: face.bbox_xywh,
+                    confidence: face.confidence,
+                    pose_deg: face.has_pose.then_some(face.pose),
+                })
+                .collect(),
+            mask_stats: Vec::new(),
+            source: ObservationSource::AppleVision,
+            presentation_timestamp_us: None,
+        });
+    }
     let rgba = unsafe { std::slice::from_raw_parts(rgba, observation.pixel_count * 4) };
     let rgb = rgba
         .chunks_exact(4)
@@ -125,16 +235,98 @@ fn set_presentation_timing(
     Ok(())
 }
 
+// A global fit needs only the mean. Use all pixels once at each source
+// resolution, even when the cover and movie grids do not divide evenly.
+fn mean_rendered_luma(rgb: &[f32], gain: f32, curve: &[f32]) -> f64 {
+    let pixels = rgb.chunks_exact(3);
+    let count = pixels.len();
+    pixels
+        .map(|px| {
+            let [r, g, b] = [px[0], px[1], px[2]]
+                .map(|v| crate::styles_fit::sample_gtc_linear(curve, v * gain));
+            f64::from(0.2126 * r + 0.7152 * g + 0.0722 * b)
+        })
+        .sum::<f64>()
+        / count as f64
+}
+
+/// Recover one global gain so the cover GTC applied to `rgb * gain` at the
+/// poster frame has the same mean luma as the cover still's GTC model.
+/// Consumer GTC input is `decode(apple_log(rgb / thumb_exposure)) * (key_h * 8)`
+/// with `key_h = styles.h`, so `thumb_exposure = 8 * styles.h / gain`.
+fn fit_cover_gain(poster_rgb: &[f32], target: f64, gtc_samples: &[f32]) -> Option<f32> {
+    if gtc_samples.len() != 256 || poster_rgb.is_empty() || !poster_rgb.len().is_multiple_of(3) {
+        return None;
+    }
+    if target <= 1e-9 || !target.is_finite() {
+        return None;
+    }
+    let mean_at = |gain: f64| mean_rendered_luma(poster_rgb, gain as f32, gtc_samples);
+    let (mut lo, mut hi) = (0.01f64, 20.0f64);
+    let (low, high) = (mean_at(lo), mean_at(hi));
+    // A flat poster or an unreachable cover must keep per-frame exposure.
+    // Allow half a step of the stored 16-bit curve at either endpoint.
+    let tolerance = 0.5 / 65535.0;
+    if !low.is_finite()
+        || !high.is_finite()
+        || low >= high
+        || target < low - tolerance
+        || target > high + tolerance
+    {
+        return None;
+    }
+    for _ in 0..26 {
+        let mid = 0.5 * (lo + hi);
+        if mean_at(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let gain = 0.5 * (lo + hi);
+    (gain.is_finite() && gain > 0.0).then_some(gain as f32)
+}
+
+/// Decode log RGB before tone mapping. A weighted sum of log codes does
+/// not represent the linear luma of a saturated cover.
+fn cover_mean_luma(still_heic: &[u8], h_heic: f32, gtc_samples: &[f32]) -> Option<f64> {
+    let meta = crate::isobmff::parse_source_meta(still_heic).ok()?;
+    let urn = b"tag:apple.com,2023:photo:aux:linearthumbnail";
+    let lt_id = meta
+        .items
+        .iter()
+        .find(|item| {
+            meta.ipma_entries
+                .iter()
+                .filter(|e| e.item_id == item.item_id)
+                .flat_map(|e| e.associations.iter())
+                .filter_map(|(index, _)| meta.props.iter().find(|p| p.index == *index))
+                .any(|p| p.ptype == "auxC" && p.raw.windows(urn.len()).any(|w| w == urn))
+        })
+        .map(|item| item.item_id)?;
+    let rgb =
+        crate::heif_item_decode::decode_linear_thumbnail_rgb(still_heic, &meta, lt_id).ok()?;
+    Some(mean_rendered_luma(&rgb, h_heic, gtc_samples))
+}
+
 pub(super) fn style_frames(
     mov: &[u8],
     video: &mut VideoTrack,
     movie_scale: u32,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     styles: &StillStyles,
     level: MovieStyleLevel,
+    observe: bool,
+    still_heic: Option<&[u8]>,
 ) -> Result<StyleFrames, String> {
+    let config = if observe {
+        VisionConfig::visible(video, level)?
+    } else {
+        VisionConfig::default()
+    };
     let mut observation = Observation {
+        config,
+        observations: observe.then(|| Vec::with_capacity(video.durations.len())),
         pixel_count: (width * height) as usize,
         frames: Vec::with_capacity(video.durations.len()),
     };
@@ -147,6 +339,7 @@ pub(super) fn style_frames(
             video.id as i32,
             width,
             height,
+            config,
             receive_frame,
             (&mut observation as *mut Observation).cast(),
             &mut end,
@@ -163,30 +356,87 @@ pub(super) fn style_frames(
     }
     let frames = observation.frames;
     set_presentation_timing(video, movie_scale, &frames, end)?;
+    let pts_us = video.presentation_times_us(movie_scale)?;
+    if let Some(observations) = observation.observations.as_mut() {
+        for (obs, &pts) in observations.iter_mut().zip(&pts_us) {
+            obs.presentation_timestamp_us = Some(pts);
+            for face in &mut obs.faces {
+                face.bbox_xywh = video.coded_face(face.bbox_xywh);
+            }
+        }
+    }
 
-    // A single exposure encodes all the frame highlights on the same scale.
-    let exposure = frames
+    // Anchor video tone mapping on the paired cover still. When the still
+    // supplies a valid cover GTC and linear thumbnail, all frames share the
+    // cover curve, key 4 and key `h`, and one constant exposure gain solved at
+    // the poster frame. Only the thumbnail log divisor changes so that the
+    // consumer's decoded sample (scaled by MOV key `h`) lands in the cover GTC
+    // input domain. This avoids per-frame curve refits and keeps playback
+    // brightness continuous across the cover point.
+    let legacy_exposure = frames
         .iter()
         .flat_map(|(_, rgb)| rgb.iter().copied())
         .fold(1.0f32, f32::max);
+    let poster_us = crate::motion_photo_export::apple_still_image_time_us(mov)
+        .ok()
+        .flatten();
+    let poster = video
+        .poster_index(movie_scale, &pts_us, poster_us)
+        .and_then(|index| frames.get(index));
+
+    let mut cover_thumb_exposure: Option<f32> = None;
+    if level >= MovieStyleLevel::Info && styles.h.is_finite() && styles.h > 0.0 {
+        if let (Some((_, poster_rgb)), Some(still_heic), Ok(gtc_samples)) = (
+            poster,
+            still_heic,
+            crate::styles_fit::decode_global_tone_curve(&styles.tone_curve),
+        ) {
+            let h_heic = (styles.h * 4.0) as f32;
+            if let Some(cover_luma) = cover_mean_luma(still_heic, h_heic, &gtc_samples) {
+                if let Some(gain) = fit_cover_gain(poster_rgb, cover_luma, &gtc_samples) {
+                    let thumb_exposure = (8.0 * styles.h as f32) / gain;
+                    if thumb_exposure.is_finite() && thumb_exposure > 0.0 {
+                        cover_thumb_exposure = Some(thumb_exposure);
+                    }
+                }
+            }
+        }
+    }
+
     let mut codes = Vec::with_capacity(frames.len());
     let mut properties = Vec::new();
-    for (_, rgb) in frames {
-        codes.push(crate::apple_log::thumbnail_codes(&rgb, exposure)?);
+    if let Some(thumb_exposure) = cover_thumb_exposure {
+        for (_, rgb) in &frames {
+            codes.push(crate::apple_log::thumbnail_codes(rgb, thumb_exposure)?);
+        }
         if level >= MovieStyleLevel::Info {
-            // Key 3 maps the normalized log reference onto the frame's
-            // display-linear range. The full highlights stay in the thumbnail.
-            let reference: Vec<f32> = rgb.iter().map(|&v| v / exposure).collect();
-            let display: Vec<f32> = rgb.iter().map(|&v| v.min(1.0)).collect();
-            let curve = crate::styles_fit::monotonic_global_tone_curve(&reference, &display)?;
             let payload = smartstyle_info_payload(
-                &curve.data,
-                f64::from(exposure),
+                &styles.tone_curve,
+                styles.baseline_exposure,
                 styles.key5,
-                1.0,
+                styles.h,
                 level >= MovieStyleLevel::Full,
             );
-            properties.push(mebx_sample(&payload));
+            properties = vec![mebx_sample(&payload); frames.len()];
+        }
+    } else {
+        for (_, rgb) in &frames {
+            codes.push(crate::apple_log::thumbnail_codes(rgb, legacy_exposure)?);
+            if level >= MovieStyleLevel::Info {
+                // Legacy fallback: fit key 3 per frame from the normalized log
+                // reference onto the frame's clipped display-linear range.
+                let reference: Vec<f32> = rgb.iter().map(|&v| v / legacy_exposure).collect();
+                let display: Vec<f32> = rgb.iter().map(|&v| v.min(1.0)).collect();
+                let curve = crate::styles_fit::monotonic_global_tone_curve(&reference, &display)?;
+                let payload = smartstyle_info_payload(
+                    &curve.data,
+                    f64::from(legacy_exposure),
+                    styles.key5,
+                    1.0,
+                    level >= MovieStyleLevel::Full,
+                );
+                properties.push(mebx_sample(&payload));
+            }
         }
     }
     let (encoded, depth, matrix) = if hevc::main10_supported(width, height) {
@@ -239,6 +489,7 @@ pub(super) fn style_frames(
     let info = (!properties.is_empty()).then(|| TrackSamples::individual(properties));
     Ok(StyleFrames {
         thumbnails,
+        observations: observation.observations.unwrap_or_default(),
         hvcc,
         matrix,
         info,
@@ -256,6 +507,12 @@ mod tests {
             duration: 900,
             coded_width: 1920,
             coded_height: 1440,
+            crop: super::super::DisplayCrop {
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1440,
+            },
             media_timescale: 90_000,
             durations: vec![3_000],
             start,
@@ -265,6 +522,151 @@ mod tests {
 
     fn frame(value: i64, scale: i32) -> (FrameTime, Vec<f32>) {
         (FrameTime { value, scale }, Vec::new())
+    }
+
+    fn valid_gtc_bytes_and_samples() -> (Vec<u8>, Vec<f32>) {
+        let mut data = Vec::new();
+        data.extend_from_slice(&257u16.to_le_bytes());
+        for i in 0..257u32 {
+            let srgb = i as f64 / 256.0;
+            let word = (srgb * 65_535.0).round() as u16;
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        let samples = crate::styles_fit::decode_global_tone_curve(&data).unwrap();
+        (data, samples)
+    }
+
+    #[test]
+    fn unreachable_cover_targets_use_per_frame_exposure() {
+        let (_, curve) = valid_gtc_bytes_and_samples();
+        assert_eq!(fit_cover_gain(&[0.; 3], 0.5, &curve), None);
+        assert_eq!(fit_cover_gain(&[0.005; 3], 0.75, &curve), None);
+        assert_eq!(fit_cover_gain(&[2.; 3], 0.001, &curve), None);
+        assert_eq!(fit_cover_gain(&[0.3; 3], 0.25, &[0.25; 256]), None);
+    }
+
+    #[test]
+    fn saturated_cover_matches_the_same_linear_poster() {
+        let (_, curve) = valid_gtc_bytes_and_samples();
+        let (source, dir) = crate::tests::iso_hdr_fixture_with_color("red_cover", [216, 18, 10]);
+        std::fs::remove_dir_all(dir).unwrap();
+        let still = crate::styles_native::styles_native(&source).unwrap();
+        let (pixels, _, _) = crate::linear_thumbnail::decode_primary_rgb8(&still).unwrap();
+        let poster: Vec<f32> = pixels
+            .iter()
+            .map(|&b| crate::apple_log::srgb8_to_linear(b) as f32)
+            .collect();
+        let exposure = super::super::read_still_styles(&still)
+            .unwrap()
+            .baseline_exposure as f32;
+        let target = cover_mean_luma(&still, exposure, &curve).unwrap();
+        let gain = fit_cover_gain(&poster, target, &curve).unwrap();
+        assert!(
+            (gain - 1.0).abs() < 0.04,
+            "matching red cover gave gain {gain}"
+        );
+    }
+
+    #[test]
+    fn cover_gain_plan_is_self_consistent_through_apple_log_roundtrip() {
+        let (gtc_data, gtc_samples) = valid_gtc_bytes_and_samples();
+        let styles = StillStyles {
+            tone_curve: gtc_data.clone(),
+            baseline_exposure: 4.0,
+            key5: 2,
+            h: 0.46,
+            texture: None,
+        };
+        // Synthetic 16x16 scene; still scene linear = video linear * 0.58.
+        let n = 16 * 16;
+        let mut poster_rgb = Vec::with_capacity(n * 3);
+        for i in 0..n {
+            let v = 0.02 + 0.6 * (i as f32 / n as f32);
+            poster_rgb.extend_from_slice(&[v * 1.1, v, v * 0.9]);
+        }
+        let gain_ref = 0.58f32;
+        let cover_model_luma: Vec<f32> = (0..n)
+            .map(|i| {
+                crate::styles_fit::sample_gtc_linear(&gtc_samples, poster_rgb[3 * i + 1] * gain_ref)
+            })
+            .collect();
+        let target_mean = cover_model_luma.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+        let gain = fit_cover_gain(&poster_rgb, target_mean, &gtc_samples).unwrap();
+        assert!(
+            (gain - gain_ref).abs() < 0.02,
+            "gain={gain} expected ~{gain_ref}"
+        );
+
+        // Consumer round-trip: thumbnail_codes(rgb, thumb_exposure) -> decode ->
+        // multiply by MOV key h scale (styles.h * 8) -> sample GTC.
+        let thumb_exposure = (8.0 * styles.h as f32) / gain;
+        let codes = crate::apple_log::thumbnail_codes(&poster_rgb, thumb_exposure).unwrap();
+        let mut rendered_sum = 0.0f64;
+        for i in 0..n {
+            let mut luma = 0.0f64;
+            for (ch, w) in [(0usize, 0.2126f64), (1, 0.7152), (2, 0.0722)] {
+                let ld = crate::apple_log::decode(f64::from(codes[3 * i + ch]) / 65_535.0);
+                let x = (ld * styles.h * 8.0) as f32;
+                luma += w * f64::from(crate::styles_fit::sample_gtc_linear(&gtc_samples, x));
+            }
+            rendered_sum += luma;
+        }
+        let rendered_mean = rendered_sum / n as f64;
+        assert!(
+            (rendered_mean / target_mean - 1.0).abs() < 0.02,
+            "rendered_mean={rendered_mean} target={target_mean}"
+        );
+    }
+
+    #[test]
+    fn cover_gain_is_constant_for_scene_with_local_specular_flash() {
+        let (gtc_data, gtc_samples) = valid_gtc_bytes_and_samples();
+        let styles = StillStyles {
+            tone_curve: gtc_data,
+            baseline_exposure: 4.0,
+            key5: 2,
+            h: 0.5,
+            texture: None,
+        };
+        let n = 32 * 32;
+        let mut base_rgb = Vec::with_capacity(n * 3);
+        for i in 0..n {
+            let v = 0.5 + 0.5 * ((i % 32) as f32 / 32.0);
+            base_rgb.extend_from_slice(&[v, v, v]);
+        }
+        let cover_model_luma: Vec<f32> = (0..n)
+            .map(|i| crate::styles_fit::sample_gtc_linear(&gtc_samples, base_rgb[3 * i] * 0.8))
+            .collect();
+        let target = cover_model_luma.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+        let gain = fit_cover_gain(&base_rgb, target, &gtc_samples).unwrap();
+        // Inject a small specular highlight into a neighboring frame; cover curve
+        // and gain stay fixed, so mean brightness moves smoothly with real input.
+        let mut flash_rgb = base_rgb.clone();
+        for i in (0..n).step_by(200) {
+            flash_rgb[3 * i] = 2.5;
+            flash_rgb[3 * i + 1] = 2.5;
+            flash_rgb[3 * i + 2] = 2.5;
+        }
+        let thumb_exposure = (8.0 * styles.h as f32) / gain;
+        let render_mean = |rgb: &[f32]| -> f64 {
+            let codes = crate::apple_log::thumbnail_codes(rgb, thumb_exposure).unwrap();
+            let mut s = 0.0;
+            for i in 0..n {
+                let l = crate::apple_log::decode(f64::from(codes[3 * i]) / 65_535.0);
+                s += f64::from(crate::styles_fit::sample_gtc_linear(
+                    &gtc_samples,
+                    (l * styles.h * 8.0) as f32,
+                ));
+            }
+            s / n as f64
+        };
+        let m0 = render_mean(&base_rgb);
+        let m1 = render_mean(&flash_rgb);
+        assert!(m0 > 0.0 && m1 > m0);
+        assert!(
+            m1 / m0 < 1.05,
+            "local flash must not pump whole-frame exposure: {m0} -> {m1}"
+        );
     }
 
     #[test]

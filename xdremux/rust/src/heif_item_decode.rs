@@ -942,6 +942,32 @@ fn planar_rgb<T>(image: &PlanarImage, encode: impl Fn(f32) -> T) -> Result<Vec<T
     Ok(pixels)
 }
 
+/// Decode the HEIC Styles thumbnail without reducing Main10 samples to RGB8.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) fn decode_linear_thumbnail_rgb(
+    data: &[u8],
+    meta: &ParsedMeta,
+    item_id: u32,
+) -> Result<Vec<f32>, String> {
+    let item = decode_hvc1_item(data, meta, item_id)?;
+    let mut image = item.image;
+    if image.chroma_format != 1 {
+        return Err("expected a 4:2:0 linear thumbnail".into());
+    }
+    // Our Main10 thumbnails use limited BT.601 without an explicit matrix.
+    // An item colr or SPS matrix takes precedence when present.
+    if image.bit_depth_luma == 10
+        && !image.color.nclx.full_range
+        && item.container_nclx.is_none_or(|n| n.matrix == 2)
+        && item.bitstream_color.is_none_or(|n| n.matrix == 2)
+    {
+        image.color.nclx.matrix = 6;
+    }
+    planar_rgb(&image, |code| {
+        crate::apple_log::decode(f64::from(code)) as f32
+    })
+}
+
 fn planar_to_components(image: &PlanarImage) -> Result<ComponentImage, String> {
     if image.chroma_format == 0 {
         return Ok(planar_mono_luma8(image));

@@ -129,9 +129,9 @@ Main10 启用方式：把 10-bit x265 静态库存到 `vendor/x265/build_<platfo
 |---|---|
 | `thumbnail` | auxv 线性缩略图轨（HEVC Main10 128×96，按视频 coded 几何；colr nclc 9/1/9、apple-log、`tref vmap`，tag `video-map.smart-style-linear-thumbnail`） |
 | `info` | + smartstyle-info mebx 轨（`{0:16, 3, 4, 5, h}`）与 `smartstyle.*` movie keys |
-| `full`（默认） | + 空的 sky / person / skin matte 轨、texturestyle-info 轨与 `texturestyle.*` keys（静帧无纹理项时不写纹理部分） |
+| `full`（默认） | + sky / person / skin 蒙版轨、texturestyle-info 轨与 `texturestyle.*` keys（静帧无纹理项时不写纹理部分） |
 
-新建伴随轨时，除 `off` 外均写入 `com.apple.quicktime.live-photo-info`，每帧写一条无人脸记录。Apple 平台按解码后的视频帧生成线性缩略图和色调曲线，其他平台按视频时序复用静帧数据。`smartstyle.bypassed` 设为 1。
+新建伴随轨时，除 `off` 外均逐帧写入 `com.apple.quicktime.live-photo-info` 版本 3 二进制记录，记录编码坐标系下的归一化人脸框。无人脸帧的框数为零。Apple 平台按解码后的视频帧生成线性缩略图与 Vision 观测，跳过无法取得完整观测的蒙版轨。其他平台默认按视频时序复用静帧数据。指定 `XDREMUX_U3_SEQUENCE` 可使用 Portable 的逐帧人脸和蒙版观测。`smartstyle.bypassed` 设为 1。见[实况风格轨道验证](../validation/v1.5.0-live-style-tracks.md)。
 
 ### 实况从摄影风格 2 升至摄影风格 3
 

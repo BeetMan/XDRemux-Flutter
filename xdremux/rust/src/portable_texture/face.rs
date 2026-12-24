@@ -18,7 +18,7 @@ pub(super) struct Face {
     pub presence_logit: f64,
     pub reliable: bool,
     points: [Point; 76],
-    pose: [f64; 3],
+    pub(super) pose: [f64; 3],
 }
 
 struct Crop {
