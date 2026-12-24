@@ -948,7 +948,7 @@ pub(crate) fn decode_linear_thumbnail_rgb(
     data: &[u8],
     meta: &ParsedMeta,
     item_id: u32,
-) -> Result<(Vec<f32>, u32, u32), String> {
+) -> Result<Vec<f32>, String> {
     let item = decode_hvc1_item(data, meta, item_id)?;
     let mut image = item.image;
     if image.chroma_format != 1 {
@@ -963,10 +963,9 @@ pub(crate) fn decode_linear_thumbnail_rgb(
     {
         image.color.nclx.matrix = 6;
     }
-    let rgb = planar_rgb(&image, |code| {
-        crate::apple_log::decode(f64::from(code.clamp(0., 1.))) as f32
-    })?;
-    Ok((rgb, image.width, image.height))
+    planar_rgb(&image, |code| {
+        crate::apple_log::decode(f64::from(code)) as f32
+    })
 }
 
 fn planar_to_components(image: &PlanarImage) -> Result<ComponentImage, String> {

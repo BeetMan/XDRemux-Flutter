@@ -235,63 +235,33 @@ fn set_presentation_timing(
     Ok(())
 }
 
-fn area_resize_gray(src: &[f32], sw: usize, sh: usize, tw: usize, th: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; tw * th];
-    if sw == 0 || sh == 0 || tw == 0 || th == 0 || src.len() != sw * sh {
-        return out;
-    }
-    for y in 0..th {
-        let y0 = (y * sh / th).min(sh - 1);
-        let y1 = (((y + 1) * sh + th - 1) / th).max(y0 + 1).min(sh);
-        for x in 0..tw {
-            let x0 = (x * sw / tw).min(sw - 1);
-            let x1 = (((x + 1) * sw + tw - 1) / tw).max(x0 + 1).min(sw);
-            let mut sum = 0.0f64;
-            for yy in y0..y1 {
-                let row = yy * sw;
-                for xx in x0..x1 {
-                    sum += f64::from(src[row + xx]);
-                }
-            }
-            out[y * tw + x] = (sum / ((y1 - y0) * (x1 - x0)) as f64) as f32;
-        }
-    }
-    out
-}
-
-fn rendered_luma(rgb: &[f32], gain: f32, curve: &[f32]) -> f32 {
-    let [r, g, b] =
-        [rgb[0], rgb[1], rgb[2]].map(|v| crate::styles_fit::sample_gtc_linear(curve, v * gain));
-    0.2126 * r + 0.7152 * g + 0.0722 * b
+// A global fit needs only the mean. Use all pixels once at each source
+// resolution, even when the cover and movie grids do not divide evenly.
+fn mean_rendered_luma(rgb: &[f32], gain: f32, curve: &[f32]) -> f64 {
+    let pixels = rgb.chunks_exact(3);
+    let count = pixels.len();
+    pixels
+        .map(|px| {
+            let [r, g, b] = [px[0], px[1], px[2]]
+                .map(|v| crate::styles_fit::sample_gtc_linear(curve, v * gain));
+            f64::from(0.2126 * r + 0.7152 * g + 0.0722 * b)
+        })
+        .sum::<f64>()
+        / count as f64
 }
 
 /// Recover one global gain so the cover GTC applied to `rgb * gain` at the
 /// poster frame has the same mean luma as the cover still's GTC model.
 /// Consumer GTC input is `decode(apple_log(rgb / thumb_exposure)) * (key_h * 8)`
 /// with `key_h = styles.h`, so `thumb_exposure = 8 * styles.h / gain`.
-fn fit_cover_gain(
-    poster_rgb: &[f32],
-    cover_model_luma: &[f32],
-    gtc_samples: &[f32],
-) -> Option<f32> {
+fn fit_cover_gain(poster_rgb: &[f32], target: f64, gtc_samples: &[f32]) -> Option<f32> {
     if gtc_samples.len() != 256 || poster_rgb.is_empty() || !poster_rgb.len().is_multiple_of(3) {
         return None;
     }
-    if cover_model_luma.len() != poster_rgb.len() / 3 {
+    if target <= 1e-9 || !target.is_finite() {
         return None;
     }
-    let target =
-        cover_model_luma.iter().map(|&v| f64::from(v)).sum::<f64>() / cover_model_luma.len() as f64;
-    if !(target > 1e-9) || !target.is_finite() {
-        return None;
-    }
-    let mean_at = |gain: f64| {
-        poster_rgb
-            .chunks_exact(3)
-            .map(|px| f64::from(rendered_luma(px, gain as f32, gtc_samples)))
-            .sum::<f64>()
-            / cover_model_luma.len() as f64
-    };
+    let mean_at = |gain: f64| mean_rendered_luma(poster_rgb, gain as f32, gtc_samples);
     let (mut lo, mut hi) = (0.01f64, 20.0f64);
     let (low, high) = (mean_at(lo), mean_at(hi));
     // A flat poster or an unreachable cover must keep per-frame exposure.
@@ -319,13 +289,7 @@ fn fit_cover_gain(
 
 /// Decode log RGB before tone mapping. A weighted sum of log codes does
 /// not represent the linear luma of a saturated cover.
-fn cover_model_luma_at_thumb(
-    still_heic: &[u8],
-    tw: u32,
-    th: u32,
-    h_heic: f32,
-    gtc_samples: &[f32],
-) -> Option<Vec<f32>> {
+fn cover_mean_luma(still_heic: &[u8], h_heic: f32, gtc_samples: &[f32]) -> Option<f64> {
     let meta = crate::isobmff::parse_source_meta(still_heic).ok()?;
     let urn = b"tag:apple.com,2023:photo:aux:linearthumbnail";
     let lt_id = meta
@@ -340,19 +304,9 @@ fn cover_model_luma_at_thumb(
                 .any(|p| p.ptype == "auxC" && p.raw.windows(urn.len()).any(|w| w == urn))
         })
         .map(|item| item.item_id)?;
-    let (rgb, fw, fh) =
+    let rgb =
         crate::heif_item_decode::decode_linear_thumbnail_rgb(still_heic, &meta, lt_id).ok()?;
-    let model_luma: Vec<_> = rgb
-        .chunks_exact(3)
-        .map(|px| rendered_luma(px, h_heic, gtc_samples))
-        .collect();
-    Some(area_resize_gray(
-        &model_luma,
-        fw as usize,
-        fh as usize,
-        tw as usize,
-        th as usize,
-    ))
+    Some(mean_rendered_luma(&rgb, h_heic, gtc_samples))
 }
 
 pub(super) fn style_frames(
@@ -438,10 +392,8 @@ pub(super) fn style_frames(
             crate::styles_fit::decode_global_tone_curve(&styles.tone_curve),
         ) {
             let h_heic = (styles.h * 4.0) as f32;
-            if let Some(cover_luma) =
-                cover_model_luma_at_thumb(still_heic, width, height, h_heic, &gtc_samples)
-            {
-                if let Some(gain) = fit_cover_gain(poster_rgb, &cover_luma, &gtc_samples) {
+            if let Some(cover_luma) = cover_mean_luma(still_heic, h_heic, &gtc_samples) {
+                if let Some(gain) = fit_cover_gain(poster_rgb, cover_luma, &gtc_samples) {
                     let thumb_exposure = (8.0 * styles.h as f32) / gain;
                     if thumb_exposure.is_finite() && thumb_exposure > 0.0 {
                         cover_thumb_exposure = Some(thumb_exposure);
@@ -587,10 +539,10 @@ mod tests {
     #[test]
     fn unreachable_cover_targets_use_per_frame_exposure() {
         let (_, curve) = valid_gtc_bytes_and_samples();
-        assert_eq!(fit_cover_gain(&[0.; 3], &[0.5], &curve), None);
-        assert_eq!(fit_cover_gain(&[0.005; 3], &[0.75], &curve), None);
-        assert_eq!(fit_cover_gain(&[2.; 3], &[0.001], &curve), None);
-        assert_eq!(fit_cover_gain(&[0.3; 3], &[0.25], &[0.25; 256]), None);
+        assert_eq!(fit_cover_gain(&[0.; 3], 0.5, &curve), None);
+        assert_eq!(fit_cover_gain(&[0.005; 3], 0.75, &curve), None);
+        assert_eq!(fit_cover_gain(&[2.; 3], 0.001, &curve), None);
+        assert_eq!(fit_cover_gain(&[0.3; 3], 0.25, &[0.25; 256]), None);
     }
 
     #[test]
@@ -599,7 +551,7 @@ mod tests {
         let (source, dir) = crate::tests::iso_hdr_fixture_with_color("red_cover", [216, 18, 10]);
         std::fs::remove_dir_all(dir).unwrap();
         let still = crate::styles_native::styles_native(&source).unwrap();
-        let (pixels, w, h) = crate::linear_thumbnail::decode_primary_rgb8(&still).unwrap();
+        let (pixels, _, _) = crate::linear_thumbnail::decode_primary_rgb8(&still).unwrap();
         let poster: Vec<f32> = pixels
             .iter()
             .map(|&b| crate::apple_log::srgb8_to_linear(b) as f32)
@@ -607,8 +559,8 @@ mod tests {
         let exposure = super::super::read_still_styles(&still)
             .unwrap()
             .baseline_exposure as f32;
-        let target = cover_model_luma_at_thumb(&still, w, h, exposure, &curve).unwrap();
-        let gain = fit_cover_gain(&poster, &target, &curve).unwrap();
+        let target = cover_mean_luma(&still, exposure, &curve).unwrap();
+        let gain = fit_cover_gain(&poster, target, &curve).unwrap();
         assert!(
             (gain - 1.0).abs() < 0.04,
             "matching red cover gave gain {gain}"
@@ -638,7 +590,8 @@ mod tests {
                 crate::styles_fit::sample_gtc_linear(&gtc_samples, poster_rgb[3 * i + 1] * gain_ref)
             })
             .collect();
-        let gain = fit_cover_gain(&poster_rgb, &cover_model_luma, &gtc_samples).unwrap();
+        let target_mean = cover_model_luma.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+        let gain = fit_cover_gain(&poster_rgb, target_mean, &gtc_samples).unwrap();
         assert!(
             (gain - gain_ref).abs() < 0.02,
             "gain={gain} expected ~{gain_ref}"
@@ -659,7 +612,6 @@ mod tests {
             rendered_sum += luma;
         }
         let rendered_mean = rendered_sum / n as f64;
-        let target_mean = cover_model_luma.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
         assert!(
             (rendered_mean / target_mean - 1.0).abs() < 0.02,
             "rendered_mean={rendered_mean} target={target_mean}"
@@ -685,7 +637,8 @@ mod tests {
         let cover_model_luma: Vec<f32> = (0..n)
             .map(|i| crate::styles_fit::sample_gtc_linear(&gtc_samples, base_rgb[3 * i] * 0.8))
             .collect();
-        let gain = fit_cover_gain(&base_rgb, &cover_model_luma, &gtc_samples).unwrap();
+        let target = cover_model_luma.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+        let gain = fit_cover_gain(&base_rgb, target, &gtc_samples).unwrap();
         // Inject a small specular highlight into a neighboring frame; cover curve
         // and gain stay fixed, so mean brightness moves smoothly with real input.
         let mut flash_rgb = base_rgb.clone();
