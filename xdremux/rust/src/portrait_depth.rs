@@ -15,6 +15,8 @@ use serde_json::{json, Map, Value};
 use std::ops::Range;
 
 pub(crate) const HEADER_SIZE: usize = 768;
+// X8 and X9 captures contain 6–10 MiB including camera data after the mattes.
+const MAX_REAR_BYTES: usize = 32 * 1024 * 1024;
 
 /// Parse pixel dimensions from a JPEG (SOF0/1/2) or PNG (IHDR) payload.
 pub(crate) fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
@@ -388,6 +390,7 @@ pub(crate) struct FrontDepth {
 
 pub(crate) struct RearDepth {
     pub decoded: Vec<u8>,
+    decoded_len: usize,
     pub width: usize,
     pub height: usize,
     pub ranks: Range<usize>,
@@ -424,14 +427,21 @@ pub(crate) fn source_dimensions(
 
 fn read_rear_depth(data: &[u8]) -> Result<RearDepth, PortraitRejection> {
     use crate::container::extract_tail_entry;
+    use std::io::Read;
+
     let compressed = extract_tail_entry(data, "rear.depth").ok_or(INCOMPLETE_DEPTH)?;
-    let decoded = zstd::decode_all(compressed.as_slice()).map_err(|_| INCOMPLETE_DEPTH)?;
+    let mut decoder =
+        zstd::Decoder::with_buffer(compressed.as_slice()).map_err(|_| INCOMPLETE_DEPTH)?;
+    decoder
+        .window_log_max(MAX_REAR_BYTES.ilog2())
+        .map_err(|_| INCOMPLETE_DEPTH)?;
+    let mut decoded = vec![0; HEADER_SIZE];
+    decoder
+        .read_exact(&mut decoded)
+        .map_err(|_| INCOMPLETE_DEPTH)?;
     let width = read_u32le(&decoded, 0).ok_or(INCOMPLETE_DEPTH)? as usize;
     let height = read_u32le(&decoded, 4).ok_or(INCOMPLETE_DEPTH)? as usize;
-    if decoded.len() < HEADER_SIZE
-        || !(1..=16_384).contains(&width)
-        || !(1..=16_384).contains(&height)
-    {
+    if decoded[0x25] == 0 || !(1..=16_384).contains(&width) || !(1..=16_384).contains(&height) {
         return Err(INCOMPLETE_DEPTH);
     }
 
@@ -441,18 +451,30 @@ fn read_rear_depth(data: &[u8]) -> Result<RearDepth, PortraitRejection> {
     let mut take = || {
         let start = cursor;
         cursor += width * height;
-        if cursor > decoded.len() {
-            return Err(INCOMPLETE_DEPTH);
-        }
-        Ok(start..cursor)
+        start..cursor
     };
-    let ranks = take()?;
-    let hair = (decoded[0x24] != 0).then(&mut take).transpose()?;
-    if decoded[0x25] == 0 {
+    let ranks = take();
+    let hair = (decoded[0x24] != 0).then(&mut take);
+    let portrait = take();
+    let pet = (decoded[0x26] != 0).then(&mut take);
+    if cursor > MAX_REAR_BYTES {
         return Err(INCOMPLETE_DEPTH);
     }
-    let portrait = take()?;
-    let pet = (decoded[0x26] != 0).then(&mut take).transpose()?;
+    decoded.resize(cursor, 0);
+    decoder
+        .read_exact(&mut decoded[HEADER_SIZE..])
+        .map_err(|_| INCOMPLETE_DEPTH)?;
+
+    // Check the end of the frame without retaining the camera's private suffix.
+    let remaining = MAX_REAR_BYTES - cursor;
+    let suffix = std::io::copy(
+        &mut decoder.take(remaining as u64 + 1),
+        &mut std::io::sink(),
+    )
+    .map_err(|_| INCOMPLETE_DEPTH)? as usize;
+    if suffix > remaining {
+        return Err(INCOMPLETE_DEPTH);
+    }
 
     let config_bytes = extract_tail_entry(data, "rear.depth.config");
     let config = parse_config(config_bytes.as_deref());
@@ -505,6 +527,7 @@ fn read_rear_depth(data: &[u8]) -> Result<RearDepth, PortraitRejection> {
     };
     Ok(RearDepth {
         decoded,
+        decoded_len: cursor + suffix,
         width,
         height,
         ranks,
@@ -660,7 +683,7 @@ pub(crate) fn portrait_depth_report(data: &[u8]) -> Result<Value, String> {
     let decoded = rear.decoded;
     let (width, height) = (rear.width, rear.height);
     let plane_size = rear.ranks.len();
-    report.insert("decodedBytes".into(), json!(decoded.len()));
+    report.insert("decodedBytes".into(), json!(rear.decoded_len));
     report.insert(
         "resourceLengths".into(),
         json!({
@@ -878,6 +901,38 @@ mod tests {
         }
         // A rank plane alone cannot supply an Apple person matte.
         assert_incomplete(&compress(&rear_record([0, 0, 0])));
+    }
+
+    #[test]
+    fn rear_depth_retains_only_planes_and_checks_the_whole_frame() {
+        let mut record = rear_record([1, 1, 0]);
+        let planes_end = record.len();
+        record.extend_from_slice(&[7; 8192]);
+        let compressed = zstd::encode_all(&record[..], 0).unwrap();
+        let photo = tail_file(&[("rear.depth", &compressed)]);
+        let rear = read_rear_depth(&photo).unwrap();
+        assert_eq!(rear.decoded, record[..planes_end]);
+        assert_eq!(
+            portrait_depth_report(&photo).unwrap()["decodedBytes"],
+            record.len()
+        );
+        assert_incomplete(&tail_file(&[(
+            "rear.depth",
+            &compressed[..compressed.len() - 1],
+        )]));
+    }
+
+    #[test]
+    fn rear_depth_limits_the_camera_suffix_as_well_as_the_planes() {
+        use std::io::{Read, Write};
+
+        let record = rear_record([1, 1, 0]);
+        let mut encoder = zstd::Encoder::new(Vec::new(), 1).unwrap();
+        encoder.write_all(&record).unwrap();
+        let padding = MAX_REAR_BYTES + 1 - record.len();
+        std::io::copy(&mut std::io::repeat(0).take(padding as u64), &mut encoder).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert_incomplete(&tail_file(&[("rear.depth", &compressed)]));
     }
 
     #[test]
