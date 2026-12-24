@@ -43,6 +43,9 @@ const TAG_LINEARIZATION_TABLE: u16 = 50712;
 // DNG 1.4 black/white level tags (upstream 7ede8c74 layout).
 const TAG_BLACK_LEVEL_REPEAT_DIM: u16 = 50713;
 const TAG_BLACK_LEVEL: u16 = 50714;
+const TAG_BLACK_LEVEL_DELTA_H: u16 = 50715;
+const TAG_BLACK_LEVEL_DELTA_V: u16 = 50716;
+const TAG_ACTIVE_AREA: u16 = 50829;
 const TAG_WHITE_LEVEL: u16 = 50717;
 const TAG_COLOR_MATRIX1: u16 = 50721;
 const TAG_COLOR_MATRIX2: u16 = 50722;
@@ -58,6 +61,7 @@ const TAG_PROFILE_EXTENSION_FLAG: u16 = 51107;
 
 // Expected Find X9 Ultra DNG 1.4 layout (upstream 7ede8c74).
 const EXPECTED_DNG_VERSION: [u8; 4] = [1, 4, 0, 0];
+const MAX_REPORTED_NAME_BYTES: usize = 64;
 const EXPECTED_MAKE: &[u8] = b"OPPO\0";
 const EXPECTED_MODEL: &[u8] = b"OPPO Find X9 Ultra\0";
 const COMPRESSION_JPEG: u16 = 7;
@@ -81,10 +85,14 @@ const TYPE_ASCII: u16 = 2;
 const TYPE_SHORT: u16 = 3;
 const TYPE_LONG: u16 = 4;
 const TYPE_RATIONAL: u16 = 5;
+const TYPE_SBYTE: u16 = 6;
 const TYPE_UNDEFINED: u16 = 7;
+const TYPE_SSHORT: u16 = 8;
+const TYPE_SLONG: u16 = 9;
 const TYPE_SRATIONAL: u16 = 10;
-const TYPE_IFD: u16 = 13;
 const TYPE_FLOAT: u16 = 11;
+const TYPE_DOUBLE: u16 = 12;
+const TYPE_IFD: u16 = 13;
 
 /// Stable check identifier in the recognition report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -477,10 +485,10 @@ fn cstr(value: &[u8]) -> String {
 
 fn type_width(kind: u16) -> Option<usize> {
     Some(match kind {
-        TYPE_BYTE | TYPE_ASCII | TYPE_UNDEFINED => 1,
-        TYPE_SHORT => 2,
-        TYPE_LONG | TYPE_FLOAT | TYPE_IFD => 4,
-        TYPE_RATIONAL | TYPE_SRATIONAL => 8,
+        TYPE_BYTE | TYPE_ASCII | TYPE_SBYTE | TYPE_UNDEFINED => 1,
+        TYPE_SHORT | TYPE_SSHORT => 2,
+        TYPE_LONG | TYPE_SLONG | TYPE_FLOAT | TYPE_IFD => 4,
+        TYPE_RATIONAL | TYPE_SRATIONAL | TYPE_DOUBLE => 8,
         _ => return None,
     })
 }
@@ -672,10 +680,10 @@ impl<'a> Directory<'a> {
                     };
                     let num = read(chunk[..4].try_into().unwrap());
                     let den = read(chunk[4..].try_into().unwrap());
-                    if den <= 0.0 {
+                    if den == 0.0 {
                         return Err(ParseFail::new(
                             ReasonCode::UnsupportedFieldType,
-                            format!("tag {tag} has a nonpositive rational denominator"),
+                            format!("tag {tag} has a zero rational denominator"),
                         ));
                     }
                     num / den
@@ -760,8 +768,12 @@ pub fn recognize_find_x9_ultra_dng(data: &[u8]) -> DngRecognition {
         }
         Ok(v) => checks.push(AdmissionCheck::fail(
             ReasonCode::DngVersionMismatch,
-            format!("DNG version {:?} is not {EXPECTED_DNG_VERSION:?}", v),
-            Some(json!({ "actual": v, "expected": EXPECTED_DNG_VERSION })),
+            "expected DNG version 1.4.0.0",
+            Some(json!({
+                "length": v.len(),
+                "actual": (v.len() == EXPECTED_DNG_VERSION.len()).then_some(v),
+                "expected": EXPECTED_DNG_VERSION,
+            })),
         )),
         Err(_) => checks.push(AdmissionCheck::fail(
             ReasonCode::DngVersionMismatch,
@@ -777,8 +789,8 @@ pub fn recognize_find_x9_ultra_dng(data: &[u8]) -> DngRecognition {
         }
         Ok(v) => checks.push(AdmissionCheck::fail(
             ReasonCode::VendorMismatch,
-            format!("make {:?} is not OPPO", v),
-            Some(json!({ "actual": cstr(v) })),
+            "expected camera make OPPO",
+            Some(json!({ "length": v.len(), "actual": (v.len() <= MAX_REPORTED_NAME_BYTES).then(|| cstr(v)) })),
         )),
         Err(_) => checks.push(AdmissionCheck::fail(
             ReasonCode::VendorMismatch,
@@ -794,8 +806,8 @@ pub fn recognize_find_x9_ultra_dng(data: &[u8]) -> DngRecognition {
         }
         Ok(v) => checks.push(AdmissionCheck::fail(
             ReasonCode::ModelMismatch,
-            format!("model {:?} is not the Find X9 Ultra", v),
-            Some(json!({ "actual": cstr(v) })),
+            "expected camera model OPPO Find X9 Ultra",
+            Some(json!({ "length": v.len(), "actual": (v.len() <= MAX_REPORTED_NAME_BYTES).then(|| cstr(v)) })),
         )),
         Err(_) => checks.push(AdmissionCheck::fail(
             ReasonCode::ModelMismatch,
@@ -1067,8 +1079,8 @@ fn check_raw_cfa(raw: &Directory, checks: &mut Vec<AdmissionCheck>) {
         }
         Ok(p) => checks.push(AdmissionCheck::fail(
             ReasonCode::RawCfaPatternUnsupported,
-            format!("CFA pattern {p:?} is not BGGR {CFA_PATTERN_BGGR:?}"),
-            Some(json!({ "pattern": p.to_vec() })),
+            "expected a 2x2 BGGR pattern",
+            Some(json!({ "length": p.len(), "pattern": (p.len() == CFA_PATTERN_BGGR.len()).then_some(p) })),
         )),
         Err(e) => checks.push(AdmissionCheck::fail(e.code, e.message, None)),
     }
@@ -1079,8 +1091,8 @@ fn check_raw_cfa(raw: &Directory, checks: &mut Vec<AdmissionCheck>) {
         Ok(c) => {
             checks.push(AdmissionCheck::fail(
                 ReasonCode::RawCfaLayoutUnsupported,
-                format!("CFA plane color {c:?} is not RGB {CFA_PLANE_COLOR_RGB:?}"),
-                Some(json!({ "plane_color": c.to_vec() })),
+                "expected RGB plane colors",
+                Some(json!({ "length": c.len(), "plane_color": (c.len() == CFA_PLANE_COLOR_RGB.len()).then_some(c) })),
             ));
             false
         }
@@ -1118,6 +1130,22 @@ fn check_raw_cfa(raw: &Directory, checks: &mut Vec<AdmissionCheck>) {
     check_black_white_levels(raw, checks);
 }
 
+// DNG 1.4 defines the horizontal and vertical delta counts over ActiveArea.
+// A camera that omits ActiveArea uses its entire stored RAW plane.
+fn active_size(raw: &Directory) -> Option<(u32, u32)> {
+    let w = raw.integer(TAG_IMAGE_WIDTH).ok()?;
+    let h = raw.integer(TAG_IMAGE_HEIGHT).ok()?;
+    let Some(area) = raw.tags.get(&TAG_ACTIVE_AREA) else {
+        return Some((w, h));
+    };
+    if !matches!(area.kind, TYPE_SHORT | TYPE_LONG) {
+        return None;
+    }
+    let [top, left, bottom, right] = raw.numbers::<4>(TAG_ACTIVE_AREA).ok()?.map(|x| x as u32);
+    (left < right && right <= w && top < bottom && bottom <= h)
+        .then(|| (right - left, bottom - top))
+}
+
 fn check_black_white_levels(raw: &Directory, checks: &mut Vec<AdmissionCheck>) {
     for (tag, code, valid, expected) in [
         (
@@ -1145,6 +1173,38 @@ fn check_black_white_levels(raw: &Directory, checks: &mut Vec<AdmissionCheck>) {
         } else {
             AdmissionCheck::fail(code, format!("expected {expected}"), details)
         });
+    }
+    if !raw.has(TAG_BLACK_LEVEL_DELTA_H) && !raw.has(TAG_BLACK_LEVEL_DELTA_V) {
+        return;
+    }
+    let Some((width, height)) = active_size(raw) else {
+        checks.push(AdmissionCheck::fail(
+            ReasonCode::BlackLevelInvalid,
+            "invalid active area for the black level deltas",
+            Some(json!({ "tag": TAG_ACTIVE_AREA })),
+        ));
+        return;
+    };
+    for (tag, count) in [
+        (TAG_BLACK_LEVEL_DELTA_H, width),
+        (TAG_BLACK_LEVEL_DELTA_V, height),
+    ] {
+        let Some(field) = raw.tags.get(&tag) else {
+            continue;
+        };
+        let zero = field.kind == TYPE_SRATIONAL
+            && field.count == count
+            && field
+                .bytes
+                .chunks_exact(8)
+                .all(|r| r[..4] == [0; 4] && r[4..] != [0; 4]);
+        if !zero {
+            checks.push(AdmissionCheck::fail(
+                ReasonCode::BlackLevelInvalid,
+                format!("expected {count} zero black level deltas for tag {tag}"),
+                Some(json!({ "tag": tag, "count": field.count })),
+            ));
+        }
     }
 }
 
@@ -1268,6 +1328,17 @@ fn icc_srgb_curve(curve: &[u8]) -> bool {
 
 /// Analyze the preview strip as a real dual-layer JPEG and populate the preview
 /// and gain-map reports. Every failure emits a stable reason code.
+// Each SOS segment ends at the first entropy byte. The corresponding scan
+// extends through the encoded image data and any restart markers.
+fn has_scan_data(image: &JpegImage) -> bool {
+    image
+        .segments
+        .iter()
+        .filter(|s| s.marker == 0xda)
+        .zip(&image.scans)
+        .any(|(sos, scan)| scan.range.end > sos.range.end + 2 * scan.restart_marker_count)
+}
+
 fn analyze_preview_jpeg(
     preview: &[u8],
     declared_size: Option<(u32, u32)>,
@@ -1299,6 +1370,13 @@ fn analyze_preview_jpeg(
         }
     };
 
+    if !has_scan_data(&primary) {
+        return AdmissionCheck::fail(
+            ReasonCode::PreviewJpegInvalid,
+            "preview JPEG has no image scan data",
+            None,
+        );
+    }
     let primary_frame = &primary.frame;
     let primary_components = primary_frame.component_count();
     if primary_components != 3 || primary_frame.precision != 8 {
@@ -1395,6 +1473,13 @@ fn analyze_preview_jpeg(
             );
         }
     };
+    if !has_scan_data(&gain_image) {
+        return AdmissionCheck::fail(
+            ReasonCode::GainMapMpfInvalid,
+            "second JPEG has no image scan data",
+            None,
+        );
+    }
     if gain_image.range.end != preview.len() {
         return AdmissionCheck::fail(
             ReasonCode::GainMapMpfInvalid,
@@ -1667,6 +1752,7 @@ mod tests {
         ShortArr(Vec<u16>),
         Bytes(Vec<u8>),
         Rational(Vec<(u32, u32)>),
+        Double(Vec<f64>),
     }
 
     #[derive(Clone)]
@@ -1719,6 +1805,7 @@ mod tests {
                 Value::Long(_) => TYPE_LONG,
                 Value::Bytes(_) => TYPE_BYTE,
                 Value::Rational(_) => TYPE_RATIONAL,
+                Value::Double(_) => TYPE_DOUBLE,
             })
         }
         fn count(&self) -> u32 {
@@ -1727,6 +1814,7 @@ mod tests {
                 Value::ShortArr(v) => v.len() as u32,
                 Value::Bytes(v) => v.len() as u32,
                 Value::Rational(v) => v.len() as u32,
+                Value::Double(v) => v.len() as u32,
             }
         }
         fn body(&self) -> Vec<u8> {
@@ -1735,6 +1823,7 @@ mod tests {
                 Value::Long(v) => v.to_le_bytes().to_vec(),
                 Value::ShortArr(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
                 Value::Bytes(v) => v.clone(),
+                Value::Double(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
                 Value::Rational(v) => v
                     .iter()
                     .flat_map(|(n, d)| {
@@ -2288,7 +2377,7 @@ mod tests {
         let mut f = default_fixture();
         for e in f.raw.iter_mut() {
             if e.tag == TAG_BITS_PER_SAMPLE {
-                e.kind_override = Some(12);
+                e.value = Value::Double(vec![16.0]);
             }
         }
         let report = recognize_find_x9_ultra_dng(&build(&f));
@@ -2638,6 +2727,152 @@ mod tests {
             "{:?}",
             fail_codes(&report)
         );
+    }
+
+    #[test]
+    fn both_jpegs_need_a_scan_with_image_data() {
+        for (gain, code) in [
+            (false, ReasonCode::PreviewJpegInvalid),
+            (true, ReasonCode::GainMapMpfInvalid),
+        ] {
+            for keep_sos in [false, true] {
+                let mut f = default_fixture();
+                let primary = scan_jpeg_image_at(&f.preview, 0).unwrap();
+                let image = if gain {
+                    scan_jpeg_image_at(&f.preview, primary.range.end).unwrap()
+                } else {
+                    primary
+                };
+                // Replace the scan or its entropy bytes with a same-size comment.
+                // Both MPF entries, frame headers and image boundaries stay valid.
+                let sos = image.segments.iter().find(|s| s.marker == 0xda).unwrap();
+                let start = if keep_sos {
+                    sos.range.end
+                } else {
+                    sos.range.start
+                };
+                let len = u16::try_from(image.scans[0].range.end - start - 2).unwrap();
+                f.preview[start..start + 2].copy_from_slice(&[0xff, 0xfe]);
+                f.preview[start + 2..start + 4].copy_from_slice(&len.to_be_bytes());
+                let report = recognize_find_x9_ultra_dng(&build(&f));
+                assert_eq!(
+                    fail_codes(&report),
+                    [code],
+                    "gain={gain} keep_sos={keep_sos}"
+                );
+                assert!(report.gain_map.note.unwrap().contains("scan"));
+            }
+        }
+    }
+
+    #[test]
+    fn optional_noise_profile_keeps_its_double_extent() {
+        let mut f = default_fixture();
+        f.raw.push(Entry {
+            tag: 51041,
+            value: Value::Double([0.0002, 0.000001].repeat(3)),
+            kind_override: None,
+        });
+        let data = build(&f);
+        assert_eq!(
+            recognize_find_x9_ultra_dng(&data).status,
+            AdmissionStatus::Candidate
+        );
+        let mut truncated = data;
+        let raw = Directory::root(&truncated)
+            .unwrap()
+            .integer(TAG_SUB_IFD)
+            .unwrap() as usize;
+        let index = f.raw.iter().position(|e| e.tag == 51041).unwrap();
+        let value = raw + 2 + 12 * index + 8;
+        let end = (truncated.len() - (6 * 8 - 1)) as u32;
+        truncated[value..value + 4].copy_from_slice(&end.to_le_bytes());
+        assert!(has_fail(
+            &recognize_find_x9_ultra_dng(&truncated),
+            ReasonCode::FieldOffsetOutOfBounds
+        ));
+    }
+
+    #[test]
+    fn black_level_deltas_match_the_active_area_and_must_be_zero() {
+        for (tag, full, active) in [
+            (TAG_BLACK_LEVEL_DELTA_H, W, W - 10),
+            (TAG_BLACK_LEVEL_DELTA_V, H, H - 6),
+        ] {
+            for (len, value, valid) in [
+                (active, (0, 1), true),
+                (full, (0, 1), false),
+                (active, (1, 2), false),
+                (active, (0, 0), false),
+            ] {
+                let mut f = default_fixture();
+                f.raw.push(short_arr(
+                    TAG_ACTIVE_AREA,
+                    &[2, 4, H as u16 - 4, W as u16 - 6],
+                ));
+                let mut values = vec![(0, 1); len as usize];
+                *values.last_mut().unwrap() = value;
+                let mut delta = rational(tag, &values);
+                delta.kind_override = Some(TYPE_SRATIONAL);
+                f.raw.push(delta);
+                let report = recognize_find_x9_ultra_dng(&build(&f));
+                assert_eq!(
+                    report.status == AdmissionStatus::Candidate,
+                    valid,
+                    "tag={tag} len={len} value={value:?}"
+                );
+                assert_eq!(has_fail(&report, ReasonCode::BlackLevelInvalid), !valid);
+            }
+        }
+    }
+
+    #[test]
+    fn signed_denominators_preserve_matrix_values_except_zero() {
+        for (den, valid) in [(u32::MAX, true), (0, false)] {
+            let mut f = default_fixture();
+            let mut matrix = identity_matrix();
+            matrix[0] = (u32::MAX, den);
+            let mut entry = rational(TAG_COLOR_MATRIX1, &matrix);
+            entry.kind_override = Some(TYPE_SRATIONAL);
+            f.root.retain(|e| e.tag != TAG_COLOR_MATRIX1);
+            f.root.push(entry);
+            let data = build(&f);
+            assert_eq!(
+                recognize_find_x9_ultra_dng(&data).status == AdmissionStatus::Candidate,
+                valid
+            );
+            if valid {
+                assert_eq!(
+                    Directory::root(&data)
+                        .unwrap()
+                        .numbers::<9>(TAG_COLOR_MATRIX1)
+                        .unwrap()[0],
+                    1.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostics_do_not_expand_oversized_identity_and_cfa_fields() {
+        let mut f = default_fixture();
+        for entry in f.root.iter_mut().chain(&mut f.raw) {
+            if matches!(
+                entry.tag,
+                TAG_DNG_VERSION | TAG_MAKE | TAG_MODEL | TAG_CFA_PATTERN | TAG_CFA_PLANE_COLOR
+            ) {
+                *entry = bytes(entry.tag, &[b'X'; 8192]);
+            }
+        }
+        let report = recognize_find_x9_ultra_dng(&build(&f));
+        let failures = fail_codes(&report);
+        assert_eq!(failures.len(), 5);
+        for check in report.checks.iter().filter(|c| c.state == CheckState::Fail) {
+            assert_eq!(check.detail.as_ref().unwrap()["length"], 8192);
+            assert!(
+                check.message.len() < 256 && check.detail.as_ref().unwrap().to_string().len() < 256
+            );
+        }
     }
 
     #[test]
