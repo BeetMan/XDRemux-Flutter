@@ -867,6 +867,26 @@ fn poster_uses_the_visible_interval_and_never_defaults_to_frame_zero() {
 }
 
 #[test]
+fn first_visible_frame_accepts_only_its_rounded_movie_tick_before_start() {
+    let mov = build_fixture(&TimingFixture {
+        movie_scale: 10_000,
+        media_scale: 90_000,
+        stts: vec![(3, 4501)],
+        ctts: vec![(3, 4501)],
+        elst: vec![],
+    });
+    let video = video_track(moov_of(&mov), 10_000).unwrap();
+    let pts = video.presentation_times_us(10_000).unwrap();
+    assert_eq!(pts[0], 50_011);
+    let at = |time| video.poster_index(10_000, &pts, Some(time));
+    assert_eq!(at(49_999), None);
+    assert_eq!(at(50_000), Some(0));
+    assert_eq!(at(50_001), None);
+    assert_eq!(at(50_011), Some(0));
+    assert_eq!(at(video.end_us(10_000).unwrap()), None);
+}
+
+#[test]
 fn poster_recognizes_a_frame_rounded_to_the_movie_edit_clock() {
     // A 90 kHz frame starts at 50,011 µs. The still-image edit represents
     // the same frame as 500 ticks at 10 kHz, as in OPPO Motion Photos.

@@ -1077,11 +1077,11 @@ impl VideoTrack {
         poster_us: Option<i64>,
     ) -> Option<usize> {
         let poster = poster_us?;
-        if poster < *pts_us.first()? || poster >= self.end_us(movie_scale).ok()? {
+        if pts_us.is_empty() || poster >= self.end_us(movie_scale).ok()? {
             return None;
         }
         let next = pts_us.partition_point(|&pts| pts <= poster);
-        if next < pts_us.len() && pts_us[next - 1] != poster {
+        if next < pts_us.len() && (next == 0 || pts_us[next - 1] != poster) {
             // write_live_photo_movie places the marker via an edit rounded to
             // movie ticks. A frame starting at 1364511 µs can therefore have
             // a 1364500 µs marker. Match that exact edit, not a time window.
@@ -1100,7 +1100,7 @@ impl VideoTrack {
                 return Some(next);
             }
         }
-        Some(next - 1)
+        next.checked_sub(1)
     }
 
     /// A video-map track inherits the movie matrix. Its samples and the
