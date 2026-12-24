@@ -56,6 +56,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
   }
 
   void _handleDroppedFiles(List<String> paths) {
+    if (_running) return;
     final candidates = paths.where((path) {
       final lower = path.toLowerCase();
       return lower.endsWith('.heic') || lower.endsWith('.heif');
@@ -198,6 +199,24 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
     });
   }
 
+  ({bool canRestore, bool restore, bool passthrough}) get _writebackOptions =>
+      AppleOppoWorkflowService.writebackOptions(
+        outputMode: _outputMode,
+        restoreWatermark: _restoreWatermark,
+        hasDonor: _sourcePath != null,
+        isIOS: Platform.isIOS,
+      );
+
+  void _clearFinalOutput() {
+    if (_finalPath != null) {
+      _status = t(
+        '写回设置已更改，请重新生成最终输出。',
+        'Writeback settings changed. Generate the final output again.',
+      );
+      _finalPath = null;
+    }
+  }
+
   Future<void> _writeback() async {
     final returned = _returnedPath;
     final donor = _sourcePath;
@@ -206,13 +225,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
       _showError(t('OPPO 兼容输出必须保留 OPPO 原始照片。', 'OPPO Compatible output requires keeping the original OPPO photo.'));
       return;
     }
-    if (_restoreWatermark &&
-        donor == null &&
-        !((Platform.isIOS || Platform.isWindows) &&
-            _outputMode == OutputMode.apple)) {
-      _showError(t('需要恢复原机水印时必须保留 OPPO 原始照片。', 'Restoring the original watermark requires keeping the original OPPO photo.'));
-      return;
-    }
+    final options = _writebackOptions;
     if (!Platform.isMacOS &&
         !Platform.isIOS &&
         !Platform.isWindows &&
@@ -229,7 +242,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
       final directory = await _workflowDirectory(returned);
       final output =
           '$directory${Platform.pathSeparator}${_stem(returned)}.${_outputMode.name}-final.heic';
-      if (Platform.isIOS && _outputMode == OutputMode.apple) {
+      if (options.passthrough) {
         await AppleOppoWorkflowService.preserveAppleReturnedPhoto(
           returnedPath: returned,
           outputPath: output,
@@ -241,7 +254,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
           returnedPath: returned,
           outputPath: output,
           outputMode: _outputMode,
-          restoreWatermark: _restoreWatermark,
+          restoreWatermark: options.restore,
           onStatus: _setStatus,
         );
         // Phase timing from the Rust core (decode/composite/x265/iso/styles).
@@ -254,7 +267,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
       });
     } catch (error) {
       _showError(
-        Platform.isIOS && _outputMode == OutputMode.apple
+        options.passthrough
             ? t('处理失败：$error', 'Processing failed: $error')
             : t('写回失败：$error', 'Writeback failed: $error'),
       );
@@ -339,25 +352,10 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
       PlatformX.isOhos;
 
   String get _outputModeHelp {
-    if ((Platform.isIOS || Platform.isWindows || Platform.isAndroid) &&
-        _outputMode == OutputMode.apple) {
-      if ((Platform.isWindows || Platform.isAndroid) &&
-          _restoreWatermark &&
-          _sourcePath != null) {
-        return t(
-          'Rust 恢复可见原机水印后输出 Apple 文件，不写入 OPPO 私有尾部数据。',
-          'Rust restores the visible original watermark and outputs an Apple file without writing OPPO private tail data.',
-        );
-      }
+    if (_writebackOptions.passthrough) {
       return t(
-        '保留 Apple 照片回传画面，不写入 OPPO 私有元数据和尾部数据。',
-        'Keeps the Apple Photos returned image without writing OPPO private metadata and tail data.',
-      );
-    }
-    if (Platform.isIOS && _outputMode == OutputMode.oppo) {
-      return t(
-        '按 OPPO 原始照片恢复可见原机水印、元数据和尾部数据；iOS 路径尚未完成真机验证，属于实验性能力。',
-        'Restores the visible original watermark, metadata and tail data from the OPPO source; the iOS path is not yet device-verified and is experimental.',
+        '保留 Apple 照片回传文件并检查可读性。',
+        'Keeps the returned Apple Photos file and checks that it can be read.',
       );
     }
     return _outputMode.appHelp;
@@ -590,12 +588,11 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
           _stepCard(
             context: context,
             step: 4,
-            title: t('恢复原机水印并生成最终输出', 'Restore original watermark & generate final output'),
-            description: Platform.isIOS
-                ? t('Apple 标准保留 Apple 照片回传文件并做 ImageIO 可读性检查；OPPO 兼容模式恢复 OPPO 兼容结构（实验性，待真机验证）。', 'Apple Standard keeps the Apple Photos returned file and runs an ImageIO readability check; OPPO Compatible restores the OPPO-compatible structure (experimental, pending device verification).')
-                : Platform.isWindows || Platform.isAndroid
-                ? t('Rust 恢复 OPPO 兼容尾部数据、可见原机水印和元数据；Apple 标准保留 Apple 照片结果且不写入 OPPO 私有信息，可按开关恢复可见原机水印。', 'Rust restores OPPO-compatible tail data, the visible original watermark and metadata; Apple Standard keeps the Apple Photos result without writing OPPO private info, and can restore the visible original watermark via the toggle.')
-                : t('OPPO 兼容模式恢复 OPPO 兼容结构；Apple 标准保留 Apple 照片结果且不写入 OPPO 私有信息。', 'OPPO Compatible restores the OPPO-compatible structure; Apple Standard keeps the Apple Photos result without writing OPPO private info.'),
+            title: t('生成最终照片', 'Make the final photo'),
+            description: t(
+              'OPPO 兼容模式保留原片的相机尾部数据。Apple 标准模式不附加 OPPO 尾部。',
+              'OPPO Compatible keeps the original camera footer. Apple Standard does not add an OPPO footer.',
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -603,14 +600,23 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                   contentPadding: EdgeInsets.zero,
                   title: Text(t('按 OPPO 原始照片恢复可见原机水印', 'Restore visible original watermark from OPPO source')),
                   subtitle: Text(
-                    Platform.isWindows || Platform.isAndroid
-                        ? t('Rust 会解码、恢复可见原机水印并重新编码回传 HEIF，同时保留 OPPO 元数据。', 'Rust decodes, restores the visible original watermark and re-encodes the returned HEIF while preserving OPPO metadata.')
-                        : t('关闭后保留 iPhone 回传画面；OPPO 兼容模式仍会恢复 OPPO 元数据和尾部数据。', 'When off, keeps the iPhone returned image; OPPO Compatible still restores OPPO metadata and tail data.'),
+                    _writebackOptions.canRestore
+                        ? t(
+                            '仅在原片有可见水印时恢复。关闭后保留回传画面。',
+                            'Restores a visible watermark if present. Turn off to keep the returned image.',
+                          )
+                        : t(
+                            '选择 OPPO 原始照片后可恢复可见水印。',
+                            'Select the OPPO original to restore its visible watermark.',
+                          ),
                   ),
-                  value: _restoreWatermark,
-                  onChanged: _running || !_canWriteback
+                  value: _writebackOptions.restore,
+                  onChanged: _running || !_canWriteback || !_writebackOptions.canRestore
                       ? null
-                      : (value) => setState(() => _restoreWatermark = value),
+                      : (value) => setState(() {
+                          _restoreWatermark = value;
+                          _clearFinalOutput();
+                        }),
                 ),
                 const SizedBox(height: 12),
                 SegmentedButton<OutputMode>(
@@ -627,7 +633,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                       ? null
                       : (value) => setState(() {
                           _outputMode = value.first;
-                          _finalPath = null;
+                          _clearFinalOutput();
                         }),
                 ),
                 const SizedBox(height: 8),
@@ -663,12 +669,12 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                     ),
                   ),
                 ],
-                if (Platform.isIOS) ...[
+                if (Platform.isIOS && !_writebackOptions.passthrough) ...[
                   const SizedBox(height: 8),
                   Text(
                     t(
-                      'iOS 的 OPPO 写回与 macOS 共用 Apple ImageIO/ISOBMFF 路径；尚未在实体 iPhone 上完成端到端验证，输出请先在 OPPO 设备上确认。',
-                      'iOS OPPO writeback shares the Apple ImageIO/ISOBMFF path with macOS; end-to-end verification on a real iPhone is not complete — confirm output on an OPPO device first.',
+                      'iOS 写回仍处于实验阶段，请在目标设备上确认输出效果。',
+                      'iOS writeback is experimental. Check the result on the target device.',
                     ),
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.error,

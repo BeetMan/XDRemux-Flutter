@@ -89,6 +89,29 @@ void main() {
     expect(find.text('OPPO 兼容模式'), findsOneWidget);
   });
 
+  testWidgets(
+    'macOS Apple writeback leaves restoration off until an original is chosen',
+    (tester) async {
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.tap(find.byIcon(Icons.tune));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apple 标准 HEIC'));
+      await tester.pumpAndSettle();
+      final section = find.text('一帧影像，动用两台手机');
+      await tester.ensureVisible(section);
+      await tester.pumpAndSettle();
+      await tester.tap(section);
+      await tester.pumpAndSettle();
+      final control = tester.widget<SwitchListTile>(
+        find.widgetWithText(SwitchListTile, '按 OPPO 原始照片恢复可见原机水印'),
+      );
+      expect(control.value, isFalse);
+      expect(control.onChanged, isNull);
+      expect(find.text('选择 OPPO 原始照片后可恢复可见水印。'), findsOneWidget);
+    },
+    skip: !Platform.isMacOS,
+  );
+
   testWidgets('Only Apple Standard HEIC shows editable photo features', (
     tester,
   ) async {
