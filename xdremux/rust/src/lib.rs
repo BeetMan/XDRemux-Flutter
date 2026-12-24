@@ -69,6 +69,28 @@ mod portrait_consts;
 mod portrait_depth;
 mod portrait_graft;
 mod portrait_scaffold;
+
+// U3 portable ONNX path: manifest/registry, offline gate, ort session wrapper,
+// and the YuNet face decoder + 478-point landmark input contract.
+pub mod portable_infer;
+pub mod portable_models;
+pub mod portable_ort;
+pub mod portable_preprocess;
+pub mod portable_yunet;
+
+pub use portable_models::{
+    audit_profile, evaluate_portable_backend, load_and_verify_profile, parse_onnx_graph,
+    ModelProfileSpec, ModelRoleSpec, ModelsManifest, OnnxContractReport, OnnxGraph,
+    PortableBackendStatus, RoleVerificationSummary, ShapeDim, TensorInfo, TensorLayout,
+    VerifiedModelFile, VerifiedProfile,
+};
+pub use portable_ort::{
+    CancelToken, ModelOutput, PortableInferError, PortableRuntime, PortableSession, SessionReport,
+};
+pub use portable_yunet::{
+    decode_yunet_faces, validate_landmark_478_contract, YunetFace, YunetOutput,
+};
+
 pub mod watermark_codec;
 
 #[cfg(xdremux_hevc_x265)]
