@@ -1,0 +1,359 @@
+{
+  "schema_version": 2,
+  "generated_at": "2026-12-23T09:00:00+00:00",
+  "generator": "generate_synthetic_fixture.py",
+  "source": {
+    "kind": "synthetic",
+    "path": "synthetic",
+    "sha256": null,
+    "total_frames": 8,
+    "notes": "Programmatic geometric fixture; no private pixels. Person moves left->right in frames 0-5, exits before frames 6-7."
+  },
+  "coordinate_conventions": {
+    "space": "display-oriented raster; EXIF rotation already applied before inference",
+    "box": "normalized [x, y, width, height], 0..=1, top-left origin, x right, y down",
+    "pose_deg": "[pitch, yaw, roll] degrees; null when not estimated",
+    "orientation": "EXIF orientation value; 1 means the frame is already rotated to display orientation",
+    "mask_encoding": "u8-gray: raw 8-bit row-major bytes, one byte per pixel, 0..255"
+  },
+  "frames": [
+    {
+      "presentation_timestamp_us": 0,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [
+        {
+          "bbox_xywh": [
+            0.12,
+            0.22,
+            0.16,
+            0.24
+          ],
+          "confidence": 0.9,
+          "pose_deg": null
+        }
+      ],
+      "mattes": {
+        "person": {
+          "file": "mattes/f000_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "eda678c82b3be5eb9028c6a37a46df8e316c2527e65961fa399c016269fc3573"
+        },
+        "skin": {
+          "file": "mattes/f000_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "87d1a3f525c0e9c31a5acdd382d665ba7ba016a57fb729b8a17c1e9eeb8be6e7"
+        },
+        "sky": {
+          "file": "mattes/f000_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "7e06b357ac063c35e330f803992aced08db86b7e68b1f4aa49f51e75df2b83bb"
+        }
+      }
+    },
+    {
+      "presentation_timestamp_us": 33333,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [
+        {
+          "bbox_xywh": [
+            0.12,
+            0.22,
+            0.16,
+            0.24
+          ],
+          "confidence": 0.9,
+          "pose_deg": null
+        }
+      ],
+      "mattes": {
+        "person": {
+          "file": "mattes/f001_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "eda678c82b3be5eb9028c6a37a46df8e316c2527e65961fa399c016269fc3573"
+        },
+        "skin": {
+          "file": "mattes/f001_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "87d1a3f525c0e9c31a5acdd382d665ba7ba016a57fb729b8a17c1e9eeb8be6e7"
+        },
+        "sky": {
+          "file": "mattes/f001_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "7e06b357ac063c35e330f803992aced08db86b7e68b1f4aa49f51e75df2b83bb"
+        }
+      }
+    },
+    {
+      "presentation_timestamp_us": 66666,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [
+        {
+          "bbox_xywh": [
+            0.3,
+            0.22,
+            0.16,
+            0.24
+          ],
+          "confidence": 0.9,
+          "pose_deg": null
+        }
+      ],
+      "mattes": {
+        "person": {
+          "file": "mattes/f002_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "2a73d94fff96e77538c54e6d2fcda087e3a6378af779ead0b1744c1a4516eacf"
+        },
+        "skin": {
+          "file": "mattes/f002_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "551f6534b4a1c9dfa5042486d46f14c12ce6e544489bbe92c4620d0a6c7bfcc0"
+        },
+        "sky": {
+          "file": "mattes/f002_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "3056b1db6e493dce3e50d810cf8e4805ccd02f327980695f6ca2082e7c3950fd"
+        }
+      }
+    },
+    {
+      "presentation_timestamp_us": 99999,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [
+        {
+          "bbox_xywh": [
+            0.42,
+            0.22,
+            0.16,
+            0.24
+          ],
+          "confidence": 0.9,
+          "pose_deg": null
+        }
+      ],
+      "mattes": {
+        "person": {
+          "file": "mattes/f003_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "87fa8ef97698448b1415d6f3b9e9d988bdae04eeca6fad58aff9ff89f4fe79e4"
+        },
+        "skin": {
+          "file": "mattes/f003_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "71c3ec9fa0486fc74b685a0b1700577ae5bb24fc6d977994a4d4feac4b873ff0"
+        },
+        "sky": {
+          "file": "mattes/f003_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "f78bd5e686ce72b10741b884fee26bb4277ee821c50654c20fd05d40957e80f3"
+        }
+      }
+    },
+    {
+      "presentation_timestamp_us": 133332,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [
+        {
+          "bbox_xywh": [
+            0.58,
+            0.22,
+            0.16,
+            0.24
+          ],
+          "confidence": 0.9,
+          "pose_deg": null
+        }
+      ],
+      "mattes": {
+        "person": {
+          "file": "mattes/f004_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "19140550f972f5e094a0e5b9e5136b40753264ccd7a51008f038f392a3a51744"
+        },
+        "skin": {
+          "file": "mattes/f004_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "6f4ce0dd2049809aff5f71b9a7a507b7597a12e0efaa5e3a735158ee2de104c4"
+        },
+        "sky": {
+          "file": "mattes/f004_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "2576e02aff333975c0d724f9034c93e97a65ca82a10f83c0158e5cf8d2ee2e19"
+        }
+      }
+    },
+    {
+      "presentation_timestamp_us": 166665,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [
+        {
+          "bbox_xywh": [
+            0.7,
+            0.22,
+            0.16,
+            0.24
+          ],
+          "confidence": 0.9,
+          "pose_deg": null
+        }
+      ],
+      "mattes": {
+        "person": {
+          "file": "mattes/f005_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "c03857d9b0d57335c5075de1d145a54aa76fd8dc11a02ac179c3f73e97c7fa52"
+        },
+        "skin": {
+          "file": "mattes/f005_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "f0cbc5cfb9f9f3ee273ae7d96450076c9a355e1ee8379a116adbac87faa5c211"
+        },
+        "sky": {
+          "file": "mattes/f005_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "e72d15d45b2c6693db536f0ac7e12c44b9dce31f206ffe7c14d4ff87b8ab1a52"
+        }
+      }
+    },
+    {
+      "presentation_timestamp_us": 199998,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [],
+      "mattes": {
+        "person": {
+          "file": "mattes/f006_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+        },
+        "skin": {
+          "file": "mattes/f006_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+        },
+        "sky": {
+          "file": "mattes/f006_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "3d6876a0146de8576eb2395a858de1213d1b92c65b779df3a331cfd5a4584546"
+        }
+      }
+    },
+    {
+      "presentation_timestamp_us": 233331,
+      "duration_us": 33333,
+      "orientation": 1,
+      "width": 16,
+      "height": 16,
+      "faces": [],
+      "mattes": {
+        "person": {
+          "file": "mattes/f007_person.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+        },
+        "skin": {
+          "file": "mattes/f007_skin.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+        },
+        "sky": {
+          "file": "mattes/f007_sky.bin",
+          "encoding": "u8-gray",
+          "width": 16,
+          "height": 16,
+          "stride": 16,
+          "sha256": "3d6876a0146de8576eb2395a858de1213d1b92c65b779df3a331cfd5a4584546"
+        }
+      }
+    }
+  ]
+}

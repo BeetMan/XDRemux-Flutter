@@ -314,6 +314,7 @@ fn build_live_style_decoder() {
         .compile("xdremux_live_style_video");
     for framework in [
         "AVFoundation",
+        "Vision",
         "CoreImage",
         "CoreGraphics",
         "CoreMedia",
