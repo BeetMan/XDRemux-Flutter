@@ -259,6 +259,12 @@ fn area_resize_gray(src: &[f32], sw: usize, sh: usize, tw: usize, th: usize) -> 
     out
 }
 
+fn rendered_luma(rgb: &[f32], gain: f32, curve: &[f32]) -> f32 {
+    let [r, g, b] =
+        [rgb[0], rgb[1], rgb[2]].map(|v| crate::styles_fit::sample_gtc_linear(curve, v * gain));
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 /// Recover one global gain so the cover GTC applied to `rgb * gain` at the
 /// poster frame has the same mean luma as the cover still's GTC model.
 /// Consumer GTC input is `decode(apple_log(rgb / thumb_exposure)) * (key_h * 8)`
@@ -274,24 +280,31 @@ fn fit_cover_gain(
     if cover_model_luma.len() != poster_rgb.len() / 3 {
         return None;
     }
-    let target = f64::from(cover_model_luma.iter().sum::<f32>()) / cover_model_luma.len() as f64;
+    let target =
+        cover_model_luma.iter().map(|&v| f64::from(v)).sum::<f64>() / cover_model_luma.len() as f64;
     if !(target > 1e-9) || !target.is_finite() {
         return None;
     }
-    let mean_at = |g: f64| -> f64 {
-        let mut sum = 0.0f64;
-        for px in poster_rgb.chunks_exact(3) {
-            let r =
-                crate::styles_fit::sample_gtc_linear(gtc_samples, (f64::from(px[0]) * g) as f32);
-            let gg =
-                crate::styles_fit::sample_gtc_linear(gtc_samples, (f64::from(px[1]) * g) as f32);
-            let b =
-                crate::styles_fit::sample_gtc_linear(gtc_samples, (f64::from(px[2]) * g) as f32);
-            sum += f64::from(0.2126 * r + 0.7152 * gg + 0.0722 * b);
-        }
-        sum / poster_rgb.len() as f64 * 3.0
+    let mean_at = |gain: f64| {
+        poster_rgb
+            .chunks_exact(3)
+            .map(|px| f64::from(rendered_luma(px, gain as f32, gtc_samples)))
+            .sum::<f64>()
+            / cover_model_luma.len() as f64
     };
     let (mut lo, mut hi) = (0.01f64, 20.0f64);
+    let (low, high) = (mean_at(lo), mean_at(hi));
+    // A flat poster or an unreachable cover must keep per-frame exposure.
+    // Allow half a step of the stored 16-bit curve at either endpoint.
+    let tolerance = 0.5 / 65535.0;
+    if !low.is_finite()
+        || !high.is_finite()
+        || low >= high
+        || target < low - tolerance
+        || target > high + tolerance
+    {
+        return None;
+    }
     for _ in 0..26 {
         let mid = 0.5 * (lo + hi);
         if mean_at(mid) < target {
@@ -304,23 +317,8 @@ fn fit_cover_gain(
     (gain.is_finite() && gain > 0.0).then_some(gain as f32)
 }
 
-fn cover_prop_raw<'a>(
-    meta: &'a crate::isobmff::ParsedMeta,
-    item_id: u32,
-    ptype: &str,
-) -> Option<&'a [u8]> {
-    let entry = meta.ipma_entries.iter().find(|e| e.item_id == item_id)?;
-    entry.associations.iter().find_map(|(index, _)| {
-        meta.props
-            .iter()
-            .find(|p| p.index == *index && p.ptype == ptype)
-            .map(|p| p.raw.as_slice())
-    })
-}
-
-/// Decode the cover HEIC `aux:linearthumbnail` Y plane, apply Apple Log decode
-/// and the cover's GTC, then area-resize the resulting display-linear luma to
-/// `(tw, th)` in coded orientation (matching the video thumbnail grid).
+/// Decode log RGB before tone mapping. A weighted sum of log codes does
+/// not represent the linear luma of a saturated cover.
 fn cover_model_luma_at_thumb(
     still_heic: &[u8],
     tw: u32,
@@ -342,107 +340,16 @@ fn cover_model_luma_at_thumb(
                 .any(|p| p.ptype == "auxC" && p.raw.windows(urn.len()).any(|w| w == urn))
         })
         .map(|item| item.item_id)?;
-    let hvcc_raw = cover_prop_raw(&meta, lt_id, "hvcC")?;
-    let hvcc = hvcc_raw.get(8..)?;
-    let entry = meta.iloc_entries.iter().find(|e| e.item_id == lt_id)?;
-    let idat_start = crate::isobmff::find_idat_box(still_heic)
-        .map(|b| b.data_start as u64)
-        .unwrap_or(0);
-    let base = if entry.construction_method == 1 {
-        idat_start
-    } else {
-        0
-    };
-    let mut payload = Vec::new();
-    for &(off, len) in &entry.extents {
-        let start = usize::try_from(base + off).ok()?;
-        let end = start.checked_add(len as usize)?;
-        payload.extend_from_slice(still_heic.get(start..end)?);
-    }
-    if hvcc.len() < 23 {
-        return None;
-    }
-    let length_size = (hvcc[21] & 0x03) as usize + 1;
-    let mut annex_b = Vec::new();
-    let array_count = hvcc[22] as usize;
-    let mut position = 23usize;
-    for _ in 0..array_count {
-        position += 1;
-        if position + 2 > hvcc.len() {
-            return None;
-        }
-        let count = u16::from_be_bytes([hvcc[position], hvcc[position + 1]]) as usize;
-        position += 2;
-        for _ in 0..count {
-            if position + 2 > hvcc.len() {
-                return None;
-            }
-            let length = u16::from_be_bytes([hvcc[position], hvcc[position + 1]]) as usize;
-            position += 2;
-            if position + length > hvcc.len() {
-                return None;
-            }
-            annex_b.extend_from_slice(&[0, 0, 0, 1]);
-            annex_b.extend_from_slice(&hvcc[position..position + length]);
-            position += length;
-        }
-    }
-    position = 0;
-    while position + length_size <= payload.len() {
-        let mut nal_length = 0usize;
-        for b in &payload[position..position + length_size] {
-            nal_length = (nal_length << 8) | usize::from(*b);
-        }
-        position += length_size;
-        if nal_length == 0 || position + nal_length > payload.len() {
-            break;
-        }
-        annex_b.extend_from_slice(&[0, 0, 0, 1]);
-        annex_b.extend_from_slice(&payload[position..position + nal_length]);
-        position += nal_length;
-    }
-    let nals = rust_h265::parse_annex_b(&annex_b);
-    let full_range = nals
-        .iter()
-        .find_map(|nal| rust_h265::parse_sps(&nal.rbsp).ok())
-        .and_then(|sps| sps.video_full_range_flag)
-        .unwrap_or(false);
-    let mut decoder = rust_h265::Decoder::new();
-    let mut decoded = None;
-    for nal in &nals {
-        if let Ok(Some(f)) = decoder.decode_nal(nal) {
-            decoded = Some(f);
-            break;
-        }
-    }
-    let frame = decoded.or_else(|| decoder.flush())?;
-    let max_code = ((1u32 << frame.bit_depth) as f32) - 1.0;
-    let scale = max_code / 1023.0;
-    let ys: Vec<f32> = match &frame.y {
-        rust_h265::PixelData::U8(v) => v.iter().map(|&y| f32::from(y)).collect(),
-        rust_h265::PixelData::U16(v) => v.iter().map(|&y| y as f32).collect(),
-    };
-    let (fw, fh) = (frame.width as usize, frame.height as usize);
-    if ys.len() < fw * fh || fw == 0 || fh == 0 {
-        return None;
-    }
-    let mut model_luma = Vec::with_capacity(fw * fh);
-    for &y in ys.iter().take(fw * fh) {
-        let code = if full_range {
-            y / max_code
-        } else {
-            ((y - 64.0 * scale) / (876.0 * scale)).max(0.0)
-        };
-        let l = crate::apple_log::decode(f64::from(code)) as f32;
-        model_luma.push(crate::styles_fit::sample_gtc_linear(
-            gtc_samples,
-            l * h_heic,
-        ));
-    }
+    let (rgb, fw, fh) =
+        crate::heif_item_decode::decode_linear_thumbnail_rgb(still_heic, &meta, lt_id).ok()?;
+    let model_luma: Vec<_> = rgb
+        .chunks_exact(3)
+        .map(|px| rendered_luma(px, h_heic, gtc_samples))
+        .collect();
     Some(area_resize_gray(
         &model_luma,
-        fw,
-        fh,
+        fw as usize,
+        fh as usize,
         tw as usize,
         th as usize,
     ))
@@ -675,6 +582,37 @@ mod tests {
         }
         let samples = crate::styles_fit::decode_global_tone_curve(&data).unwrap();
         (data, samples)
+    }
+
+    #[test]
+    fn unreachable_cover_targets_use_per_frame_exposure() {
+        let (_, curve) = valid_gtc_bytes_and_samples();
+        assert_eq!(fit_cover_gain(&[0.; 3], &[0.5], &curve), None);
+        assert_eq!(fit_cover_gain(&[0.005; 3], &[0.75], &curve), None);
+        assert_eq!(fit_cover_gain(&[2.; 3], &[0.001], &curve), None);
+        assert_eq!(fit_cover_gain(&[0.3; 3], &[0.25], &[0.25; 256]), None);
+    }
+
+    #[test]
+    fn saturated_cover_matches_the_same_linear_poster() {
+        let (_, curve) = valid_gtc_bytes_and_samples();
+        let (source, dir) = crate::tests::iso_hdr_fixture_with_color("red_cover", [216, 18, 10]);
+        std::fs::remove_dir_all(dir).unwrap();
+        let still = crate::styles_native::styles_native(&source).unwrap();
+        let (pixels, w, h) = crate::linear_thumbnail::decode_primary_rgb8(&still).unwrap();
+        let poster: Vec<f32> = pixels
+            .iter()
+            .map(|&b| crate::apple_log::srgb8_to_linear(b) as f32)
+            .collect();
+        let exposure = super::super::read_still_styles(&still)
+            .unwrap()
+            .baseline_exposure as f32;
+        let target = cover_model_luma_at_thumb(&still, w, h, exposure, &curve).unwrap();
+        let gain = fit_cover_gain(&poster, &target, &curve).unwrap();
+        assert!(
+            (gain - 1.0).abs() < 0.04,
+            "matching red cover gave gain {gain}"
+        );
     }
 
     #[test]

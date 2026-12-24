@@ -4120,12 +4120,19 @@ mod tests {
     ///
     /// The LHDR mask uses monochrome tiles supported by the thumbnail decoder.
     fn iso_hdr_fixture(tag: &str) -> (Vec<u8>, std::path::PathBuf) {
+        iso_hdr_fixture_with_color(tag, [80; 3])
+    }
+
+    pub(super) fn iso_hdr_fixture_with_color(
+        tag: &str,
+        color: [u8; 3],
+    ) -> (Vec<u8>, std::path::PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("xdremux_iso_styles_{tag}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exif = Some(sdr_source::minimal_exif_tiff("2020:01:01 00:00:00"));
         let source = uhdr_jpeg::synthesize_source_container_from_rgb(
-            &vec![80; 128 * 96 * 3],
+            &color.repeat(128 * 96),
             128,
             96,
             exif,
