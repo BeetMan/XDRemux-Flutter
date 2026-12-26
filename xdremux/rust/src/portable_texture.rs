@@ -344,7 +344,7 @@ impl PortableTexture {
         }
         let mut stages = serde_json::Map::new();
         let t = Instant::now();
-        let (base, mode, seed) = prepare_base(input, output)?;
+        let (mut base, mode, seed) = prepare_base(input, output)?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create output parent {}: {e}", parent.display()))?;
@@ -434,6 +434,12 @@ impl PortableTexture {
         }
         let t = Instant::now();
         let plist = apple_texture::texture_plist_bytes(seed, people)?;
+        if mode == "first" {
+            let mut flags = crate::styles_native::SemanticFlags::default();
+            flags.measure("semanticpersonmatte", &masks.person);
+            flags.measure("semanticskinmattev2", &masks.skin);
+            flags.write_new_style(&mut base)?;
+        }
         let bytes = texture_styles::assemble_encoded_masks(&base, &plist, parts, instances)?;
         stages.insert("assemble".into(), json!(t.elapsed().as_millis()));
         let t = Instant::now();
@@ -674,8 +680,35 @@ mod tests {
                 .unwrap_err()
                 .contains("output already exists"));
             assert_eq!(std::fs::read(&output).unwrap(), target);
-            compare_hdr(&std::fs::read(input).unwrap(), &target);
+            let source = std::fs::read(input).unwrap();
+            compare_hdr(&source, &target);
             check_face_mattes(&target, &report);
+            let style = |data: &[u8]| {
+                let meta = isobmff::parse_source_meta(data).unwrap();
+                let id = crate::photographic_styles_item(&meta).unwrap().item_id;
+                crate::iso_validate::read_item_payload(data, &meta, id).unwrap()
+            };
+            if mode == "first" {
+                let fields = crate::styles_bplist::read_dict(&style(&target)).unwrap();
+                let (_, crate::styles_bplist::PlistValue::Dict(flags)) =
+                    fields.iter().find(|(k, _)| k == "7").unwrap()
+                else {
+                    panic!("missing semantics")
+                };
+                let value = |key: &str| {
+                    flags
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .unwrap()
+                        .1
+                        .as_number()
+                        .unwrap()
+                };
+                assert_eq!(value("PersonMasksValidHint"), 1.0);
+                assert!(value("SkinRatio") > 0.0 && value("PeopleRatio") >= value("SkinRatio"));
+            } else {
+                assert_eq!(style(&source), style(&target), "{mode}");
+            }
         }
         for (file, orientation, segmentation_only) in [
             (

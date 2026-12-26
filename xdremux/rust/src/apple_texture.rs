@@ -114,6 +114,7 @@ pub struct TextureTimings {
 
 #[derive(Debug, Clone)]
 pub struct TextureInferResult {
+    pub semantic_flags: crate::styles_native::SemanticFlags,
     pub plist_bytes: Vec<u8>,
     pub part_masks: Vec<TextureMaskCarrier>,
     pub instance_masks: Vec<TextureMaskCarrier>,
@@ -963,11 +964,12 @@ pub fn infer_texture_styles_with_cancel(
         (mask_w, mask_h)
     };
 
-    let load_or_encode_carrier = |role: &str,
-                                  l8_file: &str,
-                                  uri: &str,
-                                  ref_key: Option<String>,
-                                  expected_sha: Option<&str>|
+    let mut semantic_flags = crate::styles_native::SemanticFlags::default();
+    let mut load_or_encode_carrier = |role: &str,
+                                      l8_file: &str,
+                                      uri: &str,
+                                      ref_key: Option<String>,
+                                      expected_sha: Option<&str>|
      -> Result<TextureMaskCarrier, String> {
         let l8_path = infer_dir.join(l8_file);
         let l8_bytes = std::fs::read(&l8_path)
@@ -986,6 +988,7 @@ pub fn infer_texture_styles_with_cancel(
                 return Err(format!("encode_l8: sha256 mismatch on {l8_file}"));
             }
         }
+        semantic_flags.measure(role, &l8_bytes);
         let codec_heic = if exif_orient <= 1 {
             let cp_path = infer_dir.join(format!("codec-{role}.heic"));
             std::fs::read(&cp_path)
@@ -1069,6 +1072,7 @@ pub fn infer_texture_styles_with_cancel(
     timings.peak_children_rss_kb = children_max_rss_kb();
 
     Ok(TextureInferResult {
+        semantic_flags,
         plist_bytes,
         part_masks,
         instance_masks,

@@ -133,6 +133,35 @@ pub fn read_dict(payload: &[u8]) -> Result<Vec<(String, PlistValue)>, String> {
     }
 }
 
+/// Only for our freshly generated metadata. Its scalar reals occupy separate
+/// eight-byte objects. Updating them leaves the fitted curve and light maps intact.
+pub(crate) fn set_generated_semantics(
+    plist: &mut [u8],
+    flags: &crate::styles_native::SemanticFlags,
+) -> Result<(), String> {
+    let reader = BplistReader::new(plist)?;
+    let group = reader.dict_field(reader.top_index, "7")?;
+    let location = |key| -> Result<usize, String> {
+        let pos = reader.offsets[reader.dict_field(group, key)?];
+        if reader.bytes_at(pos, 9)?[0] != 0x23 {
+            return Err(format!("generated style field {key} is not an f64"));
+        }
+        Ok(pos + 1)
+    };
+    let fields = [
+        (location("PeopleRatio")?, flags.people_ratio),
+        (location("SkinRatio")?, flags.skin_ratio),
+        (
+            location("PersonMasksValidHint")?,
+            flags.person_masks_valid_hint,
+        ),
+    ];
+    for (at, value) in fields {
+        plist[at..at + 8].copy_from_slice(&value.to_be_bytes());
+    }
+    Ok(())
+}
+
 struct BplistReader<'a> {
     payload: &'a [u8],
     offsets: Vec<usize>,
@@ -224,6 +253,22 @@ impl<'a> BplistReader<'a> {
             refs.push(value);
         }
         Ok(refs)
+    }
+
+    fn dict_field(&self, index: usize, key: &str) -> Result<usize, String> {
+        let at = self.offsets[index];
+        let marker = self.payload[at];
+        if marker >> 4 != 0xd {
+            return Err(format!("expected dictionary for {key}"));
+        }
+        let (count, start) = self.body(marker, at)?;
+        let keys = self.read_refs(start, count)?;
+        for (n, k) in keys.into_iter().enumerate() {
+            if matches!(self.read_object(k, &mut Vec::new())?, PlistValue::Str(s) if s == key) {
+                return Ok(self.read_refs(start + (count + n) * self.ref_size, 1)?[0]);
+            }
+        }
+        Err(format!("missing plist field {key}"))
     }
 
     fn read_object(&self, index: usize, stack: &mut Vec<usize>) -> Result<PlistValue, String> {

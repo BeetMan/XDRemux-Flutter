@@ -530,22 +530,29 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
     let mut styles3_instance_keys: Option<Vec<String>> = None;
     let final_bytes = if cfg.wants_styles3() {
         let seed = grain_seed(file_name(input));
-        let contour = std::fs::read(input)
-            .ok()
-            .and_then(|raw| crate::portrait::huawei_person_contour(&raw));
         let step = (|| -> Result<crate::texture_styles::NativeTextureApplyResult, String> {
             crate::progress::check_cancelled_for(handle)?;
+            let raw = std::fs::read(input).map_err(|e| format!("read Styles 3 source: {e}"))?;
+            let contour = crate::portrait::huawei_person_contour(&raw);
+            let upgrade = family.as_deref() == Some("iso")
+                && crate::photographic_styles_item(&crate::isobmff::parse_source_meta(&raw)?)
+                    .is_some();
+            drop(raw);
             let ensured = crate::styles_scaffold::ensure_smart_style_flags(&data)
                 .map_err(|e| format!("PS3 SmartStyle completion failed: {e}"))?;
             crate::verify_photographic_styles_strict(&ensured, 2)
                 .map_err(|e| format!("PS3 base Styles 2 validation failed: {e}"))?;
-            crate::texture_styles::apply_styles3_texture_with_contour_and_cancel(
+            let mut result = crate::texture_styles::apply_styles3_texture_with_contour_and_cancel(
                 &ensured,
                 seed,
                 contour.as_ref(),
                 crate::apple_texture::TextureInferenceMode::Auto,
                 handle,
-            )
+            )?;
+            if !upgrade {
+                result.semantic_flags.write_new_style(&mut result.bytes)?;
+            }
+            Ok(result)
         })();
         match step {
             Ok(applied) => {

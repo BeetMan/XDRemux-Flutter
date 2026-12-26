@@ -668,6 +668,9 @@ pub fn attach_style_layers(
             TextureInferenceMode::Auto,
         )?;
         out = res.bytes;
+        if layers.styles && !has_styles {
+            res.semantic_flags.write_new_style(&mut out)?;
+        }
         added.push("texture");
         added.push(if res.used_huawei_contour {
             "mattes-person"

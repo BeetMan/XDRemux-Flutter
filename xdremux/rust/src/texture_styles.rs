@@ -38,6 +38,7 @@ pub struct TextureMaskCarrier {
 /// completed native Apple inference.
 #[derive(Debug, Clone)]
 pub struct NativeTextureApplyResult {
+    pub semantic_flags: crate::styles_native::SemanticFlags,
     pub bytes: Vec<u8>,
     pub used_native_inference: bool,
     pub used_huawei_contour: bool,
@@ -2560,7 +2561,12 @@ pub fn apply_styles3_texture_with_contour_and_cancel(
             .map_err(|e| format!("PS3 texture_styles injection failed: {e}"))?;
         let patched = crate::semantic_mattes::inject_semantic_mattes_with(&textured, valid_contour)
             .map_err(|e| format!("PS3 semantic matte injection failed: {e}"))?;
+        let mut semantic_flags = crate::styles_native::SemanticFlags::default();
+        if let Some((pixels, _, _)) = valid_contour {
+            semantic_flags.measure("semanticpersonmatte", pixels);
+        }
         return Ok(NativeTextureApplyResult {
+            semantic_flags,
             bytes: patched,
             used_native_inference: false,
             used_huawei_contour: valid_contour.is_some(),
@@ -2605,6 +2611,9 @@ pub fn apply_styles3_texture_with_contour_and_cancel(
                 instance_reference_key: None,
             });
         }
+        inferred
+            .semantic_flags
+            .measure("semanticpersonmatte", &rot_pixels);
         used_huawei_contour = true;
         crate::progress::check_cancelled_for(cancel_handle)?;
     }
@@ -2632,6 +2641,7 @@ pub fn apply_styles3_texture_with_contour_and_cancel(
     inferred.timings.total_ms = t0.elapsed().as_millis() as u64;
 
     Ok(NativeTextureApplyResult {
+        semantic_flags: inferred.semantic_flags,
         bytes: assembled,
         used_native_inference: true,
         used_huawei_contour,
