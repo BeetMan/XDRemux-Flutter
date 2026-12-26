@@ -103,6 +103,7 @@ pub struct PipelineConfig {
     pub styles: bool,
     pub styles3: bool,
     pub inference_backend: InferenceBackend,
+    pub android_motion: Option<crate::motion_photo_export::android::Request>,
     pub portrait: bool,
     pub gain_map_444: bool,
     pub file_name_suffix: String,
@@ -124,6 +125,7 @@ impl Default for PipelineConfig {
             styles: false,
             styles3: false,
             inference_backend: InferenceBackend::System(TextureInferenceMode::Auto),
+            android_motion: None,
             portrait: false,
             gain_map_444: false,
             file_name_suffix: "_iso".to_string(),
@@ -213,6 +215,12 @@ fn config_from_value(v: &Value) -> Result<PipelineConfig, String> {
     cfg.inference_backend = InferenceBackend::parse(v)?;
     cfg.gain_map_444 = b("gainMap444", false);
     cfg.portrait = b("applePortrait", false);
+    cfg.android_motion = crate::motion_photo_export::android::Request::parse(v)?;
+    if cfg.android_motion.is_some()
+        && (cfg.portrait || cfg.styles || cfg.styles3 || cfg.gain_map_444)
+    {
+        return Err("Android Motion Photo export does not apply Apple editing layers".into());
+    }
     if let Some(suffix) = s("fileNameSuffix") {
         cfg.file_name_suffix = suffix.to_string();
     }
@@ -484,6 +492,13 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
         return json!({
             "success": false, "stage": "convert", "cancelled": true,
             "errorMessage": e,
+        });
+    }
+    if let Some(request) = &cfg.android_motion {
+        return request.convert(input, output, cfg.jpeg_quality, handle).unwrap_or_else(|error| {
+            let cancelled = error.contains(crate::progress::CANCELLED_MESSAGE) ||
+                crate::progress::is_cancelled_for(handle);
+            json!({"success":false,"stage":"motionPhoto","cancelled":cancelled,"errorMessage":error})
         });
     }
     if cfg.output_container == OutputContainer::Jpeg {
@@ -1214,6 +1229,9 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
             return json!({ "success": false, "errorMessage": format!("cannot read input: {e}") })
         }
     };
+    if let Some(request) = &cfg.android_motion {
+        return request.plan(input, &data);
+    }
     let classification = crate::categorize::classify_bytes(&data);
     // Option probes reuse the source graph and vendor gain map. The JPEG
     // input restriction does not need a vendor probe for a single request.

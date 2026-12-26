@@ -231,6 +231,9 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public var inferenceBackend: String?
     public var modelsDir: String?
     public var modelProfile: String?
+    public var androidMotionTarget: String?
+    public var motionFormat: String?
+    public var allowLossy: Bool?
     public var skipExisting: Bool = true
     public var maxConcurrentJobs: Int = 4
     public var fileNameSuffix: String = "_iso"
@@ -266,6 +269,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         case language, family, outputMode, outputDirectory, oppoCompatibility, oppoCameraTail
         case applePhotographicStyles, applePortrait, applePhotographicStyles3, gainMap444
         case inferenceBackend, modelsDir, modelProfile
+        case androidMotionTarget, motionFormat, allowLossy
         case skipExisting, maxConcurrentJobs, fileNameSuffix, categorizeOutputByMode
         case autoSaveToGallery, hardwareEncode, encoderChoiceVersion, motionPhotoDefaultMode
     }
@@ -289,6 +293,9 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         inferenceBackend = try c.decodeIfPresent(String.self, forKey: .inferenceBackend)
         modelsDir = try c.decodeIfPresent(String.self, forKey: .modelsDir)
         modelProfile = try c.decodeIfPresent(String.self, forKey: .modelProfile)
+        androidMotionTarget = try c.decodeIfPresent(String.self, forKey: .androidMotionTarget)
+        motionFormat = try c.decodeIfPresent(String.self, forKey: .motionFormat)
+        allowLossy = try c.decodeIfPresent(Bool.self, forKey: .allowLossy)
         applePhotographicStyles3 = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles3) ?? d.applePhotographicStyles3
         skipExisting = try c.decodeIfPresent(Bool.self, forKey: .skipExisting) ?? d.skipExisting
         maxConcurrentJobs = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentJobs) ?? d.maxConcurrentJobs

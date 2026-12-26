@@ -2,6 +2,18 @@ import Foundation
 import XDRemuxCoreC
 import XDRemuxModel
 
+/// Resource decisions for a single-file Android Motion Photo.
+public struct AndroidMotionReceipt: Codable, Equatable, Sendable {
+    public var target: String
+    public var effectiveTarget: String
+    public var sourceKind: String
+    public var presentationTimestampUs: Int64?
+    public var presentationSource: String?
+    public var videoBytes: Int
+    public var videoMime: String
+    public var omittedResources: [String]
+}
+
 /// `xdremux_convert_pipeline` report (keys from `xdremux/rust/src/pipeline.rs`).
 public struct PipelineReport: Decodable, Equatable, Sendable {
     public var success: Bool
@@ -23,6 +35,7 @@ public struct PipelineReport: Decodable, Equatable, Sendable {
     public var styles3PeopleCount: Int?
     public var styles3InstanceKeys: [String]?
     public var grainSeed: UInt64?
+    public var motion: AndroidMotionReceipt?
 }
 
 /// `xdremux_plan_output` report.
@@ -85,6 +98,7 @@ public struct OutputPlan: Decodable, Equatable, Sendable {
     public var isMotionPhoto: Bool?
     public var policy: Policy?
     public var output: Output?
+    public var motion: AndroidMotionReceipt?
 }
 
 extension XDRemuxEngine {

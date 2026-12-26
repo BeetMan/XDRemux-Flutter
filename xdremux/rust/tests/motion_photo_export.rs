@@ -2398,3 +2398,244 @@ fn legacy_google_heic_fixture_writer() {
     let export = export_google_heic(pair).expect("legacy google-heic");
     fs::write(&out, export.bytes).expect("write legacy google-heic");
 }
+
+fn embedded_jpeg(timestamp: Option<i64>, oppo: bool) -> (Vec<u8>, Vec<u8>) {
+    let video = synthetic_movie(&SyntheticMovieSpec::default());
+    let mut xmp = String::from_utf8(
+        google_jpeg_motion_xmp(None, "video/quicktime", video.len() as u64, timestamp).unwrap(),
+    )
+    .unwrap();
+    xmp = xmp.replacen(
+        "<rdf:Description ",
+        r#"<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:title="A &amp; B" "#,
+        1,
+    );
+    if oppo {
+        xmp = xmp.replacen(
+            "<rdf:Description ",
+            r#"<rdf:Description xmlns:OpCamera="http://ns.oplus.com/photos/1.0/camera/" OpCamera:MotionPhotoOwner="oplus" OpCamera:VideoLength="9" OpCamera:MotionPhotoPrimaryPresentationTimestampUs="99" "#,
+            1,
+        );
+    }
+    let mut jpeg = synthetic_jpeg_with_xmp(xmp.as_bytes(), 64);
+    jpeg.extend_from_slice(&video);
+    (jpeg, video)
+}
+
+#[test]
+fn android_album_targets_keep_source_time_video_and_only_requested_vendor_fields() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("embedded-targets");
+    let src = dir.join("capture.jpg");
+    let (source, video) = embedded_jpeg(Some(0), true);
+    fs::write(&src, &source).unwrap();
+    let mut standard = None;
+    for target in ["android-standard", "standard", "google", "oppo", "xiaomi"] {
+        let request = serde_json::json!({"androidMotionTarget":target}).to_string();
+        let path = dir.join(format!("{target}_MP.jpg"));
+        let plan = plan_output(src.to_str().unwrap(), &request);
+        assert_eq!(plan["output"]["fileName"], "capture_MP.jpg", "{plan}");
+        let result = run_pipeline(src.to_str().unwrap(), path.to_str().unwrap(), &request, 0);
+        assert_eq!(result["success"], true, "{result}");
+        assert_eq!(result["motion"], plan["motion"]);
+        assert_eq!(result["motion"]["presentationTimestampUs"], 0);
+        let bytes = fs::read(&path).unwrap();
+        let asset = parse_motion_photo(&bytes).unwrap().unwrap();
+        assert_eq!(asset.presentation_timestamp_us, Some(0));
+        assert_eq!(&bytes[asset.video_range.start as usize..], video);
+        let xmp = String::from_utf8_lossy(&bytes[..asset.video_range.start as usize]);
+        assert!(xmp.contains("GCamera:MotionPhotoVersion=\"1\""));
+        assert!(xmp.contains(r#"dc:title="A &amp; B""#));
+        assert_eq!(xmp.contains("OpCamera:MotionPhotoOwner"), target == "oppo");
+        if target == "oppo" {
+            assert!(xmp.contains(&format!("OpCamera:VideoLength=\"{}\"", video.len())));
+            assert!(xmp.contains("OpCamera:MotionPhotoPrimaryPresentationTimestampUs=\"0\""));
+        } else {
+            assert_eq!(&bytes, standard.get_or_insert_with(|| bytes.clone()));
+        }
+        let next = dir.join("redo").join(format!("{target}_MP.jpg"));
+        let result = run_pipeline(path.to_str().unwrap(), next.to_str().unwrap(), &request, 0);
+        assert_eq!(result["success"], true, "{result}");
+        assert_eq!(bytes, fs::read(next).unwrap());
+    }
+    assert_eq!(fs::read(src).unwrap(), source);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_target_does_not_fabricate_timestamps_or_camera_identity() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("embedded-unknown");
+    let src = dir.join("unknown.jpg");
+    let path = dir.join("unknown_MP.jpg");
+    fs::write(&src, embedded_jpeg(None, false).0).unwrap();
+    let input = src.to_str().unwrap();
+    let out = path.to_str().unwrap();
+    let xiaomi = r#"{"androidMotionTarget":"xiaomi"}"#;
+    assert_eq!(plan_output(input, xiaomi)["convertible"], false);
+    assert_eq!(run_pipeline(input, out, xiaomi, 0)["success"], false);
+    assert!(!path.exists());
+    let oppo = r#"{"androidMotionTarget":"oppo"}"#;
+    let result = run_pipeline(input, out, oppo, 0);
+    assert_eq!(result["success"], true, "{result}");
+    let bytes = fs::read(path).unwrap();
+    assert!(!bytes.windows(9).any(|w| w == b"OpCamera:"));
+    assert_eq!(
+        parse_motion_photo(&bytes)
+            .unwrap()
+            .unwrap()
+            .presentation_timestamp_us,
+        None
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_refuses_lost_or_misidentified_gain_before_writing() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("embedded-mismatched-gain");
+    let video = synthetic_movie(&SyntheticMovieSpec::default());
+    let gain = synthetic_jpeg_with_xmp(b"", 32);
+    let src = dir.join("source.jpg");
+    let out = dir.join("source_MP.jpg");
+    let request = r#"{"androidMotionTarget":"xiaomi"}"#;
+    for (semantic, length, present) in [
+        ("GainMap", Some(gain.len()), false),
+        ("GainMap", Some(gain.len() + 1), true),
+        ("Depth", Some(gain.len()), true),
+        ("GainMap", None, true),
+    ] {
+        let xmp = google_jpeg_motion_xmp(
+            length.map(|n| n as u64),
+            "video/quicktime",
+            video.len() as u64,
+            Some(0),
+        )
+        .unwrap();
+        let xmp = String::from_utf8(xmp).unwrap().replace("GainMap", semantic);
+        let mut jpeg = synthetic_jpeg_with_xmp(xmp.as_bytes(), 64);
+        if present {
+            jpeg.extend_from_slice(&gain);
+        }
+        jpeg.extend_from_slice(&video);
+        fs::write(&src, &jpeg).unwrap();
+        let plan = plan_output(src.to_str().unwrap(), request);
+        let result = run_pipeline(src.to_str().unwrap(), out.to_str().unwrap(), request, 0);
+        assert_eq!(plan["convertible"], false, "{plan}");
+        assert_eq!(result["success"], false, "{result}");
+        assert_eq!(fs::read(&src).unwrap(), jpeg);
+        assert!(!out.exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_container_is_independent_and_failure_preserves_inputs_and_outputs() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("embedded-heic");
+    let src = dir.join("source_MP.heic");
+    let (_, video, original) = export_default_heic();
+    fs::write(&src, &original.bytes).unwrap();
+    let input = src.to_str().unwrap();
+    let path = dir.join("next_MP.heic");
+    let out = path.to_str().unwrap();
+    let apple = r#"{"androidMotionTarget":"oppo","motionFormat":"heic"}"#;
+    let plan = plan_output(input, apple);
+    assert_eq!(plan["output"]["fileName"], "source_MP.heic");
+    assert_eq!(plan["motion"]["effectiveTarget"], "android-standard");
+    let jpeg = r#"{"androidMotionTarget":"xiaomi","motionFormat":"jpeg"}"#;
+    assert_eq!(plan_output(input, jpeg)["convertible"], false);
+    assert_eq!(run_pipeline(input, input, apple, 0)["success"], false);
+    let handle = xdremux_core::progress::begin_progress();
+    xdremux_core::progress::cancel(handle);
+    assert_eq!(run_pipeline(input, out, apple, handle)["cancelled"], true);
+    assert!(!path.exists());
+    fs::write(&path, b"KEEP").unwrap();
+    assert_eq!(run_pipeline(input, out, apple, 0)["success"], false);
+    assert_eq!(fs::read(&path).unwrap(), b"KEEP");
+    fs::remove_file(&path).unwrap();
+    let result = run_pipeline(input, out, apple, 0);
+    assert_eq!(result["success"], true, "{result}");
+    let bytes = fs::read(&path).unwrap();
+    assert!(bytes.ends_with(&video));
+    assert_eq!(
+        parse_motion_photo(&bytes)
+            .unwrap()
+            .unwrap()
+            .presentation_timestamp_us,
+        original.presentation_timestamp_us
+    );
+    assert_eq!(fs::read(src).unwrap(), original.bytes);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "set XDREMUX_ANDROID_MOTION_FIXTURES to the 1.5 real motion-photo folders"]
+fn android_real_vendor_motion_photo_matrix() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let fixtures = PathBuf::from(std::env::var_os("XDREMUX_ANDROID_MOTION_FIXTURES").unwrap());
+    let dir = tempdir("embedded-matrix");
+    let mut count = 0;
+    for brand in ["oppo", "xiaomi", "samsung", "vivo"] {
+        for file in fs::read_dir(fixtures.join(brand)).unwrap() {
+            let src = file.unwrap().path();
+            let input = src.to_str().unwrap();
+            if !matches!(
+                src.extension().and_then(|s| s.to_str()),
+                Some("heic" | "jpg")
+            ) || input.contains("duplicate")
+            {
+                continue;
+            }
+            let source = fs::read(&src).unwrap();
+            let asset = parse_motion_photo(&source).unwrap().unwrap();
+            let start = asset.video_range.start as usize;
+            let len = xdremux_core::motion_photo::standalone_bmff_length(
+                &source[start..asset.video_range.end as usize],
+            )
+            .unwrap();
+            for target in ["android-standard", "oppo", "xiaomi"] {
+                let cfg = serde_json::json!({"androidMotionTarget":target}).to_string();
+                let plan = plan_output(input, &cfg);
+                assert_eq!(plan["convertible"], true, "{input}: {plan}");
+                let name = plan["output"]["fileName"].as_str().unwrap();
+                let out = dir.join(target).join(name);
+                let result = run_pipeline(input, out.to_str().unwrap(), &cfg, 0);
+                assert_eq!(result["success"], true, "{input}: {result}");
+                let bytes = fs::read(&out).unwrap();
+                let computed = parse_motion_photo(&bytes).unwrap().unwrap();
+                assert_eq!(
+                    asset.presentation_timestamp_us,
+                    computed.presentation_timestamp_us
+                );
+                assert_eq!(
+                    &source[start..start + len],
+                    &bytes[computed.video_range.start as usize..]
+                );
+                if brand == "samsung" {
+                    assert!(result["motion"]["omittedResources"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s == "samsungSEF"));
+                    assert!(!bytes.ends_with(b"SEFT"));
+                }
+                let next = dir.join("next").join(target).join(name);
+                assert_eq!(
+                    run_pipeline(out.to_str().unwrap(), next.to_str().unwrap(), &cfg, 0)["success"],
+                    true
+                );
+                assert!(
+                    fs::read(next).unwrap() == bytes,
+                    "non-idempotent {input} → {target}"
+                );
+                count += 1;
+            }
+        }
+    }
+    assert!(
+        count >= 36,
+        "real matrix requires all twelve distinct inputs"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

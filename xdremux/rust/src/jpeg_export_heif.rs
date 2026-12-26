@@ -350,6 +350,68 @@ fn bare_tiff_from_heif_exif(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(tiff))
 }
 
+fn decode_primary(
+    data: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+) -> Result<(ComponentImage, ExifOrientation), String> {
+    let primary = heif_item_decode::decode_item_components8(data, meta, meta.primary_id)
+        .map_err(|error| invalid("primary decode", error))?;
+    if primary.channels != 3 {
+        return Err(invalid(
+            "primary decode",
+            format!(
+                "primary decoded to {} channel(s), expected RGB",
+                primary.channels
+            ),
+        ));
+    }
+
+    let idat = crate::isobmff::find_idat_box(data);
+    let exif_orientation = crate::exif::read_heif_exif_orientation(
+        data,
+        &meta.items,
+        &meta.iloc_entries,
+        idat.as_ref(),
+    )
+    .map_err(|error| invalid("Exif orientation", error))?;
+    Ok((primary, exif_orientation))
+}
+
+/// Explicit HEIC → SDR Motion Photo conversion. Keep the camera ICC
+/// profile and normalize orientation after applying the container transforms.
+pub(crate) fn motion_sdr_jpeg(data: &[u8], quality: u8) -> Result<Vec<u8>, String> {
+    let meta = crate::isobmff::parse_source_meta(data)?;
+    let (primary, exif_orientation) = decode_primary(data, &meta)?;
+    let (orientation, _) = orientations_for_export(&meta, None, exif_orientation)?;
+    let primary = orient_component(primary, orientation)?;
+    let encoded = jpeg_export::encode_jpeg_with_quality(
+        primary.width,
+        primary.height,
+        primary.channels,
+        &primary.pixels,
+        quality,
+    )?;
+    let mut jpeg = Vec::with_capacity(encoded.len());
+    jpeg.extend_from_slice(&encoded[..2]);
+    if let Some(tiff) = bare_tiff_from_heif_exif(data)? {
+        let payload = [b"Exif\0\0".as_slice(), &tiff].concat();
+        jpeg.extend_from_slice(&jpeg_export::app_segment_bytes(&jpeg_export::AppSegment {
+            marker: 0xe1,
+            payload: &payload,
+        })?);
+    }
+    if let Some(profile) = primary.icc_profile {
+        for payload in jpeg_export::split_icc_app2(&profile)? {
+            jpeg.extend_from_slice(&jpeg_export::app_segment_bytes(&jpeg_export::AppSegment {
+                marker: 0xe2,
+                payload: &payload,
+            })?);
+        }
+    }
+    jpeg.extend_from_slice(&encoded[2..]);
+    Ok(jpeg)
+}
+
 fn expected_wire_floats(meta: &IsoMeta) -> Vec<f32> {
     let mut floats = vec![0.0f32; 20];
     for channel in 0..meta.channel_count {
@@ -483,26 +545,7 @@ where
         ));
     }
 
-    let primary = heif_item_decode::decode_item_components8(data, &meta, meta.primary_id)
-        .map_err(|error| invalid("primary decode", error))?;
-    if primary.channels != 3 {
-        return Err(invalid(
-            "primary decode",
-            format!(
-                "primary decoded to {} channel(s), expected RGB",
-                primary.channels
-            ),
-        ));
-    }
-
-    let idat = crate::isobmff::find_idat_box(data);
-    let exif_orientation = crate::exif::read_heif_exif_orientation(
-        data,
-        &meta.items,
-        &meta.iloc_entries,
-        idat.as_ref(),
-    )
-    .map_err(|error| invalid("Exif orientation", error))?;
+    let (primary, exif_orientation) = decode_primary(data, &meta)?;
     let (primary_orientation, gain_orientation) =
         orientations_for_export(&meta, gain.item_id, exif_orientation)?;
     let primary = orient_component(primary, primary_orientation)?;
