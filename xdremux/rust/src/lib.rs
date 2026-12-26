@@ -2245,7 +2245,6 @@ fn xdremux_convert_impl(
         iso_source::IsoSource::Unusable(reason) => return conversion_failure(reason),
         iso_source::IsoSource::Hdr(ref meta) => {
             return match iso_source::action(
-                &source,
                 meta,
                 apple_photographic_styles,
                 wants_styles3,
@@ -2959,7 +2958,7 @@ fn add_styles_to_iso_source(
     output: &str,
     wants_styles3: bool,
 ) -> ConversionResult {
-    if let Some(reason) = iso_source::styles_refusal(source, meta, wants_styles3) {
+    if let Some(reason) = iso_source::styles_refusal(meta, wants_styles3) {
         return conversion_failure(reason.into());
     }
     if isobmff::primary_tone_map(meta).is_none() {
@@ -3489,7 +3488,7 @@ fn xdremux_verify_styles3_output_impl(path: *const c_char) -> bool {
     verify_iso_gain_map(&data)
         && verify_photographic_styles(&data)
         && has_texture_styles(&meta)
-        && has_semantic_mattes(&data)
+        && texture_styles::has_active_semantic_mattes(&meta)
 }
 
 /// Portrait graph written by the Huawei remux. Photos already accepts this

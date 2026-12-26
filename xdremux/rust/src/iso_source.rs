@@ -77,13 +77,12 @@ pub(crate) fn classify(source: &[u8]) -> IsoSource {
 /// Styles already present are neither stacked again nor replaced. The one
 /// request that still changes the file is Styles 3 on a file that carries
 /// Styles 2 only.
-pub(crate) fn styles_refusal(
-    source: &[u8],
-    meta: &ParsedMeta,
-    wants_styles3: bool,
-) -> Option<&'static str> {
+pub(crate) fn styles_refusal(meta: &ParsedMeta, wants_styles3: bool) -> Option<&'static str> {
     let has_styles2 = crate::photographic_styles_item(meta).is_some();
-    let has_styles3 = crate::has_texture_styles(meta) || crate::has_semantic_mattes(source);
+    // Removing a texture layer may leave old auxC properties in ipco.
+    // Only associations with existing items indicate an active matte.
+    let has_styles3 =
+        crate::has_texture_styles(meta) || crate::texture_styles::has_active_semantic_mattes(meta);
     if has_styles3 {
         return Some(if wants_styles3 {
             "source already carries Photographic Styles 3"
@@ -97,13 +96,12 @@ pub(crate) fn styles_refusal(
     None
 }
 
-/// What a request does with the standard ISO HDR HEIC `source` / `meta`.
+/// What a request does with a standard ISO HDR HEIC.
 ///
 /// `Err` names a request that cannot be served. The conversion entry and
 /// `plan_output` both ask here, so a request one refuses the other refuses
 /// too, with the same reason.
 pub(crate) fn action(
-    source: &[u8],
     meta: &ParsedMeta,
     styles: bool,
     wants_styles3: bool,
@@ -116,7 +114,7 @@ pub(crate) fn action(
         );
     }
     if styles {
-        if let Some(reason) = styles_refusal(source, meta, wants_styles3) {
+        if let Some(reason) = styles_refusal(meta, wants_styles3) {
             return Err(reason);
         }
         return Ok(IsoAction::AddStyles);
@@ -253,23 +251,23 @@ mod tests {
 
     #[test]
     fn requests_that_keep_the_content_export_or_add_styles() {
-        let (data, meta) = iso_source();
+        let (_, meta) = iso_source();
         assert_eq!(
-            action(&data, &meta, false, false, false, OppoCompat::Off),
+            action(&meta, false, false, false, OppoCompat::Off),
             Ok(IsoAction::Export)
         );
         assert_eq!(
-            action(&data, &meta, true, false, false, OppoCompat::On),
+            action(&meta, true, false, false, OppoCompat::On),
             Ok(IsoAction::AddStyles)
         );
         for compat in [OppoCompat::Auto, OppoCompat::On, OppoCompat::IsoGraph] {
             assert_eq!(
-                action(&data, &meta, false, false, false, compat),
+                action(&meta, false, false, false, compat),
                 Ok(IsoAction::OppoCompat)
             );
         }
-        assert!(action(&data, &meta, false, false, true, OppoCompat::Off).is_err());
-        assert!(action(&data, &meta, true, false, true, OppoCompat::Off).is_err());
+        assert!(action(&meta, false, false, true, OppoCompat::Off).is_err());
+        assert!(action(&meta, true, false, true, OppoCompat::Off).is_err());
     }
 
     /// `meta` with one more `uri` item whose name contains `text`: the form
@@ -288,39 +286,62 @@ mod tests {
     fn a_file_that_carries_styles_is_not_given_them_again() {
         const STYLES_2: &[u8] = b"tag:apple.com,2023:photo:metadata:styles\0";
         const TEXTURE: &[u8] = b"tag:apple.com,2026:photo:metadata:texture_styles\0";
-        const NOSE_MATTE: &[u8] = b"tag:apple.com,2026:photo:aux:semanticnosematte";
-        let (plain, plain_meta) = iso_source();
+        let (_, plain_meta) = iso_source();
         let styles2 = with_uri_item(&plain_meta, STYLES_2);
         // Styles already in the file are neither stacked again nor replaced.
         assert_eq!(
-            action(&plain, &styles2, true, false, false, OppoCompat::Off),
+            action(&styles2, true, false, false, OppoCompat::Off),
             Err("source already carries Photographic Styles")
         );
         // Styles 2 to 3 is the one request that still changes the file.
         assert_eq!(
-            action(&plain, &styles2, true, true, false, OppoCompat::Off),
+            action(&styles2, true, true, false, OppoCompat::Off),
             Ok(IsoAction::AddStyles)
         );
         // A plain export keeps the Styles the file already has.
         assert_eq!(
-            action(&plain, &styles2, false, false, false, OppoCompat::Off),
+            action(&styles2, false, false, false, OppoCompat::Off),
             Ok(IsoAction::Export)
         );
-        // With Styles 3 in the file no Styles request changes it, whichever
-        // of its two markers a reader would find.
+        // A texture item alone also blocks duplicate Styles 3 requests.
         let texture = with_uri_item(&styles2, TEXTURE);
         assert_eq!(
-            action(&plain, &texture, true, false, false, OppoCompat::Off),
+            action(&texture, true, false, false, OppoCompat::Off),
             Err("source already carries Photographic Styles")
         );
         assert_eq!(
-            action(&plain, &texture, true, true, false, OppoCompat::Off),
+            action(&texture, true, true, false, OppoCompat::Off),
             Err("source already carries Photographic Styles 3")
         );
-        let mut mattes = plain.clone();
-        mattes.extend_from_slice(NOSE_MATTE);
+    }
+
+    #[test]
+    fn only_referenced_matte_properties_block_styles_upgrade() {
+        let (_, plain) = iso_source();
+        let mut meta = with_uri_item(&plain, b"tag:apple.com,2023:photo:metadata:styles\0");
+        let index = meta.props.len() as u32 + 1;
+        meta.props.push(crate::isobmff::PropertyInfo {
+            index,
+            ptype: "auxC".into(),
+            raw: crate::isobmff::make_box(
+                b"auxC",
+                b"\0\0\0\0tag:apple.com,2026:photo:aux:semanticnosematte\0",
+            ),
+        });
         assert_eq!(
-            action(&mattes, &styles2, true, true, false, OppoCompat::Off),
+            action(&meta, true, true, false, OppoCompat::Off),
+            Ok(IsoAction::AddStyles)
+        );
+        let aux = meta
+            .ipma_entries
+            .iter_mut()
+            .find(|e| {
+                e.item_id != meta.primary_id && meta.items.iter().any(|i| i.item_id == e.item_id)
+            })
+            .unwrap();
+        aux.associations.push((index, true));
+        assert_eq!(
+            action(&meta, true, true, false, OppoCompat::Off),
             Err("source already carries Photographic Styles 3")
         );
     }

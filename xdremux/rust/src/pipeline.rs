@@ -355,7 +355,7 @@ fn styles3_layers_present(data: &[u8]) -> bool {
     let Ok(meta) = crate::isobmff::parse_source_meta(data) else {
         return false;
     };
-    crate::has_texture_styles(&meta) && crate::has_semantic_mattes(data)
+    crate::has_texture_styles(&meta) && crate::texture_styles::has_active_semantic_mattes(&meta)
 }
 
 /// Verify that `data` is a readable dual-layer ISO 21496-1 HDR JPEG.
@@ -1298,7 +1298,6 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                         let config = cfg.base_config(already_styled);
                         let styles = config.apple_photographic_styles;
                         let action = crate::iso_source::action(
-                            &data,
                             meta,
                             styles != 0,
                             styles >= 2,

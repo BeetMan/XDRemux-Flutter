@@ -164,7 +164,7 @@ fn prepare_base(input: &str, output: &str) -> Result<(Vec<u8>, &'static str, u64
             let (raw, mode, seed) = if crate::photographic_styles_item(&meta).is_some() {
                 existing_base(source, &meta, seed)?
             } else {
-                if let Some(reason) = crate::iso_source::styles_refusal(&source, &meta, true) {
+                if let Some(reason) = crate::iso_source::styles_refusal(&meta, true) {
                     return Err(reason.into());
                 }
                 (

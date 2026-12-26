@@ -2517,6 +2517,23 @@ fn real_mac_native_partial_upgrade_and_zero_people_vision_source() {
 
         let s2_path = dir.path().join("3265_s2.heic");
         std::fs::write(&s2_path, &s2_3265).unwrap();
+
+        // The ordinary conversion entry must agree with the attachment path
+        // even though ipco still contains unused semantic matte properties.
+        let cfg =
+            r#"{"outputMode":"apple","applePhotographicStyles3":true,"inferenceBackend":"apple"}"#;
+        let input = s2_path.to_str().unwrap();
+        let plan = xdremux_core::pipeline::plan_output(input, cfg);
+        assert_eq!(plan["convertible"], true, "{plan}");
+        let converted = dir.path().join("3265_pipeline.heic");
+        let result =
+            xdremux_core::pipeline::run_pipeline(input, converted.to_str().unwrap(), cfg, 0);
+        assert_eq!(result["success"], true, "{result}");
+        assert_eq!(result["styles3PeopleCount"], 2);
+        let duplicate = xdremux_core::pipeline::plan_output(converted.to_str().unwrap(), cfg);
+        assert_eq!(duplicate["convertible"], false, "{duplicate}");
+        assert_eq!(duplicate["requestSatisfied"], true);
+
         let s2_2 = dir.path().join("3265_2.heic");
         let s2_24 = dir.path().join("3265_24.heic");
         assert_eq!(
