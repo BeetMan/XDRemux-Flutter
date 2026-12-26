@@ -3,6 +3,7 @@ import 'package:xdremux/l10n/l10n.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/models/app_models.dart';
 
@@ -76,6 +77,12 @@ void main() {
     );
     await pumpDetails(tester, host, size: const Size(390, 800), textScale: 2);
 
+    void expectFullLabel(Finder field, String label) {
+      final selected = find.descendant(of: field, matching: find.text(label));
+      final paragraph = tester.renderObject<RenderParagraph>(selected);
+      expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+    }
+
     final targetDropdown = find.byType(DropdownButtonFormField<OutputTarget>);
     await tester.ensureVisible(targetDropdown);
     await tester.pumpAndSettle();
@@ -86,6 +93,7 @@ void main() {
     await tester.tap(find.text(OutputTarget.oppoHeic.appTitle).last);
     await tester.pumpAndSettle();
     expect(item.photoOptions?.outputTarget, OutputTarget.oppoHeic);
+    expectFullLabel(targetDropdown, OutputTarget.oppoHeic.appTitle);
     expect(tester.takeException(), isNull);
 
     final modeDropdown = find.byType(DropdownButtonFormField<String>);
@@ -98,6 +106,7 @@ void main() {
     expect(find.text(googleJpeg), findsWidgets);
     await tester.tap(find.text(googleJpeg).last);
     await tester.pumpAndSettle();
+    expectFullLabel(modeDropdown, googleJpeg);
     expect(
       item.appleLivePhotoModeOverride,
       AppleLivePhotoModeSelection.googleJpeg,

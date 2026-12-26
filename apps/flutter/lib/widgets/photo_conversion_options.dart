@@ -5,9 +5,6 @@ import '../models/app_models.dart';
 import '../ui/theme/coloros_text.dart';
 import 'photo_settings_motion.dart';
 
-Text _selectedDropdownLabel(String label) =>
-    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false);
-
 class PhotoOutputTargetField extends StatelessWidget {
   final OutputTarget value;
   final bool enabled;
@@ -35,8 +32,7 @@ class PhotoOutputTargetField extends StatelessWidget {
             isExpanded: true,
             isDense: false,
             selectedItemBuilder: (_) => [
-              for (final target in OutputTarget.values)
-                _selectedDropdownLabel(target.appTitle),
+              for (final target in OutputTarget.values) Text(target.appTitle),
             ],
             decoration: InputDecoration(
               labelText: t('输出目标', 'Output target'),
@@ -492,10 +488,11 @@ class PhotoAppleLiveModeField extends StatelessWidget {
       children: [
         DropdownButtonFormField<String>(
           initialValue: value,
+          itemHeight: null,
           isExpanded: true,
           isDense: false,
           selectedItemBuilder: (_) => [
-            for (final (_, label, _) in entries) _selectedDropdownLabel(label),
+            for (final (_, label, _) in entries) Text(label),
           ],
           decoration: InputDecoration(
             labelText: t('实况处理', 'Live Photo handling'),
@@ -593,10 +590,11 @@ class PhotoMotionModeField extends StatelessWidget {
       children: [
         DropdownButtonFormField<String>(
           initialValue: value,
+          itemHeight: null,
           isExpanded: true,
           isDense: false,
           selectedItemBuilder: (_) => [
-            for (final (_, label, _) in entries) _selectedDropdownLabel(label),
+            for (final (_, label, _) in entries) Text(label),
           ],
           decoration: InputDecoration(
             labelText: t('动态照片处理', 'Motion Photo handling'),
