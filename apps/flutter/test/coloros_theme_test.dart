@@ -32,8 +32,19 @@ void main() {
     final outline = shape.getOuterPath(bounds);
     expect(outline.contains(bounds.topLeft), isFalse);
     expect(outline.contains(bounds.center), isTrue);
-    expect(outline.getBounds(), bounds);
-    expect(shape.getInnerPath(bounds).getBounds(), bounds.deflate(2));
+    final inner = shape.getInnerPath(bounds);
+    for (final edge in [
+      bounds.centerLeft,
+      bounds.centerRight,
+      bounds.topCenter,
+      bounds.bottomCenter,
+    ]) {
+      final inward = (bounds.center - edge) / (bounds.center - edge).distance;
+      expect(outline.contains(edge - inward), isFalse);
+      expect(outline.contains(edge + inward), isTrue);
+      expect(inner.contains(edge + inward), isFalse);
+      expect(inner.contains(edge + inward * 3), isTrue);
+    }
   });
 
   test('platform fonts survive theme construction and colors interpolate', () {
