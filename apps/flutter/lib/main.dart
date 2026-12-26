@@ -590,6 +590,8 @@ class HomePageState extends State<HomePage>
       widget.mobileGalleryPlatformOverride ??
       (Platform.isAndroid || Platform.isIOS);
 
+  bool get _hasPhotoPicker => _isMobileGalleryPlatform || PlatformX.isOhos;
+
   @override
   bool get showsMobileGallerySave => _isMobileGalleryPlatform;
 
@@ -1650,42 +1652,10 @@ class HomePageState extends State<HomePage>
 
   Future<void> _addFiles() async {
     if (!_canEditQueue) return;
-    if (Platform.isIOS || PlatformX.isOhos) {
-      final source = await showModalBottomSheet<_ImportSource>(
-        context: context,
-        useSafeArea: true,
-        builder: (ctx) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.photo_library_outlined),
-                title: Text(t('从相册选择', 'Choose from Photos')),
-                subtitle: Text(
-                  t(
-                    '保留原始 HEIC、HDR 和深度数据',
-                    'Keep original HEIC, HDR and depth data',
-                  ),
-                ),
-                onTap: () => Navigator.pop(ctx, _ImportSource.photos),
-              ),
-              ListTile(
-                leading: const Icon(Icons.folder_open_outlined),
-                title: Text(t('从文件选择', 'Choose from files')),
-                subtitle: Text(
-                  t(
-                    '打开“文件”App 或 iCloud Drive',
-                    'Open the Files app or iCloud Drive',
-                  ),
-                ),
-                onTap: () => Navigator.pop(ctx, _ImportSource.files),
-              ),
-            ],
-          ),
-        ),
-      );
-      if (source == null) return;
-      if (source == _ImportSource.photos) {
+    if (_hasPhotoPicker) {
+      final source = await chooseLibrarySource(context);
+      if (!mounted || !_canEditQueue || source == null) return;
+      if (source == LibrarySource.photos) {
         await _addFromPhotos();
         return;
       }
@@ -1694,24 +1664,25 @@ class HomePageState extends State<HomePage>
   }
 
   Future<void> _addFromPhotos() async {
+    if (!_canEditQueue) return;
     try {
-      // OHOS: PhotoViewPicker bridge with API-26 HEIC-original declaration
-      // (preferredCompatibleMode=CURRENT); iOS uses the photo-picker channel.
-      final rawPaths = PlatformX.isOhos
-          ? await _ohosGalleryChannel.invokeMethod<List<dynamic>>('pickImages')
-          : await _photoPickerChannel.invokeMethod<List<dynamic>>('pickPhotos');
-      final paths = (rawPaths ?? []).whereType<String>().toList();
-      if (paths.isEmpty) return;
-      final files = paths
-          .map(
-            (path) => (
+      final selected = PlatformX.isOhos
+          ? await _ohosGalleryChannel.invokeListMethod<Object?>('pickImages')
+          : await _photoPickerChannel.invokeListMethod<Object?>('pickPhotos');
+      if (!mounted || selected == null || selected.isEmpty) return;
+      final files = <PickedItem>[
+        for (final item in selected)
+          // Android grants one URI per photo. iOS and OHOS supply local paths.
+          if (item case {'name': String name, 'uri': String uri})
+            (name: name, path: null, uri: Uri.parse(uri), readBytes: null)
+          else if (item case String path)
+            (
               name: path.split('/').last,
               path: path,
               uri: null,
               readBytes: null,
             ),
-          )
-          .toList();
+      ];
       await ingestPickedFiles(files, source: 'photo_picker');
     } on PlatformException catch (e) {
       if (mounted) {
@@ -1727,6 +1698,22 @@ class HomePageState extends State<HomePage>
         );
       }
     }
+  }
+
+  Future<String?> _copyGalleryPhoto(PickedItem file) async {
+    final uri = file.uri!;
+    final destination = await CheckpointService.reserveGalleryInput(
+      uri,
+      file.name,
+    );
+    const channel = MethodChannel('xdremux/file-import');
+    final path = await channel.invokeMethod<String>('copyPhoto', {
+      'uri': uri.toString(),
+      'destPath': destination,
+    });
+    if (path != null) return path;
+    unawaited(CheckpointService.cleanupSingleMaterializedInput(destination));
+    return null;
   }
 
   Future<void> _addFilesFromFiles() async {
@@ -1881,18 +1868,23 @@ class HomePageState extends State<HomePage>
     PickedItem file,
     int index, {
     required Set<String> queuedBefore,
+    required bool androidGallery,
     required RequestedLayers layers,
     String? explicitAppleLiveMoviePath,
   }) async {
     try {
-      final resolvedPath = await _resolvePickedFile(file, index);
-      if (resolvedPath == null) return const _PreparedInput(null);
-      // file_picker and PHPicker both hand us an OS-cache path. Persist that
-      // input before it enters the queue so it survives app restarts.
-      final path = await CheckpointService.materializeTemporaryInput(
-        resolvedPath,
-        documentUri: file.uri,
-      );
+      final String? path;
+      if (androidGallery) {
+        path = await _copyGalleryPhoto(file);
+        if (path == null) return const _PreparedInput(null);
+      } else {
+        final resolvedPath = await _resolvePickedFile(file, index);
+        if (resolvedPath == null) return const _PreparedInput(null);
+        path = await CheckpointService.materializeTemporaryInput(
+          resolvedPath,
+          documentUri: file.uri,
+        );
+      }
       return await _PreparedInput.prepare(
         path,
         skip: queuedBefore.contains(pickedInputBucket(path) ?? path),
@@ -1947,8 +1939,10 @@ class HomePageState extends State<HomePage>
     // Read once per intake, so every file of a batch is judged by the same
     // settings even when the user changes them while files are picked.
     final layers = RequestedLayers.of(_config);
+    final androidGallery = source == 'photo_picker' && files.first.uri != null;
     int added = 0;
     int skipped = 0;
+    int unsupported = 0;
     int skippedExisting = 0;
     final unsupportedPortraitFiles = <QueueItem>[];
     final planRefusedFiles = <(QueueItem, PlanRefusal)>[];
@@ -1962,7 +1956,9 @@ class HomePageState extends State<HomePage>
     final pickedVideos = <PickedItem>[];
     for (final f in files) {
       final candidate = f.path ?? f.name;
-      if (isCompanionVideoPath(candidate)) {
+      if (androidGallery && !isSupportedInputPath(candidate)) {
+        unsupported++;
+      } else if (isCompanionVideoPath(candidate)) {
         pickedVideos.add(f);
       } else {
         stillFiles.add(f);
@@ -2001,6 +1997,7 @@ class HomePageState extends State<HomePage>
         f,
         i,
         queuedBefore: queuedBefore,
+        androidGallery: androidGallery,
         layers: layers,
         explicitAppleLiveMoviePath: explicitMovie,
       );
@@ -2083,6 +2080,9 @@ class HomePageState extends State<HomePage>
           setState(() => _intakeMessage = t('添加失败: $e', 'Add failed: $e'));
         }
       } finally {
+        if (androidGallery && !existing.contains(bucket ?? path)) {
+          unawaited(CheckpointService.cleanupSingleMaterializedInput(path));
+        }
         // Show cards as they are probed, without a rebuild per file.
         if (mounted &&
             stopwatch.elapsedMilliseconds - lastRefreshMs >= _intakeRefreshMs) {
@@ -2135,6 +2135,7 @@ class HomePageState extends State<HomePage>
 
     _preflightIssues.clear();
     _validateOutputPlans();
+    if (androidGallery && added > 0) _persistQueueEditCheckpoint();
     _updateStatusText();
     if (!mounted) return;
     setState(() {
@@ -2148,6 +2149,14 @@ class HomePageState extends State<HomePage>
           ),
         );
       if (skipped > 0) parts.add(t('$skipped 个无法读取', '$skipped unreadable'));
+      if (unsupported > 0) {
+        parts.add(
+          t(
+            '跳过 $unsupported 张不支持的照片，仅支持 HEIC、HEIF 和 JPEG',
+            'Skipped $unsupported unsupported photos. Choose HEIC, HEIF or JPEG.',
+          ),
+        );
+      }
       if (planRefusedFiles.isNotEmpty) {
         parts.add(
           t(
@@ -2170,6 +2179,7 @@ class HomePageState extends State<HomePage>
     if (!mounted) return;
     if (_queue.isNotEmpty &&
         (skipped > 0 ||
+            unsupported > 0 ||
             firstError != null ||
             (added == 0 && skippedExisting == 0))) {
       ScaffoldMessenger.of(
@@ -6641,10 +6651,9 @@ class HomePageState extends State<HomePage>
   }
 
   Widget _buildEmptyState() {
-    final photos = Platform.isIOS || PlatformX.isOhos;
     return EmptyPhotoLibrary(
       onFiles: _addFilesFromFiles,
-      onPhotos: photos ? _addFromPhotos : null,
+      onPhotos: _hasPhotoPicker ? _addFromPhotos : null,
       importing: !_canEditQueue,
       desktop: PlatformX.isDesktop && !_compactLayout,
       message: _intakeMessage,
@@ -8892,8 +8901,6 @@ class MobileQueueCard extends StatelessWidget {
     );
   }
 }
-
-enum _ImportSource { photos, files }
 
 enum _OutputAction { save, share, reveal, open, details, reconvert, sendOutput }
 

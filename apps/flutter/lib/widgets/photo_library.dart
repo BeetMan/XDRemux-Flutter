@@ -5,6 +5,49 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../ui/theme/coloros_text.dart';
 
+enum LibrarySource { photos, files }
+
+Future<LibrarySource?> chooseLibrarySource(BuildContext context) =>
+    showModalBottomSheet<LibrarySource>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: Text(t('从相册选择', 'Choose from Photos')),
+                subtitle: Text(
+                  t(
+                    '可多选 HEIC、HEIF 或 JPEG 照片',
+                    'Select one or more HEIC, HEIF or JPEG photos',
+                  ),
+                ),
+                onTap: () => Navigator.pop(context, LibrarySource.photos),
+              ),
+              ListTile(
+                leading: const Icon(Icons.folder_open_outlined),
+                title: Text(t('从文件选择', 'Choose from files')),
+                subtitle: Text(
+                  t(
+                    '添加照片或实况配对视频',
+                    'Add photos or companion videos for Live Photos',
+                  ),
+                ),
+                onTap: () => Navigator.pop(context, LibrarySource.files),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
 /// An empty library has a single job: choose a source.
 class EmptyPhotoLibrary extends StatelessWidget {
   const EmptyPhotoLibrary({

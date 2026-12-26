@@ -186,6 +186,7 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.activity:activity:1.8.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     if (transferTestApp) {
         // Flutter excludes dev plugins from release APKs. This isolated test target

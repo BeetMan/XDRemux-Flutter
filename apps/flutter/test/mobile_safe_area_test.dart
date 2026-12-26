@@ -83,6 +83,48 @@ void main() {
   });
 
   testWidgets(
+    'empty import and the floating button open Photos, cancelling keeps the queue',
+    (tester) async {
+      _setView(tester, const Size(390, 844), top: 34, bottom: 24);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const photos = MethodChannel('xdremux/photo-picker');
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(photos, (call) async {
+        calls.add(call.method);
+        return [];
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(photos, null));
+      await tester.pumpWidget(
+        const XdRemuxApp(mobileGalleryPlatformOverride: true),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('从文件选择').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('从相册选择'));
+      await tester.pumpAndSettle();
+      expect(calls, ['pickPhotos']);
+      expect(find.byKey(const Key('library-add')), findsNothing);
+
+      await _dropFiles(tester, ['/nonexistent/kept.heic']);
+      final add = find.byKey(const Key('library-add'));
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(find.text('从文件选择').hitTestable(), findsOneWidget);
+      expect(find.text('从相册选择').hitTestable(), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(calls, ['pickPhotos']);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从相册选择'));
+      await tester.pumpAndSettle();
+      expect(calls, ['pickPhotos', 'pickPhotos']);
+      expect(find.text('kept.heic'), findsOneWidget);
+      expect(find.text('全部转换（1）').hitTestable(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'five complete photo rows fit between the toolbar and the batch action',
     (tester) async {
       _setView(tester, const Size(390, 844), top: 34, bottom: 24);

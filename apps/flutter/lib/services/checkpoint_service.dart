@@ -53,6 +53,30 @@ class CheckpointService {
   // Input materialization
   // ---------------------------------------------------------------------------
 
+  static Future<Directory> _inputDirectory() async {
+    final supportDir = await getApplicationSupportDirectory();
+    return Directory(
+      '${supportDir.path}${Platform.pathSeparator}$_materializedInputDirName',
+    ).create(recursive: true);
+  }
+
+  static String _inputName(String originalName) {
+    final safeName = originalName.replaceAll(
+      RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
+      '_',
+    );
+    return safeName.isEmpty ? 'input.heic' : safeName;
+  }
+
+  /// An Android photo grant has no local file yet. Stream it straight into a
+  /// private snapshot, using the same per-URI output identity as cached picks.
+  static Future<String> reserveGalleryInput(Uri uri, String displayName) async {
+    final dir = await _inputDirectory();
+    final key = _stableInputKey(uri.toString());
+    final bucket = await dir.createTemp('pick-${key}_');
+    return '${bucket.path}${Platform.pathSeparator}${_inputName(displayName)}';
+  }
+
   /// Keep picker/cache-backed inputs alive for checkpoint resume.
   ///
   /// File pickers on iOS and Android commonly return a path under the OS
@@ -72,17 +96,9 @@ class CheckpointService {
 
     try {
       final stat = await source.stat();
-      final supportDir = await getApplicationSupportDirectory();
-      final dir = Directory(
-        '${supportDir.path}${Platform.pathSeparator}$_materializedInputDirName',
-      );
-      await dir.create(recursive: true);
-
+      final dir = await _inputDirectory();
       final originalName = inputPath.split(RegExp(r'[/\\]')).last;
-      final safeName = originalName.replaceAll(
-        RegExp(r'[<>:"/\\|?*\x00-\x1F]'),
-        '_',
-      );
+      final safeName = _inputName(originalName);
       final pick = pickedInputBucket(inputPath);
       // A re-picked document should find its earlier output, but never
       // replace the bytes of a queued snapshot of that document.
@@ -97,7 +113,7 @@ class CheckpointService {
       );
       await bucket.create(recursive: true);
       final destination = File(
-        '${bucket.path}${Platform.pathSeparator}${safeName.isEmpty ? 'input.heic' : safeName}',
+        '${bucket.path}${Platform.pathSeparator}$safeName',
       );
 
       if (!destination.existsSync() ||

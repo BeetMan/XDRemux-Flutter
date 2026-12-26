@@ -47,10 +47,12 @@ class MainActivity : FlutterActivity() {
     private val fileImportExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "xdremux-file-import").apply { priority = Thread.NORM_PRIORITY }
     }
+    private val photoPicker by lazy { PhotoPicker(this, fileImportExecutor) }
 
     override fun onDestroy() {
         transferMulticast.release()
         transferDocuments.close()
+        photoPicker.close()
         thumbnailExecutor.shutdownNow()
         fileImportExecutor.shutdownNow()
         super.onDestroy()
@@ -63,6 +65,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        photoPicker.configure(MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xdremux/photo-picker"))
         transferDocuments.configure(MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xdremux/transfer-documents"))
         transferMulticast.configure(MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xdremux/transfer-discovery"))
         // Keeps the screen on while a LAN transfer runs; reception stops
@@ -192,7 +195,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, fileImportChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "importFromUri" -> {
+                    "importFromUri", "copyPhoto" -> {
                         val args = call.arguments as Map<*, *>
                         val uriString = args["uri"] as? String
                         val destPath = args["destPath"] as? String
@@ -201,7 +204,13 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         fileImportExecutor.execute {
-                            val ok = importRawBytes(uriString, destPath)
+                            // A gallery grant identifies the selected image, even when several
+                            // albums have the same filename. Never substitute a name match.
+                            val ok = if (call.method == "copyPhoto") {
+                                copyUriBytes(uriString, destPath)
+                            } else {
+                                importRawBytes(uriString, destPath)
+                            }
                             runOnUiThread { result.success(ok) }
                         }
                     }
@@ -223,6 +232,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (photoPicker.onActivityResult(requestCode, resultCode, data)) return
         if (!transferDocuments.onActivityResult(requestCode, resultCode, data)) {
             super.onActivityResult(requestCode, resultCode, data)
         }
@@ -363,13 +373,18 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // Fallback: copy raw bytes via openFileDescriptor (a direct fd to the
+        return copyUriBytes(uriString, destPath)
+    }
+
+    private fun copyUriBytes(uriString: String, destPath: String): String? {
+        // Copy raw bytes via openFileDescriptor (a direct fd to the
         // underlying file). OPPO's MediaProvider strips the EXIF GPS ASCII
         // fields when serving bytes through openInputStream, but the fd path
         // may preserve them.
         return try {
             val uri = Uri.parse(uriString)
-            contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: return null
+            descriptor.use { pfd ->
                 File(destPath).parentFile?.mkdirs()
                 FileOutputStream(destPath).use { outs ->
                     java.io.FileInputStream(pfd.fileDescriptor).use { ins ->
