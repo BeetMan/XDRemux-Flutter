@@ -14,6 +14,7 @@ import 'services/motion_photo_service.dart';
 import 'services/picked_file_resolver.dart';
 import 'platform_x.dart';
 import 'l10n/l10n.dart';
+import 'ui/primitives/coloros_chip.dart';
 import 'ui/primitives/coloros_switch.dart';
 
 /// Dedicated Apple/OPPO round-trip workflow.
@@ -487,24 +488,16 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SegmentedButton<AppleWatermarkPolicy>(
-                  segments: AppleWatermarkPolicy.values
-                      .map(
-                        (policy) => ButtonSegment<AppleWatermarkPolicy>(
-                          value: policy,
-                          label: Text(policy.appTitle),
-                        ),
-                      )
-                      .toList(),
-                  selected: {_watermarkPolicy},
-                  onSelectionChanged: _running
+                ColorOsChoiceGroup<AppleWatermarkPolicy>(
+                  values: AppleWatermarkPolicy.values,
+                  label: (policy) => policy.appTitle,
+                  value: _watermarkPolicy,
+                  onChanged: _running
                       ? null
-                      : (value) {
-                          setState(() {
-                            _watermarkPolicy = value.first;
-                            _appleEditPath = null;
-                          });
-                        },
+                      : (policy) => setState(() {
+                          _watermarkPolicy = policy;
+                          _appleEditPath = null;
+                        }),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -619,20 +612,14 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                         }),
                 ),
                 const SizedBox(height: 12),
-                SegmentedButton<OutputMode>(
-                  segments: OutputMode.values
-                      .map(
-                        (mode) => ButtonSegment<OutputMode>(
-                          value: mode,
-                          label: Text(mode.appTitle),
-                        ),
-                      )
-                      .toList(),
-                  selected: {_outputMode},
-                  onSelectionChanged: _running || !_canFinalizeApple
+                ColorOsChoiceGroup<OutputMode>(
+                  values: OutputMode.values,
+                  label: (mode) => mode.appTitle,
+                  value: _outputMode,
+                  onChanged: _running || !_canFinalizeApple
                       ? null
-                      : (value) => setState(() {
-                          _outputMode = value.first;
+                      : (mode) => setState(() {
+                          _outputMode = mode;
                           _clearFinalOutput();
                         }),
                 ),

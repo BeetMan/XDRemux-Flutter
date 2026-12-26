@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
@@ -129,6 +130,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('输入照片类型'), findsOneWidget);
     expect(find.text('OPPO 兼容模式'), findsOneWidget);
+    final x7 = find.byKey(const ValueKey(Family.x7));
+    await tester.ensureVisible(x7);
+    await tester.pumpAndSettle();
+    await tester.tap(x7);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ColorOsChip>(x7).selected, isTrue);
+    expect(
+      tester
+          .widget<ColorOsChip>(find.byKey(const ValueKey(Family.auto)))
+          .selected,
+      isFalse,
+    );
   });
 
   testWidgets(

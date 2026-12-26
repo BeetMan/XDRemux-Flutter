@@ -7659,23 +7659,13 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                               child: Text(_t('选择', 'Choose')),
                             ),
                           ),
-                          SizedBox(
-                            width: double.infinity,
-                            child: SegmentedButton<OutputMode>(
-                              showSelectedIcon: false,
-                              segments: OutputMode.values
-                                  .map(
-                                    (mode) => ButtonSegment<OutputMode>(
-                                      value: mode,
-                                      label: Text(_outputTitle(mode)),
-                                    ),
-                                  )
-                                  .toList(),
-                              selected: {_cfg.outputMode},
-                              onSelectionChanged: _writebackRunning
-                                  ? null
-                                  : (value) => _setOutputMode(value.first),
-                            ),
+                          ColorOsChoiceGroup<OutputMode>(
+                            values: OutputMode.values,
+                            label: _outputTitle,
+                            value: _cfg.outputMode,
+                            onChanged: _writebackRunning
+                                ? null
+                                : _setOutputMode,
                           ),
                           ColorOsSwitchRow(
                             title: Text(
@@ -7850,24 +7840,14 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           style: theme.textTheme.titleSmall,
                         ),
                         const SizedBox(height: 4),
-                        SizedBox(
-                          width: double.infinity,
-                          child: SegmentedButton<Family>(
-                            showSelectedIcon: false,
-                            segments: Family.values
-                                .map(
-                                  (f) => ButtonSegment<Family>(
-                                    value: f,
-                                    label: Text(f.appTitle),
-                                  ),
-                                )
-                                .toList(),
-                            selected: {_cfg.family},
-                            onSelectionChanged: (v) {
-                              setState(() => _cfg.family = v.first);
-                              _emit();
-                            },
-                          ),
+                        ColorOsChoiceGroup<Family>(
+                          values: Family.values,
+                          label: (family) => family.appTitle,
+                          value: _cfg.family,
+                          onChanged: (family) {
+                            setState(() => _cfg.family = family);
+                            _emit();
+                          },
                         ),
                         const SizedBox(height: 4),
                         Text(

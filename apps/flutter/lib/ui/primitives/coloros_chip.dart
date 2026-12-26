@@ -100,14 +100,14 @@ class ColorOsChip extends StatelessWidget {
           onTap: onPressed,
           customBorder: const StadiumBorder(),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             child: icon == null
                 ? Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 8,
                     ),
-                    child: Center(child: text),
+                    child: Center(widthFactor: 1, child: text),
                   )
                 : Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
@@ -137,6 +137,44 @@ class ColorOsChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Keeps long policy names readable when a choice needs its own line.
+class ColorOsChoiceGroup<T extends Enum> extends StatelessWidget {
+  const ColorOsChoiceGroup({
+    super.key,
+    required this.values,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final List<T> values;
+  final String Function(T) label;
+  final T value;
+  final ValueChanged<T>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final choice in values)
+          ColorOsChip.choice(
+            label(choice),
+            key: ValueKey(choice),
+            selected: choice == value,
+            onPressed: onChanged == null
+                ? null
+                : () {
+                    if (choice != value) onChanged!(choice);
+                  },
+          ),
+      ],
     );
   }
 }
