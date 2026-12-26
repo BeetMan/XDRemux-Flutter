@@ -116,7 +116,21 @@ void main() {
       hasLength(1),
     );
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(
+      tester
+          .widgetList<BackdropFilter>(filters)
+          .any((filter) => filter.enabled),
+      isFalse,
+    );
     await tester.pumpAndSettle();
+    expect(
+      tester
+          .widgetList<BackdropFilter>(filters)
+          .every((filter) => filter.enabled),
+      isTrue,
+    );
     expect(choices, [null]);
     await tester.tap(find.byIcon(Icons.add));
     await tester.pumpAndSettle();

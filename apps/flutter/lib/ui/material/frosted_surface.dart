@@ -207,6 +207,8 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
   ScrollNotificationObserverState? _scrollObserver;
   Animation<double>? _transition;
   bool _scrolling = false;
+  bool _covered = false;
+  bool _returning = false;
 
   @override
   void didChangeDependencies() {
@@ -220,7 +222,14 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
       _scrollObserver?.addListener(_onScroll);
       _scrolling = false;
     }
-    final transition = ModalRoute.of(context)?.animation;
+    final route = ModalRoute.of(context);
+    final covered = route?.isCurrent == false;
+    if (_covered && !covered && !_returning) {
+      _returning = true;
+      WidgetsBinding.instance.addPostFrameCallback(_resumeWhenStill);
+    }
+    _covered = covered;
+    final transition = route?.animation;
     if (transition != _transition) {
       _transition?.removeStatusListener(_onTransition);
       _transition = transition;
@@ -239,6 +248,18 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
   }
 
   void _onTransition(AnimationStatus status) => setState(() {});
+
+  // The underlying route becomes current at the start of a pop. Wait for
+  // the outgoing sheet to stop animating without requesting extra frames.
+  void _resumeWhenStill(Duration _) {
+    if (!mounted) return;
+    final binding = WidgetsBinding.instance;
+    if (!_covered && binding.transientCallbackCount > 0) {
+      binding.addPostFrameCallback(_resumeWhenStill);
+    } else {
+      setState(() => _returning = false);
+    }
+  }
 
   void _prepare(ColorOsGlassSpec spec, bool solid) {
     if (identical(spec, _spec) && solid == (_filter == null)) return;
@@ -290,7 +311,8 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
 
     final live =
         !_scrolling &&
-        (ModalRoute.isCurrentOf(context) ?? true) &&
+        !_covered &&
+        !_returning &&
         (_transition?.isCompleted ?? true);
     var tint = live ? Colors.transparent : spec.fallbackSurface;
     if (live && _glass == null) {
