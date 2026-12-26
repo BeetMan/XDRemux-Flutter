@@ -938,6 +938,13 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                   resolution.editConfig.applePhotographicStyles,
               applePhotographicStyles3:
                   resolution.editConfig.applePhotographicStyles3,
+              styles3Options: resolution.editConfig.styles3Options,
+              onStyles3OptionsChanged: (value) {
+                widget.host.updatePhotoOptionsForItem(
+                  item.id,
+                  (options) => options.copyWith(styles3Options: value),
+                );
+              },
               applePortrait: resolution.editConfig.applePortrait,
               gainMap444: resolution.editConfig.gainMap444,
               enabled: !editingLocked,

@@ -686,7 +686,7 @@ fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn resolve_safe_relative(base: &Path, relative: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_safe_relative(base: &Path, relative: &str) -> Result<PathBuf, String> {
     if relative.is_empty() {
         return Err("model path must be non-empty".to_owned());
     }

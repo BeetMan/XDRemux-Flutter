@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import 'photo_settings_motion.dart';
+import 'styles3_options_field.dart';
+import '../platform_x.dart';
 
 Text _selectedDropdownLabel(String label) =>
     Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false);
@@ -182,6 +184,8 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
   final int jpegQuality;
   final bool applePhotographicStyles;
   final bool applePhotographicStyles3;
+  final Styles3Options styles3Options;
+  final ValueChanged<Styles3Options>? onStyles3OptionsChanged;
   final bool applePortrait;
   final bool gainMap444;
   final bool enabled;
@@ -206,6 +210,8 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
     required this.jpegQuality,
     required this.applePhotographicStyles,
     required this.applePhotographicStyles3,
+    this.styles3Options = const Styles3Options(),
+    this.onStyles3OptionsChanged,
     required this.applePortrait,
     required this.gainMap444,
     this.enabled = true,
@@ -344,6 +350,13 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
             value: applePhotographicStyles3,
             onChanged: !appleEnabled ? null : onStyles3Changed,
           ),
+          if (PlatformX.isDesktop &&
+              applePhotographicStyles3 &&
+              onStyles3OptionsChanged != null)
+            Styles3OptionsField(
+              value: styles3Options,
+              onChanged: appleEnabled ? onStyles3OptionsChanged : null,
+            ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(t('人像模式', 'Portrait Mode')),

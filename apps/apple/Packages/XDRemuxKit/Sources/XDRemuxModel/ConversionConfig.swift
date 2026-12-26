@@ -228,6 +228,9 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public var applePortrait: Bool = false
     public var gainMap444: Bool = false
     public var applePhotographicStyles3: Bool = false
+    public var inferenceBackend: String?
+    public var modelsDir: String?
+    public var modelProfile: String?
     public var skipExisting: Bool = true
     public var maxConcurrentJobs: Int = 4
     public var fileNameSuffix: String = "_iso"
@@ -262,6 +265,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         case outputContainer, jpegQuality, livePhotoBundle, appleLivePhotoDefaultPolicy
         case language, family, outputMode, outputDirectory, oppoCompatibility, oppoCameraTail
         case applePhotographicStyles, applePortrait, applePhotographicStyles3, gainMap444
+        case inferenceBackend, modelsDir, modelProfile
         case skipExisting, maxConcurrentJobs, fileNameSuffix, categorizeOutputByMode
         case autoSaveToGallery, hardwareEncode, encoderChoiceVersion, motionPhotoDefaultMode
     }
@@ -282,6 +286,9 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         applePhotographicStyles = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles) ?? d.applePhotographicStyles
         gainMap444 = try c.decodeIfPresent(Bool.self, forKey: .gainMap444) ?? false
         applePortrait = try c.decodeIfPresent(Bool.self, forKey: .applePortrait) ?? d.applePortrait
+        inferenceBackend = try c.decodeIfPresent(String.self, forKey: .inferenceBackend)
+        modelsDir = try c.decodeIfPresent(String.self, forKey: .modelsDir)
+        modelProfile = try c.decodeIfPresent(String.self, forKey: .modelProfile)
         applePhotographicStyles3 = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles3) ?? d.applePhotographicStyles3
         skipExisting = try c.decodeIfPresent(Bool.self, forKey: .skipExisting) ?? d.skipExisting
         maxConcurrentJobs = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentJobs) ?? d.maxConcurrentJobs

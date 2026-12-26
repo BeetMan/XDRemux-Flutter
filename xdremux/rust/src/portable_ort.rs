@@ -175,6 +175,19 @@ impl PortableRuntime {
         }
     }
 
+    pub(crate) fn library_path(&self) -> Result<&Path, String> {
+        let path = self
+            .dylib_path
+            .as_deref()
+            .ok_or("ONNX Runtime not configured (set ORT_DYLIB_PATH)")?;
+        if !Path::new(path).is_file() {
+            return Err(format!(
+                "ONNX Runtime library missing: {path} (set ORT_DYLIB_PATH)"
+            ));
+        }
+        Ok(Path::new(path))
+    }
+
     /// Use only the selected library, without consulting environment or defaults.
     pub fn from_dylib_path(path: &str) -> Self {
         Self {

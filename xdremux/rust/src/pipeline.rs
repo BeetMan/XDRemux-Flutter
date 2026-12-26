@@ -21,7 +21,52 @@ use std::ffi::CString;
 
 use serde_json::{json, Value};
 
-use crate::ConvertConfig;
+use crate::{
+    apple_texture::TextureInferenceMode, portable_texture::PortableOptions, ConvertConfig,
+};
+
+/// Only consulted when writing a Styles 3 still. Auto never opens local models.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InferenceBackend {
+    System(TextureInferenceMode),
+    Portable(PortableOptions),
+}
+
+impl InferenceBackend {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let name = value
+            .get("inferenceBackend")
+            .and_then(Value::as_str)
+            .unwrap_or("auto");
+        Ok(match name {
+            "auto" => Self::System(TextureInferenceMode::Auto),
+            "apple" | "native" => Self::System(TextureInferenceMode::Native),
+            "standard" => Self::System(TextureInferenceMode::Standard),
+            "portable" => {
+                let models = value
+                    .get("modelsDir")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("XDREMUX_MODELS_DIR")
+                            .filter(|s| !s.is_empty())
+                            .map(Into::into)
+                    })
+                    .or_else(|| std::env::var_os("XDREMUX_PORTABLE_MODELS_DIR").map(Into::into))
+                    .unwrap_or_default();
+                let profile = value
+                    .get("modelProfile")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("standard")
+                    .to_owned();
+                Self::Portable(PortableOptions { models, profile })
+            }
+            _ => return Err(format!("unknown inferenceBackend: {name}")),
+        })
+    }
+}
 
 /// Target container for the shared conversion pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +102,7 @@ pub struct PipelineConfig {
     pub oppo_camera_tail: u8,
     pub styles: bool,
     pub styles3: bool,
+    pub inference_backend: InferenceBackend,
     pub portrait: bool,
     pub gain_map_444: bool,
     pub file_name_suffix: String,
@@ -77,6 +123,7 @@ impl Default for PipelineConfig {
             oppo_camera_tail: 255, // "automatic"
             styles: false,
             styles3: false,
+            inference_backend: InferenceBackend::System(TextureInferenceMode::Auto),
             portrait: false,
             gain_map_444: false,
             file_name_suffix: "_iso".to_string(),
@@ -163,6 +210,7 @@ fn config_from_value(v: &Value) -> Result<PipelineConfig, String> {
     }
     cfg.styles = b("applePhotographicStyles", false);
     cfg.styles3 = b("applePhotographicStyles3", false);
+    cfg.inference_backend = InferenceBackend::parse(v)?;
     cfg.gain_map_444 = b("gainMap444", false);
     cfg.portrait = b("applePortrait", false);
     if let Some(suffix) = s("fileNameSuffix") {
@@ -214,6 +262,23 @@ impl PipelineConfig {
     pub fn wants_styles3(&self) -> bool {
         self.apple_output && self.styles3
     }
+    fn portable(&self) -> Option<&PortableOptions> {
+        match &self.inference_backend {
+            InferenceBackend::Portable(options) if self.wants_styles3() => Some(options),
+            _ => None,
+        }
+    }
+
+    // Preserve the original Styles 2 graph. A Portable redo replaces only
+    // texture and semantic items after the lossless ISO export.
+    fn base_config(&self, already_styled: bool) -> ConvertConfig {
+        let mut config = self.convert_config();
+        if already_styled && self.portable().is_some() {
+            config.apple_photographic_styles = 0;
+        }
+        config
+    }
+
     pub fn wants_portrait(&self) -> bool {
         self.apple_output && self.portrait
     }
@@ -240,6 +305,9 @@ impl PipelineConfig {
 /// Styles 3 again). That refusal is about writing a new file, not about
 /// whether the existing file already satisfies the request.
 fn request_already_satisfied(data: &[u8], cfg: &PipelineConfig) -> bool {
+    if cfg.portable().is_some() {
+        return false;
+    }
     if cfg.output_container == OutputContainer::Jpeg {
         return verify_hdr_jpeg_bytes(data);
     }
@@ -434,7 +502,38 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
             return json!({ "success": false, "stage": "config", "errorMessage": "path contains NUL" })
         }
     };
-    let bytes = cfg.convert_config();
+    if let Some(options) = cfg.portable() {
+        if input == output
+            || std::fs::canonicalize(input)
+                .ok()
+                .zip(std::fs::canonicalize(output).ok())
+                .is_some_and(|(a, b)| a == b)
+        {
+            return json!({"success":false, "stage":"config", "errorMessage":"Portable output must not replace the source photo"});
+        }
+        if let Err(e) = options.probe() {
+            return json!({"success":false, "stage":"styles3", "errorMessage":e});
+        }
+    }
+    let (upgrade, contour) = if cfg.wants_styles3() {
+        let raw = match std::fs::read(input) {
+            Ok(data) => data,
+            Err(e) => {
+                return json!({"success":false, "stage":"convert","errorMessage":format!("read Styles 3 source: {e}")})
+            }
+        };
+        let existing = matches!(crate::iso_source::classify(&raw),
+            crate::iso_source::IsoSource::Hdr(ref meta) if crate::photographic_styles_item(meta).is_some());
+        let contour = if cfg.portable().is_none() {
+            crate::portrait::huawei_person_contour(&raw)
+        } else {
+            None
+        };
+        (existing, contour)
+    } else {
+        (false, None)
+    };
+    let bytes = cfg.base_config(upgrade);
     let result = crate::convert_with_progress_keeping_handle(
         c_in.as_ptr(),
         c_stage.as_ptr(),
@@ -524,48 +623,67 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
                        "mode": mode, "family": family });
     }
 
-    let mut styles3_applied = false;
-    let mut styles3_inference: Option<&'static str> = None;
-    let mut styles3_people_count: Option<usize> = None;
-    let mut styles3_instance_keys: Option<Vec<String>> = None;
+    let mut result_fields = json!({
+        "styles3Applied": false, "styles3Inference": null, "styles3PeopleCount": null,
+        "styles3InstanceKeys": null, "grainSeed": null
+    });
     let final_bytes = if cfg.wants_styles3() {
         let seed = grain_seed(file_name(input));
-        let step = (|| -> Result<crate::texture_styles::NativeTextureApplyResult, String> {
+        let step = (|| -> Result<Vec<u8>, String> {
             crate::progress::check_cancelled_for(handle)?;
-            let raw = std::fs::read(input).map_err(|e| format!("read Styles 3 source: {e}"))?;
-            let contour = crate::portrait::huawei_person_contour(&raw);
-            let upgrade = family.as_deref() == Some("iso")
-                && crate::photographic_styles_item(&crate::isobmff::parse_source_meta(&raw)?)
-                    .is_some();
-            drop(raw);
-            let ensured = crate::styles_scaffold::ensure_smart_style_flags(&data)
+            let (base, mode, seed) = if upgrade && cfg.portable().is_some() {
+                let meta = crate::isobmff::parse_source_meta(&data)?;
+                crate::portable_texture::existing_base(data, &meta, seed)?
+            } else {
+                (data, if upgrade { "upgrade" } else { "first" }, seed)
+            };
+            let ensured = crate::styles_scaffold::ensure_smart_style_flags(&base)
                 .map_err(|e| format!("PS3 SmartStyle completion failed: {e}"))?;
-            crate::verify_photographic_styles_strict(&ensured, 2)
-                .map_err(|e| format!("PS3 base Styles 2 validation failed: {e}"))?;
-            let mut result = crate::texture_styles::apply_styles3_texture_with_contour_and_cancel(
-                &ensured,
-                seed,
-                contour.as_ref(),
-                crate::apple_texture::TextureInferenceMode::Auto,
-                handle,
-            )?;
-            if !upgrade {
-                result.semantic_flags.write_new_style(&mut result.bytes)?;
-            }
-            Ok(result)
+            drop(base);
+            let (output, inference, count, keys) = match &cfg.inference_backend {
+                InferenceBackend::Portable(options) => {
+                    let rendered = options.load()?.render(ensured, mode, seed, false, handle)?;
+                    (
+                        rendered.bytes,
+                        "portable",
+                        rendered.keys.len(),
+                        rendered.keys,
+                    )
+                }
+                InferenceBackend::System(selected) => {
+                    crate::verify_photographic_styles_strict(&ensured, 2)
+                        .map_err(|e| format!("PS3 base Styles 2 validation failed: {e}"))?;
+                    let mut result =
+                        crate::texture_styles::apply_styles3_texture_with_contour_and_cancel(
+                            &ensured,
+                            seed,
+                            contour.as_ref(),
+                            *selected,
+                            handle,
+                        )?;
+                    if !upgrade {
+                        result.semantic_flags.write_new_style(&mut result.bytes)?;
+                    }
+                    (
+                        result.bytes,
+                        if result.used_native_inference {
+                            "native"
+                        } else {
+                            "standard"
+                        },
+                        result.people_count,
+                        result.instance_keys,
+                    )
+                }
+            };
+            result_fields = json!({
+                "styles3Applied": true, "styles3Inference": inference, "styles3Mode":mode,
+                "styles3PeopleCount": count, "styles3InstanceKeys": keys, "grainSeed":seed
+            });
+            Ok(output)
         })();
         match step {
-            Ok(applied) => {
-                styles3_applied = true;
-                styles3_inference = Some(if applied.used_native_inference {
-                    "native"
-                } else {
-                    "standard"
-                });
-                styles3_people_count = Some(applied.people_count);
-                styles3_instance_keys = Some(applied.instance_keys);
-                applied.bytes
-            }
+            Ok(applied) => applied,
             Err(e) => {
                 let cancelled = e == crate::progress::CANCELLED_MESSAGE
                     || crate::progress::is_cancelled_for(handle);
@@ -619,16 +737,17 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
                        "outputValid": false, "errorMessage": msg });
     }
 
-    json!({
+    let mut report = json!({
         "success": true, "stage": "done", "cancelled": false,
         "container": "heic", "lossy": false,
         "mode": mode, "family": family, "edrScale": edr_scale, "gainMapMax": gain_map_max,
-        "outputValid": true, "verified": verified, "styles3Applied": styles3_applied,
-        "styles3Inference": styles3_inference,
-        "styles3PeopleCount": styles3_people_count,
-        "styles3InstanceKeys": styles3_instance_keys,
-        "grainSeed": if styles3_applied { Some(grain_seed(file_name(input))) } else { None },
-    })
+        "outputValid": true, "verified": verified,
+    });
+    report
+        .as_object_mut()
+        .unwrap()
+        .append(result_fields.as_object_mut().unwrap());
+    report
 }
 
 fn run_hdr_jpeg_pipeline(input: &str, output: &str, cfg: &PipelineConfig, handle: u32) -> Value {
@@ -1157,7 +1276,8 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                             Some("request"),
                         )
                     } else {
-                        let config = cfg.convert_config();
+                        let already_styled = crate::photographic_styles_item(meta).is_some();
+                        let config = cfg.base_config(already_styled);
                         let styles = config.apple_photographic_styles;
                         let action = crate::iso_source::action(
                             &data,
@@ -1184,7 +1304,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                         // with no room to grow the directory) must be refused at plan
                         // time with the same reason execution would give — not planned
                         // convertible and failed mid-conversion.
-                        if refused.is_none() && styles != 0 {
+                        if refused.is_none() && cfg.wants_styles() {
                             // Shared "new thumbnail needed?" judgement (acceptance
                             // 0.5.0-C/D返修）: a file that already carries Styles reuses
                             // its existing linear thumbnail on upgrade, so no gain
@@ -1194,7 +1314,6 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                             // A fresh Styles request mirrors execution order
                             // (preserved-HDR path decodes the gain map before
                             // scaffolding): statically unsupported gain layouts refuse.
-                            let already_styled = crate::photographic_styles_item(meta).is_some();
                             if already_styled {
                                 if let Err(e) = crate::verify_styles_linkage(&data, meta) {
                                     refused = Some(e);
@@ -1202,6 +1321,22 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                                     crate::styles_scaffold::maker_note_merge_probe(&data, true)
                                 {
                                     refused = Some(e);
+                                } else if cfg.portable().is_some() {
+                                    use crate::texture_styles::ExistingStyles3State;
+                                    refused =
+                                        match crate::texture_styles::inspect_existing_styles3_state(
+                                            &data,
+                                        ) {
+                                            Err(e)
+                                            | Ok(ExistingStyles3State::InvalidPartial(e)) => {
+                                                Some(e)
+                                            }
+                                            Ok(ExistingStyles3State::CompleteNonPlaceholder) => {
+                                                crate::verify_photographic_styles_strict(&data, 3)
+                                                    .err()
+                                            }
+                                            Ok(_) => None,
+                                        };
                                 }
                             } else if let Err(e) =
                                 crate::linear_thumbnail::iso_gain_map_probe(&data, meta)
@@ -1285,6 +1420,17 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                 },
             }
         }
+    };
+    let evaluate = |cfg: &PipelineConfig| {
+        let result = evaluate(cfg);
+        if result.2 {
+            if let Some(options) = cfg.portable() {
+                if let Err(e) = options.probe() {
+                    return (result.0, result.1, false, Some(e), Some("request"));
+                }
+            }
+        }
+        result
     };
     let (hdr_kind, family, convertible, convert_error, refusal_kind) = evaluate(&cfg);
     let is_heic = {
@@ -1386,7 +1532,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
             "oppo": reason(PipelineConfig::default()),
             "apple": reason(apple.clone()),
             "styles2": reason(PipelineConfig { styles: true, ..apple.clone() }),
-            "styles3": reason(PipelineConfig { styles3: true, ..apple.clone() }),
+            "styles3": reason(PipelineConfig { styles3: true, inference_backend: cfg.inference_backend.clone(), ..apple.clone() }),
             "portrait": reason(PipelineConfig { portrait: true, ..apple.clone() }),
             "jpeg": reason(PipelineConfig { output_container: OutputContainer::Jpeg, ..apple }),
         });
@@ -1583,5 +1729,91 @@ mod tests {
         let bytes = std::fs::read(&output).unwrap();
         assert!(crate::verify_photographic_styles(&bytes));
         let _ = std::fs::remove_dir_all(&out_dir);
+    }
+    #[test]
+    fn portable_requires_explicit_styles3_and_cannot_replace_the_source() {
+        assert!(parse_config(r#"{"inferenceBackend":"unknown"}"#).is_err());
+        let dir = std::env::temp_dir().join(format!("xdremux-ps3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.heic");
+        let dst = dir.join("result.heic");
+        std::fs::write(&src, b"SOURCE").unwrap();
+        std::fs::write(&dst, b"KEEP").unwrap();
+        let mut request =
+            json!({"outputMode":"apple", "inferenceBackend":"portable", "modelsDir":dir});
+        assert!(config_from_value(&request).unwrap().portable().is_none());
+        request["applePhotographicStyles3"] = json!(true);
+        let cfg = config_from_value(&request).unwrap();
+        assert_eq!(cfg.base_config(true).apple_photographic_styles, 0);
+        assert_eq!(cfg.base_config(false).apple_photographic_styles, 2);
+        let convert = |output: &std::path::Path, handle| {
+            run_pipeline(
+                src.to_str().unwrap(),
+                output.to_str().unwrap(),
+                &request.to_string(),
+                handle,
+            )
+        };
+        assert_eq!(convert(&src, 0)["stage"], "config");
+        assert_eq!(std::fs::read(&src).unwrap(), b"SOURCE");
+        assert!(convert(&dst, 0)["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("models.json"));
+        let handle = crate::progress::begin_progress();
+        crate::progress::cancel(handle);
+        assert_eq!(convert(&dst, handle)["cancelled"], true);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"KEEP");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires local ISO stills, Portable models and ONNX Runtime"]
+    fn portable_pipeline_first_upgrade_and_redo() {
+        let root =
+            std::path::PathBuf::from(std::env::var_os("XDREMUX_PORTABLE_MEDIA_ROOT").unwrap());
+        let models =
+            std::path::PathBuf::from(std::env::var_os("XDREMUX_PORTABLE_MODELS_DIR").unwrap());
+        let dir = std::env::temp_dir().join(format!("xdremux-ps3-real-{}", std::process::id()));
+        let request = json!({"outputMode":"apple","applePhotographicStyles3":true,
+                              "inferenceBackend":"portable","modelsDir":models})
+        .to_string();
+        let mut first_seed = Value::Null;
+        for (src, expected, people) in [
+            (
+                root.join("samples/portraits-20260902/IMG_2929.HEIC"),
+                "first",
+                1,
+            ),
+            (
+                root.join("test-media/sources/cast-study/cast1_琥珀/IMG_3754.HEIC"),
+                "upgrade",
+                1,
+            ),
+            (dir.join("first.heic"), "redo", 1),
+            (
+                root.join("test-media/sources/iphone-18-pro-live/IMG_3265/IMG_3265.HEIC"),
+                "redo",
+                2,
+            ),
+        ] {
+            let path = src.to_str().unwrap();
+            let plan = plan_output(path, &request);
+            assert_eq!(plan["convertible"], true, "{plan}");
+            assert_eq!(plan["requestSatisfied"], false);
+            let dst = dir.join(format!("{expected}.heic"));
+            let result = run_pipeline(path, dst.to_str().unwrap(), &request, 0);
+            assert_eq!(result["success"], true, "{result}");
+            assert_eq!(result["styles3Inference"], "portable");
+            assert_eq!(result["styles3Mode"], expected);
+            assert_eq!(result["styles3PeopleCount"], people);
+            if expected == "first" {
+                first_seed = result["grainSeed"].clone();
+            }
+            if expected == "redo" && people == 1 {
+                assert_eq!(result["grainSeed"], first_seed);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

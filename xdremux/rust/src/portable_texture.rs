@@ -13,7 +13,11 @@ use crate::{
 pub(crate) use face::run_face_landmarks;
 use face::Face;
 use serde_json::{json, Value};
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Instant, SystemTime},
+};
 
 const SIDE: usize = 256;
 
@@ -134,6 +138,18 @@ impl Mattes {
     }
 }
 
+pub(crate) fn existing_base(
+    source: Vec<u8>,
+    meta: &isobmff::ParsedMeta,
+    seed: u64,
+) -> Result<(Vec<u8>, &'static str, u64), String> {
+    if let Some((base, old_seed)) = texture_styles::texture_base_for_redo(&source, meta)? {
+        Ok((base, "redo", old_seed.unwrap_or(seed)))
+    } else {
+        Ok((source, "upgrade", seed))
+    }
+}
+
 fn prepare_base(input: &str, output: &str) -> Result<(Vec<u8>, &'static str, u64), String> {
     let seed = pipeline::grain_seed(
         Path::new(input)
@@ -146,13 +162,7 @@ fn prepare_base(input: &str, output: &str) -> Result<(Vec<u8>, &'static str, u64
         crate::iso_source::IsoSource::Unusable(reason) => Err(reason),
         crate::iso_source::IsoSource::Hdr(meta) => {
             let (raw, mode, seed) = if crate::photographic_styles_item(&meta).is_some() {
-                if let Some((base, old_seed)) =
-                    texture_styles::texture_base_for_redo(&source, &meta)?
-                {
-                    (base, "redo", old_seed.unwrap_or(seed))
-                } else {
-                    (source, "upgrade", seed)
-                }
+                existing_base(source, &meta, seed)?
             } else {
                 if let Some(reason) = crate::iso_source::styles_refusal(&source, &meta, true) {
                     return Err(reason.into());
@@ -190,6 +200,93 @@ fn prepare_base(input: &str, output: &str) -> Result<(Vec<u8>, &'static str, u64
             ))
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortableOptions {
+    pub models: PathBuf,
+    pub profile: String,
+}
+
+// Share just the current profile across the desktop queue. Replacing a
+// weight or the manifest makes the next use re-run full model verification.
+struct LoadedProfile {
+    options: PortableOptions,
+    files: Vec<(PathBuf, SystemTime)>,
+    backend: Arc<PortableTexture>,
+}
+
+impl PortableOptions {
+    /// File checks only. Planning a photo must not load ONNX sessions.
+    pub(crate) fn probe(&self) -> Result<Vec<(PathBuf, SystemTime)>, String> {
+        use crate::portable_models::{
+            read_manifest, resolve_safe_relative, CORE_STYLES_ROLES, MANIFEST_FILE_NAME,
+        };
+        if self.models.as_os_str().is_empty() {
+            return Err(
+                "Select a Portable folder containing models.json or set XDREMUX_MODELS_DIR".into(),
+            );
+        }
+        let manifest = read_manifest(&self.models)?;
+        let roles = manifest
+            .profiles
+            .get(&self.profile)
+            .ok_or_else(|| format!("Profile '{}' not found in models.json", self.profile))?
+            .named_roles();
+        let mut files = Vec::new();
+        let mut record = |path: PathBuf| -> Result<(), String> {
+            let modified = path
+                .metadata()
+                .and_then(|m| m.modified())
+                .map_err(|e| format!("Portable file {}: {e}", path.display()))?;
+            files.push((path, modified));
+            Ok(())
+        };
+        record(self.models.join(MANIFEST_FILE_NAME))?;
+        for role in CORE_STYLES_ROLES {
+            if !roles.iter().any(|(name, _)| name == role) {
+                return Err(format!("missing Portable texture role {role}"));
+            }
+        }
+        for (role, spec) in roles {
+            if spec.is_research_only() {
+                return Err(format!("Portable model '{role}' is marked research-only"));
+            }
+            record(resolve_safe_relative(&self.models, &spec.path)?)?;
+            if let Some(decoder) = &spec.decoder_path {
+                record(resolve_safe_relative(&self.models, decoder)?)?;
+            }
+        }
+        record(PortableRuntime::new().library_path()?.to_owned())?;
+        Ok(files)
+    }
+
+    pub(crate) fn load(&self) -> Result<Arc<PortableTexture>, String> {
+        static CURRENT: Mutex<Option<LoadedProfile>> = Mutex::new(None);
+        let files = self.probe()?;
+        let mut current = CURRENT
+            .lock()
+            .map_err(|_| "Portable session lock poisoned")?;
+        if let Some(loaded) = current.as_ref() {
+            if loaded.options == *self && loaded.files == files {
+                return Ok(Arc::clone(&loaded.backend));
+            }
+        }
+        *current = None;
+        let backend = Arc::new(PortableTexture::load(&self.models, &self.profile)?);
+        *current = Some(LoadedProfile {
+            options: self.clone(),
+            files,
+            backend: Arc::clone(&backend),
+        });
+        Ok(backend)
+    }
+}
+
+pub(crate) struct RenderedTexture {
+    pub bytes: Vec<u8>,
+    pub keys: Vec<String>,
+    pub report: Value,
 }
 
 /// An opt-in converter. Reuse it for consecutive stills to retain model sessions.
@@ -342,14 +439,41 @@ impl PortableTexture {
         if path.exists() {
             return Err(format!("output already exists: {output}"));
         }
-        let mut stages = serde_json::Map::new();
         let t = Instant::now();
-        let (mut base, mode, seed) = prepare_base(input, output)?;
+        let (base, mode, seed) = prepare_base(input, output)?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create output parent {}: {e}", parent.display()))?;
         }
-        stages.insert("prepareBase".into(), json!(t.elapsed().as_millis()));
+        let prepare_ms = t.elapsed().as_millis();
+        let RenderedTexture {
+            bytes, mut report, ..
+        } = self.render(base, mode, seed, native_readback, 0)?;
+        let t = Instant::now();
+        let mut publication = live_photo_publish::Publication::new(false);
+        publication.stage_file(path, &bytes)?;
+        publication
+            .finish("still", || live_photo_publish::compare_file(path, &bytes))
+            .map_err(|e| e.to_string())?;
+        report["input"] = json!(input);
+        report["output"] = json!(output);
+        report["stagesMs"]["prepareBase"] = json!(prepare_ms);
+        report["stagesMs"]["publish"] = json!(t.elapsed().as_millis());
+        report["totalMs"] = json!(start.elapsed().as_millis());
+        Ok(report)
+    }
+
+    /// Render in memory. The caller owns cancellation and publication of the final file.
+    pub(crate) fn render(
+        &self,
+        mut base: Vec<u8>,
+        mode: &str,
+        seed: u64,
+        native_readback: bool,
+        handle: u32,
+    ) -> Result<RenderedTexture, String> {
+        crate::progress::check_cancelled_for(handle)?;
+        let mut stages = serde_json::Map::new();
         let t = Instant::now();
         crate::verify_photographic_styles_strict(&base, 2)?;
         let meta = isobmff::parse_source_meta(&base)?;
@@ -359,8 +483,10 @@ impl PortableTexture {
         let t = Instant::now();
         let image = Raster::decode(&base, &meta)?;
         stages.insert("rasterDecode".into(), json!(t.elapsed().as_millis()));
+        crate::progress::check_cancelled_for(handle)?;
         let before_infer = Instant::now();
         let (detected, faces, masks) = self.infer(&image)?;
+        crate::progress::check_cancelled_for(handle)?;
         let infer_ms = before_infer.elapsed().as_millis();
         stages.insert("infer".into(), json!(infer_ms));
         let t = Instant::now();
@@ -419,6 +545,7 @@ impl PortableTexture {
             keys.push(key);
         }
         let (bw, bh) = batch_extent.unwrap_or((w, h));
+        crate::progress::check_cancelled_for(handle)?;
         let encoded_all = EncodedMask::from_l8_batch(&batch_items, bw, bh)?;
         stages.insert("encodeMasks".into(), json!(t.elapsed().as_millis()));
         let mut encoded_all = encoded_all.into_iter();
@@ -433,6 +560,7 @@ impl PortableTexture {
             instances.push(m);
         }
         let t = Instant::now();
+        crate::progress::check_cancelled_for(handle)?;
         let plist = apple_texture::texture_plist_bytes(seed, people)?;
         if mode == "first" {
             let mut flags = crate::styles_native::SemanticFlags::default();
@@ -443,6 +571,7 @@ impl PortableTexture {
         let bytes = texture_styles::assemble_encoded_masks(&base, &plist, parts, instances)?;
         stages.insert("assemble".into(), json!(t.elapsed().as_millis()));
         let t = Instant::now();
+        crate::progress::check_cancelled_for(handle)?;
         texture_styles::verify_assembled_texture_heif(
             &base,
             &bytes,
@@ -453,21 +582,19 @@ impl PortableTexture {
         crate::iso_validate::validate_gain_map_graph(&bytes)?;
         crate::verify_photographic_styles_strict(&bytes, 3)?;
         stages.insert("verify".into(), json!(t.elapsed().as_millis()));
-        let t = Instant::now();
-        let mut publication = live_photo_publish::Publication::new(false);
-        publication.stage_file(path, &bytes)?;
-        publication
-            .finish("still", || live_photo_publish::compare_file(path, &bytes))
-            .map_err(|e| e.to_string())?;
-        stages.insert("publish".into(), json!(t.elapsed().as_millis()));
-        Ok(json!({
-            "input":input, "output":output, "mode":mode, "orientation":orientation,
-            "inferenceMs":infer_ms, "totalMs":start.elapsed().as_millis(),
+        let report = json!({
+            "mode":mode, "orientation":orientation,
+            "inferenceMs":infer_ms,
             "stagesMs":stages,
             "detected":detected, "people":report, "coverage256":coverage,
             "segmentationOnly": faces.iter().filter(|face|!face.reliable).count(),
             "preservedHair":preserved_hair, "nativeReadback":native_readback
-        }))
+        });
+        Ok(RenderedTexture {
+            bytes,
+            keys,
+            report,
+        })
     }
 }
 

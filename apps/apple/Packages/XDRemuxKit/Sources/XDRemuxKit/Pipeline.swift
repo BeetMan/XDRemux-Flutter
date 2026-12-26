@@ -19,6 +19,7 @@ public struct PipelineReport: Decodable, Equatable, Sendable {
     public var verified: [String]?
     public var styles3Applied: Bool?
     public var styles3Inference: String?
+    public var styles3Mode: String?
     public var styles3PeopleCount: Int?
     public var styles3InstanceKeys: [String]?
     public var grainSeed: UInt64?
@@ -181,7 +182,8 @@ extension XDRemuxEngine: PipelineBackend {
                                errorMessage: r.errorMessage,
                                outcome: ConversionOutcome(success: r.success, mode: r.mode, family: r.family,
                                                           edrScale: r.edrScale ?? 0, gainMapMax: r.gainMapMax ?? 0,
-                                                          errorMessage: r.errorMessage),
+                                                          errorMessage: r.errorMessage, styles3Inference: r.styles3Inference,
+                                                          styles3Mode: r.styles3Mode),
                                outputValid: r.outputValid, styles3Applied: r.styles3Applied ?? false)
     }
 }

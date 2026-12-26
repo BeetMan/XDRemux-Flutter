@@ -314,6 +314,7 @@ Future<Map<String, dynamic>> _planOutputOnBackground(
     ),
     applePhotographicStyles: layers.styles,
     applePhotographicStyles3: layers.styles3,
+    styles3Options: layers.styles3Options,
     applePortrait: layers.portrait,
   ),
   label: 'photo-admission-plan',
@@ -1306,6 +1307,32 @@ class HomePageState extends State<HomePage>
         resolution.appleLivePhotoMode == AppleLivePhotoMode.googleHeic &&
         issue.kind == PhotoAdmissionIssueKind.requestUnsupported) {
       issue = null;
+    }
+    final effective = resolution.effectiveConfig;
+    if (effective.applePhotographicStyles3 &&
+        effective.styles3Options.backend != Styles3Backend.auto &&
+        issue?.kind != PhotoAdmissionIssueKind.unusableSource) {
+      if (item.huaweiHdr || item.huaweiPortrait?['safeToTransform'] == true) {
+        issue = PhotoAdmissionIssue(
+          PhotoAdmissionIssueKind.requestUnsupported,
+          t(
+            '华为专用写入仅支持自动推理，请将摄影风格 3 改为自动。',
+            'Use Auto for Styles 3 on Huawei-specific exports.',
+          ),
+        );
+      } else if (effective.styles3Options.portable &&
+          (resolution.preservesAppleLivePhoto ||
+              (resolution.hasMotionPhoto &&
+                  resolution.effectiveMotionPhotoMode ==
+                      MotionPhotoMode.livePhotoPair))) {
+        issue = PhotoAdmissionIssue(
+          PhotoAdmissionIssueKind.requestUnsupported,
+          t(
+            'Portable 仅处理静帧。请选择仅静帧或将摄影风格 3 改为自动。',
+            'Portable processes stills only. Select still only or set Styles 3 to Auto.',
+          ),
+        );
+      }
     }
     if (issue == null && portraitReason != null) {
       issue = PhotoAdmissionIssue(
@@ -2809,35 +2836,13 @@ class HomePageState extends State<HomePage>
         runConfig.outputContainer == OutputContainer.jpeg ||
         (item.hasAppleLivePair && exportsGoogleMotionPhoto);
 
-    var requested = RequestedLayers.of(runConfig);
-    if (item.hasAppleLivePair &&
-        !exportsGoogleMotionPhoto &&
-        item.hdrKind == 'iso' &&
-        runConfig.outputContainer == OutputContainer.heic) {
-      // Mirrors the execution-time degradation: unchanged original layers are
-      // exported as-is, so verification must not demand them again.
-      if (item.sourceStyles >= (requested.styles3 ? 3 : 2)) {
-        requested = RequestedLayers(
-          styles: false,
-          styles3: false,
-          portrait: requested.portrait && !item.sourcePortrait,
-          outputMode: requested.outputMode,
-          outputContainer: requested.outputContainer,
-          oppoCompat: requested.oppoCompat,
-          oppoCameraTail: requested.oppoCameraTail,
-        );
-      } else if (item.sourcePortrait) {
-        requested = RequestedLayers(
-          styles: requested.styles,
-          styles3: requested.styles3,
-          portrait: false,
-          outputMode: requested.outputMode,
-          outputContainer: requested.outputContainer,
-          oppoCompat: requested.oppoCompat,
-          oppoCameraTail: requested.oppoCameraTail,
-        );
-      }
-    }
+    final requested = degradeRequestedLayersForSource(
+      RequestedLayers.of(runConfig),
+      hasAppleLivePair: item.hasAppleLivePair && !exportsGoogleMotionPhoto,
+      hdrKind: item.hdrKind,
+      sourceStyles: item.sourceStyles,
+      sourcePortrait: item.sourcePortrait,
+    );
 
     if (exportsGoogleMotionPhoto) {
       final occupied = File(outputPath).existsSync();
@@ -3629,7 +3634,8 @@ class HomePageState extends State<HomePage>
         runConfig.outputContainer == OutputContainer.heic) {
       // Export the original layers unchanged unless the user asks for an
       // upgrade. Verification still checks all requested layers.
-      if (item.sourceStyles >= (requested.styles3 ? 3 : 2)) {
+      if (!requested.portableRedo &&
+          item.sourceStyles >= (requested.styles3 ? 3 : 2)) {
         runConfig.applePhotographicStyles = false;
         runConfig.applePhotographicStyles3 = false;
       }
@@ -4024,6 +4030,7 @@ class HomePageState extends State<HomePage>
           applePhotographicStyles3: isJpegContainer
               ? false
               : runConfig.applePhotographicStyles3,
+          styles3Options: runConfig.styles3Options,
           hevcEncoder: HardwareEncodeService.coreEncoderName(
             hardware: runConfig.hardwareEncode,
           ),
@@ -7161,6 +7168,18 @@ class HomePageState extends State<HomePage>
     if (!mounted || generation != _photoDetailsGeneration) return;
     if (!_photoPlanRefreshInProgress) return;
     try {
+      final item = _queueItemById(itemId);
+      // The user may have installed a missing model at the same path.
+      if (item != null && item.admissionIssue != null) {
+        final config = PhotoSettingsResolver.resolveForItem(
+          _config,
+          item,
+        ).effectiveConfig;
+        if (config.applePhotographicStyles3 && config.styles3Options.portable) {
+          await _assessItemAdmission(item, force: true);
+          if (!mounted || generation != _photoDetailsGeneration) return;
+        }
+      }
       // Pairwise checks against other inputs make a large queue expensive.
       // Avoid worker startup for the small queues used by single-photo edits.
       final PhotoQueuePlanSnapshot snapshot;
@@ -7427,6 +7446,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.oppoCameraTail = _cfg.oppoCameraTail;
     widget.config.applePhotographicStyles = _cfg.applePhotographicStyles;
     widget.config.applePhotographicStyles3 = _cfg.applePhotographicStyles3;
+    widget.config.styles3Options = _cfg.styles3Options;
     widget.config.applePortrait = _cfg.applePortrait;
     widget.config.gainMap444 = _cfg.gainMap444;
     widget.config.skipExisting = _cfg.skipExisting;
@@ -7751,6 +7771,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       jpegQuality: _cfg.jpegQuality,
                       applePhotographicStyles: _cfg.applePhotographicStyles,
                       applePhotographicStyles3: _cfg.applePhotographicStyles3,
+                      styles3Options: _cfg.styles3Options,
+                      onStyles3OptionsChanged: (value) {
+                        setState(() => _cfg.styles3Options = value);
+                        _emit();
+                      },
                       applePortrait: _cfg.applePortrait,
                       gainMap444: _cfg.gainMap444,
                       showQuality:
@@ -7776,7 +7801,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         _updateAppleEditing(value);
                       },
                       onStyles3Changed: (value) {
-                        _cfg.applePhotographicStyles3 = value;
+                        setState(() => _cfg.applePhotographicStyles3 = value);
                         _updateAppleEditing(value);
                       },
                       onPortraitChanged: (value) {

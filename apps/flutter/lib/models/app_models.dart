@@ -6,6 +6,9 @@ import 'dart:io';
 import '../l10n/l10n.dart';
 import 'oppo_tail_details.dart';
 import 'xiaomi_private_details.dart';
+import 'styles3_options.dart';
+
+export 'styles3_options.dart';
 
 // ---------------------------------------------------------------------------
 // Enums (mirror Swift Family / OppoCompatibility / InputProcessingBranch)
@@ -805,6 +808,7 @@ class ConversionConfig {
   /// carries a Standard `texture_styles` item so Photos offers the
   /// texture/grain editing controls on it.
   bool applePhotographicStyles3;
+  Styles3Options styles3Options;
   bool skipExisting;
   int maxConcurrentJobs;
   String fileNameSuffix;
@@ -882,6 +886,7 @@ class ConversionConfig {
     this.applePortrait = false,
     this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
+    this.styles3Options = const Styles3Options(),
     this.skipExisting = true,
     this.maxConcurrentJobs = 4,
     this.fileNameSuffix = '_iso',
@@ -908,6 +913,7 @@ class ConversionConfig {
     'applePortrait': applePortrait,
     'gainMap444': gainMap444,
     'applePhotographicStyles3': applePhotographicStyles3,
+    ...styles3Options.toJson(),
     'skipExisting': skipExisting,
     'maxConcurrentJobs': maxConcurrentJobs,
     'fileNameSuffix': fileNameSuffix,
@@ -961,6 +967,7 @@ class ConversionConfig {
       gainMap444: json['gainMap444'] as bool? ?? false,
       applePhotographicStyles3:
           json['applePhotographicStyles3'] as bool? ?? false,
+      styles3Options: Styles3Options.fromJson(json),
       skipExisting: json['skipExisting'] as bool? ?? true,
       maxConcurrentJobs: json['maxConcurrentJobs'] as int? ?? 4,
       fileNameSuffix: json['fileNameSuffix'] as String? ?? '_iso',
@@ -994,6 +1001,7 @@ class ConversionConfig {
     applePortrait: applePortrait,
     gainMap444: gainMap444,
     applePhotographicStyles3: applePhotographicStyles3,
+    styles3Options: styles3Options,
     skipExisting: skipExisting,
     maxConcurrentJobs: maxConcurrentJobs,
     fileNameSuffix: fileNameSuffix,
@@ -1084,6 +1092,7 @@ class PhotoOptions {
   final int jpegQuality;
   final bool applePhotographicStyles;
   final bool applePhotographicStyles3;
+  final Styles3Options styles3Options;
   final bool applePortrait;
   final bool? gainMap444;
 
@@ -1092,6 +1101,7 @@ class PhotoOptions {
     this.jpegQuality = 95,
     this.applePhotographicStyles = false,
     this.applePhotographicStyles3 = false,
+    this.styles3Options = const Styles3Options(),
     this.applePortrait = false,
     this.gainMap444,
   });
@@ -1101,6 +1111,7 @@ class PhotoOptions {
     jpegQuality: config.jpegQuality.clamp(50, 100).toInt(),
     applePhotographicStyles: config.applePhotographicStyles,
     applePhotographicStyles3: config.applePhotographicStyles3,
+    styles3Options: config.styles3Options,
     applePortrait: config.applePortrait,
     gainMap444: config.gainMap444,
   );
@@ -1110,6 +1121,7 @@ class PhotoOptions {
     int? jpegQuality,
     bool? applePhotographicStyles,
     bool? applePhotographicStyles3,
+    Styles3Options? styles3Options,
     bool? applePortrait,
     bool? gainMap444,
   }) => PhotoOptions(
@@ -1119,6 +1131,7 @@ class PhotoOptions {
         applePhotographicStyles ?? this.applePhotographicStyles,
     applePhotographicStyles3:
         applePhotographicStyles3 ?? this.applePhotographicStyles3,
+    styles3Options: styles3Options ?? this.styles3Options,
     applePortrait: applePortrait ?? this.applePortrait,
     gainMap444: gainMap444 ?? this.gainMap444,
   );
@@ -1131,6 +1144,7 @@ class PhotoOptions {
     config.jpegQuality = jpegQuality.clamp(50, 100).toInt();
     config.applePhotographicStyles = applePhotographicStyles;
     config.applePhotographicStyles3 = applePhotographicStyles3;
+    config.styles3Options = styles3Options;
     config.applePortrait = applePortrait;
     final gainMap = gainMap444;
     if (gainMap != null) config.gainMap444 = gainMap;
@@ -1141,6 +1155,7 @@ class PhotoOptions {
     'jpegQuality': jpegQuality,
     'applePhotographicStyles': applePhotographicStyles,
     'applePhotographicStyles3': applePhotographicStyles3,
+    ...styles3Options.toJson(),
     'applePortrait': applePortrait,
     if (gainMap444 != null) 'gainMap444': gainMap444,
   };
@@ -1163,6 +1178,7 @@ class PhotoOptions {
           .toInt(),
       applePhotographicStyles: json['applePhotographicStyles'] == true,
       applePhotographicStyles3: json['applePhotographicStyles3'] == true,
+      styles3Options: Styles3Options.fromJson(json),
       applePortrait: json['applePortrait'] == true,
       gainMap444: json.containsKey('gainMap444')
           ? json['gainMap444'] == true
@@ -1177,6 +1193,7 @@ class PhotoOptions {
       other.jpegQuality == jpegQuality &&
       other.applePhotographicStyles == applePhotographicStyles &&
       other.applePhotographicStyles3 == applePhotographicStyles3 &&
+      other.styles3Options == styles3Options &&
       other.applePortrait == applePortrait &&
       other.gainMap444 == gainMap444;
 
@@ -1187,6 +1204,7 @@ class PhotoOptions {
     applePhotographicStyles,
     applePhotographicStyles3,
     applePortrait,
+    styles3Options,
     gainMap444,
   );
 }

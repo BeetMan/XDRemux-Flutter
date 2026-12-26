@@ -62,7 +62,7 @@ post_install do |installer|
   ffisyms = %w[
     _xdremux_assemble_tiles _xdremux_classify _xdremux_convert
     _xdremux_convert_with_progress _xdremux_convert_pipeline _xdremux_diagnose_portrait
-    _xdremux_plan_output _xdremux_verify_hdr_jpeg_output
+    _xdremux_plan_output _xdremux_models_report _xdremux_verify_hdr_jpeg_output
     _xdremux_extract_thumbnail _xdremux_free_classification_result
     _xdremux_free_prepared _xdremux_free_result _xdremux_free_string
     _xdremux_free_thumbnail _xdremux_inspect _xdremux_prepare_tiles

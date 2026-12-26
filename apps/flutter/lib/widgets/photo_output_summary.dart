@@ -97,6 +97,9 @@ String photoOutputSummaryText(
   if (!singleGoogleFile && allowsAppleEditing) {
     if (styles3) {
       parts.add(t('摄影风格 3', 'Photographic Styles 3'));
+      if (!actualResult && resolution.editConfig.styles3Options.portable) {
+        parts.add('Portable');
+      }
     } else if (styles2) {
       parts.add(t('摄影风格 2', 'Photographic Styles 2'));
     }

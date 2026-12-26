@@ -22,6 +22,7 @@ class ConversionRequest {
   final bool applePortrait;
   final bool gainMap444;
   final bool applePhotographicStyles3;
+  final Styles3Options styles3Options;
   final AppleWatermarkPolicy appleWatermarkPolicy;
   final String? hevcEncoder;
   final int progressHandle;
@@ -40,6 +41,7 @@ class ConversionRequest {
     this.applePortrait = false,
     this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
+    this.styles3Options = const Styles3Options(),
     this.appleWatermarkPolicy = AppleWatermarkPolicy.preserve,
     this.hevcEncoder,
     this.progressHandle = 0,
@@ -250,6 +252,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
               gainMap444: gainMap444,
               applePhotographicStyles3:
                   isJpeg ? false : request.applePhotographicStyles3,
+              styles3Options: request.styles3Options,
               applePortrait: isJpeg ? false : request.applePortrait,
               hevcEncoder: request.hevcEncoder,
               progressHandle: request.progressHandle,

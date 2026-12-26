@@ -97,6 +97,27 @@ struct ConversionOptions: ParsableArguments {
     @Flag(name: .long, help: "Photographic Styles 3 texture/grain (apple mode; implies --styles).")
     var styles3 = false
 
+    enum Backend: String, ExpressibleByArgument, CaseIterable { case auto, apple, standard, portable }
+
+    @Option(name: .long, help: "Styles 3 still inference: auto, apple, standard or portable.")
+    var inferenceBackend: Backend = .auto
+
+    @Option(name: .long, help: "Local Portable folder containing models.json (defaults to XDREMUX_MODELS_DIR).",
+            completion: .directory)
+    var modelsDir: String?
+
+    @Option(name: .long, help: "Portable profile in models.json (default: standard).")
+    var modelProfile: String?
+
+    func validate() throws {
+        if inferenceBackend != .auto && (!styles3 || mode != .apple) {
+            throw ValidationError("--inference-backend requires --mode apple --styles3")
+        }
+        if (modelsDir != nil || modelProfile != nil) && inferenceBackend != .portable {
+            throw ValidationError("--models-dir and --model-profile require --inference-backend portable")
+        }
+    }
+
     @Flag(name: .long, help: "Apple Portrait data (apple mode).")
     var portrait = false
 
@@ -119,6 +140,9 @@ struct ConversionOptions: ParsableArguments {
         c.oppoCameraTail = cameraTail
         c.applePhotographicStyles = styles || styles3
         c.applePhotographicStyles3 = styles3
+        c.inferenceBackend = inferenceBackend.rawValue
+        c.modelsDir = modelsDir
+        c.modelProfile = modelProfile
         c.applePortrait = portrait
         c.family = family
         c.fileNameSuffix = suffix
@@ -188,6 +212,8 @@ struct Convert: AsyncParsableCommand {
                     emitJSON(["input": input.path, "output": product.outputURL.path, "success": true,
                               "mode": product.outcome.mode as Any, "family": product.outcome.family as Any,
                               "edrScale": product.outcome.edrScale, "gainMapMax": product.outcome.gainMapMax,
+                              "styles3Inference": product.outcome.styles3Inference as Any,
+                              "styles3Mode": product.outcome.styles3Mode as Any,
                               "outputMode": config.outputMode.rawValue])
                 } else {
                     print("\(label) → \(product.outputURL.path)")

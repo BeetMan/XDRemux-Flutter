@@ -577,6 +577,9 @@ class XdRemuxService {
   static const _keyOppoCameraTail = 'oppoCameraTail';
   static const _keyApplePhotographicStyles = 'applePhotographicStyles';
   static const _keyApplePhotographicStyles3 = 'applePhotographicStyles3';
+  static const _keyStyles3Backend = 'inferenceBackend';
+  static const _keyModelsDir = 'modelsDir';
+  static const _keyModelProfile = 'modelProfile';
   static const _keyApplePortrait = 'applePortrait';
   static const _keyGainMap444 = 'gainMap444';
   static const _keySkipExisting = 'skipExisting';
@@ -622,6 +625,11 @@ class XdRemuxService {
           prefs.getBool(_keyApplePhotographicStyles) ?? false,
       applePhotographicStyles3:
           prefs.getBool(_keyApplePhotographicStyles3) ?? false,
+      styles3Options: Styles3Options.fromJson({
+        _keyStyles3Backend: prefs.getString(_keyStyles3Backend),
+        _keyModelsDir: prefs.getString(_keyModelsDir),
+        _keyModelProfile: prefs.getString(_keyModelProfile),
+      }),
       applePortrait: prefs.getBool(_keyApplePortrait) ?? false,
       gainMap444: prefs.getBool(_keyGainMap444) ?? false,
       skipExisting: prefs.getBool(_keySkipExisting) ?? true,
@@ -666,6 +674,12 @@ class XdRemuxService {
       config.applePhotographicStyles3,
     );
     await prefs.setBool(_keyApplePortrait, config.applePortrait);
+    await prefs.setString(
+      _keyStyles3Backend,
+      config.styles3Options.backend.name,
+    );
+    await prefs.setString(_keyModelsDir, config.styles3Options.modelsDir);
+    await prefs.setString(_keyModelProfile, config.styles3Options.modelProfile);
     await prefs.setBool(_keyGainMap444, config.gainMap444);
     await prefs.setBool(_keySkipExisting, config.skipExisting);
     await prefs.setInt(_keyMaxConcurrentJobs, config.maxConcurrentJobs);
