@@ -10,10 +10,58 @@ import 'package:xdremux/ui/material/coloros_shaders.dart';
 import 'package:xdremux/ui/material/frosted_surface.dart';
 import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_floating_bar.dart';
+import 'package:xdremux/ui/primitives/coloros_floating_menu.dart';
 import 'package:xdremux/ui/theme/coloros_theme.dart';
 import 'package:xdremux/widgets/photo_library.dart';
 
 void main() {
+  testWidgets('compact and anchored menus respect the current queue lock', (
+    tester,
+  ) async {
+    for (final floating in [true, false]) {
+      var locked = true;
+      final selected = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ColorOsOverflowButton<String>(
+              tooltip: 'Actions',
+              floating: floating,
+              itemBuilder: () => [
+                ColorOsMenuItem(
+                  'remove',
+                  Icons.delete_outline,
+                  'Remove',
+                  enabled: !locked,
+                ),
+              ],
+              onSelected: selected.add,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byTooltip('Actions'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(FrostedSurface),
+        floating ? findsOneWidget : findsNothing,
+      );
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(selected, isEmpty);
+      expect(find.text('Remove'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      locked = false;
+      await tester.tap(find.byTooltip('Actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(selected, ['remove']);
+      expect(find.text('Remove'), findsNothing);
+    }
+  });
+
   testWidgets('the packaged rim and shadow draw in both themes', (
     tester,
   ) async {

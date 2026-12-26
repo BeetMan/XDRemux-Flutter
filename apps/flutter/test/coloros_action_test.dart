@@ -11,6 +11,51 @@ import 'package:xdremux/ui/theme/coloros_theme.dart';
 import 'package:xdremux/widgets/photo_conversion_options.dart';
 
 void main() {
+  testWidgets('four result actions form two pairs and stack at large text', (
+    tester,
+  ) async {
+    final pressed = <String>[];
+    const labels = ['Open', 'Share', 'Save', 'More'];
+    Future<void> draw(double scale) => tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+          child: Center(
+            child: SizedBox(
+              width: 360,
+              child: ColorOsButtonGroup(
+                children: [
+                  for (final name in labels)
+                    ColorOsButton(
+                      label: name,
+                      icon: Icons.image,
+                      onPressed: () => pressed.add(name),
+                      tone: ColorOsButtonTone.secondary,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    Rect rect(String name) =>
+        tester.getRect(find.widgetWithText(ColorOsButton, name));
+    await draw(1);
+    expect(rect('Open').top, rect('Share').top);
+    expect(rect('More').top, rect('Save').top);
+    expect(rect('More').left, rect('Share').left);
+    expect(rect('Save').top - rect('Open').bottom, 8);
+    await draw(2);
+    for (final name in labels) {
+      expect(rect(name).width, 360);
+      await tester.tap(find.text(name));
+      await tester.pumpAndSettle();
+    }
+    expect(pressed, labels);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'watermark policy stays selectable at 320 dp and double text size',
     (tester) async {

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/ui/material/frosted_surface.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/models/app_models.dart';
@@ -380,7 +382,12 @@ void main() {
       );
       await tester.tap(find.byTooltip('更多'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('复制全部信息'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FrostedSurface),
+          matching: find.text('复制全部信息'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(copied, contains(item.inputPath));
       expect(copied, contains(item.outputPath));
@@ -419,7 +426,17 @@ void main() {
     host.notify();
     await tester.pumpAndSettle();
     expect(find.text('上次转换失败'), findsNothing);
-    expect(find.text('保存').hitTestable(), findsOneWidget);
+    final save = find.widgetWithText(ColorOsButton, '保存');
+    expect(save.hitTestable(), findsOneWidget);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(host.savedIds, [item.id]);
+    final more = find.widgetWithText(ColorOsButton, '更多');
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(host.outputActionIds, [item.id]);
     expect(
       tester.getTopLeft(find.text('成品')).dy,
       lessThan(tester.getTopLeft(find.text('实际结果')).dy),

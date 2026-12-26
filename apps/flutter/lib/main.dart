@@ -963,48 +963,51 @@ class HomePageState extends State<HomePage>
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          icon: const Icon(Icons.battery_saver),
-          title: Text(
-            t(
-              '后台转换需要关闭电池限制',
-              'Background conversion needs battery optimization off',
-            ),
+        useSafeArea: false,
+        builder: (ctx) => ColorOsDialog(
+          icon: Icon(
+            Icons.battery_saver,
+            color: Theme.of(ctx).colorScheme.primary,
           ),
+          title: t('后台转换', 'Background conversion'),
           content: Text(
             t(
-              '切换到后台时，系统会冻结应用以省电，导致转换暂停。\n\n'
-                  '需要完成两步设置：\n'
-                  '1. 允许"忽略电池优化"（系统对话框）\n'
-                  '2. 在"耗电行为控制"中设为"允许后台运行"（OPPO/一加/realme）',
-              'When the app goes to the background, the system may freeze it to save power, pausing conversion.\n\n'
-                  'Two steps are required:\n'
-                  '1. Allow "Ignore battery optimizations" (system dialog)\n'
-                  '2. Set "Allow background activity" under "Power consumption behavior" (OPPO/OnePlus/realme)',
+              '切到后台时，系统可能暂停转换。可在系统提示中允许 XDRemux 忽略电池优化。\n\n'
+                  'OPPO、一加和 realme 手机还可在「耗电行为控制」中选择「允许后台运行」。',
+              'Android may pause conversion in the background. Allow XDRemux to ignore battery optimizations when prompted.\n\n'
+                  'On OPPO, OnePlus and realme phones, you can also allow background activity under Power behavior.',
             ),
+            textAlign: TextAlign.start,
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(t('暂不', 'Not now')),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _batteryChannel.invokeMethod<bool>('openOemBatterySettings');
-              },
-              child: Text(t('耗电行为控制', 'Power behavior')),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _batteryChannel.invokeMethod<bool>(
-                  'requestIgnoreBatteryOptimizations',
-                );
-              },
-              child: Text(t('忽略电池优化', 'Ignore battery optimizations')),
-            ),
-          ],
+          actions: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ColorOsButton(
+                label: t('忽略电池优化', 'Ignore battery optimizations'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _batteryChannel.invokeMethod<bool>(
+                    'requestIgnoreBatteryOptimizations',
+                  );
+                },
+              ),
+              const SizedBox(height: 10),
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
+                label: t('耗电行为控制', 'Power behavior'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _batteryChannel.invokeMethod<bool>('openOemBatterySettings');
+                },
+              ),
+              const SizedBox(height: 10),
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
+                label: t('暂不', 'Not now'),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ],
+          ),
         ),
       );
     } catch (e) {
@@ -6132,9 +6135,9 @@ class HomePageState extends State<HomePage>
   }
 
   Widget _buildQueueOverflowMenu() {
-    return PopupMenuButton<_QueueMenuAction>(
+    return ColorOsOverflowButton<_QueueMenuAction>(
+      floating: _compactLayout,
       tooltip: t('更多操作', 'More actions'),
-      icon: const Icon(Icons.more_vert),
       onSelected: (action) {
         switch (action) {
           case _QueueMenuAction.roundTrip:
@@ -6157,34 +6160,19 @@ class HomePageState extends State<HomePage>
             _clearQueue();
         }
       },
-      itemBuilder: (context) {
-        PopupMenuItem<_QueueMenuAction> command(
-          _QueueMenuAction action,
-          IconData icon,
-          String label, {
-          bool enabled = true,
-        }) => PopupMenuItem(
-          value: action,
-          enabled: enabled,
-          child: ListTile(
-            leading: Icon(icon),
-            title: Text(label),
-            enabled: enabled,
-            contentPadding: EdgeInsets.zero,
-          ),
-        );
+      itemBuilder: () {
         final editable = _canEditQueue;
         final completed = _convertedCount + _skippedCount > 0;
         final tools = !_showToolShortcuts;
         return [
           if (tools && _canRoundTrip && !_hasVerticalBar && !_showSidePalette)
-            command(
+            ColorOsMenuItem(
               _QueueMenuAction.roundTrip,
               Icons.auto_awesome_motion_outlined,
               t('一帧影像，动用两台手机', 'One photo, two phones'),
             ),
           if (tools && PlatformX.isDesktop)
-            command(
+            ColorOsMenuItem(
               _QueueMenuAction.organize,
               Icons.folder_copy_outlined,
               t('按拍摄模式整理', 'Organize by capture mode'),
@@ -6192,28 +6180,28 @@ class HomePageState extends State<HomePage>
           if (tools &&
               PlatformX.isDesktop &&
               _queue.any((item) => item.isSuccessful))
-            command(
+            ColorOsMenuItem(
               _QueueMenuAction.reveal,
               Icons.folder_open,
               t('打开输出目录', 'Open output directory'),
               enabled: !_isProcessing,
             ),
           if (Platform.isWindows)
-            command(
+            ColorOsMenuItem(
               _QueueMenuAction.minimizeToTray,
               Icons.minimize,
               t('最小化到托盘', 'Minimize to tray'),
             ),
           if (_queue.isNotEmpty) ...[
             if (_failedCount > 0)
-              command(
+              ColorOsMenuItem(
                 _QueueMenuAction.retryFailed,
                 Icons.refresh,
                 t('重试失败项', 'Retry failed'),
                 enabled: editable,
               ),
             if (completed) ...[
-              command(
+              ColorOsMenuItem(
                 _QueueMenuAction.reconvertAll,
                 Icons.replay,
                 t('全部重新转换', 'Re-convert all'),
@@ -6223,20 +6211,20 @@ class HomePageState extends State<HomePage>
                   !_useBottomBar &&
                   !_hasVerticalBar &&
                   !_showSidePalette)
-                command(
+                ColorOsMenuItem(
                   _QueueMenuAction.saveAllToGallery,
                   Icons.photo_library,
                   t('全部保存到相册', 'Save all to gallery'),
                   enabled: _canSaveAll,
                 ),
-              command(
+              ColorOsMenuItem(
                 _QueueMenuAction.clearCompleted,
                 Icons.checklist,
                 t('清除已完成', 'Clear completed'),
                 enabled: editable,
               ),
             ],
-            command(
+            ColorOsMenuItem(
               _QueueMenuAction.clearQueue,
               Icons.delete_outline,
               t('清空队列', 'Clear queue'),
@@ -8764,9 +8752,9 @@ class MobileQueueCard extends StatelessWidget {
             if (item.status != QueueItemStatus.running)
               SizedBox.square(
                 dimension: onDetails == null ? 48 : 40,
-                child: PopupMenuButton<_MobileQueueAction>(
+                child: ColorOsOverflowButton<_MobileQueueAction>(
                   tooltip: t('项目操作', 'Item actions'),
-                  icon: const Icon(Icons.more_vert),
+                  floating: true,
                   onSelected: (action) {
                     switch (action) {
                       case _MobileQueueAction.output:
@@ -8779,45 +8767,31 @@ class MobileQueueCard extends StatelessWidget {
                         onRemove();
                     }
                   },
-                  itemBuilder: (context) => [
+                  itemBuilder: () => [
                     if (onSendOriginal != null)
-                      PopupMenuItem(
-                        value: _MobileQueueAction.sendOriginal,
-                        child: ListTile(
-                          leading: const Icon(Icons.send),
-                          title: Text(t('局域网发送原文件', 'Send original over LAN')),
-                          contentPadding: EdgeInsets.zero,
-                        ),
+                      ColorOsMenuItem(
+                        _MobileQueueAction.sendOriginal,
+                        Icons.send,
+                        t('局域网发送原文件', 'Send original over LAN'),
                       ),
                     if (canUseOutputResult(item) && onOutputActions != null)
-                      PopupMenuItem(
-                        value: _MobileQueueAction.output,
-                        child: ListTile(
-                          leading: const Icon(Icons.output_outlined),
-                          title: Text(t('成品操作', 'Output actions')),
-                          contentPadding: EdgeInsets.zero,
-                        ),
+                      ColorOsMenuItem(
+                        _MobileQueueAction.output,
+                        Icons.output_outlined,
+                        t('成品操作', 'Output actions'),
                       ),
                     if (canRetry || item.isSuccessful || item.redoPending)
-                      PopupMenuItem(
-                        value: _MobileQueueAction.retry,
-                        child: ListTile(
-                          leading: const Icon(Icons.refresh),
-                          title: Text(
-                            item.isSuccessful || item.redoPending
-                                ? t('重新转换', 'Re-convert')
-                                : t('重新尝试', 'Retry'),
-                          ),
-                          contentPadding: EdgeInsets.zero,
-                        ),
+                      ColorOsMenuItem(
+                        _MobileQueueAction.retry,
+                        Icons.refresh,
+                        item.isSuccessful || item.redoPending
+                            ? t('重新转换', 'Re-convert')
+                            : t('重新尝试', 'Retry'),
                       ),
-                    PopupMenuItem(
-                      value: _MobileQueueAction.remove,
-                      child: ListTile(
-                        leading: const Icon(Icons.delete_outline),
-                        title: Text(t('移出队列', 'Remove from queue')),
-                        contentPadding: EdgeInsets.zero,
-                      ),
+                    ColorOsMenuItem(
+                      _MobileQueueAction.remove,
+                      Icons.delete_outline,
+                      t('移出队列', 'Remove from queue'),
                     ),
                   ],
                 ),

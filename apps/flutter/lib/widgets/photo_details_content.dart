@@ -5,8 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../ui/primitives/coloros_button.dart';
-import '../ui/primitives/coloros_chip.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../models/xiaomi_private_details.dart';
@@ -15,6 +13,9 @@ import '../services/hardware_encoder.dart';
 import '../services/output_export_service.dart';
 import '../services/photo_details_service.dart';
 import '../services/photo_execution.dart';
+import '../ui/primitives/coloros_button.dart';
+import '../ui/primitives/coloros_chip.dart';
+import '../ui/primitives/coloros_floating_menu.dart';
 import '../ui/primitives/coloros_group_card.dart';
 import '../ui/primitives/smooth_rounded_border.dart';
 import '../ui/theme/coloros_text.dart';
@@ -537,12 +538,12 @@ class PhotoDetailsContent extends StatelessWidget {
           bottom: isBottomSheet,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            child: ColorOsButtonGroup(
               children: [
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.copy, size: 16),
-                  label: Text(t('复制全部信息', 'Copy Details')),
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
+                  icon: Icons.copy,
+                  label: t('复制全部信息', 'Copy Details'),
                   onPressed: () {
                     Clipboard.setData(
                       ClipboardData(
@@ -560,10 +561,9 @@ class PhotoDetailsContent extends StatelessWidget {
                     );
                   },
                 ),
-                const SizedBox(width: 10),
-                FilledButton(
+                ColorOsButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  child: Text(t('关闭', 'Close')),
+                  label: t('关闭', 'Close'),
                 ),
               ],
             ),
@@ -854,12 +854,12 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
         icon: Icons.tune,
         title: t('转换选项', 'Conversion options'),
         action: item.hasCustomPhotoSettings
-            ? TextButton.icon(
+            ? ColorOsChip.action(
+                t('恢复默认', 'Restore defaults'),
+                icon: Icons.restart_alt,
                 onPressed: editingLocked
                     ? null
                     : () => widget.host.resetPhotoSettingsForItem(item.id),
-                icon: const Icon(Icons.restart_alt, size: 18),
-                label: Text(t('恢复默认', 'Restore defaults')),
               )
             : const SizedBox.shrink(),
         children: [
@@ -874,11 +874,12 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                       'This photo is complete. Expanding the editor marks it for redo only after the first actual change.',
                     ),
                   );
-                  final editButton = FilledButton.tonal(
+                  final editButton = ColorOsButton(
+                    tone: ColorOsButtonTone.secondary,
                     onPressed: widget.host.canEditQueue
                         ? () => setState(() => _editingCompleted = true)
                         : null,
-                    child: Text(t('重新设置', 'Edit settings')),
+                    label: t('重新设置', 'Edit settings'),
                   );
                   if (noticeConstraints.maxWidth < 420 ||
                       scaler.scale(16) > 24) {
@@ -1065,38 +1066,41 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          ColorOsButtonGroup(
             children: [
               if (canUseResult)
-                FilledButton.tonalIcon(
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
                   onPressed: () => widget.host.openOutputForItem(item),
-                  icon: const Icon(Icons.open_in_new, size: 18),
-                  label: Text(t('打开', 'Open')),
+                  icon: Icons.open_in_new,
+                  label: t('打开', 'Open'),
                 ),
               if (canUseResult && !Platform.isAndroid && !Platform.isIOS)
-                OutlinedButton.icon(
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
                   onPressed: () => widget.host.revealOutputForItem(item),
-                  icon: const Icon(Icons.folder_open, size: 18),
-                  label: Text(t('定位', 'Reveal')),
+                  icon: Icons.folder_open,
+                  label: t('定位', 'Reveal'),
                 ),
               if (canUseResult && FileActionService.canShareFiles)
-                OutlinedButton.icon(
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
                   onPressed: () => widget.host.shareOutputForItem(item),
-                  icon: const Icon(Icons.share, size: 18),
-                  label: Text(t('分享', 'Share')),
+                  icon: Icons.share,
+                  label: t('分享', 'Share'),
                 ),
               if (canSaveResult && widget.host.showsMobileGallerySave)
-                OutlinedButton.icon(
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
                   onPressed: () => widget.host.saveOutputForItem(item),
-                  icon: const Icon(Icons.photo_library_outlined, size: 18),
-                  label: Text(t('保存', 'Save')),
+                  icon: Icons.photo_library_outlined,
+                  label: t('保存', 'Save'),
                 ),
-              OutlinedButton.icon(
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
                 onPressed: () => widget.host.showOutputActionsForItem(item),
-                icon: const Icon(Icons.more_horiz, size: 18),
-                label: Text(t('更多', 'More')),
+                icon: Icons.more_horiz,
+                label: t('更多', 'More'),
               ),
             ],
           ),
@@ -1451,9 +1455,9 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       );
     }
 
-    final menu = PopupMenuButton<String>(
+    final menu = ColorOsOverflowButton<String>(
       tooltip: t('更多', 'More'),
-      icon: const Icon(Icons.more_vert),
+      floating: narrow,
       onSelected: (value) {
         if (value == 'copy') {
           if (!_canCopyDetails) return;
@@ -1475,33 +1479,24 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
           widget.host.removeQueueItem(item.id);
         }
       },
-      itemBuilder: (context) => [
-        PopupMenuItem(
-          value: 'copy',
+      itemBuilder: () => [
+        ColorOsMenuItem(
+          'copy',
+          Icons.copy,
+          t('复制全部信息', 'Copy details'),
           enabled: _canCopyDetails,
-          child: ListTile(
-            leading: const Icon(Icons.copy),
-            title: Text(t('复制全部信息', 'Copy details')),
-            contentPadding: EdgeInsets.zero,
-          ),
         ),
         if (widget.host.canSendOriginal)
-          PopupMenuItem(
-            value: 'sendOriginal',
-            child: ListTile(
-              leading: const Icon(Icons.send),
-              title: Text(t('局域网发送原文件', 'Send original over LAN')),
-              contentPadding: EdgeInsets.zero,
-            ),
+          ColorOsMenuItem(
+            'sendOriginal',
+            Icons.send,
+            t('局域网发送原文件', 'Send original over LAN'),
           ),
         if (widget.host.canEditQueue)
-          PopupMenuItem(
-            value: 'remove',
-            child: ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: Text(t('移出队列', 'Remove from queue')),
-              contentPadding: EdgeInsets.zero,
-            ),
+          ColorOsMenuItem(
+            'remove',
+            Icons.delete_outline,
+            t('移出队列', 'Remove from queue'),
           ),
       ],
     );

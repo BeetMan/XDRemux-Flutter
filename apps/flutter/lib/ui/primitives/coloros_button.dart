@@ -7,6 +7,38 @@ import 'smooth_rounded_border.dart';
 
 enum ColorOsButtonTone { primary, secondary, destructive }
 
+/// Evenly sized actions. A four-button result forms two pairs on a phone.
+class ColorOsButtonGroup extends StatelessWidget {
+  const ColorOsButtonGroup({super.key, required this.children});
+
+  final List<ColorOsButton> children;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    const gap = 8.0;
+    final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final capacity = ((width + gap) / (112 * scale + gap)).floor();
+        final rows = (children.length / capacity.clamp(1, children.length))
+            .ceil();
+        final columns = (children.length / rows).ceil();
+        final cellWidth = (width - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final button in children)
+              SizedBox(width: cellWidth, child: button),
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// ColorOS 48 dp action with a short press and a longer release.
 class ColorOsButton extends StatefulWidget {
   const ColorOsButton({

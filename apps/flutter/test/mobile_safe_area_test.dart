@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/ui/material/frosted_surface.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/primitives/coloros_floating_bar.dart';
 
@@ -375,8 +376,8 @@ void main() {
         );
         await tester.tap(find.text('Open details'));
         await tester.pumpAndSettle();
-        final close = find.widgetWithText(FilledButton, '关闭');
-        final copy = find.widgetWithText(OutlinedButton, '复制全部信息');
+        final close = find.widgetWithText(ColorOsButton, '关闭');
+        final copy = find.widgetWithText(ColorOsButton, '复制全部信息');
         for (final button in [close, copy]) {
           final rect = tester.getRect(button);
           expect(844 - rect.bottom, greaterThanOrEqualTo(bottomInset + 10));

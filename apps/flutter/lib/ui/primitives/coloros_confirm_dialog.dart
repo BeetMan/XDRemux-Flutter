@@ -9,8 +9,75 @@ import '../theme/coloros_theme.dart';
 import 'coloros_button.dart';
 import 'smooth_rounded_border.dart';
 
-/// A two-way decision. Use `showDialog(useSafeArea: false)` so the scrim
-/// also supplies the system bar appearance. The dialog insets its own content.
+/// The panel insets its own content. Use `showDialog(useSafeArea: false)`
+/// so the scrim can also set the system bar appearance.
+class ColorOsDialog extends StatelessWidget {
+  const ColorOsDialog({
+    super.key,
+    required this.title,
+    required this.content,
+    required this.actions,
+    this.icon,
+  });
+
+  final String title;
+  final Widget content;
+  final Widget actions;
+  final Widget? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    const inset = SmoothRoundedBorder.dialogInset;
+    final dialog = Dialog(
+      insetPadding: const EdgeInsets.all(16),
+      constraints: const BoxConstraints(maxWidth: 420),
+      shape: const SmoothRoundedBorder.dialog(),
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      child: FrostedSurface(
+        radius: SmoothRoundedBorder.dialogRadius,
+        preset: ColorOsGlassPreset.dialog,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(inset, 24, inset, inset),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (icon != null) ...[icon!, const SizedBox(height: 8)],
+              Semantics(
+                namesRoute: true,
+                header: true,
+                child: Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 12, 10, 20),
+                child: DefaultTextStyle.merge(
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  child: content,
+                ),
+              ),
+              actions,
+            ],
+          ),
+        ),
+      ),
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: colorOsSystemBars(Brightness.dark),
+      child: SafeArea(child: dialog),
+    );
+  }
+}
+
+/// A two-way decision with matched buttons for cancel and confirm.
 class ColorOsConfirmDialog extends StatelessWidget {
   const ColorOsConfirmDialog({
     super.key,
@@ -31,56 +98,16 @@ class ColorOsConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    const inset = SmoothRoundedBorder.dialogInset;
-    final dialog = Dialog(
-      insetPadding: const EdgeInsets.all(16),
-      constraints: const BoxConstraints(maxWidth: 420),
-      shape: const SmoothRoundedBorder.dialog(),
-      backgroundColor: Colors.transparent,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      child: FrostedSurface(
-        radius: SmoothRoundedBorder.dialogRadius,
-        preset: ColorOsGlassPreset.dialog,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(inset, 24, inset, inset),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (destructive) ...[
-                Icon(Icons.warning_amber, color: colors.error),
-                const SizedBox(height: 8),
-              ],
-              Semantics(
-                namesRoute: true,
-                header: true,
-                child: Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium,
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 12, 10, 20),
-                child: DefaultTextStyle.merge(
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                  child: content,
-                ),
-              ),
-              _actions(context),
-            ],
-          ),
-        ),
-      ),
-    );
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: colorOsSystemBars(Brightness.dark),
-      child: SafeArea(child: dialog),
+    return ColorOsDialog(
+      icon: destructive
+          ? Icon(
+              Icons.warning_amber,
+              color: Theme.of(context).colorScheme.error,
+            )
+          : null,
+      title: title,
+      content: content,
+      actions: _actions(context),
     );
   }
 
