@@ -40,6 +40,7 @@ class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
     private var nextId = 0
     private var window: Window? = null
     private var previousMode: Int? = null
+    private var viewerHdr = false
 
     init {
         engine.platformViewsController.registry.registerViewFactory(PREVIEW, this)
@@ -57,7 +58,9 @@ class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
     private fun updateWindow() {
         if (Build.VERSION.SDK_INT < 34) return
         val target = window ?: return
-        val showHdr = visible.values.any { it.base != null }
+        // Two visible HDR pages can be separated by a frame without an
+        // Android view while Flutter replaces the platform view.
+        val showHdr = viewerHdr || visible.values.any { it.base != null }
         if (showHdr && previousMode == null) {
             previousMode = target.colorMode
             target.colorMode = ActivityInfo.COLOR_MODE_HDR
@@ -69,6 +72,11 @@ class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "viewerHdr" -> {
+                viewerHdr = call.arguments == true
+                updateWindow()
+                result.success(null)
+            }
             "prepare" -> {
                 val path = call.argument<String>("path")!!
                 val limit = call.argument<Int>("maxPixelSize")!!

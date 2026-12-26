@@ -310,6 +310,202 @@ void main() {
     },
   );
 
+  group('Android HDR viewer', () {
+    const channel = MethodChannel(photoPreviewViewType);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late List<bool> hdr;
+    late List<int> released;
+    late List<QueueItem> items;
+
+    setUp(() {
+      hdr = [];
+      released = [];
+      items = [
+        for (final id in ['A', 'B', 'C', 'D']) photo(id, kind: 'iso'),
+      ];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'viewerHdr') hdr.add(call.arguments as bool);
+        if (call.method == 'release') released.add(call.arguments as int);
+        return null;
+      });
+    });
+    tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    test(
+      'the detail primes one photo without pinning its window in HDR',
+      () async {
+        var reads = 0;
+        final preview = PhotoPreviewController(
+          decode: (_) async => frame(id: ++reads, hdr: true),
+        );
+        var full = false;
+        void sync() => preview.updateViewer(items, fullscreen: full);
+        preview.addListener(sync);
+        preview.select(previewRequestFor(items.first));
+        await Future<void>.delayed(Duration.zero);
+        expect(reads, 2);
+        expect(hdr, isEmpty);
+        final next = preview.neighbor(items[1]);
+        expect(next?.nativeId, 2);
+        full = true;
+        sync();
+        await Future<void>.delayed(Duration.zero);
+        expect(hdr, [true]);
+        expect(reads, 3);
+        expect(preview.neighbor(items[1]), same(next));
+        full = false;
+        sync();
+        expect(hdr, [true, false]);
+        expect(released, [3]);
+        preview.updateViewer(const [], fullscreen: false);
+        expect(released, [3, 2]);
+        expect(preview.frame?.nativeId, 1);
+        preview.dispose();
+        expect(released, [3, 2, 1]);
+      },
+    );
+
+    test(
+      'three-frame window reuses real HDR pixels in both directions',
+      () async {
+        final reads = <String>[];
+        final preview = PhotoPreviewController(
+          decode: (path) async {
+            reads.add(path);
+            return frame(id: reads.length, hdr: true);
+          },
+        );
+        var index = 0;
+        final pages = items.take(3).toList();
+        void sync() => preview.updateViewer(pages, index: index);
+        preview.select(previewRequestFor(items.first));
+        await settled(preview);
+        final first = preview.frame;
+        preview.addListener(sync);
+        sync();
+        await Future<void>.delayed(Duration.zero);
+        expect(preview.frame, same(first));
+        expect(reads, pages.map((e) => e.inputPath));
+        for (final i in [1, 2, 1, 0]) {
+          final ready = preview.neighbor(items[i]);
+          expect(ready?.isHdr, isTrue);
+          preview.beginPageTurn(items[i]);
+          index = i;
+          preview.select(previewRequestFor(items[i]));
+          expect(preview.loading, isFalse);
+          expect(preview.frame, same(ready));
+        }
+        expect(preview.frame, same(first));
+        expect(reads, hasLength(3));
+        expect(hdr, [true]);
+        expect(released, isEmpty);
+        preview.updateViewer(null);
+        expect(hdr, [true, false]);
+        expect(released, unorderedEquals([2, 3]));
+        preview.dispose();
+        expect(released, unorderedEquals([1, 2, 3]));
+      },
+    );
+
+    test(
+      'a cold page inherits HDR only until the real decode resolves',
+      () async {
+        final next = Completer<PreviewFrame>();
+        var calls = 0;
+        final preview = PhotoPreviewController(
+          decode: (path) async {
+            calls++;
+            if (path == items[1].inputPath) return next.future;
+            return frame(id: 1, hdr: true);
+          },
+        );
+        final pages = items.take(2).toList();
+        preview.select(previewRequestFor(pages.first));
+        await settled(preview);
+        preview.updateViewer(pages);
+        preview.beginPageTurn(pages[1]);
+        preview.select(previewRequestFor(pages[1]));
+        preview.updateViewer(pages, index: 1);
+        expect(hdr, [true]);
+        expect(preview.frame, isNull);
+        next.complete(frame(id: 2));
+        await settled(preview);
+        preview.updateViewer(pages, index: 1);
+        expect(hdr, [true, false]);
+        expect(preview.frame!.isHdr, isFalse);
+        expect(calls, 2);
+        preview.dispose();
+        expect(released, unorderedEquals([1, 2]));
+      },
+    );
+
+    test(
+      'a known SDR page and a closed viewer release the window and pending neighbor',
+      () async {
+        items[1].hdrKind = 'sdr';
+        final slow = Completer<PreviewFrame>();
+        final preview = PhotoPreviewController(
+          decode: (path) async {
+            if (path == items[2].inputPath) return slow.future;
+            final first = path == items.first.inputPath;
+            return frame(id: first ? 1 : 2, hdr: first);
+          },
+        );
+        preview.select(previewRequestFor(items.first));
+        await settled(preview);
+        preview.updateViewer(items);
+        preview.select(previewRequestFor(items[1]));
+        preview.updateViewer(items, index: 1);
+        expect(hdr, [true, false]);
+        await settled(preview);
+        preview.updateViewer(null);
+        preview.dispose();
+        slow.complete(frame(id: 3, hdr: true));
+        await Future<void>.delayed(Duration.zero);
+        expect(hdr, [true, false]);
+        expect(released, unorderedEquals([1, 2, 3]));
+      },
+    );
+
+    test(
+      'sliding evicts distant frames and rejects a republished neighbor',
+      () async {
+        final b = items[1]..status = QueueItemStatus.converted;
+        b.publishedOutputPaths.add(b.outputPath);
+        var id = 0;
+        final preview = PhotoPreviewController(
+          decode: (_) async => frame(id: ++id, hdr: true),
+        );
+        var index = 0;
+        preview.addListener(() => preview.updateViewer(items, index: index));
+        preview.select(previewRequestFor(items.first));
+        await Future<void>.delayed(Duration.zero);
+        expect(id, 3);
+        final oldB = preview.neighbor(b);
+        index = 1;
+        preview.select(previewRequestFor(b));
+        expect(preview.frame, same(oldB));
+        expect(preview.role, PreviewRole.output);
+        index = 2;
+        preview.select(previewRequestFor(items[2]));
+        await Future<void>.delayed(Duration.zero);
+        expect(released, [1]);
+        expect(preview.neighbor(items[3])?.nativeId, 4);
+        b.finishedAt = DateTime(2026, 12, 27);
+        expect(preview.neighbor(b), isNull);
+        index = 1;
+        preview.select(previewRequestFor(b));
+        await settled(preview);
+        expect(preview.frame, isNot(same(oldB)));
+        expect(preview.role, PreviewRole.output);
+        await Future<void>.delayed(Duration.zero);
+        preview.dispose();
+        expect(released, unorderedEquals([for (var i = 1; i <= id; i++) i]));
+      },
+    );
+  });
+
   final sample = File(
     Platform.environment['XDREMUX_TRANSFER_QUEUE_FIXTURE'] ??
         '../../../test-media/p0-2-verify/IMG20260807144352.heic',

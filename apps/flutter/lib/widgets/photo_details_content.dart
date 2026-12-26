@@ -600,10 +600,12 @@ class PhotoDetailsSession extends StatefulWidget {
   State<PhotoDetailsSession> createState() => _PhotoDetailsSessionState();
 }
 
-class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
+class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
+    with WidgetsBindingObserver {
   late String _itemId = widget.itemId;
   final _preview = PhotoPreviewController();
-  bool _viewerOpen = false;
+  List<QueueItem>? _viewerItems;
+  bool _paused = false;
   bool _editingCompleted = false;
   bool _metadataExpanded = false;
   bool _launchingConversion = false;
@@ -625,6 +627,10 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
   @override
   void initState() {
     super.initState();
+    if (Platform.isAndroid) {
+      WidgetsBinding.instance.addObserver(this);
+      _preview.addListener(_updatePages);
+    }
     widget.host.queueRevision.addListener(_onQueueChanged);
     widget.flight?.addListener(_onFlightChanged);
     if (widget.details != null && widget.fileSizeMb != null) {
@@ -670,15 +676,45 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     _preview.select(request);
   }
 
+  void _updatePages() {
+    if (!Platform.isAndroid || _paused) return;
+    final items = _viewerItems ?? widget.host.queueItems;
+    final index = items.indexWhere((item) => item.id == _itemId);
+    _preview.updateViewer(
+      index < 0 ? null : items,
+      index: index,
+      fullscreen: _viewerItems != null,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _paused = state != AppLifecycleState.resumed;
+    if (_paused) {
+      _preview.updateViewer(null);
+    } else {
+      _updatePages();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    _preview.updateViewer(
+      _paused ? null : const [],
+      fullscreen: _viewerItems != null,
+    );
+  }
+
   Future<void> _openViewer() async {
-    if (_viewerOpen) return;
+    if (_viewerItems != null) return;
     final items = widget.host.queueItems;
     final index = items.indexWhere((item) => item.id == _itemId);
     if (index < 0) return;
     final duration = reduceQueueMotion(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);
-    _viewerOpen = true;
+    _viewerItems = items;
+    _updatePages();
     final route = PageRouteBuilder<void>(
       transitionDuration: duration,
       reverseTransitionDuration: duration,
@@ -697,8 +733,10 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     );
     Navigator.of(context).push(route);
     await route.completed;
-    _viewerOpen = false;
-    if (mounted && widget.host.queueItemById(_itemId) == null) {
+    _viewerItems = null;
+    if (!mounted) return;
+    _updatePages();
+    if (widget.host.queueItemById(_itemId) == null) {
       _onQueueChanged();
     }
   }
@@ -708,6 +746,10 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     _loadGeneration++;
     widget.host.queueRevision.removeListener(_onQueueChanged);
     widget.flight?.removeListener(_onFlightChanged);
+    if (Platform.isAndroid) {
+      WidgetsBinding.instance.removeObserver(this);
+      _preview.removeListener(_updatePages);
+    }
     _preview.dispose();
     super.dispose();
   }

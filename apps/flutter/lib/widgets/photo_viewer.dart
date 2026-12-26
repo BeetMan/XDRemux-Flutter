@@ -16,7 +16,7 @@ import '../ui/theme/coloros_theme.dart';
 import 'photo_preview.dart';
 
 /// The detail session owns the decode, including any HDR render in progress.
-/// Neighbouring pages only show the wall thumbnails while swiping.
+/// Android can draw a prepared HDR neighbor before the selection changes.
 class PhotoViewer extends StatefulWidget {
   const PhotoViewer({
     super.key,
@@ -352,8 +352,10 @@ class _PhotoViewerState extends State<PhotoViewer> {
 
   Widget _photo(BuildContext context, int index) {
     final item = widget.items[index];
-    if (index != _index) return PreviewPixels(item: item);
     final preview = widget.preview;
+    final current = index == _index;
+    final frame = current ? preview.frame : preview.neighbor(item);
+    if (!current && frame == null) return PreviewPixels(item: item);
     return ClipRect(
       child: ValueListenableBuilder(
         valueListenable: _transform,
@@ -362,13 +364,13 @@ class _PhotoViewerState extends State<PhotoViewer> {
           duration: transform.animate ? _duration : Duration.zero,
           curve: Curves.easeOutCubic,
           transformAlignment: Alignment.center,
-          transform: transform.matrix,
+          transform: current ? transform.matrix : Matrix4.identity(),
           child: pixels,
         ),
         child: PreviewPixels(
           item: item,
-          frame: preview.frame,
-          useOutput: !preview.outputUnavailable,
+          frame: frame,
+          useOutput: !current || !preview.outputUnavailable,
         ),
       ),
     );

@@ -47,6 +47,7 @@ PreviewRequest previewRequestFor(QueueItem item, {String? inspectedKind}) => (
 
 const photoPreviewViewType = 'xdremux/photo-preview';
 const _channel = MethodChannel(photoPreviewViewType);
+const _hdrKinds = {'iso', 'apple', 'uhdr', 'lhdr', 'uhdr-jpeg'};
 
 /// One display-sized photo. Native views share the same decoded image on the
 /// detail card and in the viewer. Other backends keep a single SDR frame.
@@ -66,6 +67,7 @@ class PreviewFrame {
   final ui.Image? image;
   final bool displayHdr;
   bool _hasGainMap;
+  bool? _enhanced;
 
   bool get hasGainMap => _hasGainMap;
   bool get isHdr => displayHdr && hasGainMap;
@@ -140,8 +142,21 @@ Future<PreviewFrame?> decodePreview(String path) async {
 Future<Map<String, Object>?> _readGainMap(String path, int width, int height) =>
     Isolate.run(() => XdRemuxFFI.previewGainMap(path, width, height));
 
-/// Only the current page owns a full frame. Native decoding is independent of
-/// fallback conversions, which can only stop between the core's export stages.
+class _PageDecode {
+  _PageDecode(this.request);
+
+  final PreviewRequest request;
+  late final Future<PreviewFrame?> result;
+  bool discarded = false;
+
+  void discard() {
+    discarded = true;
+    unawaited(result.then((frame) => frame?.dispose()));
+  }
+}
+
+/// Native decoding is independent of fallback conversions, which can only
+/// stop between the core's export stages.
 class PhotoPreviewController extends ChangeNotifier {
   PhotoPreviewController({
     Future<PreviewFrame?> Function(String) decode = decodePreview,
@@ -157,7 +172,10 @@ class PhotoPreviewController extends ChangeNotifier {
   bool _disposed = false;
   bool _pending = false;
   Future<void>? _fallback;
-  ({PreviewRequest request, Future<PreviewFrame?> decode})? _turn;
+  _PageDecode? _turn;
+  _PageDecode? _prefetch;
+  final _neighbors = <PreviewRequest, PreviewFrame?>{};
+  bool _viewerHdr = false;
 
   @visibleForTesting
   Future<void>? get pendingFallbackForTesting => _fallback;
@@ -173,11 +191,88 @@ class PhotoPreviewController extends ChangeNotifier {
   bool get showingSdr {
     final frame = _frame;
     if (frame == null || frame.isHdr || outputUnavailable) return false;
-    final hdrSource = switch (_request?.hdrKind) {
-      'iso' || 'apple' || 'uhdr' || 'lhdr' || 'uhdr-jpeg' => true,
-      _ => false,
-    };
-    return frame.hasGainMap || hdrSource;
+    return frame.hasGainMap || _hdrKinds.contains(_request?.hdrKind);
+  }
+
+  /// The Android viewer owns HDR while paging. Keep it across the platform
+  /// view handoff only after a real HDR frame has been shown. Metadata alone
+  /// must never turn an SDR window into an HDR window.
+  void updateViewer(
+    List<QueueItem>? items, {
+    int index = 0,
+    bool fullscreen = true,
+  }) {
+    final active = items != null && !_disposed;
+    final hdr =
+        active &&
+        fullscreen &&
+        (_frame?.isHdr == true ||
+            (_viewerHdr &&
+                (loading || rendering) &&
+                _request?.hdrKind != 'sdr'));
+    if (hdr != _viewerHdr) {
+      _viewerHdr = hdr;
+      unawaited(_channel.invokeMethod<void>('viewerHdr', hdr));
+    }
+    // The detail card primes just the next page. Once fullscreen, keep a
+    // sliding window of three including the current page, even at an edge.
+    final targets = active && (hdr || _frame?.isHdr == true)
+        ? [index + 1, index - 1, index + 2, index - 2]
+              .where((i) => i >= 0 && i < items.length)
+              .take(fullscreen ? 2 : 1)
+              .map((i) => previewRequestFor(items[i]))
+              .where(
+                (r) =>
+                    r.id != itemId &&
+                    !r.running &&
+                    (_hdrKinds.contains(r.hdrKind) || r.output != null),
+              )
+              .toList()
+        : const <PreviewRequest>[];
+    _neighbors.removeWhere((request, frame) {
+      if (targets.contains(request)) return false;
+      frame?.dispose();
+      return true;
+    });
+    if (_prefetch != null && !targets.contains(_prefetch!.request)) {
+      _prefetch!.discard();
+      _prefetch = null;
+    }
+    if (loading || rendering || _turn != null || _prefetch != null) return;
+    for (final request in targets) {
+      if (_neighbors.containsKey(request)) continue;
+      final page = _prefetch = _PageDecode(request);
+      page.result = _readNeighbor(page);
+      unawaited(
+        page.result.then((frame) {
+          if (_prefetch != page) return; // Selected or discarded in flight.
+          _prefetch = null;
+          if (frame != null && !frame.isHdr) frame.dispose();
+          _neighbors[request] = frame?.isHdr == true ? frame : null;
+          notifyListeners();
+        }),
+      );
+      break;
+    }
+  }
+
+  PreviewFrame? neighbor(QueueItem item) => _neighbors[previewRequestFor(item)];
+
+  // Prepare at most one neighbor at a time. Expensive file conversion is
+  // reserved for a selected photo, never a speculative page.
+  Future<PreviewFrame?> _readNeighbor(_PageDecode page) async {
+    final request = page.request;
+    final path = request.output ?? request.input;
+    final frame = await _read(path);
+    if (!page.discarded &&
+        frame != null &&
+        frame.displayHdr &&
+        frame.nativeId != null &&
+        !frame.isHdr &&
+        _canEnhance(request, path)) {
+      await _attachGainMap(path, frame, () => !page.discarded);
+    }
+    return frame;
   }
 
   /// Start one decode once the drag crosses the paging threshold. The
@@ -187,28 +282,46 @@ class PhotoPreviewController extends ChangeNotifier {
       return;
     }
     final request = previewRequestFor(item);
-    _turn = (request: request, decode: _read(request.output ?? request.input));
+    if (_neighbors[request] != null || _prefetch?.request == request) return;
+    _turn = _PageDecode(request)
+      ..result = _read(request.output ?? request.input);
   }
 
   void discardPageTurn() {
-    final turn = _turn;
+    _turn?.discard();
     _turn = null;
-    if (turn != null) {
-      unawaited(turn.decode.then((frame) => frame?.dispose()));
-    }
   }
 
   void select(PreviewRequest request) {
     if (_request == request) return;
     _cancel();
     if (_turn?.request != request) discardPageTurn();
+    if (_prefetch?.request == request) {
+      _turn = _prefetch;
+      _prefetch = null;
+    }
+    final ready = _neighbors.remove(request);
+    if (_viewerHdr &&
+        itemId != request.id &&
+        _frame?.isHdr == true &&
+        !outputUnavailable &&
+        !_request!.running) {
+      _neighbors[_request!] = _frame;
+      _frame = null;
+    }
     if (request.id != itemId || request.input != _request?.input) {
       _replace(null, PreviewRole.source);
     }
     _request = request;
-    loading = true;
     outputUnavailable = false;
     _revision++;
+    if (ready != null) {
+      loading = false;
+      _replace(ready, _roleFor(request, request.output == null, ready));
+      notifyListeners();
+      return;
+    }
+    loading = true;
     _pending = true;
     // Coalesce changes in the same event before submitting native work.
     scheduleMicrotask(_pump);
@@ -260,7 +373,7 @@ class PhotoPreviewController extends ChangeNotifier {
     var path = request.output ?? request.input;
     final turn = _turn;
     _turn = null;
-    var next = await (turn?.decode ?? _read(path));
+    var next = await (turn?.result ?? _read(path));
     if (!_current(revision)) {
       next?.dispose();
       return;
@@ -275,25 +388,39 @@ class PhotoPreviewController extends ChangeNotifier {
       }
     }
     final source = path == request.input;
-    final targetRole = source
-        ? PreviewRole.source
-        : request.previous
-        ? PreviewRole.previous
-        : PreviewRole.output;
+    final targetRole = _roleFor(request, source, next);
     _replace(next, targetRole);
     if (next == null || !next.displayHdr || next.isHdr || request.running) {
       return;
     }
 
+    if (!_canEnhance(request, path)) return;
+    rendering = true;
+    final role = source ? PreviewRole.hdrPreview : targetRole;
+    unawaited(_enhance(path, next, role, revision));
+  }
+
+  PreviewRole _roleFor(
+    PreviewRequest request,
+    bool source,
+    PreviewFrame? frame,
+  ) {
+    if (!source) {
+      return request.previous ? PreviewRole.previous : PreviewRole.output;
+    }
+    return frame?._enhanced == true
+        ? PreviewRole.hdrPreview
+        : PreviewRole.source;
+  }
+
+  bool _canEnhance(PreviewRequest request, String path) {
+    final source = path == request.input;
     final proXdr = request.hdrKind == 'uhdr' || request.hdrKind == 'lhdr';
     final androidHeic =
         Platform.isAndroid &&
         RegExp(r'\.hei[cf]$', caseSensitive: false).hasMatch(path) &&
         (!source || request.hdrKind == 'iso' || request.hdrKind == 'apple');
-    if (!(source && proXdr) && !androidHeic) return;
-    rendering = true;
-    final role = source ? PreviewRole.hdrPreview : targetRole;
-    unawaited(_enhance(path, next, role, revision));
+    return (source && proXdr) || androidHeic;
   }
 
   Future<void> _enhance(
@@ -305,9 +432,9 @@ class PhotoPreviewController extends ChangeNotifier {
     try {
       if (Platform.isAndroid &&
           base.nativeId != null &&
-          await _attachGainMap(path, base, revision)) {
+          base._enhanced == null &&
+          await _attachGainMap(path, base, () => _current(revision))) {
         if (_current(revision)) {
-          base._hasGainMap = true;
           this.role = role;
         }
         return;
@@ -333,16 +460,20 @@ class PhotoPreviewController extends ChangeNotifier {
   Future<bool> _attachGainMap(
     String path,
     PreviewFrame base,
-    int revision,
+    bool Function() active,
   ) async {
     try {
+      base._enhanced = false;
       final gain = await _readGainMap(path, base.width, base.height);
-      if (gain == null || !_current(revision)) return false;
-      return await _channel.invokeMethod<bool>('attachGainMap', {
+      if (gain == null || !active()) return false;
+      base._hasGainMap =
+          await _channel.invokeMethod<bool>('attachGainMap', {
             'id': base.nativeId,
             ...gain,
           }) ==
           true;
+      base._enhanced = base._hasGainMap;
+      return base._hasGainMap;
     } catch (error) {
       debugPrint('Native gain map: $error');
       return false;
@@ -368,6 +499,7 @@ class PhotoPreviewController extends ChangeNotifier {
         hdr?.dispose();
         return;
       }
+      hdr._enhanced = true;
       _replace(hdr, role);
     } catch (error) {
       debugPrint('HDR preview: $error');
@@ -410,6 +542,7 @@ class PhotoPreviewController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    updateViewer(null);
     _cancel();
     discardPageTurn();
     _frame?.dispose();
