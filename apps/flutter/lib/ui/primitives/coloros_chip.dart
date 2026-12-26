@@ -2,12 +2,23 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-/// Labels on photos are read-only. Choice chips provide a full touch target
-/// and publish their selection independently of the label color.
+/// Labels are read-only. Actions and choices keep a 48 dp hit target.
 class ColorOsChip extends StatelessWidget {
   const ColorOsChip(this.label, {super.key, this.color, this.overlay = false})
     : selected = null,
+      icon = null,
+      semanticsLabel = null,
       onPressed = null;
+
+  const ColorOsChip.action(
+    this.label, {
+    super.key,
+    required IconData this.icon,
+    required this.onPressed,
+    this.semanticsLabel,
+  }) : color = null,
+       selected = null,
+       overlay = false;
 
   const ColorOsChip.choice(
     this.label, {
@@ -15,9 +26,13 @@ class ColorOsChip extends StatelessWidget {
     required bool this.selected,
     required this.onPressed,
   }) : color = null,
+       icon = null,
+       semanticsLabel = null,
        overlay = false;
 
   final String label;
+  final String? semanticsLabel;
+  final IconData? icon;
   final Color? color;
   final bool overlay;
   final bool? selected;
@@ -28,7 +43,7 @@ class ColorOsChip extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final ink = color ?? scheme.onSurfaceVariant;
-    if (selected == null) {
+    if (selected == null && icon == null) {
       return DecoratedBox(
         decoration: ShapeDecoration(
           color: overlay ? const Color(0xBA000000) : ink.withAlpha(23),
@@ -51,13 +66,29 @@ class ColorOsChip extends StatelessWidget {
       );
     }
     final enabled = onPressed != null;
-    final active = selected!;
+    final active = selected ?? false;
+    final foreground = !enabled
+        ? theme.disabledColor
+        : active
+        ? scheme.onPrimary
+        : scheme.onSurface;
+    final text = Text(
+      label,
+      semanticsLabel: semanticsLabel,
+      textAlign: TextAlign.center,
+      style: theme.textTheme.labelLarge?.copyWith(
+        color: foreground,
+        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+      ),
+    );
     return Semantics(
       button: true,
-      selected: active,
+      selected: selected,
       enabled: enabled,
       child: Material(
-        color: active
+        color: icon != null
+            ? Colors.transparent
+            : active
             ? (enabled ? scheme.primary : scheme.surfaceContainerHighest)
             : scheme.surfaceContainerLow,
         shape: const StadiumBorder(),
@@ -70,23 +101,39 @@ class ColorOsChip extends StatelessWidget {
           customBorder: const StadiumBorder(),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Center(
-                child: Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: !enabled
-                        ? theme.disabledColor
-                        : active
-                        ? scheme.onPrimary
-                        : scheme.onSurface,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            child: icon == null
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    child: Center(child: text),
+                  )
+                : Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Ink(
+                      decoration: ShapeDecoration(
+                        color: scheme.surface,
+                        shape: const StadiumBorder(),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            icon,
+                            size: 18,
+                            color: enabled ? scheme.primary : foreground,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(child: text),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ),
           ),
         ),
       ),

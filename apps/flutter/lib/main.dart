@@ -49,10 +49,12 @@ import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
 import 'ui/material/coloros_shaders.dart';
+import 'ui/material/frosted_surface.dart';
 import 'ui/primitives/coloros_button.dart';
-import 'ui/primitives/coloros_floating_menu.dart';
 import 'ui/primitives/coloros_chip.dart';
 import 'ui/primitives/coloros_confirm_dialog.dart';
+import 'ui/primitives/coloros_floating_bar.dart';
+import 'ui/primitives/coloros_floating_menu.dart';
 import 'ui/primitives/coloros_group_card.dart';
 import 'ui/primitives/coloros_switch.dart';
 import 'ui/primitives/smooth_rounded_border.dart';
@@ -5869,15 +5871,9 @@ class HomePageState extends State<HomePage>
           key: _rootKey,
           child: Scaffold(
             appBar: _buildAppBar(theme, compact),
-            floatingActionButton: _showAddFab
-                ? _floatingAction(
-                    theme,
-                    key: const Key('library-add'),
-                    heroTag: 'library-add',
-                    tooltip: t('添加照片或文件', 'Add photos or files'),
-                    onPressed: _canEditQueue ? _addFiles : null,
-                    child: const Icon(Icons.add_rounded, size: 32),
-                  )
+            extendBody: _useBottomBar,
+            floatingActionButton: _showAddFab && !_useBottomBar
+                ? _buildAddFab(theme)
                 : null,
             bottomNavigationBar: _useBottomBar
                 ? ListenableBuilder(
@@ -6416,7 +6412,6 @@ class HomePageState extends State<HomePage>
   /// colours instead.
   Widget _floatingAction(
     ThemeData theme, {
-    Key? key,
     required Object heroTag,
     required VoidCallback? onPressed,
     required Widget child,
@@ -6425,7 +6420,6 @@ class HomePageState extends State<HomePage>
     final scheme = theme.colorScheme;
     final enabled = onPressed != null;
     return FloatingActionButton(
-      key: key,
       heroTag: heroTag,
       tooltip: tooltip,
       onPressed: onPressed,
@@ -6483,52 +6477,57 @@ class HomePageState extends State<HomePage>
     );
   }
 
+  Widget _buildAddFab(ThemeData theme) {
+    return SizedBox.square(
+      dimension: 56,
+      child: FrostedSurface(
+        child: FloatingActionButton(
+          key: const Key('library-add'),
+          heroTag: 'library-add',
+          tooltip: t('添加照片或文件', 'Add photos or files'),
+          onPressed: _canEditQueue ? _addFiles : null,
+          backgroundColor: Colors.transparent,
+          foregroundColor: _canEditQueue
+              ? theme.colorScheme.primary
+              : theme.disabledColor,
+          elevation: 0,
+          disabledElevation: 0,
+          focusElevation: 0,
+          hoverElevation: 0,
+          highlightElevation: 0,
+          shape: const CircleBorder(),
+          child: const Icon(Icons.add_rounded, size: 32),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMobileActionBar(ThemeData theme) {
     final count = _queue
         .where((item) => _roundSelectableStatus(item.status))
         .length;
     final (icon, label, action) = _mobilePrimaryAction(count);
-    return Material(
-      color: theme.colorScheme.surface,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_isProcessing) ...[
-                ListenableBuilder(
-                  listenable: _progressUpdates,
-                  builder: (context, _) => _buildProgressBar(theme),
-                ),
-                const SizedBox(height: 10),
-              ],
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      key: const Key('batch-primary'),
-                      icon: Icon(icon),
-                      onPressed: action,
-                      label: Text(label, textAlign: TextAlign.center),
-                    ),
-                  ),
-                  if (count > 0 && !_isProcessing && _hasGalleryResults) ...[
-                    const SizedBox(width: 12),
-                    IconButton.filledTonal(
-                      icon: const Icon(Icons.photo_library_outlined),
-                      tooltip: t('全部保存到相册', 'Save all to gallery'),
-                      onPressed: _canSaveAll ? _saveAllToGallery : null,
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-        ),
+    return ColorOsFloatingBottomBar(
+      action: ColorOsButton(
+        key: const Key('batch-primary'),
+        icon: icon,
+        label: label,
+        onPressed: action,
       ),
+      add: _showAddFab ? _buildAddFab(theme) : null,
+      save: count > 0 && !_isProcessing && _hasGalleryResults
+          ? IconButton(
+              icon: const Icon(Icons.photo_library_outlined),
+              tooltip: t('全部保存到相册', 'Save all to gallery'),
+              onPressed: _canSaveAll ? _saveAllToGallery : null,
+            )
+          : null,
+      progress: _isProcessing
+          ? ListenableBuilder(
+              listenable: _progressUpdates,
+              builder: (context, _) => _buildProgressBar(theme),
+            )
+          : null,
     );
   }
 
@@ -6756,14 +6755,21 @@ class HomePageState extends State<HomePage>
     // for the current queue when a resize switches between them.
     return PageStorage(
       bucket: _queueScroll,
-      child: compact ? _buildMobileQueue(theme) : _buildPhotoGrid(theme),
+      child: compact
+          ? Builder(builder: (context) => _buildMobileQueue(context, theme))
+          : _buildPhotoGrid(theme),
     );
   }
 
-  Widget _buildMobileQueue(ThemeData theme) {
+  Widget _buildMobileQueue(BuildContext context, ThemeData theme) {
+    // An extended Scaffold supplies the measured bar height here, including
+    // a wrapped action label, progress and the system gesture inset.
+    final bottom = _useBottomBar
+        ? MediaQuery.paddingOf(context).bottom
+        : _queueBottomPadding;
     return ListView.separated(
       key: const PageStorageKey('photo-queue-list'),
-      padding: EdgeInsets.fromLTRB(12, 0, 12, _queueBottomPadding),
+      padding: EdgeInsets.fromLTRB(12, 0, 12, bottom),
       itemCount: _queue.length,
       findItemIndexCallback: _cardIndex,
       separatorBuilder: (_, _) => const SizedBox(height: _queueRowGap),

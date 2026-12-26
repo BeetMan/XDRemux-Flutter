@@ -10,6 +10,7 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/models/checkpoint_model.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 
 class RecordedGalleryBatchSave {
   final List<String> itemIds;
@@ -3347,7 +3348,7 @@ void main() {
           find.descendant(of: primary, matching: find.text('全部保存到相册')),
           findsOneWidget,
         );
-        expect(tester.widget<FilledButton>(primary).onPressed, isNotNull);
+        expect(tester.widget<ColorOsButton>(primary).onPressed, isNotNull);
         expect(saveAll, findsNothing);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());

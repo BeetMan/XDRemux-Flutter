@@ -7,6 +7,9 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/ui/material/frosted_surface.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_floating_bar.dart';
 
 void main() {
   setUp(() {
@@ -76,7 +79,10 @@ void main() {
       find.descendant(of: find.byType(AppBar), matching: add),
       findsNothing,
     );
-    await tester.tap(find.byKey(const Key('library-defaults')));
+    final defaults = find.byKey(const Key('library-defaults'));
+    expect(tester.widget(defaults), isA<ColorOsChip>());
+    expect(tester.getSize(defaults).height, greaterThanOrEqualTo(48));
+    await tester.tap(defaults);
     await tester.pumpAndSettle();
     expect(find.text('默认转换设置'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
@@ -166,10 +172,12 @@ void main() {
       final list = find.byKey(const PageStorageKey('photo-queue-list'));
       final cards = find.byType(MobileQueueCard);
       final visible = tester.getRect(list);
+      final fab = tester.getRect(find.byKey(const Key('library-add')));
+      expect(visible.bottom, greaterThan(fab.bottom));
       for (var i = 0; i < 5; i++) {
         final row = tester.getRect(cards.at(i));
         expect(visible.contains(row.topLeft), isTrue);
-        expect(row.bottom, lessThanOrEqualTo(visible.bottom));
+        expect(row.bottom, lessThanOrEqualTo(fab.top));
       }
       await tester.drag(list, const Offset(0, -900));
       await tester.pumpAndSettle();
@@ -247,9 +255,18 @@ void main() {
       final add = find.byKey(const Key('library-add'));
       expect(add.hitTestable(), findsOneWidget);
       final fab = tester.getRect(add);
-      expect(fab.right, closeTo(rect.right, 1));
-      expect(rect.top - fab.bottom, inInclusiveRange(16, 32));
-      expect(844 - rect.bottom, greaterThanOrEqualTo(bottomInset + 12));
+      final capsule = tester.getRect(
+        find.ancestor(of: button, matching: find.byType(FrostedSurface)),
+      );
+      expect(find.byType(ColorOsFloatingBottomBar), findsOneWidget);
+      expect(fab.size, const Size.square(56));
+      expect(capsule, rect.inflate(4));
+      expect(capsule.height, 56);
+      expect(capsule.left, 16);
+      expect(fab.left - capsule.right, 12);
+      expect(fab.center.dy, capsule.center.dy);
+      expect(390 - fab.right, 16);
+      expect(844 - fab.bottom, bottomInset + 16);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });

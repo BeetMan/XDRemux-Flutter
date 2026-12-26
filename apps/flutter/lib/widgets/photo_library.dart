@@ -2,9 +2,10 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../ui/primitives/coloros_button.dart';
-import '../ui/primitives/coloros_floating_menu.dart';
 import '../l10n/l10n.dart';
+import '../ui/primitives/coloros_button.dart';
+import '../ui/primitives/coloros_chip.dart';
+import '../ui/primitives/coloros_floating_menu.dart';
 import '../ui/theme/coloros_text.dart';
 
 enum LibrarySource { photos, files }
@@ -230,22 +231,14 @@ class PhotoLibraryHeading extends StatelessWidget {
         ),
       ),
     );
-    Widget settings({required bool stacked}) => TextButton.icon(
+    Widget settings({required bool stacked}) => ColorOsChip.action(
+      stacked ? output : t('默认 · $output', 'Default · $output'),
       key: const Key('library-defaults'),
       onPressed: onSettings,
-      style: TextButton.styleFrom(
-        minimumSize: const Size(48, 48),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        foregroundColor: theme.colorScheme.onSurfaceVariant,
-      ),
-      icon: const Icon(Icons.tune, size: 17),
-      label: Text(
-        stacked ? output : t('默认 · $output', 'Default · $output'),
-        semanticsLabel: t(
-          '默认转换设置，$output',
-          'Default conversion settings, $output',
-        ),
-        textAlign: stacked ? TextAlign.start : TextAlign.end,
+      icon: Icons.tune,
+      semanticsLabel: t(
+        '默认转换设置，$output',
+        'Default conversion settings, $output',
       ),
     );
     return LayoutBuilder(
