@@ -9,6 +9,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
+import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/services/codec_diagnostics.dart';
 import 'package:xdremux/services/xdremux_service.dart';
@@ -141,12 +142,9 @@ void main() {
       }
       return result;
     });
-    await tester.tap(find.byIcon(Icons.tune));
+    await tester.tap(find.byKey(const Key('library-defaults')));
     await tester.pumpAndSettle();
-    final stylesToggle = find.widgetWithText(
-      SwitchListTile,
-      'Apple 照片摄影风格（Rust）',
-    );
+    final stylesToggle = find.widgetWithText(SwitchListTile, '摄影风格 2');
     await tester.ensureVisible(stylesToggle);
     expect(tester.widget<SwitchListTile>(stylesToggle).value, true);
     await tester.tap(stylesToggle);
@@ -162,14 +160,18 @@ void main() {
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
     // Dismiss settings with navigator, retaining the actual config controls.
-    Navigator.of(tester.element(find.text('转换设置'))).pop();
+    Navigator.of(tester.element(find.text('默认转换设置'))).pop();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('开始转换').first);
+    await tester.tap(find.byKey(const Key('batch-primary')));
     await tester.pump();
-    await until(
-      () => find.textContaining('完成：成功 5').evaluate().isNotEmpty,
-      'batch did not finish with 5 successes and one isolated failure',
+    final state = tester.state<HomePageState>(find.byType(HomePage));
+    await until(() => state.lastCompletedRound != null, 'batch did not finish');
+    expect(state.lastCompletedRound!.stats.converted, 5);
+    expect(
+      state.queueItems.where((item) => item.status == QueueItemStatus.failed),
+      hasLength(1),
     );
+    expect(find.text('重试失败'), findsOneWidget);
     final outputs = output
         .listSync()
         .whereType<File>()

@@ -15,6 +15,8 @@ import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 
+import 'support/isolated_path_provider.dart';
+
 /// Desktop mixed-queue acceptance for B4 section 3.
 ///
 /// Runs inside the real macOS Flutter app: native drop channel, details
@@ -228,7 +230,7 @@ void main() {
     required String supportPath,
     required String temporaryPath,
   }) {
-    PathProviderPlatform.instance = _IsolatedPathProvider(
+    PathProviderPlatform.instance = IsolatedPathProvider(
       supportPath: supportPath,
       temporaryPath: temporaryPath,
     );
@@ -476,11 +478,9 @@ void main() {
       expect(await File(restoredC.outputPath).readAsBytes(), cBytes);
 
       await waitUntilEditable(tester);
-      final fab = tester
-          .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-          .singleWhere((button) => button.heroTag == 'duo-primary-action');
-      expect(fab.onPressed, isNotNull);
-      await tester.tap(find.byWidget(fab));
+      final start = find.byKey(const Key('batch-primary'));
+      expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
+      await tester.tap(start);
       await tester.pump();
       await waitForTerminal(
         tester,
@@ -550,29 +550,4 @@ void main() {
     skip: !samplesReady,
     timeout: const Timeout(Duration(minutes: 8)),
   );
-}
-
-class _IsolatedPathProvider extends PathProviderPlatform {
-  _IsolatedPathProvider({
-    required this.supportPath,
-    required this.temporaryPath,
-  });
-
-  final String supportPath;
-  final String temporaryPath;
-
-  @override
-  Future<String?> getTemporaryPath() async => temporaryPath;
-
-  @override
-  Future<String?> getApplicationSupportPath() async => supportPath;
-
-  @override
-  Future<String?> getLibraryPath() async => supportPath;
-
-  @override
-  Future<String?> getApplicationDocumentsPath() async => supportPath;
-
-  @override
-  Future<String?> getApplicationCachePath() async => temporaryPath;
 }

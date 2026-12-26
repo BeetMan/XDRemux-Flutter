@@ -114,7 +114,7 @@ void main() {
 
     await tester.tap(find.byTooltip(t('设置', 'Settings')));
     await tester.pumpAndSettle();
-    expect(find.text(t('转换设置', 'Settings')), findsOneWidget);
+    expect(find.text(t('默认转换设置', 'Default conversion settings')), findsOneWidget);
 
     await tester.tap(find.byType(DropdownButtonFormField<AppLanguage>));
     await tester.pumpAndSettle();
@@ -122,7 +122,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(uiLanguage, AppLanguage.english);
-    expect(find.text('Settings'), findsWidgets);
+    expect(find.text('Default conversion settings'), findsOneWidget);
     expect(find.text('General'), findsOneWidget);
   });
 }

@@ -4,37 +4,44 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 
+import 'support/isolated_path_provider.dart';
+
 /// macOS end-to-end smoke: real app launch, real ingestion through the native
 /// drop MethodChannel, per-card Motion Photo policy, real conversion via the
 /// Rust FFI, output validation, and a bilingual settings switch.
 ///
-/// Inputs are OPPO ProXDR originals from ../test-media (copied to /tmp with
-/// ASCII names). The app sandbox is disabled so arbitrary paths are readable.
-///
-/// The persisted UI language is not reset between runs (NSUserDefaults is
-/// cached by cfprefsd), so assertions resolve text through [t] — the same
-/// resolver the app uses — making the test robust to any starting locale.
+/// The two originals, outputs and saved preferences stay in the test profile.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  // Sibling project root (holds test-media/). Override with
-  // XDREMUX_PLAYGROUND when the tree moves; the default is the 2026-10-28
-  // development root.
   final repoRoot =
       Platform.environment['XDREMUX_PLAYGROUND'] ?? '/Volumes/MacData/XDRemux';
-  const workDir = '/tmp/xdremux-macos-it';
 
   testWidgets('macOS e2e: drop, convert, verify, bilingual switch', (
     tester,
   ) async {
-    // Stage inputs with ASCII names.
-    final dir = Directory(workDir);
-    await dir.create(recursive: true);
+    final dir = await Directory.systemTemp.createTemp('xdremux-macos-it-');
+    final workDir = dir.path;
+    PathProviderPlatform.instance = IsolatedPathProvider(
+      supportPath: workDir,
+      temporaryPath: '$workDir/cache',
+    );
+    SharedPreferences.setMockInitialValues({
+      'language': 'chinese',
+      'outputDirectory': workDir,
+      'skipExisting': false,
+    });
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await dir.delete(recursive: true);
+    });
     final heicIn = '$workDir/photo1.heic';
     final motionIn = '$workDir/motion1.jpg';
     await File(
@@ -47,19 +54,13 @@ void main() {
     await tester.pumpWidget(const XdRemuxApp());
     await tester.pump();
     // Let _initAsync (loadConfig + capability probe) finish in real time.
-    await tester.runAsync(() => Future<void>.delayed(const Duration(seconds: 3)));
-    // A leftover checkpoint from a previous run may surface a resume dialog;
-    // dismiss it so the queue starts empty for a deterministic test.
-    final discard = find.text(t('放弃', 'Discard'));
-    if (discard.evaluate().isNotEmpty) {
-      await tester.tap(discard.first);
-      await tester.pumpAndSettle();
-    }
-
-    // Home renders. (The desktop layout has no 'add files' Text — it is a
-    // toolbar tooltip — so launch is asserted via the app-bar title, which is
-    // 'XDRemux' plus a version suffix on wide layouts.)
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(seconds: 3)),
+    );
+    await tester.pump();
     expect(find.textContaining('XDRemux'), findsWidgets);
+    expect(find.byKey(const Key('library-import')), findsOneWidget);
+    final home = tester.state<HomePageState>(find.byType(HomePage));
 
     // Simulate the native window dropping files: the app registered a handler
     // on 'xdremux/drop'; deliver the platform message as if from macOS.
@@ -75,11 +76,14 @@ void main() {
     // Poll (runAsync waits real time; pump renders) until the queue appears.
     var queued = false;
     for (var i = 0; i < 20 && !queued; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(seconds: 1)));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(seconds: 1)),
+      );
       await tester.pump();
-      queued = find.textContaining(t('个文件', 'files')).evaluate().isNotEmpty;
+      queued = home.canEditQueue && home.queueItems.length == 2;
     }
     expect(queued, isTrue, reason: 'files were not ingested into the queue');
+    expect(find.byKey(const Key('library-count')), findsOneWidget);
     expect(find.text('photo1.heic'), findsOneWidget);
     expect(find.text('motion1.jpg'), findsOneWidget);
 
@@ -88,48 +92,49 @@ void main() {
     expect(menus, findsOneWidget);
     await tester.tap(menus.first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(t('拆分静帧 + 视频', 'Split still + video')).last);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is PopupMenuItem<MotionPhotoMode> &&
+            widget.value == MotionPhotoMode.stillAndVideo,
+      ),
+    );
     await tester.pumpAndSettle();
+
+    final motion = home.queueItems.singleWhere(
+      (item) => item.fileName == 'motion1.jpg',
+    );
+    expect(motion.motionPhotoMode, MotionPhotoMode.stillAndVideo);
 
     // Start the batch.
-    await tester.tap(find.text(t('开始转换', 'Start conversion')));
+    await tester.tap(find.byKey(const Key('batch-primary')));
     await tester.pump();
 
-    // Poll the real output files until both exist (HEVC encode takes seconds).
-    // Output naming keeps the original extension in the stem:
-    // photo1.heic -> photo1_iso.heic, motion1.jpg -> motion1.jpg_iso.heic.
-    final heicOut = File('$workDir/photo1_iso.heic');
-    final motionOut = File('$workDir/motion1.jpg_iso.heic');
-    var done = false;
-    for (var i = 0; i < 90 && !done; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(seconds: 1)));
+    for (var i = 0; i < 90 && home.lastCompletedRound == null; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(seconds: 1)),
+      );
       await tester.pump();
-      done = heicOut.existsSync() && motionOut.existsSync();
     }
-    expect(heicOut.existsSync(), isTrue, reason: 'photo1 output missing');
-    expect(motionOut.existsSync(), isTrue, reason: 'motion1 output missing');
-
-    // Outputs are valid ISO HDR HEIC.
-    expect(await XdRemuxService.verifyOutput(heicOut.path), isTrue);
-    expect(await XdRemuxService.verifyOutput(motionOut.path), isTrue);
-
-    // Batch-complete status is set slightly after the last file lands; poll
-    // for the status text rather than asserting immediately.
-    var completed = false;
-    for (var i = 0; i < 20 && !completed; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(seconds: 1)));
-      await tester.pump();
-      completed = find
-          .textContaining(t('全部完成', 'All done'))
-          .evaluate()
-          .isNotEmpty;
+    expect(home.lastCompletedRound?.stats.converted, 2);
+    expect(
+      motion.publishedOutputPaths
+          .where((path) => path.endsWith('.mp4'))
+          .map((path) => File(path).existsSync()),
+      [true],
+    );
+    for (final item in home.queueItems) {
+      expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+      expect(await XdRemuxService.verifyOutput(item.outputPath), isTrue);
     }
-    expect(completed, isTrue, reason: 'batch-complete status not shown');
 
     // Bilingual: switch to English through the settings sheet UI.
-    await tester.tap(find.byTooltip(t('设置', 'Settings')));
+    await tester.tap(find.byKey(const Key('library-defaults')));
     await tester.pumpAndSettle();
-    expect(find.text(t('转换设置', 'Settings')), findsOneWidget);
+    expect(
+      find.text(t('默认转换设置', 'Default conversion settings')),
+      findsOneWidget,
+    );
 
     await tester.tap(find.byType(DropdownButtonFormField<AppLanguage>));
     await tester.pumpAndSettle();
@@ -138,15 +143,15 @@ void main() {
 
     // After selecting English the global language flips and the sheet follows.
     expect(uiLanguage, AppLanguage.english);
-    expect(find.text('Settings'), findsWidgets);
+    expect(find.text('Default conversion settings'), findsOneWidget);
     expect(find.text('General'), findsOneWidget);
 
-    // Close the sheet; the home page follows the new language. After a
-    // completed batch the primary action becomes the completed-output
-    // actions, so assert on those (English) rather than 'Start conversion'.
     await tester.tap(find.byIcon(Icons.close).last);
     await tester.pumpAndSettle();
+    expect(find.text('2 photos'), findsOneWidget);
+    expect(find.byKey(const Key('batch-primary')), findsNothing);
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
     expect(find.text('Clear completed'), findsOneWidget);
-    expect(find.text('Open output directory'), findsOneWidget);
   });
 }

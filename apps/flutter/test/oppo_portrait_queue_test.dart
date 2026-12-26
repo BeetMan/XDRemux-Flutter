@@ -107,7 +107,8 @@ void main() {
       () => state.canEditQueue && state.lastCompletedRound != null,
       'conversion',
     );
-    expect(find.text('✓ 1'), findsOneWidget);
+    expect(state.lastCompletedRound!.stats.converted, 1);
+    expect(find.text(QueueItemStatus.converted.displayName), findsOneWidget);
   }
 
   void expectHdrOnly(QueueItem item) {
@@ -164,7 +165,7 @@ void main() {
       final bytes = output.readAsBytesSync();
       expect(keptTarget.readAsBytesSync(), keptBytes);
 
-      // The success counter may precede the last checkpoint write.
+      // Round completion may precede the last checkpoint write.
       await flushCheckpoint(tester);
       final saved = await tester.runAsync(CheckpointService.load);
       expect(saved?.completedCount, 1);
