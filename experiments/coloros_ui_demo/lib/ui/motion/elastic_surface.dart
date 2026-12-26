@@ -1,9 +1,8 @@
-import 'dart:math' as math;
-
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 
+import '../primitives/coloros_action.dart';
 import 'spring_physics.dart';
 
 @immutable
@@ -24,7 +23,7 @@ class ElasticPose {
 }
 
 /// ColorOS 17 elastic surface driven by a [Ticker] + [ValueNotifier]
-/// (zero `setState` calls during 120–144 Hz motion).
+/// that keeps the surface content stable during motion.
 ///
 /// - Clean tap fires [onTap] with snappy press scale (`0.93`).
 /// - Dragging past touch slop applies 2D asymptotic rubber-band translation and
@@ -99,7 +98,6 @@ class _ElasticSurfaceState extends State<ElasticSurface>
   Duration _lastTick = Duration.zero;
   int? _activePointer;
   Offset _downGlobal = Offset.zero;
-  bool _dragging = false;
 
   @override
   void initState() {
@@ -122,10 +120,9 @@ class _ElasticSurfaceState extends State<ElasticSurface>
   }
 
   void _onTick(Duration elapsed) {
-    final dt = _lastTick == Duration.zero
-        ? 1.0 / 60.0
-        : (elapsed - _lastTick).inMicroseconds / 1e6;
+    final dt = (elapsed - _lastTick).inMicroseconds / 1e6;
     _lastTick = elapsed;
+    if (dt <= 0) return;
 
     final sP = _press.step(dt);
     final sTx = _tx.step(dt);
@@ -161,10 +158,13 @@ class _ElasticSurfaceState extends State<ElasticSurface>
   }
 
   void _onPointerDown(PointerDownEvent event) {
-    if (_activePointer != null) return;
+    if (_activePointer != null ||
+        event.buttons != kPrimaryButton ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
     _activePointer = event.pointer;
     _downGlobal = event.position;
-    _dragging = false;
     _tuneSprings(dragging: true);
     _press.target = widget.pressScale;
     _tx.target = 0.0;
@@ -180,8 +180,6 @@ class _ElasticSurfaceState extends State<ElasticSurface>
     // Use generous drag elasticity on touch; keep desktop mouse pointer subtle.
     final isTouch = event.kind == PointerDeviceKind.touch;
     final delta = event.position - _downGlobal;
-    final dist = math.sqrt(delta.dx * delta.dx + delta.dy * delta.dy);
-    if (dist > kTouchSlop) _dragging = true;
     final maxStretch = isTouch ? CouiTouchMotionPhysics.rubberMaxDp : 7.0;
     final maxScale = isTouch ? CouiTouchMotionPhysics.deformMaxScale : 1.045;
     _tx.target = CouiTouchMotionPhysics.rubberBand(
@@ -206,11 +204,9 @@ class _ElasticSurfaceState extends State<ElasticSurface>
     _startTicker();
   }
 
-  void _finishPointer({required bool cancelled}) {
-    if (_activePointer == null) return;
-    final wasDrag = _dragging;
+  void _finishPointer(PointerEvent event) {
+    if (event.pointer != _activePointer) return;
     _activePointer = null;
-    _dragging = false;
     _tuneSprings(dragging: false);
     _press.target = 1.0;
     _tx.target = 0.0;
@@ -218,9 +214,6 @@ class _ElasticSurfaceState extends State<ElasticSurface>
     _sx.target = 1.0;
     _sy.target = 1.0;
     _startTicker();
-    if (!cancelled && !wasDrag) {
-      widget.onTap?.call();
-    }
   }
 
   @override
@@ -237,22 +230,19 @@ class _ElasticSurfaceState extends State<ElasticSurface>
       child: widget.child,
     );
 
-    final listener = Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: _onPointerDown,
-      onPointerMove: _onPointerMove,
-      onPointerUp: (_) => _finishPointer(cancelled: false),
-      onPointerCancel: (_) => _finishPointer(cancelled: true),
-      child: content,
+    return ColorOsAction(
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
+      label: widget.semanticLabel,
+      radius: 24,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: _finishPointer,
+        onPointerCancel: _finishPointer,
+        child: content,
+      ),
     );
-
-    if (widget.semanticLabel != null) {
-      return Semantics(
-        button: widget.onTap != null,
-        label: widget.semanticLabel,
-        child: listener,
-      );
-    }
-    return listener;
   }
 }

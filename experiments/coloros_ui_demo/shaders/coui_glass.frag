@@ -46,10 +46,8 @@ float slightDither(vec2 p) {
 
 void main() {
   vec2 coord = FlutterFragCoord().xy;
+  // The inner blur supplies a rasterized, top-left origin texture on GLES too.
   vec2 uv = coord / max(uSize, vec2(1.0));
-#ifdef IMPELLER_TARGET_OPENGLES
-  uv.y = 1.0 - uv.y;
-#endif
   vec4 col = texture(uTexture, uv);
   if (col.a <= 0.0001) {
     fragColor = vec4(0.0);

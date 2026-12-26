@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 /// Builds a G2-continuous smooth rounded rectangle [Path] matching the GLSL
 /// `sdSuperRoundBox` / `sdSmoothStadium` shaders to <= 0.03 px.

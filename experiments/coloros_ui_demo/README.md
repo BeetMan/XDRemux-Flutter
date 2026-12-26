@@ -1,32 +1,54 @@
 # ColorOS 17 Style Flutter UI Demo
 
-Standalone Flutter 3.50+ prototype exploring ColorOS 17-inspired visual language, GLSL shaders, and physics for potential future adoption in XDRemux without touching production code under `apps/flutter/`.
+A standalone prototype for the [XDRemux UI study](../../docs/research/coloros17-flutter-ui-20261226.md). All eight photos and sizes are sample data. Import, compression and queue actions run in memory.
 
-See [`docs/research/coloros17-flutter-ui-20261226.md`](../../docs/research/coloros17-flutter-ui-20261226.md) for the full analysis and phased P0–P3 roadmap.
+## Run
 
-## What's Included
+From `experiments/coloros_ui_demo`, use Flutter 3.50.3 for Android, iOS, macOS, Windows and Linux.
 
-- **GLSL 460 Shaders (`shaders/`)**
-  - `sdf_shadow.frag`: Analytical SDF top-lit downward Gaussian drop shadow (6.2% dark shadow in light mode / 8.2% white caustic glow in dark OLED mode) with interior cutout and ±0.5/255 anti-banding dither.
-  - `bevel_rim.frag`: G2 superellipse / smooth stadium dual-pole refractive glass rim (`pow(sdf, 4.0) * 0.8 + 0.2 * sdf`).
-  - `coui_glass.frag`: Dual-layer `Overlay` / `ColorDodge` + `Luminosity` glass blend shader for `ui.ImageFilter.shader` (Impeller), with single-exit `main()` for Windows shader compatibility and OpenGL ES `uv.y` flip.
-- **Tokens, Typography & G2 Geometry (`lib/ui/theme/`, `lib/ui/primitives/`)**
-  - `ColorOsTokens` (`ThemeExtension` with light `#F0F1F2`/`#FFFFFF` and dark OLED `#000000`/`#1A1A1A` palettes).
-  - `ColorOsText`: inline proportional metric style vs `tabularFigures` counters, `formatMixedText` (Han ↔ ASCII spacing + `\u00A0` before byte/speed units), and `VisualBaselineTitle` for optical Latin/CJK title alignment.
-  - `SmoothRoundedBorder` / `SmoothRoundedClipper`: pure-Dart G2 Lamé superellipse and clothoid smooth stadium paths.
-  - `ColorOsGroupCard`, `ColorOsSettingRow`, `ColorOsSwitch`, `ColorOsConcentricConfirmBody` (outer `38 dp` = inner `24 dp` + inset `14 dp`), and `ColorOsFloatingBottomBar` (shared `BackdropGroup` + touch radial spotlight).
-- **Physics & Interruptible Morphs (`lib/ui/motion/`)**
-  - `AnalyticSpringAxis` (closed-form under-, critically-, and over-damped harmonic oscillator).
-  - `CouiTouchMotionPhysics` (asymptotic 2D rubber band + area-conserving `sx * sy == 1` stretch/squeeze).
-  - `DuffingCellController` (active magnetic lift + cubic-hardening Duffing rebound ripple grid).
-  - `ElasticSurface` & `MorphOverlayHost` (`Ticker` + `ValueNotifier`, zero `setState` during motion, bidirectional mid-flight reversal).
-
-## Commands
-
-```bash
+```sh
 flutter pub get
 flutter analyze
 flutter test
+flutter devices
 flutter run -d macos
-flutter build apk --release --target-platform android-arm64
 ```
+
+Replace `macos` with a device ID or desktop target. Use `--profile` on a device or desktop to inspect frame timings. The info button shows the display refresh rate and the active rendering effects.
+
+| Target | Build on the target host or SDK |
+| --- | --- |
+| Android arm64 | `flutter build apk --release --target-platform android-arm64` |
+| iPhone and iPad simulator | `flutter build ios --simulator` |
+| iOS device | `flutter build ios --release --no-codesign` for an unsigned app, or configure signing in Xcode |
+| macOS | `flutter build macos --release` |
+| Windows | `flutter build windows --release` |
+| Linux | `flutter build linux --release` with the GTK 3 development packages and a Chinese font installed |
+
+### HarmonyOS
+
+Use Flutter OHOS 3.41.9-1.0.2 with DevEco Studio. Run from a separate checkout of this directory so the two SDKs can resolve their own test dependencies. With the OHOS SDK first on `PATH`, run the following commands.
+
+```sh
+flutter pub get
+flutter analyze
+flutter test
+flutter build hap --profile
+```
+
+The unsigned HAP is at `ohos/entry/build/default/outputs/default/entry-default-unsigned.hap`. Without a signing profile the OHOS tool reports a signing error after assembly. Configure signing in DevEco Studio for a physical device.
+
+## Try it
+
+- Tap a tile to toggle it, sweep horizontally to add several, or scroll vertically through the page. The queue summary updates as the selection changes.
+- Open settings, tap outside to close, then tap the shrinking surface to reverse the transition. The same gesture works on a result card and the queue confirmation.
+- Tap **+** to run a 2.8 s import. Pause and resume from either tab. The results view pairs a tabular percentage with a continuous progress bar.
+- Appearance follows the system until the sun or moon button is used. Scroll the list under the transparent bars, then rotate the device with a panel open.
+- On desktop, resize the window or switch to the 412 dp phone preview. Use **Tab** to move focus, **Space** or **Enter** to activate a control, and **Esc** to close a panel. On mobile, system Back dismisses the active panel where available.
+
+## Rendering and motion
+
+- The app draws behind the system bars. Safe insets position the controls, panel bounds and scroll endpoints. Wide landscape layouts split the grid and settings into two columns.
+- The floating toolbar groups its three backdrop filters. The header buttons use a tint over the edge gradient. The glass shader samples the output of a blur. Backends without shader filters use the same blur with a tint. The rim and shadow use their own fragment programs with Canvas fallbacks.
+- The six-axis analytic spring preserves velocity when a panel reverses. Grid transforms and shadows repaint with the Duffing simulation. A steady hold stops the ticker until the pointer moves or lifts.
+- The confirmation uses concentric 38 dp and 24 dp corners with a 14 dp inset. Numeric samples show proportional text and tabular counters alongside mixed Chinese and Latin text.

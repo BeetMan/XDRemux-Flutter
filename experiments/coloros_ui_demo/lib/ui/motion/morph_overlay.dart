@@ -1,11 +1,10 @@
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 
 import '../material/coloros_shaders.dart';
 import '../material/frosted_surface.dart';
-import '../primitives/smooth_shape.dart';
 import 'spring_physics.dart';
 
 /// Frame geometry of a morphing container independent of content aspect ratio.
@@ -46,18 +45,17 @@ class SurfaceFrame {
   double get contentAlpha => smoothStep(0.16, 0.46, open);
   double get surfaceAlpha => smoothStep(0.002, 0.11, open);
   double contentScale(Size targetSize) => math
-      .max(width / math.max(1.0, targetSize.width),
-          height / math.max(1.0, targetSize.height))
+      .max(
+        width / math.max(1.0, targetSize.width),
+        height / math.max(1.0, targetSize.height),
+      )
       .clamp(0.01, 4.0);
 }
 
 /// 6-axis closed-form analytic spring morph controller supporting bidirectional
 /// interruption while inheriting instantaneous velocity on every axis.
 class SourceMorphController {
-  SourceMorphController({
-    required TickerProvider vsync,
-    this.onSettled,
-  }) {
+  SourceMorphController({required TickerProvider vsync, this.onSettled}) {
     _ticker = vsync.createTicker(_onTick);
   }
 
@@ -68,9 +66,8 @@ class SourceMorphController {
 
   List<AnalyticSpringAxis>? _axes;
   double _elapsedSec = 0.0;
-  double _durationSec = 0.36;
+
   bool _targetOpen = false;
-  Duration _lastTick = Duration.zero;
 
   bool get isRunning => _axes != null;
   bool get targetOpen => _targetOpen;
@@ -78,11 +75,13 @@ class SourceMorphController {
 
   void snap(SurfaceFrame f) {
     _stop();
+    _targetOpen = f.open == 1;
     frame.value = f;
   }
 
   void clear() {
     _stop();
+    _targetOpen = false;
     frame.value = null;
   }
 
@@ -124,9 +123,7 @@ class SourceMorphController {
         omega: omegas[i],
       ),
     );
-    _durationSec = _computeDuration(_axes!);
     _elapsedSec = 0.0;
-    _lastTick = Duration.zero;
     _ticker.start();
   }
 
@@ -136,38 +133,23 @@ class SourceMorphController {
     return axes.map((a) => a.velocityAt(_elapsedSec)).toList();
   }
 
-  double _computeDuration(List<AnalyticSpringAxis> axes) {
-    var worst = 0.0;
-    const step = 0.002;
-    for (var i = 0; i < axes.length; i++) {
-      final axis = axes[i];
-      final pt = i == 5 ? 0.002 : 0.5;
-      final vt = i == 5 ? 0.02 : 12.0;
-      var lastOut = 0.0;
-      for (var t = 0.0; t <= 0.72; t += step) {
-        if ((axis.positionAt(t) - axis.to).abs() > pt ||
-            axis.velocityAt(t).abs() > vt) {
-          lastOut = t;
-        }
-      }
-      worst = math.max(worst, lastOut + step);
-    }
-    return worst.clamp(0.18, 0.72);
-  }
-
   void _onTick(Duration elapsed) {
-    final axes = _axes;
-    if (axes == null) {
-      _ticker.stop();
-      return;
-    }
-    final dt = _lastTick == Duration.zero
-        ? 1.0 / 60.0
-        : (elapsed - _lastTick).inMicroseconds / 1e6;
-    _lastTick = elapsed;
-    _elapsedSec += dt.clamp(0.001, 0.05);
+    final axes = _axes!;
+    _elapsedSec = elapsed.inMicroseconds / 1e6;
+    if (_elapsedSec == 0) return;
 
-    if (_elapsedSec >= _durationSec) {
+    final values = [for (final axis in axes) axis.positionAt(_elapsedSec)];
+    var settled = true;
+    for (var i = 0; i < axes.length; i++) {
+      final positionTolerance = i == 5 ? 0.002 : 0.5;
+      final velocityTolerance = i == 5 ? 0.02 : 12.0;
+      if ((values[i] - axes[i].to).abs() > positionTolerance ||
+          axes[i].velocityAt(_elapsedSec).abs() > velocityTolerance) {
+        settled = false;
+        break;
+      }
+    }
+    if (settled) {
       final finalFrame = SurfaceFrame(
         cx: axes[0].to,
         cy: axes[1].to,
@@ -183,16 +165,16 @@ class SourceMorphController {
       return;
     }
 
-    final w = math.max(1.0, axes[2].positionAt(_elapsedSec));
-    final h = math.max(1.0, axes[3].positionAt(_elapsedSec));
+    final w = math.max(1.0, values[2]);
+    final h = math.max(1.0, values[3]);
     final maxR = math.min(w, h) * 0.5;
     frame.value = SurfaceFrame(
-      cx: axes[0].positionAt(_elapsedSec),
-      cy: axes[1].positionAt(_elapsedSec),
+      cx: values[0],
+      cy: values[1],
       width: w,
       height: h,
-      corner: axes[4].positionAt(_elapsedSec).clamp(0.0, maxR),
-      open: axes[5].positionAt(_elapsedSec).clamp(0.0, 1.0),
+      corner: values[4].clamp(0.0, maxR),
+      open: values[5].clamp(0.0, 1.0),
     );
   }
 
@@ -211,89 +193,92 @@ class SourceMorphController {
 /// Overlay layer rendering a dim scrim + morphing [FrostedSurface] driven by
 /// [SourceMorphController]. Tapping the scrim closes; tapping the shrinking
 /// card mid-close reverses immediately back into open state.
-class MorphOverlayHost extends StatelessWidget {
+class MorphOverlayHost extends StatefulWidget {
   const MorphOverlayHost({
     super.key,
     required this.controller,
-    required this.targetRect,
+    required this.target,
     required this.isDark,
     required this.preset,
     required this.onDismiss,
-    required this.onReopen,
     required this.child,
   });
 
   final SourceMorphController controller;
-  final Rect targetRect;
+  final SurfaceFrame target;
   final bool isDark;
   final ColorOsGlassPreset preset;
   final VoidCallback onDismiss;
-  final VoidCallback onReopen;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final spec = ColorOsGlassSpec.forPreset(preset, isDark);
+  State<MorphOverlayHost> createState() => _MorphOverlayHostState();
+}
 
+class _MorphOverlayHostState extends State<MorphOverlayHost> {
+  @override
+  void didUpdateWidget(MorphOverlayHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final controller = widget.controller;
+    if (controller.targetOpen && oldWidget.target.rect != widget.target.rect) {
+      // Track window resizes and safe-area changes, including during a morph.
+      if (controller.isRunning) {
+        controller.animateTo(widget.target, open: true);
+      } else {
+        controller.snap(widget.target);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final spec = ColorOsGlassSpec.forPreset(widget.preset, widget.isDark);
+    final controller = widget.controller;
+    final targetSize = widget.target.rect.size;
     return ValueListenableBuilder<SurfaceFrame?>(
       valueListenable: controller.frame,
       builder: (context, f, cachedChild) {
         if (f == null) return const SizedBox.shrink();
-        final r = f.rect;
         final isClosing = !controller.targetOpen;
-
         return Stack(
           fit: StackFit.expand,
           children: [
-            // Window dim veil
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTapDown: (details) {
-                if (isClosing && r.contains(details.localPosition)) {
-                  onReopen();
-                } else if (!isClosing) {
-                  onDismiss();
-                }
-              },
+              onTap: isClosing ? null : widget.onDismiss,
               child: ColoredBox(
                 color: spec.dimColor.withValues(
                   alpha: spec.dimColor.a * f.open,
                 ),
               ),
             ),
-            // Morphing frosted card
             Positioned.fromRect(
-              rect: r,
+              rect: f.rect,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  if (isClosing) onReopen();
-                },
-                child: Opacity(
-                  opacity: f.surfaceAlpha,
-                  child: FrostedSurface(
-                    radius: f.corner,
-                    isDark: isDark,
-                    preset: preset,
-                    shadowStrength: f.open,
-                    rimAlpha: smoothStep(0.05, 0.35, f.open),
-                    child: ClipPath(
-                      clipper: SmoothRoundedClipper(radius: f.corner),
+                onTap: isClosing
+                    ? () => controller.animateTo(widget.target, open: true)
+                    : null,
+                child: IgnorePointer(
+                  ignoring: isClosing,
+                  child: Opacity(
+                    opacity: f.surfaceAlpha,
+                    child: FrostedSurface(
+                      radius: f.corner,
+                      isDark: widget.isDark,
+                      preset: widget.preset,
+                      shadowStrength: f.open,
+                      rimAlpha: smoothStep(0.05, 0.35, f.open),
                       child: OverflowBox(
-                        alignment: Alignment.center,
-                        minWidth: targetRect.width,
-                        maxWidth: targetRect.width,
-                        minHeight: targetRect.height,
-                        maxHeight: targetRect.height,
+                        minWidth: targetSize.width,
+                        maxWidth: targetSize.width,
+                        minHeight: targetSize.height,
+                        maxHeight: targetSize.height,
                         child: Opacity(
                           opacity: f.contentAlpha,
                           child: Transform.scale(
-                            scale: f.contentScale(targetRect.size),
-                            child: SizedBox(
-                              width: targetRect.width,
-                              height: targetRect.height,
-                              child: cachedChild,
-                            ),
+                            scale: f.contentScale(targetSize),
+                            child: cachedChild,
                           ),
                         ),
                       ),
@@ -305,7 +290,7 @@ class MorphOverlayHost extends StatelessWidget {
           ],
         );
       },
-      child: child,
+      child: RepaintBoundary(child: widget.child),
     );
   }
 }

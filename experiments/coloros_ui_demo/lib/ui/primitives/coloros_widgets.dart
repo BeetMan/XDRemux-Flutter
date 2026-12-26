@@ -1,17 +1,15 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
+import '../material.dart';
 import '../material/coloros_shaders.dart';
 import '../material/frosted_surface.dart';
 import '../motion/elastic_surface.dart';
 import '../theme/coloros_tokens.dart';
+import 'coloros_action.dart';
 import 'smooth_shape.dart';
 
 class ColorOsGroupHeader extends StatelessWidget {
-  const ColorOsGroupHeader({
-    super.key,
-    required this.title,
-    this.trailing,
-  });
+  const ColorOsGroupHeader({super.key, required this.title, this.trailing});
 
   final String title;
   final Widget? trailing;
@@ -34,7 +32,7 @@ class ColorOsGroupHeader extends StatelessWidget {
               child: Text(
                 title,
                 style: ColorOsText.groupHeader(tokens.labelSecondary),
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -85,15 +83,12 @@ class ColorOsDivider extends StatelessWidget {
     final tokens = ColorOsTokens.of(context);
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: inset),
-      child: SizedBox(
-        height: 0.5,
-        child: ColoredBox(color: tokens.divider),
-      ),
+      child: SizedBox(height: 0.5, child: ColoredBox(color: tokens.divider)),
     );
   }
 }
 
-class ColorOsSettingRow extends StatefulWidget {
+class ColorOsSettingRow extends StatelessWidget {
   const ColorOsSettingRow({
     super.key,
     required this.title,
@@ -124,92 +119,71 @@ class ColorOsSettingRow extends StatefulWidget {
   final double minHeight;
 
   @override
-  State<ColorOsSettingRow> createState() => _ColorOsSettingRowState();
-}
-
-class _ColorOsSettingRowState extends State<ColorOsSettingRow> {
-  bool _pressed = false;
-
-  @override
   Widget build(BuildContext context) {
     final tokens = ColorOsTokens.of(context);
-    final interactive = widget.onTap != null && widget.enabled;
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: interactive ? (_) => setState(() => _pressed = true) : null,
-      onTapUp: interactive ? (_) => setState(() => _pressed = false) : null,
-      onTapCancel: interactive ? () => setState(() => _pressed = false) : null,
-      onTap: interactive ? widget.onTap : null,
-      child: ColoredBox(
-        color: _pressed ? tokens.pressOverlay : Colors.transparent,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: widget.minHeight),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+    return ColorOsAction(
+      onTap: enabled ? onTap : null,
+      highlightPress: true,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: minHeight),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: ColorOsText.headlineXs(
+                        titleColor ??
+                            (enabled
+                                ? tokens.labelPrimary
+                                : tokens.labelTertiary),
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
                       Text(
-                        widget.title,
-                        style: ColorOsText.headlineXs(
-                          widget.titleColor ??
-                              (widget.enabled
-                                  ? tokens.labelPrimary
-                                  : tokens.labelTertiary),
-                        ),
-                        maxLines: 1,
+                        subtitle!,
+                        style: ColorOsText.bodyS(tokens.labelSecondary),
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      if (widget.subtitle != null &&
-                          widget.subtitle!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          widget.subtitle!,
-                          style: ColorOsText.bodyS(tokens.labelSecondary),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
                     ],
+                  ],
+                ),
+              ),
+              if (value != null) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    value!,
+                    style:
+                        valueStyle ??
+                        ColorOsText.bodyM(valueColor ?? tokens.labelSecondary),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
                   ),
                 ),
-                if (widget.value != null) ...[
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Text(
-                      widget.value!,
-                      style:
-                          widget.valueStyle ??
-                          ColorOsText.bodyM(
-                            widget.valueColor ?? tokens.labelSecondary,
-                          ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.end,
-                    ),
-                  ),
-                ],
-                if (widget.trailing != null) ...[
-                  const SizedBox(width: 8),
-                  widget.trailing!,
-                ],
-                if (widget.showSpinnerArrows || widget.showChevron) ...[
-                  const SizedBox(width: 6),
-                  CustomPaint(
-                    size: const Size(14, 14),
-                    painter: _ArrowPainter(
-                      color: tokens.labelSecondary.withValues(alpha: 0.72),
-                      isSpinner: widget.showSpinnerArrows,
-                    ),
-                  ),
-                ],
               ],
-            ),
+              if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+              if (showSpinnerArrows || showChevron) ...[
+                const SizedBox(width: 6),
+                CustomPaint(
+                  size: const Size(14, 14),
+                  painter: _ArrowPainter(
+                    color: tokens.labelSecondary.withValues(alpha: 0.72),
+                    isSpinner: showSpinnerArrows,
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),
@@ -375,32 +349,36 @@ class ColorOsConcentricConfirmBody extends StatelessWidget {
     final positiveColor = destructive ? tokens.error : tokens.primary;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 24, 0, 14),
+      padding: const EdgeInsets.fromLTRB(0, 14, 0, 14),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Text(
-              title,
-              style: ColorOsText.headlineS(tokens.labelPrimary),
-              textAlign: TextAlign.center,
-            ),
-          ),
-          if (message.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Text(
-                message,
-                style: ColorOsText.bodyM(tokens.labelSecondary).copyWith(
-                  height: 1.5,
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  children: [
+                    Text(
+                      title,
+                      style: ColorOsText.headlineS(tokens.labelPrimary),
+                      textAlign: TextAlign.center,
+                    ),
+                    if (message.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        message,
+                        style: ColorOsText.bodyM(
+                          tokens.labelSecondary,
+                        ).copyWith(height: 1.5),
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ],
                 ),
-                textAlign: TextAlign.center,
               ),
             ),
-          ],
-          const SizedBox(height: 22),
+          ),
+          const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
             child: Row(
@@ -471,7 +449,7 @@ class ColorOsIconCircle extends StatelessWidget {
     required this.onTap,
     this.tooltip,
     this.size = 48.0,
-    this.useBackdropGroup = false,
+    this.blurEnabled = true,
     this.iconColor,
     this.enableDragDeform = true,
   });
@@ -480,7 +458,7 @@ class ColorOsIconCircle extends StatelessWidget {
   final VoidCallback onTap;
   final String? tooltip;
   final double size;
-  final bool useBackdropGroup;
+  final bool blurEnabled;
   final Color? iconColor;
   final bool enableDragDeform;
 
@@ -498,7 +476,7 @@ class ColorOsIconCircle extends StatelessWidget {
           radius: size * 0.5,
           isDark: tokens.isDark,
           preset: ColorOsGlassPreset.floatingBar,
-          useBackdropGroup: useBackdropGroup,
+          blurEnabled: blurEnabled,
           child: Center(
             child: Icon(
               icon,
@@ -520,17 +498,15 @@ class ColorOsFloatingBottomBar extends StatefulWidget {
     required this.selectedIndex,
     required this.onSelect,
     required this.onSettingsTap,
-    required this.onAddTap,
+    required this.accessory,
     this.settingsKey,
-    this.addKey,
   });
 
   final int selectedIndex;
   final ValueChanged<int> onSelect;
   final VoidCallback onSettingsTap;
-  final VoidCallback onAddTap;
+  final Widget accessory;
   final GlobalKey? settingsKey;
-  final GlobalKey? addKey;
 
   @override
   State<ColorOsFloatingBottomBar> createState() =>
@@ -565,124 +541,63 @@ class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
               child: ColorOsIconCircle(
                 icon: Icons.tune_rounded,
                 tooltip: '设置',
-                useBackdropGroup: true,
                 onTap: widget.onSettingsTap,
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 210),
-                child: Listener(
-                  onPointerDown: (e) => _spotlight.value = e.localPosition,
-                  onPointerMove: (e) => _spotlight.value = e.localPosition,
-                  onPointerUp: (_) => _spotlight.value = null,
-                  onPointerCancel: (_) => _spotlight.value = null,
-                  child: SizedBox(
-                    height: 58,
-                    child: FrostedSurface(
-                      radius: 29,
-                      isDark: tokens.isDark,
-                      preset: ColorOsGlassPreset.floatingBar,
-                      useBackdropGroup: true,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          // Radial touch spotlight following the finger.
-                          ValueListenableBuilder<Offset?>(
-                            valueListenable: _spotlight,
-                            builder: (context, pos, _) {
-                              if (pos == null) return const SizedBox.shrink();
-                              return IgnorePointer(
-                                child: CustomPaint(
-                                  painter: _SpotlightPainter(
-                                    center: pos,
-                                    color: tokens.primary.withValues(
-                                      alpha: tokens.isDark ? 0.34 : 0.22,
-                                    ),
+              child: Listener(
+                onPointerDown: (e) => _spotlight.value = e.localPosition,
+                onPointerMove: (e) => _spotlight.value = e.localPosition,
+                onPointerUp: (_) => _spotlight.value = null,
+                onPointerCancel: (_) => _spotlight.value = null,
+                child: SizedBox(
+                  height: 58,
+                  child: FrostedSurface(
+                    radius: 29,
+                    isDark: tokens.isDark,
+                    child: CustomPaint(
+                      painter: _SpotlightPainter(
+                        _spotlight,
+                        tokens.primary.withValues(
+                          alpha: tokens.isDark ? 0.34 : 0.22,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            FractionallySizedBox(
+                              alignment: Alignment.centerLeft,
+                              widthFactor: 1 / tabs.length,
+                              child: AnimatedSlide(
+                                duration: const Duration(milliseconds: 260),
+                                curve: Curves.easeOutCubic,
+                                offset: Offset(
+                                  widget.selectedIndex.toDouble(),
+                                  0,
+                                ),
+                                child: ClipPath(
+                                  clipper: const SmoothRoundedClipper(
+                                    radius: 25,
+                                  ),
+                                  child: ColoredBox(
+                                    color: tokens.isDark
+                                        ? const Color(0x28FFFFFF)
+                                        : const Color(0x16000000),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: LayoutBuilder(
-                              builder: (context, constraints) {
-                                final tabW = constraints.maxWidth / tabs.length;
-                                return Stack(
-                                  children: [
-                                    // Sliding concentric capsule indicator (outer 29 - pad 4 = inner 25).
-                                    AnimatedPositioned(
-                                      duration: const Duration(
-                                        milliseconds: 280,
-                                      ),
-                                      curve: Curves.easeOutCubic,
-                                      left: widget.selectedIndex * tabW,
-                                      top: 0,
-                                      bottom: 0,
-                                      width: tabW,
-                                      child: ClipPath(
-                                        clipper: const SmoothRoundedClipper(
-                                          radius: 25,
-                                        ),
-                                        child: ColoredBox(
-                                          color: tokens.isDark
-                                              ? const Color(0x28FFFFFF)
-                                              : const Color(0x16000000),
-                                        ),
-                                      ),
-                                    ),
-                                    Row(
-                                      children: [
-                                        for (var i = 0; i < tabs.length; i++)
-                                          Expanded(
-                                            child: GestureDetector(
-                                              behavior: HitTestBehavior.opaque,
-                                              onTap: () => widget.onSelect(i),
-                                              child: Column(
-                                                mainAxisAlignment:
-                                                    MainAxisAlignment.center,
-                                                children: [
-                                                  Icon(
-                                                    tabs[i].$1,
-                                                    size: 20,
-                                                    color:
-                                                        widget.selectedIndex ==
-                                                            i
-                                                        ? tokens.primary
-                                                        : tokens.labelSecondary,
-                                                  ),
-                                                  const SizedBox(height: 1),
-                                                  Text(
-                                                    tabs[i].$2,
-                                                    style: TextStyle(
-                                                      fontSize: 10.5,
-                                                      fontWeight:
-                                                          widget.selectedIndex ==
-                                                              i
-                                                          ? FontWeight.w600
-                                                          : FontWeight.w500,
-                                                      color:
-                                                          widget.selectedIndex ==
-                                                              i
-                                                          ? tokens.primary
-                                                          : tokens
-                                                                .labelSecondary,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                );
-                              },
+                              ),
                             ),
-                          ),
-                        ],
+                            Row(
+                              children: [
+                                for (var i = 0; i < tabs.length; i++)
+                                  Expanded(child: _tab(tokens, i, tabs[i])),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -690,30 +605,54 @@ class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
               ),
             ),
             const SizedBox(width: 12),
-            KeyedSubtree(
-              key: widget.addKey,
-              child: ColorOsIconCircle(
-                icon: Icons.add_rounded,
-                tooltip: '模拟导入',
-                useBackdropGroup: true,
-                onTap: widget.onAddTap,
-              ),
-            ),
+            widget.accessory,
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _tab(ColorOsTokens tokens, int index, (IconData, String) tab) {
+    final selected = widget.selectedIndex == index;
+    final color = selected ? tokens.primary : tokens.labelSecondary;
+    return ColorOsAction(
+      selected: selected,
+      radius: 25,
+      onTap: () => widget.onSelect(index),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(tab.$1, size: 20, color: color),
+          const SizedBox(height: 1),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                tab.$2,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: color,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
 class _SpotlightPainter extends CustomPainter {
-  const _SpotlightPainter({required this.center, required this.color});
+  _SpotlightPainter(this.position, this.color) : super(repaint: position);
 
-  final Offset center;
+  final ValueNotifier<Offset?> position;
   final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final center = position.value;
+    if (center == null) return;
     final paint = Paint()
       ..shader = RadialGradient(
         colors: [color, color.withValues(alpha: 0.0)],
@@ -723,5 +662,5 @@ class _SpotlightPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SpotlightPainter oldDelegate) =>
-      oldDelegate.center != center || oldDelegate.color != color;
+      oldDelegate.position != position || oldDelegate.color != color;
 }

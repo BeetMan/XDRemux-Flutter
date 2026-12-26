@@ -28,33 +28,35 @@
 
 ---
 
-## 2. Flutter 3.50+ 技术映射
+## 2. Flutter 技术映射
 
-| 模块 | Flutter 3.50+ 实现 | 跨平台 / 后端兼容性 |
+独立原型共用一套 Dart 界面。Android、iOS、macOS、Windows、Linux 使用 Flutter 3.50.3，HarmonyOS 使用 Flutter OHOS 3.41.9-1.0.2。
+
+| 模块 | 实现 | 运行时行为 |
 | --- | --- | --- |
-| G2 超椭圆与平滑跑道轮廓 | 纯 Dart `buildSmoothRoundRectPath`、`SmoothRoundedBorder`、`SmoothRoundedClipper` | 全平台一致，与 GLSL SDF 误差 `<= 0.03 px`，兼容 OHOS 旧分支 |
-| 双层混合毛玻璃 | Impeller：`BackdropGroup` + `BackdropFilter.grouped` + `ui.ImageFilter.compose(shader, blur)`；Skia：通过 `ui.ImageFilter.isShaderFilterSupported` 自动回退 `blur` + 双层半透明遮罩 | 渐进增强 |
-| 凝光倒角边 / SDF 投影 / 融球液桥 | 独立 GLSL 460 片元着色器（`shaders/*.frag`），不采样背景纹理，单次 `drawRect` 绘制 | Impeller / Skia 通用，单次绘制 `< 0.15 ms` |
-| 渐进边缘模糊 | 窄带 `BackdropFilter` + 渐变遮罩，或 Impeller `ImageFilter.shader` | 按低端机帧时间可选降级 |
-| 弹性形变与一镜到底变形 | 纯 Dart `AnalyticSpringAxis` / `CouiTouchMotionPhysics` / `DuffingCellController` + `Ticker` + `ValueNotifier`（零 `setState`） | 120–144 Hz 零重组，双向可打断 |
-| 排版纪律 | `ThemeExtension<ColorOsTokens>` + `FontFeature.tabularFigures()` + `formatMixedText` + `VisualBaselineTitle` | 纯 Dart 立即可用；Android 可选通过 `MethodChannel` 联动 ColorOS `font_variation_settings` |
-| 触感 / 流体云 | Android `MethodChannel` 调用公开 `ProgressStyle`（API 36+，ColorOS 17 需 `setColorized(false)`）与节流触感 | 零私有 API |
+| G2 超椭圆与平滑跑道轮廓 | `buildSmoothRoundRectPath`、`SmoothRoundedBorder`、`SmoothRoundedClipper` | 全平台共用 Dart 路径 |
+| 双层毛玻璃 | `BackdropGroup`、`BackdropFilter.grouped`、`ImageFilter.compose` | 支持着色器滤镜时在模糊后执行颜色混合，其余后端使用模糊和预合成色层 |
+| 凝光倒角边与 SDF 投影 | `bevel_rim.frag`、`sdf_shadow.frag` | 每个表面复用着色器实例，程序不可用时由 Canvas 绘制 |
+| 沉浸布局 | 全屏滚动区域、固定的边缘渐变、`MediaQuery.paddingOf` | 状态栏、挖孔和系统导航区域只影响交互控件、滚动终点和面板边界 |
+| 弹性形变 | `AnalyticSpringAxis`、`CouiTouchMotionPhysics`、`DuffingCellController` | 按帧时间采样，反向变形继承速度，按住静止后停表 |
+| 网格与进度 | `Flow`、`CustomPainter`、`AnimationController` | 扫选只移动图层和重绘投影，进度条跟随垂直同步，数字按整数百分比更新 |
+| 排版 | `ThemeExtension<ColorOsTokens>`、`FontFeature.tabularFigures()`、`formatMixedText`、`VisualBaselineTitle` | 中英混排、计数器等宽数字和标题视觉基线共用一套规则 |
 
 ---
 
-## 3. 落地注意事项与避坑点
+## 3. 平台实现要点
 
-1. **AGSL → Flutter GLSL 460 差异**：使用 `FlutterFragCoord().xy` 与预乘 Alpha 输出；`ui.ImageFilter.shader` 的首个 uniform 必须是引擎填充的 `vec2 uSize`，且需在 `#ifdef IMPELLER_TARGET_OPENGLES` 下翻转 `uv.y`。
-2. **Windows 着色器编译兼容性**：`flutter test` / `impellerc` 会警告含 `sampler2D` 且在 `main()` 中有多处 `return;` 的片元着色器可能导致 Windows 编译错误（`coui_glass.frag` 已改为单出口 `if/else` 结构消除警告）。
-3. **控制 `BackdropFilter` 离屏拷贝次数**：悬浮底栏的左/中/右多个胶囊必须放入同一个 `BackdropGroup` 并使用 `BackdropFilter.grouped`。
-4. **OHOS Flutter 分支滞后风险**：涉及 `BackdropGroup`、`ImageFilter.shader`、`ClipRSuperellipse` 等较新 API 应封装在独立适配层中并保留降级路径。
-5. **桌面端交互差异**：鼠标指针下应克制拖拽形变幅度（Demo 中鼠标 `maxStretch=7dp`、`maxScale=1.045`），触摸指针下保持完整果冻弹性。
+- **Android** 使用[边到边布局](https://developer.android.com/develop/ui/views/layout/edge-to-edge)，系统栏保持可见。Android 7 的白色导航键保留深色衬底，Android 8 起随主题切换图标明暗。Android 15 起，Flutter 渲染视图通过[公开接口](https://developer.android.com/develop/ui/views/animations/adaptive-refresh-rate)请求高刷新率。
+- **iOS / iPadOS** 使用系统安全区定位标题、浮栏和弹窗。iPhone 启用 `CADisableMinimumFrameDurationOnPhone`。平板竖屏居中单栏，横屏可用宽度达到 720 dp 时显示双栏。
+- **HarmonyOS** 使用 Flutter OHOS 的全屏布局。3.41 分支从注解区域提取系统栏样式时会丢失导航栏字段，应用直接提交包含两栏图标明暗的样式。宿主把返回事件交给 Flutter，优先收起活动面板。
+- **桌面** 默认跟随窗口尺寸。预览按钮可将内容收至 412 dp，窗口变窄后自动铺满。键盘支持 Tab、空格、回车和 Esc。鼠标拖拽的最大位移为 7 dp，最大缩放系数为 1.045。
+- **玻璃材质** 的首个 uniform 为引擎填充的 `vec2 uSize`。[Flutter 片元着色器文档](https://docs.flutter.dev/ui/design/graphics/fragment-shaders)说明了 OpenGL ES 纹理坐标方向的差异。原型取样的是前一级模糊滤镜的输出，Android OpenGL ES 实测可直接按左上原点取样。底栏的三个表面共用一个背景组，标题栏按钮在近乎不透明的渐变上直接绘制底色、投影和光边。
 
 ---
 
 ## 4. 远期分阶段规划（P0–P3）
 
-- **P0：设计语言与排版底座（纯 Dart，零风险）**
+- **P0：设计语言与排版底座（纯 Dart）**
   - 在 `apps/flutter/lib/ui/theme/` 与 `primitives/` 沉淀 `ColorOsTokens`、语义字阶、`formatMixedText`、G2 `SmoothRoundedBorder`、分组卡片和同心圆角弹窗，逐步从 `main.dart` 剥离视觉组件。
 - **P1：GPU 材质层（GLSL 着色器 + 自适应毛玻璃）**
   - 接入 `sdf_shadow.frag`、`bevel_rim.frag`、`coui_glass.frag` 与 `BackdropGroup` 悬浮底栏，在真机 Profile 模式核验 120 Hz 帧耗时与 Windows/Android 双后端一致性。
@@ -65,10 +67,31 @@
 
 ---
 
-## 5. 原型验证记录
+## 5. 原型验证
 
-独立原型位于 [`experiments/coloros_ui_demo/`](../../experiments/coloros_ui_demo/)，不修改 `apps/flutter/` 生产代码：
-- `flutter analyze`：`No issues found!`
-- `flutter test`：9 项单测与冒烟 widget 测试全部通过
-- `flutter build macos --debug`：通过（3 个 `.frag` 着色器已编译打入 `.app`）
-- `flutter build apk --release --target-platform android-arm64`：通过（15.5 MB）
+[运行说明](../../experiments/coloros_ui_demo/README.md)列出了各平台的构建命令和交互入口。示例素材、导入任务和文件大小均为模拟数据。
+
+### 平台覆盖
+
+- Flutter 3.50.3 和 Flutter OHOS 3.41.9-1.0.2 均通过静态分析及 29 项测试。覆盖系统栏明暗、挖孔横屏、平板旋转、桌面窗口缩放、键盘焦点、扫选与纵向滚动、进度暂停恢复和弹簧反向。
+- Android arm64 Release 在 API 36 模拟器验证了浅色和深色、手势导航、三键导航、横屏侧边导航及大字号。iOS 在 iPhone、iPad 模拟器验证布局和系统外观，另构建无签名设备包。macOS 构建 Release 应用。
+- HarmonyOS 使用 Profile HAP 在 Mate 90 Pro 和 Mate X7 模拟器验证系统栏样式和返回键，并在面板打开时切换内外屏。Windows 和 Linux 的原生 Release 构建由[独立桌面任务](../../.github/workflows/coloros-ui-demo.yml)执行。
+
+### Android 帧耗时
+
+同一台 Android API 36 arm64 模拟器，1080 × 2400，60 Hz，三键导航，深色模式，Impeller OpenGL ES。Profile 构建预热设置面板后，依次开合面板三次、横扫网格三次、在结果页模拟导入一次。两轮分别交换新旧版本的执行顺序。用 `FrameTiming` 记录每帧 UI 和光栅化耗时，表中单位为 ms。
+
+| 场景 | 轮次 | 原版 UI P95 | 新版 UI P95 | 原版光栅 P95 | 新版光栅 P95 | 原版采样帧数 | 新版采样帧数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 设置面板 | 1 | 1.69 | 1.33 | 20.35 | 20.18 | 190 | 188 |
+| 设置面板 | 2 | 2.84 | 1.94 | 25.51 | 23.45 | 180 | 183 |
+| 网格扫选 | 1 | 2.23 | 0.78 | 20.18 | 3.77 | 134 | 134 |
+| 网格扫选 | 2 | 2.55 | 0.87 | 30.28 | 19.48 | 128 | 132 |
+| 模拟导入 | 1 | 1.47 | 0.72 | 21.76 | 20.90 | 60 | 173 |
+| 模拟导入 | 2 | 2.57 | 1.00 | 25.34 | 14.31 | 56 | 172 |
+
+基线为 `06065085`。网格扫选两轮的 UI P95 都低于 0.9 ms。导入时间保持 2.8 秒，进度条从每 70 ms 跳一次改为随帧绘制。采样帧数包含启动和结束时的按钮动效。
+
+### 验证边界
+
+模拟器光栅化受宿主机负载影响，设置面板两轮光栅 P95 仍超过 60 Hz 的单帧预算。屏幕刷新率和采样帧数均不能代替真机帧率。120 Hz、144 Hz 设备上的持续帧率和功耗需要在目标设备上测量。

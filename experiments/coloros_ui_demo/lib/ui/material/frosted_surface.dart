@@ -1,8 +1,9 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
+import '../material.dart';
 import '../primitives/smooth_shape.dart';
 import 'coloros_shaders.dart';
 
@@ -10,6 +11,7 @@ import 'coloros_shaders.dart';
 /// dark shadow 6.2%; dark OLED mode: tight white caustic glow 8.2%).
 class SdfShadowPainter extends CustomPainter {
   SdfShadowPainter({
+    required this.shader,
     required this.radius,
     required this.isDark,
     required this.dpr,
@@ -17,6 +19,7 @@ class SdfShadowPainter extends CustomPainter {
     this.cutoutInterior = true,
   });
 
+  final ui.FragmentShader? shader;
   final double radius;
   final bool isDark;
   final double dpr;
@@ -34,14 +37,13 @@ class SdfShadowPainter extends CustomPainter {
     final pad = sigma * 3.3;
     final drawRect = Rect.fromLTRB(
       -pad,
-      -pad * 0.25,
+      size.height * 0.5,
       size.width + pad,
       size.height + offsetY + pad,
     );
 
-    final program = ColorOsShaders.instance.shadowProgram;
-    if (program != null) {
-      final s = program.fragmentShader();
+    final s = shader;
+    if (s != null) {
       final hw = size.width * 0.5;
       final hh = size.height * 0.5;
       final r = radius.clamp(0.0, math.min(hw, hh)).toDouble();
@@ -72,7 +74,6 @@ class SdfShadowPainter extends CustomPainter {
         ..shader = s
         ..isAntiAlias = true;
       canvas.drawRect(drawRect, paint);
-      s.dispose();
       return;
     }
 
@@ -97,6 +98,7 @@ class SdfShadowPainter extends CustomPainter {
 /// ColorOS 17 dual-pole beveled glass optical rim (`pow(sdf, 4.0) * 0.8 + 0.2 * sdf`).
 class BevelRimPainter extends CustomPainter {
   BevelRimPainter({
+    required this.shader,
     required this.radius,
     required this.topColor,
     required this.midColor,
@@ -107,6 +109,7 @@ class BevelRimPainter extends CustomPainter {
   });
 
   final double radius;
+  final ui.FragmentShader? shader;
   final Color topColor;
   final Color midColor;
   final Color botColor;
@@ -117,9 +120,8 @@ class BevelRimPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 2 || size.height <= 2 || alphaScale <= 0.004) return;
-    final program = ColorOsShaders.instance.rimProgram;
-    if (program != null) {
-      final s = program.fragmentShader();
+    final s = shader;
+    if (s != null) {
       final hw = size.width * 0.5;
       final hh = size.height * 0.5;
       final r = radius.clamp(0.0, math.min(hw, hh)).toDouble();
@@ -153,7 +155,6 @@ class BevelRimPainter extends CustomPainter {
         Rect.fromLTRB(-1.5, -1.5, size.width + 1.5, size.height + 1.5),
         paint,
       );
-      s.dispose();
       return;
     }
 
@@ -196,13 +197,12 @@ class BevelRimPainter extends CustomPainter {
 /// 2. G2 smooth clip + backdrop blur + dual-layer shader (`coui_glass.frag` on Impeller)
 /// 3. Optional child content
 /// 4. Dual-pole beveled optical rim (`bevel_rim.frag`)
-class FrostedSurface extends StatelessWidget {
+class FrostedSurface extends StatefulWidget {
   const FrostedSurface({
     super.key,
     required this.radius,
     required this.isDark,
     this.preset = ColorOsGlassPreset.floatingBar,
-    this.useBackdropGroup = false,
     this.drawShadow = true,
     this.shadowStrength = 1.0,
     this.rimAlpha = 1.0,
@@ -213,7 +213,6 @@ class FrostedSurface extends StatelessWidget {
   final double radius;
   final bool isDark;
   final ColorOsGlassPreset preset;
-  final bool useBackdropGroup;
   final bool drawShadow;
   final double shadowStrength;
   final double rimAlpha;
@@ -221,146 +220,104 @@ class FrostedSurface extends StatelessWidget {
   final Widget? child;
 
   @override
-  Widget build(BuildContext context) {
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    final spec = ColorOsGlassSpec.forPreset(preset, isDark);
-    final shaderSupported =
-        ui.ImageFilter.isShaderFilterSupported &&
-        ColorOsShaders.instance.glassProgram != null;
-
-    Widget buildFilteredBody() {
-      if (!blurEnabled) {
-        return ColoredBox(
-          color: spec.fallbackSurface,
-          child: child ?? const SizedBox.shrink(),
-        );
-      }
-
-      final blurFilter = ui.ImageFilter.blur(
-        sigmaX: spec.blurSigma,
-        sigmaY: spec.blurSigma,
-        tileMode: TileMode.mirror,
-      );
-
-      if (shaderSupported) {
-        return _ShaderBackdropBox(
-          spec: spec,
-          blurFilter: blurFilter,
-          useBackdropGroup: useBackdropGroup,
-          child: child,
-        );
-      }
-
-      // Clean fallback for Skia / widget tests: blur + subtle dual tint layers.
-      final tinted = Stack(
-        fit: StackFit.passthrough,
-        children: [
-          Positioned.fill(
-            child: ColoredBox(
-              color: spec.blendColor.withValues(alpha: spec.blendColor.a * 0.25),
-            ),
-          ),
-          Positioned.fill(
-            child: ColoredBox(
-              color: spec.mixColor.withValues(alpha: spec.mixColor.a * 0.55),
-            ),
-          ),
-          ?child,
-        ],
-      );
-      return useBackdropGroup
-          ? BackdropFilter.grouped(filter: blurFilter, child: tinted)
-          : BackdropFilter(filter: blurFilter, child: tinted);
-    }
-
-    return CustomPaint(
-      painter: drawShadow
-          ? SdfShadowPainter(
-              radius: radius,
-              isDark: isDark,
-              dpr: dpr,
-              strength: shadowStrength,
-            )
-          : null,
-      foregroundPainter: rimAlpha > 0.004
-          ? BevelRimPainter(
-              radius: radius,
-              topColor: spec.rimTopColor,
-              midColor: spec.rimMidColor,
-              botColor: spec.rimBotColor,
-              dpr: dpr,
-              alphaScale: rimAlpha,
-            )
-          : null,
-      child: ClipPath(
-        clipper: SmoothRoundedClipper(radius: radius),
-        child: buildFilteredBody(),
-      ),
-    );
-  }
+  State<FrostedSurface> createState() => _FrostedSurfaceState();
 }
 
-class _ShaderBackdropBox extends StatefulWidget {
-  const _ShaderBackdropBox({
-    required this.spec,
-    required this.blurFilter,
-    required this.useBackdropGroup,
-    this.child,
-  });
-
-  final ColorOsGlassSpec spec;
-  final ui.ImageFilter blurFilter;
-  final bool useBackdropGroup;
-  final Widget? child;
-
-  @override
-  State<_ShaderBackdropBox> createState() => _ShaderBackdropBoxState();
-}
-
-class _ShaderBackdropBoxState extends State<_ShaderBackdropBox> {
-  ui.FragmentShader? _shader;
-  ui.ImageFilter? _composed;
+class _FrostedSurfaceState extends State<FrostedSurface> {
+  final _shadow = ColorOsShaders.instance.shadowProgram?.fragmentShader();
+  final _rim = ColorOsShaders.instance.rimProgram?.fragmentShader();
+  ui.FragmentShader? _glass;
+  late ui.ImageFilter _filter;
+  late ColorOsGlassSpec _spec;
 
   @override
   void initState() {
     super.initState();
-    _rebuildFilter();
+    _prepareFilter();
   }
 
   @override
-  void didUpdateWidget(covariant _ShaderBackdropBox oldWidget) {
+  void didUpdateWidget(FrostedSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.spec != widget.spec ||
-        oldWidget.blurFilter != widget.blurFilter) {
-      _rebuildFilter();
+    if (widget.blurEnabled != oldWidget.blurEnabled ||
+        widget.preset != oldWidget.preset ||
+        widget.isDark != oldWidget.isDark) {
+      _prepareFilter();
     }
   }
 
-  void _rebuildFilter() {
-    _shader?.dispose();
-    _shader = ColorOsShaders.instance.createGlassShader(widget.spec);
-    if (_shader != null) {
-      _composed = ui.ImageFilter.compose(
-        outer: ui.ImageFilter.shader(_shader!),
-        inner: widget.blurFilter,
+  void _prepareFilter() {
+    _spec = ColorOsGlassSpec.forPreset(widget.preset, widget.isDark);
+    _glass?.dispose();
+    _glass = null;
+    if (!widget.blurEnabled) return;
+    _glass = ColorOsShaders.instance.createGlassShader(_spec);
+    _filter = ui.ImageFilter.blur(
+      sigmaX: _spec.blurSigma,
+      sigmaY: _spec.blurSigma,
+      tileMode: TileMode.mirror,
+    );
+    if (_glass != null) {
+      _filter = ui.ImageFilter.compose(
+        outer: ui.ImageFilter.shader(_glass!),
+        inner: _filter,
       );
-    } else {
-      _composed = widget.blurFilter;
     }
   }
 
   @override
   void dispose() {
-    _shader?.dispose();
+    _glass?.dispose();
+    _shadow?.dispose();
+    _rim?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final filter = _composed ?? widget.blurFilter;
-    final body = widget.child ?? const SizedBox.shrink();
-    return widget.useBackdropGroup
-        ? BackdropFilter.grouped(filter: filter, child: body)
-        : BackdropFilter(filter: filter, child: body);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final spec = _spec;
+    Widget body = widget.child ?? const SizedBox.shrink();
+    if (widget.blurEnabled) {
+      if (_glass == null) {
+        final tint = Color.alphaBlend(
+          spec.mixColor.withValues(alpha: spec.mixColor.a * 0.55),
+          spec.blendColor.withValues(alpha: spec.blendColor.a * 0.25),
+        );
+        body = ColoredBox(color: tint, child: body);
+      }
+      body = widget.preset == ColorOsGlassPreset.floatingBar
+          ? BackdropFilter.grouped(filter: _filter, child: body)
+          : BackdropFilter(filter: _filter, child: body);
+    } else {
+      body = ColoredBox(color: spec.fallbackSurface, child: body);
+    }
+
+    return CustomPaint(
+      painter: widget.drawShadow
+          ? SdfShadowPainter(
+              shader: _shadow,
+              radius: widget.radius,
+              isDark: widget.isDark,
+              dpr: dpr,
+              strength: widget.shadowStrength,
+            )
+          : null,
+      foregroundPainter: widget.rimAlpha > 0.004
+          ? BevelRimPainter(
+              shader: _rim,
+              radius: widget.radius,
+              topColor: spec.rimTopColor,
+              midColor: spec.rimMidColor,
+              botColor: spec.rimBotColor,
+              dpr: dpr,
+              alphaScale: widget.rimAlpha,
+            )
+          : null,
+      child: ClipPath(
+        clipper: SmoothRoundedClipper(radius: widget.radius),
+        child: body,
+      ),
+    );
   }
 }

@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="coloros_ui_demo"
+        android:label="ColorOS UI Demo"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

@@ -1,14 +1,10 @@
 import 'dart:ui' as ui;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
 /// ColorOS 17 glass presets calibrated from `COUIMaterialBlurEffect` and
 /// `TYPE_FRAMEWORK_BOTTOM_BAR` / `COUIAlertDialogBuilder`.
-enum ColorOsGlassPreset {
-  floatingBar,
-  floatingPanel,
-  dialog,
-}
+enum ColorOsGlassPreset { floatingBar, floatingPanel, dialog }
 
 @immutable
 class ColorOsGlassSpec {
@@ -114,22 +110,26 @@ class ColorOsShaders {
   ui.FragmentProgram? _shadowProgram;
   ui.FragmentProgram? _rimProgram;
   ui.FragmentProgram? _glassProgram;
-  bool _warmed = false;
+  late final Future<void> _ready = _loadPrograms();
 
   ui.FragmentProgram? get shadowProgram => _shadowProgram;
   ui.FragmentProgram? get rimProgram => _rimProgram;
-  ui.FragmentProgram? get glassProgram => _glassProgram;
-  bool get isReady =>
-      _shadowProgram != null && _rimProgram != null && _glassProgram != null;
+  bool get hasDecorations => _shadowProgram != null && _rimProgram != null;
+  bool get supportsGlass =>
+      ui.ImageFilter.isShaderFilterSupported && _glassProgram != null;
 
-  /// Safely loads all three fragment programs once. Failure in widget tests or
-  /// non-shader backends degrades gracefully to Flutter fallback drawing.
-  Future<void> warmUp() async {
-    if (_warmed) return;
-    _warmed = true;
-    _shadowProgram = await _load('shaders/sdf_shadow.frag');
-    _rimProgram = await _load('shaders/bevel_rim.frag');
-    _glassProgram = await _load('shaders/coui_glass.frag');
+  Future<void> warmUp() => _ready;
+
+  Future<void> _loadPrograms() async {
+    final programs = await Future.wait([
+      _load('shaders/sdf_shadow.frag'),
+      _load('shaders/bevel_rim.frag'),
+      if (ui.ImageFilter.isShaderFilterSupported)
+        _load('shaders/coui_glass.frag'),
+    ]);
+    _shadowProgram = programs[0];
+    _rimProgram = programs[1];
+    if (programs.length > 2) _glassProgram = programs[2];
   }
 
   Future<ui.FragmentProgram?> _load(String assetPath) async {

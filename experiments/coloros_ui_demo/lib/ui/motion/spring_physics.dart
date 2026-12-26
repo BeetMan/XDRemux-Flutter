@@ -132,7 +132,7 @@ class DampedSpring {
 
   /// Advances by [dtSec] and returns true when settled.
   bool step(double dtSec) {
-    final dt = dtSec.clamp(0.001, 0.05);
+    if (value == target && velocity == 0) return true;
     final axis = AnalyticSpringAxis(
       from: value,
       to: target,
@@ -140,8 +140,8 @@ class DampedSpring {
       zeta: zeta,
       omega: omega,
     );
-    value = axis.positionAt(dt);
-    velocity = axis.velocityAt(dt);
+    value = axis.positionAt(dtSec);
+    velocity = axis.velocityAt(dtSec);
     if (isSettled) {
       value = target;
       velocity = 0.0;
@@ -366,20 +366,20 @@ class CellLiftSpring {
     tiltDegrees += tiltVelocityDegS * hSeconds;
   }
 
-  bool get _isAtRest =>
-      offsetXDp.abs() <= restOffsetDp &&
-      offsetYDp.abs() <= restOffsetDp &&
-      lift.abs() <= restLift &&
-      tiltDegrees.abs() <= restTiltDeg &&
+  bool get isAtTarget =>
+      (offsetXDp - _targetOffsetXDp).abs() <= restOffsetDp &&
+      (offsetYDp - _targetOffsetYDp).abs() <= restOffsetDp &&
+      (lift - _targetLift).abs() <= restLift &&
+      (tiltDegrees - _targetTiltDegrees).abs() <= restTiltDeg &&
       velocityXDpS.abs() <= restSpeedDpS &&
       velocityYDpS.abs() <= restSpeedDpS &&
       liftVelocity.abs() <= restLiftRate &&
       tiltVelocityDegS.abs() <= restTiltRateDegS;
 
-  bool get isReleasedAtRest => !isActive && _isAtRest;
+  bool get isReleasedAtRest => !isActive && isAtTarget;
 
   CellMotionPose toPose() {
-    if (!isActive && _isAtRest) return CellMotionPose.rest;
+    if (isReleasedAtRest) return CellMotionPose.rest;
     final visibleLift = lift.clamp(0.0, 1.0);
     return CellMotionPose(
       offsetXDp: offsetXDp.clamp(-maxTugDp, maxTugDp),
@@ -419,7 +419,11 @@ class DuffingCellController {
   double _lastUpdateMs = 0.0;
   bool _clockStarted = false;
 
-  bool get hasRunningAnimations => cells.isNotEmpty;
+  bool get hasRunningAnimations =>
+      cells.values.any((spring) => !spring.isAtTarget) ||
+      (activeCellId != null &&
+          (velocityXDpS.abs() > CellLiftSpring.restSpeedDpS ||
+              velocityYDpS.abs() > CellLiftSpring.restSpeedDpS));
 
   void begin(int cellId, double xDp, double yDp, double atMs) {
     _advanceTo(atMs);

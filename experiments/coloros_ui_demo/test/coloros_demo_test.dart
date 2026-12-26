@@ -1,10 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:coloros_ui_demo/main.dart';
+import 'package:coloros_ui_demo/ui/material.dart';
 import 'package:coloros_ui_demo/ui/motion/spring_physics.dart';
 import 'package:coloros_ui_demo/ui/primitives/smooth_shape.dart';
 import 'package:coloros_ui_demo/ui/theme/coloros_tokens.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -24,7 +25,8 @@ void main() {
 
       const t = 0.08;
       const eps = 1e-5;
-      final numVel = (axis.positionAt(t + eps) - axis.positionAt(t - eps)) / (2 * eps);
+      final numVel =
+          (axis.positionAt(t + eps) - axis.positionAt(t - eps)) / (2 * eps);
       expect(axis.velocityAt(t), closeTo(numVel, 1e-2));
     });
 
@@ -70,7 +72,10 @@ void main() {
       expect(r2, greaterThan(r1));
       expect(r3, greaterThan(r2));
       expect(r3, lessThan(maxD));
-      expect(CouiTouchMotionPhysics.rubberBand(-120, c, maxD), closeTo(-r2, 1e-9));
+      expect(
+        CouiTouchMotionPhysics.rubberBand(-120, c, maxD),
+        closeTo(-r2, 1e-9),
+      );
     });
 
     test('deformScale conserves area (sx * sy == 1)', () {
@@ -83,12 +88,32 @@ void main() {
       ]) {
         final (sx, sy) = CouiTouchMotionPhysics.deformScale(dx, dy, 160.0);
         expect(sx * sy, closeTo(1.0, 1e-6));
-        expect(math.max(sx, sy), lessThanOrEqualTo(CouiTouchMotionPhysics.deformMaxScale + 1e-6));
+        expect(
+          math.max(sx, sy),
+          lessThanOrEqualTo(CouiTouchMotionPhysics.deformMaxScale + 1e-6),
+        );
       }
     });
   });
 
   group('DuffingCellController', () {
+    test('a steady hold stops ticking until the cell is released', () {
+      final ctrl = DuffingCellController()
+        ..begin(0, 24, 18, 0)
+        ..move(0, 54, 24, 40);
+      for (var t = 56.0; t < 1200; t += 16) {
+        ctrl.advance(t);
+      }
+      expect(ctrl.hasRunningAnimations, isFalse);
+      expect(ctrl.poseFor(0).lift, closeTo(1, 0.01));
+      ctrl.end(1200);
+      expect(ctrl.hasRunningAnimations, isTrue);
+      for (var t = 1216.0; t < 2400; t += 16) {
+        ctrl.advance(t);
+      }
+      expect(ctrl.cells, isEmpty);
+    });
+
     test('lifts active cell, ripples across swipe, and settles to rest', () {
       final ctrl = DuffingCellController();
       ctrl.begin(0, 20, 20, 0);
@@ -112,29 +137,41 @@ void main() {
   });
 
   group('ColorOsText.formatMixedText', () {
-    test('inserts Han-ASCII spaces and NBSP before units, preserves CJK quotes', () {
-      expect(ColorOsText.formatMixedText('共3项'), '共 3 项');
-      expect(ColorOsText.formatMixedText('导出PNG'), '导出 PNG');
-      expect(ColorOsText.formatMixedText('25.4 MB'), '25.4\u00A0MB');
-      expect(ColorOsText.formatMixedText('共3项，25.4 MB'), '共 3 项，25.4\u00A0MB');
-      expect(ColorOsText.formatMixedText('「JXL」预览'), '「JXL」预览');
-      // Idempotent
-      final once = ColorOsText.formatMixedText('预计减小56.3%，节省 12.4 MB');
-      expect(ColorOsText.formatMixedText(once), once);
-    });
+    test(
+      'inserts Han-ASCII spaces and NBSP before units, preserves CJK quotes',
+      () {
+        expect(ColorOsText.formatMixedText('共3项'), '共 3 项');
+        expect(ColorOsText.formatMixedText('导出PNG'), '导出 PNG');
+        expect(ColorOsText.formatMixedText('25.4 MB'), '25.4\u00A0MB');
+        expect(
+          ColorOsText.formatMixedText('共3项，25.4 MB'),
+          '共 3 项，25.4\u00A0MB',
+        );
+        expect(ColorOsText.formatMixedText('「JXL」预览'), '「JXL」预览');
+        // Idempotent
+        final once = ColorOsText.formatMixedText('预计减小56.3%，节省 12.4 MB');
+        expect(ColorOsText.formatMixedText(once), once);
+      },
+    );
   });
 
   group('buildSmoothRoundRectPath', () {
     test('produces exact bounds for card and horizontal stadium', () {
       const cardRect = Rect.fromLTWH(0, 0, 320, 120);
-      final cardBounds = buildUniformSmoothRoundRectPath(cardRect, 24).getBounds();
+      final cardBounds = buildUniformSmoothRoundRectPath(
+        cardRect,
+        24,
+      ).getBounds();
       expect(cardBounds.left, closeTo(0, 1e-2));
       expect(cardBounds.top, closeTo(0, 1e-2));
       expect(cardBounds.right, closeTo(320, 1e-2));
       expect(cardBounds.bottom, closeTo(120, 1e-2));
 
       const pillRect = Rect.fromLTWH(10, 20, 200, 48);
-      final pillBounds = buildUniformSmoothRoundRectPath(pillRect, 24).getBounds();
+      final pillBounds = buildUniformSmoothRoundRectPath(
+        pillRect,
+        24,
+      ).getBounds();
       expect(pillBounds.left, closeTo(10, 1e-2));
       expect(pillBounds.top, closeTo(20, 1e-2));
       expect(pillBounds.right, closeTo(210, 1e-2));
@@ -142,14 +179,15 @@ void main() {
     });
   });
 
-  testWidgets('ColorOsDemoApp smoke flow: theme, tabs, morph panel, confirm dialog',
-      (WidgetTester tester) async {
+  testWidgets('ColorOsDemoApp theme, tabs, settings and rendering info', (
+    WidgetTester tester,
+  ) async {
     tester.view.physicalSize = const Size(1280, 960);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ColorOsDemoApp());
+    await tester.pumpWidget(const ColorOsDemoApp(initialDark: true));
     await tester.pumpAndSettle();
 
     expect(find.text('HDR Lab'), findsOneWidget);
@@ -174,15 +212,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('悬浮毛玻璃设置面板'), findsNothing);
 
-    // Open and dismiss Concentric Confirm Dialog from Info icon
     await tester.tap(find.byIcon(Icons.info_outline_rounded));
-    await tester.pump(const Duration(milliseconds: 80));
     await tester.pumpAndSettle();
-    expect(find.text('清空当前队列？'), findsOneWidget);
-
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    expect(find.text('渲染后端信息'), findsOneWidget);
     expect(find.text('清空当前队列？'), findsNothing);
-    expect(tester.takeException(), isNull);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('渲染后端信息'), findsNothing);
   });
 }
