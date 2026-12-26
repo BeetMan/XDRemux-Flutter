@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/file_action_service.dart';
@@ -328,34 +329,114 @@ void main() {
     expect(restoredControls.dx, greaterThan(widePreview.dx + 180));
   });
 
-  testWidgets('narrow details expand to fullscreen and drag back down', (
+  testWidgets(
+    'narrow details fill the screen and keep file info behind a disclosure',
+    (tester) async {
+      final item = detailsItem(temp);
+      final config = detailsConfig(OutputTarget.oppoHeic)
+        ..outputDirectory = '${temp.path}/out';
+      final host = FakePhotoDetailsHost(
+        item,
+        config,
+        fallbackDir: '${temp.path}/out',
+      );
+      tester.view.padding = const FakeViewPadding(top: 44, bottom: 34);
+      tester.view.viewPadding = tester.view.padding;
+      await pumpDetails(tester, host, size: const Size(390, 844));
+      final surface = find.byKey(const Key('photo-details-surface'));
+      expect(tester.getRect(surface), const Rect.fromLTWH(0, 0, 390, 844));
+      final back = find.byType(BackButton);
+      expect(back.hitTestable(), findsOneWidget);
+      expect(tester.getTopLeft(back).dy, greaterThanOrEqualTo(44));
+      expect(
+        tester.getCenter(find.text(item.fileName).first).dy,
+        closeTo(tester.getCenter(back).dy, 1),
+      );
+      final preview = find.byType(QueuePhotoThumbnail);
+      expect(tester.widget<QueuePhotoThumbnail>(preview).fit, BoxFit.contain);
+      expect(tester.getBottomLeft(find.text('转换选项')).dy, lessThan(844 - 100));
+      expect(find.text(item.inputPath), findsNothing);
+      final info = find.text('照片信息与路径');
+      final list = find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(info, 250, scrollable: list);
+      await tester.tap(info);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text(item.inputPath),
+        300,
+        scrollable: list,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(item.inputPath).hitTestable(), findsOneWidget);
+      final convert = find.text('转换这张');
+      expect(convert.hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(convert).dy, lessThan(844 - 34));
+      expect(back.hitTestable(), findsOneWidget);
+
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData')
+            copied = call.arguments['text'] as String;
+          return null;
+        },
+      );
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('复制全部信息'));
+      await tester.pumpAndSettle();
+      expect(copied, contains(item.inputPath));
+      expect(copied, contains(item.outputPath));
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.byType(SnackBar)).dy,
+        lessThanOrEqualTo(tester.getTopLeft(convert).dy),
+      );
+      expect(convert.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('narrow details put errors and result actions before settings', (
     tester,
   ) async {
-    final item = detailsItem(temp);
-    final config = detailsConfig(OutputTarget.oppoHeic)
-      ..outputDirectory = '${temp.path}/out';
+    final item = detailsItem(temp)
+      ..status = QueueItemStatus.failed
+      ..errorMessage = 'unavailable';
     final host = FakePhotoDetailsHost(
       item,
-      config,
-      fallbackDir: '${temp.path}/out',
+      detailsConfig(OutputTarget.oppoHeic),
+      fallbackDir: temp.path,
     );
     await pumpDetails(tester, host, size: const Size(390, 844));
-    final surface = find.byKey(const Key('photo-details-surface'));
-    final handle = find.byKey(const Key('photo-details-drag-handle'));
-    expect(surface, findsOneWidget);
-    expect(handle, findsOneWidget);
-    expect(tester.getSize(surface).height, closeTo(844 * 0.92, 1));
-
-    await tester.tap(handle);
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.tap(handle);
+    expect(
+      tester.getTopLeft(find.text('上次转换失败')).dy,
+      lessThan(tester.getTopLeft(find.text('转换选项')).dy),
+    );
+    expect(find.text('重试').hitTestable(), findsOneWidget);
+    File(item.outputPath)
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync([1, 2]);
+    item.status = QueueItemStatus.converted;
+    item.publishedOutputPaths.add(item.outputPath);
+    host.notify();
     await tester.pumpAndSettle();
-    expect(tester.getSize(surface).height, closeTo(844, 1));
-
-    await tester.drag(handle, const Offset(0, 100));
-    await tester.pumpAndSettle();
-    expect(tester.getSize(surface).height, lessThan(844));
-    expect(tester.getSize(surface).height, greaterThan(844 * 0.68));
+    expect(find.text('上次转换失败'), findsNothing);
+    expect(find.text('保存').hitTestable(), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('成品')).dy,
+      lessThan(tester.getTopLeft(find.text('实际结果')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('实际结果')).dy,
+      lessThan(tester.getTopLeft(find.text('转换选项')).dy),
+    );
   });
 
   testWidgets('200 percent text keeps the wide window vertically scrollable', (
@@ -371,7 +452,16 @@ void main() {
     );
     await pumpDetails(tester, host, size: const Size(1024, 900), textScale: 2);
     final preview = tester.getTopLeft(find.byType(QueuePhotoThumbnail));
-    await tester.scrollUntilVisible(find.text('本次输出'), 160);
+    await tester.scrollUntilVisible(
+      find.text('本次输出'),
+      160,
+      scrollable: find
+          .ancestor(
+            of: find.byType(QueuePhotoThumbnail),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     final controls = tester.getTopLeft(find.text('本次输出'));
     expect(controls.dx, lessThan(preview.dx + 80));
     expect(controls.dy, greaterThan(preview.dy));
@@ -599,6 +689,11 @@ void main() {
       final shareMatcher = FileActionService.canShareFiles
           ? findsOneWidget
           : findsNothing;
+      final controls = find
+          .ancestor(of: find.text('转换选项'), matching: find.byType(ListView))
+          .first;
+      await tester.drag(controls, const Offset(0, 1000));
+      await tester.pumpAndSettle();
       expect(find.text('待重做'), findsOneWidget);
       expect(find.text('上次成品'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);

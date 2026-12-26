@@ -35,6 +35,7 @@ class QueuePhotoThumbnail extends StatefulWidget {
 
   final String inputPath;
   final String? outputPath;
+  final BoxFit fit;
   final bool showToggle;
   final bool isConverted;
 
@@ -43,6 +44,7 @@ class QueuePhotoThumbnail extends StatefulWidget {
     required this.inputPath,
     this.outputPath,
     this.showToggle = true,
+    this.fit = BoxFit.cover,
     this.isConverted = false,
   });
 
@@ -123,7 +125,7 @@ class QueuePhotoThumbnailState extends State<QueuePhotoThumbnail> {
               _loadedPath = path;
               return Image.memory(
                 data,
-                fit: BoxFit.cover,
+                fit: widget.fit,
                 width: double.infinity,
                 height: double.infinity,
               );

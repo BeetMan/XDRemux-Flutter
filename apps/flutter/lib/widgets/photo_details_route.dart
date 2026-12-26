@@ -7,7 +7,7 @@ import '../ui/primitives/smooth_rounded_border.dart';
 import 'queue_card_motion.dart';
 import 'queue_photo_thumbnail.dart';
 
-const photoDetailsSheetBreakpoint = 640.0;
+const photoDetailsFullscreenBreakpoint = 640.0;
 const photoDetailsFlightKey = Key('photo-details-flight');
 const photoDetailsScrimKey = Key('photo-details-scrim');
 const photoDetailsPreviewFrameKey = Key('photo-details-preview-frame');
@@ -469,14 +469,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
     final t = reduceMotion ? 1.0 : Curves.easeOutCubic.transform(raw);
     final origin = widget.flight.origin;
     final overlaySize = MediaQuery.sizeOf(context);
-    final destPanel =
-        _destPanel ??
-        Rect.fromLTWH(
-          0,
-          overlaySize.height * 0.08,
-          overlaySize.width,
-          overlaySize.height * 0.92,
-        );
+    final destPanel = _destPanel ?? Offset.zero & overlaySize;
     final destPreview = _destPreview ?? (!_previewMeasured ? destPanel : null);
     final hasOrigin =
         origin.hasOrigin &&
@@ -504,8 +497,8 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
         ? Rect.lerp(origin.imageRect, destPreview, t)!
         : destPreview;
     const card = SmoothRoundedBorder.card();
-    final panelShape = overlaySize.width < photoDetailsSheetBreakpoint
-        ? ShapeBorder.lerp(card, const SmoothRoundedBorder.sheet(), t)!
+    final panelShape = overlaySize.width < photoDetailsFullscreenBreakpoint
+        ? ShapeBorder.lerp(card, const RoundedSuperellipseBorder(), t)!
         : card;
     final photoRadius = ui.lerpDouble(12, 16, t)!;
     final scrimOpacity = reduceMotion ? 0.54 : (0.54 * t);
@@ -576,6 +569,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
                     takeoffBytes: origin.takeoffBytes,
                     landingBytes: origin.landingBytes,
                     crossfade: crossfade,
+                    progress: t,
                   ),
                 ),
               ),
@@ -590,11 +584,13 @@ class _FlightPhoto extends StatelessWidget {
   final Uint8List? takeoffBytes;
   final Uint8List? landingBytes;
   final double crossfade;
+  final double progress;
 
   const _FlightPhoto({
     required this.takeoffBytes,
     required this.landingBytes,
     required this.crossfade,
+    required this.progress,
   });
 
   @override
@@ -609,12 +605,13 @@ class _FlightPhoto extends StatelessWidget {
           ),
         );
       }
-      return Image.memory(
-        bytes,
-        fit: BoxFit.cover,
-        width: double.infinity,
-        height: double.infinity,
-        gaplessPlayback: true,
+      return ColoredBox(
+        color: theme.colorScheme.surfaceContainerHighest,
+        child: Flow(
+          delegate: _FitFlightPhoto(progress),
+          clipBehavior: Clip.none,
+          children: [Image.memory(bytes, gaplessPlayback: true)],
+        ),
       );
     }
 
@@ -634,4 +631,41 @@ class _FlightPhoto extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Interpolate the crop from the square library thumbnail to the full frame.
+/// The image keeps its natural aspect ratio throughout the flight.
+class _FitFlightPhoto extends FlowDelegate {
+  const _FitFlightPhoto(this.progress);
+
+  final double progress;
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
+      const BoxConstraints();
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final photo = context.getChildSize(0);
+    if (photo == null || photo.isEmpty) return;
+    final frame = context.size;
+    final cover = applyBoxFit(BoxFit.cover, photo, frame);
+    final contain = applyBoxFit(BoxFit.contain, photo, frame);
+    final scale = ui.lerpDouble(
+      cover.destination.width / cover.source.width,
+      contain.destination.width / contain.source.width,
+      progress,
+    )!;
+    final offset =
+        frame.center(Offset.zero) - photo.center(Offset.zero) * scale;
+    context.paintChild(
+      0,
+      transform: Matrix4.diagonal3Values(scale, scale, 1)
+        ..setTranslationRaw(offset.dx, offset.dy, 0),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_FitFlightPhoto oldDelegate) =>
+      progress != oldDelegate.progress;
 }

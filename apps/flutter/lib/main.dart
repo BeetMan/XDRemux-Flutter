@@ -6908,7 +6908,7 @@ class HomePageState extends State<HomePage>
       cardShowsConverted: item.status == QueueItemStatus.converted,
     );
     final narrow =
-        MediaQuery.sizeOf(context).width < photoDetailsSheetBreakpoint;
+        MediaQuery.sizeOf(context).width < photoDetailsFullscreenBreakpoint;
     final reduceMotion = reduceQueueMotion(context);
     _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
     _photoDetailsFlight.begin(

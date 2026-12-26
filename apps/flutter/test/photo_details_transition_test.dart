@@ -349,7 +349,10 @@ void main() {
     QueueItem item, {
     bool settle = true,
   }) async {
-    final name = find.text(item.fileName);
+    final name = find.descendant(
+      of: card(item),
+      matching: find.text(item.fileName),
+    );
     await tester.ensureVisible(name.last);
     await tester.tap(name.last);
     await tester.pump();
@@ -373,7 +376,7 @@ void main() {
         find
             .descendant(
               of: find.byType(PhotoDetailsSession),
-              matching: find.byIcon(Icons.close),
+              matching: find.byKey(const Key('photo-details-close')),
             )
             .first,
       );
@@ -470,7 +473,7 @@ void main() {
         find
             .descendant(
               of: find.byType(PhotoDetailsSession),
-              matching: find.byIcon(Icons.close),
+              matching: find.byKey(const Key('photo-details-close')),
             )
             .first,
       );
@@ -850,6 +853,9 @@ void main() {
       homeState(tester).isProcessing || item.status == QueueItemStatus.running,
       isTrue,
     );
+    expect(find.byKey(const Key('batch-progress')), findsOneWidget);
+    expect(find.text('0/1'), findsOneWidget);
+    expect(find.text('取消转换'), findsWidgets);
     // One real timer tick updates the running card, not the entire list.
     final idle = find.descendant(
       of: card(sibling),
@@ -1139,7 +1145,7 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       final close = find.descendant(
         of: find.byType(PhotoDetailsSession),
-        matching: find.byIcon(Icons.close),
+        matching: find.byKey(const Key('photo-details-close')),
       );
       await tester.tap(close.first, warnIfMissed: false);
       await tester.pump();
@@ -1564,10 +1570,14 @@ void main() {
       expect(card(items.last), findsNothing);
       expect(cardOpacity(tester, items.first), 1);
       final list = find
-          .ancestor(of: card(items.first), matching: find.byType(Scrollable))
+          .descendant(
+            of: find.byKey(const PageStorageKey('photo-queue-list')),
+            matching: find.byType(Scrollable),
+          )
           .first;
       final scroll = tester.state<ScrollableState>(list).position;
-      scroll.jumpTo(scroll.maxScrollExtent);
+      // The lazy list updates its extent while newly imported rows are built.
+      await tester.scrollUntilVisible(card(items.last), 320, scrollable: list);
       await tester.pump();
       expect(card(items.first), findsNothing);
       expect(cardOpacity(tester, items.last), 1);
@@ -1714,6 +1724,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(focus.hasPrimaryFocus, isTrue);
       expect(card(items.first), findsOneWidget);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('清除已完成'));
       await tester.pump();
       await tester.pumpAndSettle();
