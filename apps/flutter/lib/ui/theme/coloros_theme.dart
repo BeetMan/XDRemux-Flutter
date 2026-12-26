@@ -96,8 +96,7 @@ SystemUiOverlayStyle colorOsSystemBars(Brightness brightness) {
 ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
   final dark = brightness == Brightness.dark;
   final tokens = dark ? ColorOsTokens.dark : ColorOsTokens.light;
-  // Keep the vivid accent for controls. Text and filled actions use the
-  // contrasting foreground/background pairs generated from the same seed.
+  // Text links and high-contrast actions use the contrasting seed pair.
   final scheme = ColorScheme.fromSeed(
     brightness: brightness,
     seedColor: tokens.accent,
@@ -143,10 +142,61 @@ ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
     ),
     dialogTheme: DialogThemeData(backgroundColor: tokens.elevated),
     filledButtonTheme: const FilledButtonThemeData(style: buttonStyle),
+    sliderTheme: SliderThemeData(
+      trackHeight: 20,
+      trackGap: 0,
+      trackShape: const RoundedRectSliderTrackShape(),
+      thumbShape: const _ColorOsThumb(),
+      activeTrackColor: tokens.accent,
+      inactiveTrackColor: dark
+          ? const Color(0xFF404040)
+          : const Color(0xFFE8E8E9),
+      activeTickMarkColor: Colors.transparent,
+      inactiveTickMarkColor: Colors.transparent,
+      overlayColor: Colors.transparent,
+      showValueIndicator: ShowValueIndicator.never,
+    ),
     outlinedButtonTheme: const OutlinedButtonThemeData(style: buttonStyle),
     progressIndicatorTheme: ProgressIndicatorThemeData(
       color: tokens.accent,
       linearTrackColor: tokens.controls,
     ),
   );
+}
+
+class _ColorOsThumb extends SliderComponentShape {
+  const _ColorOsThumb();
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) =>
+      const Size.square(22);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final paint = Paint()
+      ..color = Color.lerp(
+        sliderTheme.disabledActiveTrackColor,
+        sliderTheme.activeTrackColor,
+        enableAnimation.value,
+      )!;
+    context.canvas.drawCircle(center, 11, paint);
+    context.canvas.drawCircle(
+      center,
+      6 + activationAnimation.value,
+      paint..color = Colors.white,
+    );
+  }
 }

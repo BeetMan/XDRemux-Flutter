@@ -402,16 +402,14 @@ extension _SendTab on _TransferPageState {
             labelText: t('对方接收 PIN', 'Receiver PIN'),
           ),
         ),
-      SizedBox(
-        height: 52,
-        child: FilledButton.icon(
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 52),
+        child: ColorOsButton(
           key: const ValueKey('send-files'),
-          icon: const Icon(Icons.send),
-          label: Text(
-            _paths.isEmpty
-                ? t('发送', 'Send')
-                : t('发送 ${_paths.length} 个文件', 'Send ${_paths.length} files'),
-          ),
+          icon: Icons.send,
+          label: _paths.isEmpty
+              ? t('发送', 'Send')
+              : t('发送 ${_paths.length} 个文件', 'Send ${_paths.length} files'),
           onPressed: disabled || blocked != null
               ? null
               : () => _run(() async {

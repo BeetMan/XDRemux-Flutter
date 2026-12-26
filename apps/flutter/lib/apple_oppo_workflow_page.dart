@@ -14,6 +14,7 @@ import 'services/motion_photo_service.dart';
 import 'services/picked_file_resolver.dart';
 import 'platform_x.dart';
 import 'l10n/l10n.dart';
+import 'ui/primitives/coloros_button.dart';
 import 'ui/primitives/coloros_chip.dart';
 import 'ui/primitives/coloros_switch.dart';
 
@@ -303,12 +304,10 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
         // OHOS: only share is wired (system share sheet); gallery save and
         // open-with are intentionally hidden until verified on that platform.
         if (!PlatformX.isOhos) ...[
-          FilledButton.icon(
+          ColorOsButton(
             onPressed: () => _saveFile(path),
-            icon: Icon(
-              mobile ? Icons.photo_library_outlined : Icons.save_alt_outlined,
-            ),
-            label: Text(mobile ? t('保存到照片', 'Save to Photos') : t('另存为…', 'Save as…')),
+            icon: mobile ? Icons.photo_library_outlined : Icons.save_alt_outlined,
+            label: mobile ? t('保存到照片', 'Save to Photos') : t('另存为…', 'Save as…'),
           ),
           OutlinedButton.icon(
             onPressed: () => FileActionService.openFile(path),
@@ -505,12 +504,12 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
-                FilledButton.icon(
+                ColorOsButton(
                   onPressed: _sourcePath == null || _running
                       ? null
                       : _createAppleEditCopy,
-                  icon: const Icon(Icons.auto_awesome),
-                  label: Text(t('生成 Apple 照片编辑副本', 'Generate Apple Photos edit copy')),
+                  icon: Icons.auto_awesome,
+                  label: t('生成 Apple 照片编辑副本', 'Generate Apple Photos edit copy'),
                 ),
                 if (_appleEditPath != null) ...[
                   const SizedBox(height: 12),
@@ -626,7 +625,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                 const SizedBox(height: 8),
                 Text(_outputModeHelp, style: theme.textTheme.bodySmall),
                 const SizedBox(height: 12),
-                FilledButton.icon(
+                ColorOsButton(
                   onPressed:
                       _returnedPath == null ||
                           _running ||
@@ -635,14 +634,9 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
                                   _outputMode == OutputMode.apple))
                       ? null
                       : _writeback,
-                  icon: _running
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.output),
-                  label: Text(_running ? t('处理中…', 'Processing…') : t('生成最终输出', 'Generate final output')),
+                  busy: _running,
+                  icon: Icons.output,
+                  label: _running ? t('处理中…', 'Processing…') : t('生成最终输出', 'Generate final output'),
                 ),
                 if (Platform.isWindows || Platform.isAndroid) ...[
                   const SizedBox(height: 8),

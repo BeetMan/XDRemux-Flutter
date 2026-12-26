@@ -26,13 +26,15 @@ void main() {
     bool reduceMotion = false,
   }) async {
     void record(Object _) => changes++;
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(reduceMotion: reduceMotion);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pumpWidget(
       MaterialApp(
         home: MediaQuery(
-          data: MediaQueryData(
+          data: MediaQueryData.fromView(tester.view).copyWith(
             size: const Size(800, 600),
             disableAnimations: disableAnimations,
-            reduceMotion: reduceMotion,
           ),
           child: Scaffold(
             body: SingleChildScrollView(

@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xdremux/widgets/queue_card_motion.dart';
+import 'package:xdremux/ui/motion/reduce_motion.dart';
 
 void main() {
   testWidgets(
@@ -27,7 +27,7 @@ void main() {
             data: local,
             child: Builder(
               builder: (context) {
-                result = reduceQueueMotion(context);
+                result = reduceMotionOf(context);
                 return const SizedBox();
               },
             ),

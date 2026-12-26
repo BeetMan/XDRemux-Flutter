@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../material/frosted_surface.dart';
+import '../motion/reduce_motion.dart';
 import 'coloros_button.dart';
 
 /// The queue has commands, so a drag can move the highlight but cannot run
@@ -41,7 +42,7 @@ class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
     final background = theme.scaffoldBackgroundColor;
     final highlight =
         widget.action.onPressed != null &&
-        !MediaQuery.disableAnimationsOf(context) &&
+        !reduceMotionOf(context) &&
         !MediaQuery.highContrastOf(context);
     return Stack(
       children: [

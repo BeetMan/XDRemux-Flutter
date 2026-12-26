@@ -2,6 +2,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../motion/reduce_motion.dart';
+import '../theme/coloros_theme.dart';
+
 /// Labels are read-only. Actions and choices keep a 48 dp hit target.
 class ColorOsChip extends StatelessWidget {
   const ColorOsChip(this.label, {super.key, this.color, this.overlay = false})
@@ -42,6 +45,10 @@ class ColorOsChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final accent = highContrast
+        ? scheme.primary
+        : ColorOsTokens.of(theme).accent;
     final ink = color ?? scheme.onSurfaceVariant;
     if (selected == null && icon == null) {
       return DecoratedBox(
@@ -70,7 +77,7 @@ class ColorOsChip extends StatelessWidget {
     final foreground = !enabled
         ? theme.disabledColor
         : active
-        ? scheme.onPrimary
+        ? (highContrast ? scheme.onPrimary : Colors.white)
         : scheme.onSurface;
     final text = Text(
       label,
@@ -89,11 +96,11 @@ class ColorOsChip extends StatelessWidget {
         color: icon != null
             ? Colors.transparent
             : active
-            ? (enabled ? scheme.primary : scheme.surfaceContainerHighest)
+            ? (enabled ? accent : scheme.surfaceContainerHighest)
             : scheme.surfaceContainerLow,
         shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
-        animationDuration: MediaQuery.disableAnimationsOf(context)
+        animationDuration: reduceMotionOf(context)
             ? Duration.zero
             : const Duration(milliseconds: 160),
         child: InkWell(
@@ -126,7 +133,7 @@ class ColorOsChip extends StatelessWidget {
                           Icon(
                             icon,
                             size: 18,
-                            color: enabled ? scheme.primary : foreground,
+                            color: enabled ? accent : foreground,
                           ),
                           const SizedBox(width: 6),
                           Flexible(child: text),

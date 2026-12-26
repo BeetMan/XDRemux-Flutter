@@ -4,7 +4,7 @@ import 'package:flutter/widgets.dart';
 
 /// ColorOS 17 glass presets calibrated from `COUIMaterialBlurEffect` and
 /// `TYPE_FRAMEWORK_BOTTOM_BAR` / `COUIAlertDialogBuilder`.
-enum ColorOsGlassPreset { floatingBar, floatingPanel, dialog }
+enum ColorOsGlassPreset { floatingBar, floatingPanel, popup, dialog }
 
 @immutable
 class ColorOsGlassSpec {
@@ -63,6 +63,34 @@ class ColorOsGlassSpec {
           rimMidColor: Color(0x0AFFFFFF),
           rimBotColor: Color(0xCCFFFFFF),
           fallbackSurface: Color(0xFFFFFFFF),
+        );
+      case ColorOsGlassPreset.popup:
+        // Settings uses coui_popup_list_mix_blur_* before the overlay.
+        if (isDark) {
+          return const ColorOsGlassSpec(
+            mixColor: Color(0x99262626),
+            blendColor: Color(0x99262626),
+            useColorDodge: false,
+            useLuminosity: false,
+            nativeOrder: false,
+            blurSigma: 18,
+            rimTopColor: Color(0x36FFFFFF),
+            rimMidColor: Color(0x08FFFFFF),
+            rimBotColor: Color(0x2EFFFFFF),
+            fallbackSurface: Color(0xFF303030),
+          );
+        }
+        return const ColorOsGlassSpec(
+          mixColor: Color(0x99CDCDCD),
+          blendColor: Color(0xBFEEEEEE),
+          useColorDodge: false,
+          useLuminosity: false,
+          nativeOrder: false,
+          blurSigma: 18,
+          rimTopColor: Color(0xDCFFFFFF),
+          rimMidColor: Color(0x08FFFFFF),
+          rimBotColor: Color(0xCCFFFFFF),
+          fallbackSurface: Color(0xFFF0F1F2),
         );
       case ColorOsGlassPreset.dialog:
         if (isDark) {

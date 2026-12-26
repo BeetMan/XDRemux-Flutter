@@ -11,6 +11,7 @@ import 'package:xdremux/services/transfer/transfer_queue.dart';
 import 'package:xdremux/services/transfer/transfer_service.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 import 'package:xdremux/transfer_page.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 
 class _Native extends TransferService {
   final calls = <Map<String, dynamic>>[];
@@ -496,7 +497,7 @@ void main() {
         expect(find.text('已选择'), findsNothing);
         expect(
           tester
-              .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+              .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
               .onPressed,
           isNull,
         );
@@ -1241,7 +1242,7 @@ void main() {
         ),
       );
       expect(
-        (tester.widget<FilledButton>(
+        (tester.widget<ColorOsButton>(
           find.byKey(const ValueKey('send-files')),
         )).onPressed,
         isNull,
@@ -1280,7 +1281,7 @@ void main() {
       // Selecting a device never sends by itself.
       expect(native.calls.any((c) => c['command'] == 'send'), isFalse);
       expect(
-        (tester.widget<FilledButton>(
+        (tester.widget<ColorOsButton>(
           find.byKey(const ValueKey('send-files')),
         )).onPressed,
         isNotNull,

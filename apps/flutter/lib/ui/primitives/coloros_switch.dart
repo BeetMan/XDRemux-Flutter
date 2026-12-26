@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 
+import '../motion/reduce_motion.dart';
 import '../theme/coloros_theme.dart';
 
 class ColorOsSwitch extends StatefulWidget {
@@ -47,7 +48,7 @@ class _ColorOsSwitchState extends State<ColorOsSwitch>
 
   void _settle() {
     final target = widget.value ? 1.0 : 0.0;
-    if (MediaQuery.disableAnimationsOf(context) || _position.value == target) {
+    if (reduceMotionOf(context) || _position.value == target) {
       _position.value = target;
       return;
     }

@@ -7,6 +7,7 @@ import 'ffi/xdremux_ffi.dart';
 import 'l10n/l10n.dart';
 import 'services/background_ffi.dart';
 import 'services/organize_scan.dart';
+import 'ui/primitives/coloros_button.dart';
 
 /// Standalone "organize photos by capture mode" page.
 ///
@@ -479,9 +480,9 @@ class _OrganizePageState extends State<OrganizePage> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                FilledButton.icon(
-                  icon: const Icon(Icons.copy_all),
-                  label: Text(t('开始整理', 'Start organizing')),
+                ColorOsButton(
+                  icon: Icons.copy_all,
+                  label: t('开始整理', 'Start organizing'),
                   onPressed: _items.isEmpty || _scanning || _copying
                       ? null
                       : _executeCopy,

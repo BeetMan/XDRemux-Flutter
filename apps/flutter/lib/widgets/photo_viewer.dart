@@ -12,6 +12,8 @@ import '../models/app_models.dart';
 import '../platform_x.dart';
 import '../services/photo_preview.dart';
 import '../ui/material/frosted_surface.dart';
+import '../ui/motion/reduce_motion.dart';
+import '../ui/primitives/coloros_icon_circle.dart';
 import '../ui/theme/coloros_theme.dart';
 import 'photo_preview.dart';
 
@@ -58,7 +60,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
     animate: false,
   ));
 
-  Duration get _duration => MediaQuery.disableAnimationsOf(context)
+  Duration get _duration => reduceMotionOf(context)
       ? Duration.zero
       : const Duration(milliseconds: 180);
 
@@ -231,17 +233,8 @@ class _PhotoViewerState extends State<PhotoViewer> {
   }
 
   Widget _button(IconData icon, String label, VoidCallback? action) =>
-      IconButton(
-        style: IconButton.styleFrom(
-          minimumSize: const Size.square(48),
-          foregroundColor: Colors.white,
-          backgroundColor: const Color(0xB12A2A2A),
-          disabledForegroundColor: Colors.white38,
-          disabledBackgroundColor: Colors.white12,
-        ),
-        icon: Icon(icon),
-        tooltip: label,
-        onPressed: action,
+      ColorOsIconCircle(
+        child: IconButton(icon: Icon(icon), tooltip: label, onPressed: action),
       );
 
   Widget _navigation() {

@@ -322,7 +322,6 @@ extension _ReceiveTab on _TransferPageState {
 
   Widget _receiveSection(BuildContext context, bool disabled) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final port = transfer.ready == null
         ? null
         : (transfer.ready!['address'] as String).split(':').last;
@@ -408,22 +407,15 @@ extension _ReceiveTab on _TransferPageState {
               const SizedBox(width: 12),
             ],
             Expanded(
-              child: FilledButton.icon(
+              child: ColorOsButton(
                 key: const ValueKey('receive-toggle'),
-                style: transfer.receiving
-                    ? FilledButton.styleFrom(
-                        backgroundColor: scheme.surfaceContainerHighest,
-                        foregroundColor: scheme.onSurface,
-                      )
-                    : null,
-                icon: Icon(
-                  transfer.receiving ? Icons.stop : Icons.wifi_tethering,
-                ),
-                label: Text(
-                  transfer.receiving
-                      ? t('停止接收', 'Stop receiving')
-                      : t('开启接收', 'Enable receiving'),
-                ),
+                tone: transfer.receiving
+                    ? ColorOsButtonTone.secondary
+                    : ColorOsButtonTone.primary,
+                icon: transfer.receiving ? Icons.stop : Icons.wifi_tethering,
+                label: transfer.receiving
+                    ? t('停止接收', 'Stop receiving')
+                    : t('开启接收', 'Enable receiving'),
                 onPressed: disabled
                     ? null
                     : () => _run(

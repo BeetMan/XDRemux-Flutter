@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:xdremux/services/transfer/transfer_controller.dart';
 import 'package:xdremux/services/transfer/transfer_export.dart';
 import 'package:xdremux/transfer_page.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 
 Future<T> waitFor<T>(Future<T?> Function() action) async {
   final deadline = DateTime.now().add(const Duration(minutes: 8));
@@ -133,7 +134,7 @@ void main() {
             );
           }
           return tester
-                      .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+                      .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
                       .onPressed !=
                   null
               ? true
@@ -142,7 +143,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
         await tester.ensureVisible(find.byKey(const ValueKey('send-files')));
         tester
-            .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+            .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
             .onPressed!();
         await stage('send-requested');
         await tester.pump();

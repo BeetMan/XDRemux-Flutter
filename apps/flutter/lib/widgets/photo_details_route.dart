@@ -3,8 +3,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../ui/motion/reduce_motion.dart';
 import '../ui/primitives/smooth_rounded_border.dart';
-import 'queue_card_motion.dart';
 import 'queue_photo_thumbnail.dart';
 
 const photoDetailsFullscreenBreakpoint = 640.0;
@@ -473,7 +473,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
   Widget build(BuildContext context) {
     WidgetsBinding.instance.addPostFrameCallback((_) => _measureDest());
     final theme = Theme.of(context);
-    final reduceMotion = widget.reduceMotion || reduceQueueMotion(context);
+    final reduceMotion = widget.reduceMotion || reduceMotionOf(context);
     final raw = widget.animation.value;
     // Keep one progress-to-geometry mapping so a reverse starts from the
     // current rectangle instead of jumping to a different curve sample.

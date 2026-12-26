@@ -8,6 +8,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:xdremux/services/transfer/transfer_controller.dart';
 import 'package:xdremux/transfer_page.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'local_transfer_test.dart' show hash;
 
 Future<T> until<T>(Future<T?> Function() action) async {
@@ -152,7 +153,7 @@ void main() {
           await until<bool>(() async {
             await tester.pump();
             return tester
-                        .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+                        .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
                         .onPressed !=
                     null
                 ? true
@@ -165,7 +166,7 @@ void main() {
             scrollable: _sendScroll,
           );
           tester
-              .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+              .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
               .onPressed!();
           String? failedId;
           await until<bool>(() async {

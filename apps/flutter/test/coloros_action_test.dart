@@ -5,12 +5,162 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/apple_oppo_workflow_page.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/ui/motion/elastic_surface.dart';
 import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/theme/coloros_theme.dart';
 import 'package:xdremux/widgets/photo_conversion_options.dart';
 
 void main() {
+  testWidgets(
+    'large actions use the COUI container blue and keep contrast mode solid',
+    (tester) async {
+      for (final brightness in Brightness.values) {
+        final theme = colorOsTheme(brightness);
+        for (final high in [false, true]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: MediaQuery(
+                data: MediaQueryData(highContrast: high),
+                child: Scaffold(
+                  body: ColorOsButton(label: '转换', onPressed: () {}),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final action = find.byType(ColorOsButton);
+          final fill = tester.widget<Material>(
+            find.descendant(of: action, matching: find.byType(Material)),
+          );
+          final ink = tester.widget<Ink>(
+            find.descendant(of: action, matching: find.byType(Ink)),
+          );
+          final layer = (ink.decoration as BoxDecoration).gradient;
+          if (high) {
+            expect(fill.color, theme.colorScheme.primary);
+            expect(layer, isNull);
+          } else {
+            expect(
+              fill.color,
+              brightness == Brightness.light
+                  ? const Color(0xFF0080FF)
+                  : const Color(0xFF1A8CFF),
+            );
+            expect(layer, isA<LinearGradient>());
+            final center = (layer as LinearGradient).colors[3];
+            if (brightness == Brightness.light) {
+              expect(
+                Color.alphaBlend(center, fill.color!).toARGB32(),
+                0xFF198CFF,
+              );
+            }
+          }
+        }
+      }
+    },
+  );
+
+  testWidgets('a busy tool action keeps its label and disabled state', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: ColorOsButton(
+              busy: true,
+              icon: Icons.auto_awesome,
+              label: '处理中…',
+              onPressed: null,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byIcon(Icons.auto_awesome), findsNothing);
+    expect(find.text('处理中…'), findsOneWidget);
+    final ink = tester.widget<InkWell>(find.byType(InkWell));
+    expect(ink.onTap, isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('reduced motion keeps the add action still and tappable', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    var added = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: ElasticSurface(
+              drag: true,
+              child: IconButton(
+                onPressed: () => added = true,
+                icon: const Icon(Icons.add),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final add = find.byIcon(Icons.add);
+    final center = tester.getCenter(add);
+    final gesture = await tester.startGesture(center);
+    await gesture.moveBy(const Offset(10, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getCenter(add), center);
+    await gesture.up();
+    expect(added, isTrue);
+  });
+
+  testWidgets(
+    'the add action stretches under a drag and springs home on cancel',
+    (tester) async {
+      var calls = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: ElasticSurface(
+                drag: true,
+                child: IconButton(
+                  onPressed: () => calls++,
+                  icon: const Icon(Icons.add),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final action = find.byType(ElasticSurface);
+      Matrix4 pose() => tester
+          .widget<Transform>(
+            find.descendant(of: action, matching: find.byType(Transform)).first,
+          )
+          .transform;
+      final finger = await tester.startGesture(tester.getCenter(action));
+      await tester.pump();
+      await finger.moveBy(const Offset(200, 0));
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(pose().entry(0, 3), inExclusiveRange(0, 18));
+      expect(pose().entry(0, 0), greaterThan(pose().entry(1, 1)));
+      await finger.cancel();
+      await tester.pumpAndSettle();
+      expect(pose(), Matrix4.identity());
+      expect(calls, 0);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+    },
+  );
+
   testWidgets('four result actions form two pairs and stack at large text', (
     tester,
   ) async {

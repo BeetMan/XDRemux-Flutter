@@ -51,12 +51,15 @@ import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
 import 'ui/material/coloros_shaders.dart';
 import 'ui/material/frosted_surface.dart';
+import 'ui/motion/elastic_surface.dart';
+import 'ui/motion/reduce_motion.dart';
 import 'ui/primitives/coloros_button.dart';
 import 'ui/primitives/coloros_chip.dart';
 import 'ui/primitives/coloros_confirm_dialog.dart';
 import 'ui/primitives/coloros_floating_bar.dart';
 import 'ui/primitives/coloros_floating_menu.dart';
 import 'ui/primitives/coloros_group_card.dart';
+import 'ui/primitives/coloros_icon_circle.dart';
 import 'ui/primitives/coloros_switch.dart';
 import 'ui/primitives/smooth_rounded_border.dart';
 import 'ui/theme/coloros_text.dart';
@@ -4608,7 +4611,7 @@ class HomePageState extends State<HomePage>
   // Capture only mounted slots before removal. List rows have varying heights,
   // whereas grid cells can move between rows into a previous cell's position.
   void _prepareCardShifts(Set<String> removed) {
-    if (removed.isEmpty || reduceQueueMotion(context)) return;
+    if (removed.isEmpty || reduceMotionOf(context)) return;
     final narrow = MediaQuery.sizeOf(context).width < 600;
     final slots = <int, Offset>{};
     ScrollPosition? scroll;
@@ -6049,11 +6052,13 @@ class HomePageState extends State<HomePage>
       !_hasVerticalBar &&
       !_showSidePalette;
 
-  Widget _transferButton() => IconButton(
-    key: const ValueKey('open-local-transfer'),
-    icon: const Icon(Icons.wifi_tethering),
-    tooltip: t('局域网互传', 'Local transfer'),
-    onPressed: _openTransfer,
+  Widget _transferButton() => ColorOsIconCircle(
+    child: IconButton(
+      key: const ValueKey('open-local-transfer'),
+      icon: const Icon(Icons.wifi_tethering),
+      tooltip: t('局域网互传', 'Local transfer'),
+      onPressed: _openTransfer,
+    ),
   );
 
   AppBar _buildAppBar(ThemeData theme, bool compact) {
@@ -6072,7 +6077,7 @@ class HomePageState extends State<HomePage>
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: theme.textTheme.titleLarge?.copyWith(
-          fontSize: compact ? 26 : 22,
+          fontSize: compact ? 28 : 22,
           fontWeight: FontWeight.w700,
         ),
       ),
@@ -6113,10 +6118,12 @@ class HomePageState extends State<HomePage>
                       : null,
                 ),
               if (!hasPhotos)
-                IconButton(
-                  icon: const Icon(Icons.tune),
-                  tooltip: t('设置', 'Settings'),
-                  onPressed: () => _openSettings(context),
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.tune),
+                    tooltip: t('设置', 'Settings'),
+                    onPressed: () => _openSettings(context),
+                  ),
                 ),
               if (shortcuts && _canRoundTrip)
                 IconButton(
@@ -6130,7 +6137,7 @@ class HomePageState extends State<HomePage>
                   tooltip: t('按拍摄模式整理', 'Organize by capture mode'),
                   onPressed: _openOrganizePage,
                 ),
-              if (hasMore) _buildQueueOverflowMenu(),
+              if (hasMore) ColorOsIconCircle(child: _buildQueueOverflowMenu()),
               const SizedBox(width: 6),
             ],
     );
@@ -6481,25 +6488,28 @@ class HomePageState extends State<HomePage>
   }
 
   Widget _buildAddFab(ThemeData theme) {
-    return SizedBox.square(
-      dimension: 56,
-      child: FrostedSurface(
-        child: FloatingActionButton(
-          key: const Key('library-add'),
-          heroTag: 'library-add',
-          tooltip: t('添加照片或文件', 'Add photos or files'),
-          onPressed: _canEditQueue ? _addFiles : null,
-          backgroundColor: Colors.transparent,
-          foregroundColor: _canEditQueue
-              ? theme.colorScheme.primary
-              : theme.disabledColor,
-          elevation: 0,
-          disabledElevation: 0,
-          focusElevation: 0,
-          hoverElevation: 0,
-          highlightElevation: 0,
-          shape: const CircleBorder(),
-          child: const Icon(Icons.add_rounded, size: 32),
+    return ElasticSurface(
+      drag: _canEditQueue,
+      child: SizedBox.square(
+        dimension: 56,
+        child: FrostedSurface(
+          child: FloatingActionButton(
+            key: const Key('library-add'),
+            heroTag: 'library-add',
+            tooltip: t('添加照片或文件', 'Add photos or files'),
+            onPressed: _canEditQueue ? _addFiles : null,
+            backgroundColor: Colors.transparent,
+            foregroundColor: _canEditQueue
+                ? ColorOsTokens.of(theme).accent
+                : theme.disabledColor,
+            elevation: 0,
+            disabledElevation: 0,
+            focusElevation: 0,
+            hoverElevation: 0,
+            highlightElevation: 0,
+            shape: const CircleBorder(),
+            child: const Icon(Icons.add_rounded, size: 32),
+          ),
         ),
       ),
     );
@@ -6935,7 +6945,7 @@ class HomePageState extends State<HomePage>
     _photoDetailsOpen = true;
     final generation = ++_photoDetailsGeneration;
     final narrow = photoDetailsUseFullScreen(MediaQuery.sizeOf(context));
-    final reduceMotion = reduceQueueMotion(context);
+    final reduceMotion = reduceMotionOf(context);
     _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
     _preparePhotoFlight(item, hideEndpoints: !reduceMotion);
     final route = PhotoDetailsRoute(
@@ -7512,10 +7522,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                   style: theme.textTheme.titleLarge,
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.close),
-                tooltip: _t('关闭', 'Close'),
-                onPressed: () => Navigator.pop(context),
+              ColorOsIconCircle(
+                child: IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: _t('关闭', 'Close'),
+                  onPressed: () => Navigator.pop(context),
+                ),
               ),
             ],
           ),

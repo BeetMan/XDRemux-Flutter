@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../motion/reduce_motion.dart';
 import 'coloros_shaders.dart';
 import 'glass_clipper.dart';
 
@@ -15,17 +16,29 @@ class _SdfShadowPainter extends CustomPainter {
     required this.shader,
     required this.radius,
     required this.isDark,
+    required this.popup,
     required this.dpr,
   });
 
   final ui.FragmentShader? shader;
   final double radius;
   final bool isDark;
+  final bool popup;
   final double dpr;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 1 || size.height <= 1) return;
+    if (popup) {
+      // A menu floats above a card. Shade its sides and top too, keeping
+      // the pixels sampled inside the glass free of the shadow.
+      canvas.drawPath(
+        GlassClipper(radius).getClip(size),
+        Paint()
+          ..color = isDark ? const Color(0x43000000) : const Color(0x24000000)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.outer, 16),
+      );
+    }
     final sigma = isDark ? 3.4 : 7.6;
     final offsetY = isDark ? 2.4 : 4.2;
     final alpha = isDark ? 0.082 : 0.062;
@@ -87,6 +100,7 @@ class _SdfShadowPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SdfShadowPainter oldDelegate) =>
       oldDelegate.radius != radius ||
+      oldDelegate.popup != popup ||
       oldDelegate.isDark != isDark ||
       oldDelegate.dpr != dpr ||
       oldDelegate.shader != shader;
@@ -297,9 +311,7 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final spec = ColorOsGlassSpec.forPreset(widget.preset, dark);
-    final solid =
-        MediaQuery.highContrastOf(context) ||
-        MediaQuery.disableAnimationsOf(context);
+    final solid = MediaQuery.highContrastOf(context) || reduceMotionOf(context);
     _prepare(spec, solid);
     final clip = GlassClipper(widget.radius);
     if (solid) {
@@ -330,6 +342,7 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
               shader: _shadow,
               radius: widget.radius,
               isDark: dark,
+              popup: widget.preset == ColorOsGlassPreset.popup,
               dpr: dpr,
             ),
       foregroundPainter: !live

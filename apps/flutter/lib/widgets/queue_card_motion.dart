@@ -1,18 +1,6 @@
 import 'package:flutter/material.dart';
 
-// Flutter OHOS 3.41 exposes reduceMotion only on AccessibilityFeatures.
-// On newer SDKs the MediaQueryData member takes precedence over this getter.
-extension OhosMediaQueryMotion on MediaQueryData {
-  bool get reduceMotion {
-    final dispatcher = WidgetsBinding.instance.platformDispatcher;
-    return dispatcher.accessibilityFeatures.reduceMotion;
-  }
-}
-
-bool reduceQueueMotion(BuildContext context) {
-  final media = MediaQuery.of(context);
-  return media.disableAnimations || media.reduceMotion;
-}
+import '../ui/motion/reduce_motion.dart';
 
 /// The sliver keeps this state with the photo when an earlier item is removed.
 class QueueCardMotion extends StatefulWidget {
@@ -61,7 +49,7 @@ class QueueCardMotionState extends State<QueueCardMotion>
   // Only the card's own InkWell reports presses. Nested actions keep their
   // separate gesture arenas and cannot shrink the entire card.
   void highlight(bool pressed) {
-    if (reduceQueueMotion(context)) return;
+    if (reduceMotionOf(context)) return;
     if (pressed) {
       _press.forward();
     } else {
@@ -90,7 +78,7 @@ class QueueCardMotionState extends State<QueueCardMotion>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (reduceQueueMotion(context)) {
+    if (reduceMotionOf(context)) {
       _motion.value = 1;
       _press.value = 0;
     }
@@ -102,7 +90,7 @@ class QueueCardMotionState extends State<QueueCardMotion>
     if (oldWidget.index == widget.index && widget.shift == Offset.zero) return;
     _fade = false;
     _from = widget.shift;
-    if (_from == Offset.zero || reduceQueueMotion(context)) {
+    if (_from == Offset.zero || reduceMotionOf(context)) {
       _motion.value = 1;
     } else {
       _motion.forward(from: 0);

@@ -14,10 +14,12 @@ import '../services/output_export_service.dart';
 import '../services/photo_details_service.dart';
 import '../services/photo_execution.dart';
 import '../services/photo_preview.dart';
+import '../ui/motion/reduce_motion.dart';
 import '../ui/primitives/coloros_button.dart';
 import '../ui/primitives/coloros_chip.dart';
 import '../ui/primitives/coloros_floating_menu.dart';
 import '../ui/primitives/coloros_group_card.dart';
+import '../ui/primitives/coloros_icon_circle.dart';
 import '../ui/primitives/smooth_rounded_border.dart';
 import '../ui/theme/coloros_text.dart';
 import '../ui/theme/coloros_theme.dart';
@@ -28,7 +30,6 @@ import 'photo_output_summary.dart';
 import 'photo_preview.dart';
 import 'photo_settings_motion.dart';
 import 'photo_viewer.dart';
-import 'queue_card_motion.dart';
 import 'queue_photo_labels.dart';
 
 abstract class PhotoDetailsHost {
@@ -710,7 +711,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
     final items = widget.host.queueItems;
     final index = items.indexWhere((item) => item.id == _itemId);
     if (index < 0) return;
-    final duration = reduceQueueMotion(context)
+    final duration = reduceMotionOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);
     _viewerItems = items;
@@ -1646,14 +1647,16 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
       children: [
         Padding(
           padding: narrow
-              ? const EdgeInsets.symmetric(horizontal: 4, vertical: 4)
+              ? const EdgeInsets.symmetric(horizontal: 12, vertical: 4)
               : const EdgeInsets.fromLTRB(20, 10, 8, 10),
           child: Row(
             children: [
               if (narrow)
-                BackButton(
-                  key: closeKey,
-                  onPressed: () => Navigator.of(context).pop(),
+                ColorOsIconCircle(
+                  child: BackButton(
+                    key: closeKey,
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
                 ),
               Expanded(child: title),
               if (!narrow && scaler.scale(16) <= 24) ...[
@@ -1663,7 +1666,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
                   color: photoStatusColor(theme, item.status),
                 ),
               ],
-              menu,
+              if (narrow) ColorOsIconCircle(child: menu) else menu,
               if (!narrow)
                 IconButton(
                   key: closeKey,
