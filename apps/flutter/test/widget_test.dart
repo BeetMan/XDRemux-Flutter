@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 
@@ -171,6 +172,49 @@ void main() {
       expect(tile('人像模式').value, isTrue);
     }
   });
+
+  testWidgets(
+    'narrow settings keep both photo policies usable at large text sizes',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 812);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(() => setUiLanguage(AppLanguage.chinese));
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.tap(find.byIcon(Icons.tune));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final language = find.byType(DropdownButtonFormField<AppLanguage>);
+      await tester.tap(language);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('English').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Default conversion settings'), findsOneWidget);
+
+      Future<void> select<T extends Enum>(T value, String label) async {
+        final picker = find.byType(DropdownButton<T>);
+        await tester.ensureVisible(picker);
+        await tester.pumpAndSettle();
+        expect(picker.hitTestable(), findsOneWidget);
+        await tester.tap(picker);
+        await tester.pumpAndSettle();
+        final choice = find.text(label).last;
+        await tester.ensureVisible(choice);
+        await tester.pumpAndSettle();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        expect(tester.widget<DropdownButton<T>>(picker).value, value);
+        expect(tester.takeException(), isNull);
+      }
+
+      await select(MotionPhotoMode.stillAndVideo, 'Split still + video');
+      const policy = AppleLivePhotoDefaultPolicy.googleHeic;
+      await select(policy, policy.displayName);
+    },
+  );
 
   testWidgets('HDR JPEG target exposes adjustable primary quality', (
     tester,

@@ -7691,11 +7691,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
               ),
             Row(
               children: [
-                Text(
-                  _t('默认转换设置', 'Default conversion settings'),
-                  style: theme.textTheme.titleLarge,
+                Expanded(
+                  child: Text(
+                    _t('默认转换设置', 'Default conversion settings'),
+                    style: theme.textTheme.titleLarge,
+                  ),
                 ),
-                const Spacer(),
                 IconButton(
                   icon: const Icon(Icons.close),
                   onPressed: () => Navigator.pop(context),
@@ -7717,6 +7718,9 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     const SizedBox(height: 8),
                     DropdownButtonFormField<AppLanguage>(
                       initialValue: _cfg.language,
+                      isExpanded: true,
+                      isDense: false,
+                      itemHeight: null,
                       decoration: InputDecoration(
                         labelText: _t('界面语言', 'Language'),
                         border: const OutlineInputBorder(),
@@ -8170,94 +8174,39 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     ),
                     const SizedBox(height: 12),
 
-                    // Motion Photo default policy (per-card menu overrides).
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                t('动态照片默认策略', 'Default Motion Photo policy'),
-                                style: theme.textTheme.bodyLarge,
-                              ),
-                              Text(
-                                t(
-                                  '新加入的动态照片按此策略处理，可在卡片上逐张修改。',
-                                  'Newly added motion photos use this policy; you can change it per card.',
-                                ),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        DropdownButton<MotionPhotoMode>(
-                          value: _cfg.motionPhotoDefaultMode,
-                          onChanged: (mode) {
-                            if (mode == null) return;
-                            setState(() => _cfg.motionPhotoDefaultMode = mode);
-                            _emit();
-                          },
-                          items: MotionPhotoMode.values
-                              .map(
-                                (mode) => DropdownMenuItem(
-                                  value: mode,
-                                  child: Text(mode.displayName),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ],
+                    PhotoPolicyField<MotionPhotoMode>(
+                      title: t('动态照片默认策略', 'Default Motion Photo policy'),
+                      description: t(
+                        '新加入的动态照片按此策略处理，可在卡片上逐张修改。',
+                        'Newly added motion photos use this policy; you can change it per card.',
+                      ),
+                      value: _cfg.motionPhotoDefaultMode,
+                      options: MotionPhotoMode.values,
+                      label: (mode) => mode.displayName,
+                      onChanged: (mode) {
+                        setState(() => _cfg.motionPhotoDefaultMode = mode);
+                        _emit();
+                      },
                     ),
                     const SizedBox(height: 12),
-
-                    // Live Photo container: loose HEIC + MOV or one .pvt bundle.
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                t(
-                                  'Apple 实况默认处理',
-                                  'Default Apple Live Photo handling',
-                                ),
-                                style: theme.textTheme.bodyLarge,
-                              ),
-                              Text(
-                                t(
-                                  '拖入或选择 Apple HEIC + MOV 时的默认策略；默认自动跟随输出目标（Apple 标准保留苹果实况并支持摄影风格，OPPO/JPEG 导出 Google 动态照片），卡片上可逐张切换。',
-                                  'Default handling for Apple HEIC + MOV pairs; auto follows the output target (Apple preserves Live Photo with Styles, OPPO/JPEG exports Google Motion Photo), editable per card.',
-                                ),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        DropdownButton<AppleLivePhotoDefaultPolicy>(
-                          value: _cfg.appleLivePhotoDefaultPolicy,
-                          onChanged: (policy) {
-                            if (policy == null) return;
-                            setState(
-                              () => _cfg.appleLivePhotoDefaultPolicy = policy,
-                            );
-                            _emit();
-                          },
-                          items: AppleLivePhotoDefaultPolicy.values
-                              .map(
-                                (policy) => DropdownMenuItem(
-                                  value: policy,
-                                  child: Text(policy.displayName),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ],
+                    PhotoPolicyField<AppleLivePhotoDefaultPolicy>(
+                      title: t(
+                        'Apple 实况默认处理',
+                        'Default Apple Live Photo handling',
+                      ),
+                      description: t(
+                        '拖入或选择 Apple HEIC + MOV 时的默认策略；默认自动跟随输出目标（Apple 标准保留苹果实况并支持摄影风格，OPPO/JPEG 导出 Google 动态照片），卡片上可逐张切换。',
+                        'Default handling for Apple HEIC + MOV pairs; auto follows the output target (Apple preserves Live Photo with Styles, OPPO/JPEG exports Google Motion Photo), editable per card.',
+                      ),
+                      value: _cfg.appleLivePhotoDefaultPolicy,
+                      options: AppleLivePhotoDefaultPolicy.values,
+                      label: (policy) => policy.displayName,
+                      onChanged: (policy) {
+                        setState(
+                          () => _cfg.appleLivePhotoDefaultPolicy = policy,
+                        );
+                        _emit();
+                      },
                     ),
                     const SizedBox(height: 12),
 
@@ -8285,11 +8234,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     // Concurrency
                     Row(
                       children: [
-                        Text(
-                          t('最大并行数', 'Max concurrency'),
-                          style: theme.textTheme.bodyLarge,
+                        Expanded(
+                          child: Text(
+                            t('最大并行数', 'Max concurrency'),
+                            style: theme.textTheme.bodyLarge,
+                          ),
                         ),
-                        const Spacer(),
                         IconButton(
                           icon: const Icon(Icons.remove),
                           onPressed: _cfg.maxConcurrentJobs > 1

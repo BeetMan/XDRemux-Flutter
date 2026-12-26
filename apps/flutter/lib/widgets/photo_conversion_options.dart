@@ -81,6 +81,55 @@ class PhotoOutputTargetField extends StatelessWidget {
   }
 }
 
+/// Give long policy names the full row at large text scales.
+class PhotoPolicyField<T extends Enum> extends StatelessWidget {
+  const PhotoPolicyField({
+    super.key,
+    required this.title,
+    required this.description,
+    required this.value,
+    required this.options,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String description;
+  final T value;
+  final List<T> options;
+  final String Function(T) label;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: theme.textTheme.titleSmall),
+        DropdownButton<T>(
+          value: value,
+          isExpanded: true,
+          itemHeight: null,
+          items: [
+            for (final option in options)
+              DropdownMenuItem(value: option, child: Text(label(option))),
+          ],
+          onChanged: (next) {
+            if (next != null) onChanged(next);
+          },
+        ),
+        Text(
+          description,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class PhotoQualitySlider extends StatefulWidget {
   final int value;
   final bool enabled;
