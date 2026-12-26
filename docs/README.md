@@ -77,6 +77,7 @@
 | 文档 | 内容 |
 |---|---|
 | [research/README.md](research/README.md) | research 目录说明：研究/反向工程记录的边界与文档类型 |
+| [ColorOS 17 风格控件与 Flutter 落地路线](research/coloros17-flutter-ui-20261226.md) | 固件尺寸、六端原型与 1.5 界面重设计的分阶段依据 |
 | [local-transfer-poc.md](research/local-transfer-poc.md) | 内置传输 P0：固定 LocalSend Rust 核心、Windows/Android 双向保真及平台边界 |
 | [harmonyos-support.md](research/harmonyos-support.md) | 鸿蒙支持研究全记录（已落地为正式平台） |
 | [motion-photo-parser-differential.md](research/motion-photo-parser-differential.md) | Motion Photo 解析器 Swift/Python/Rust 三方差分（12/12） |
