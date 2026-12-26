@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
@@ -259,7 +260,7 @@ void main() {
         await openDetails(tester, 'c.heic');
         final modeDropdown = find.descendant(
           of: find.byType(PhotoDetailsSession),
-          matching: find.byType(DropdownButtonFormField<String>),
+          matching: find.byType(ColorOsDropdown<String>),
         );
         expect(modeDropdown, findsOneWidget);
         await chooseDropdownItem(tester, modeDropdown, 'Google 动态照片 JPEG');

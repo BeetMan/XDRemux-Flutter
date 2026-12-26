@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -11,6 +10,7 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/services/conversion_backend.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 
 /// iOS on-device smoke (iPhone, real Rust FFI):
 ///
@@ -116,7 +116,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(t('默认转换设置', 'Default conversion settings')), findsOneWidget);
 
-    await tester.tap(find.byType(DropdownButtonFormField<AppLanguage>));
+    await tester.tap(find.byType(ColorOsDropdown<AppLanguage>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('English').last);
     await tester.pumpAndSettle();

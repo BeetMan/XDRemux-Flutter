@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../ui/primitives/coloros_chip.dart';
+import '../ui/primitives/coloros_dropdown.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../services/photo_execution.dart';
@@ -140,29 +141,17 @@ class QueueOutputRow extends StatelessWidget {
       ValueChanged<T?>? change,
     ) {
       if (!editable || change == null) return label(title(value));
-      return PopupMenuButton<T>(
-        tooltip: t('选择输出方式', 'Choose output'),
-        onSelected: change,
-        itemBuilder: (context) => [
-          for (final mode in modes)
-            PopupMenuItem<T>(
-              value: mode,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title(mode)),
-                  if (mode == MotionPhotoMode.stillAndVideo)
-                    Text(
-                      t(
-                        '提取视频，不生成 Apple 配对 ID',
-                        'Extract video without an Apple pairing ID',
-                      ),
-                      style: theme.textTheme.bodySmall,
-                    ),
-                ],
-              ),
-            ),
-        ],
+      return ColorOsDropdown<T>(
+        title: t('选择输出方式', 'Choose output'),
+        value: value,
+        options: {for (final mode in modes) mode: title(mode)},
+        description: (mode) => mode == MotionPhotoMode.stillAndVideo
+            ? t(
+                '提取视频，不生成 Apple 配对 ID',
+                'Extract video without an Apple pairing ID',
+              )
+            : null,
+        onChanged: change,
         child: Container(
           constraints: const BoxConstraints(minHeight: 32),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -180,7 +169,7 @@ class QueueOutputRow extends StatelessWidget {
                   children: [for (final mode in modes) label(title(mode))],
                 ),
               ),
-              Icon(Icons.arrow_drop_down, size: 16, color: color),
+              Icon(Icons.unfold_more_rounded, size: 16, color: color),
             ],
           ),
         ),

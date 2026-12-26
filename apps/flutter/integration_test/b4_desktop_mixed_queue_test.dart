@@ -9,6 +9,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/l10n/l10n.dart';
@@ -168,7 +169,7 @@ void main() {
       await tester.pumpAndSettle();
       return;
     }
-    final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+    final dropdown = find.byType(ColorOsDropdown<OutputTarget>);
     expect(dropdown, findsOneWidget);
     await chooseDropdownItem(tester, dropdown, target.appTitle);
   }
@@ -402,7 +403,7 @@ void main() {
       await openDetails(tester, 'IMG_3715.HEIC');
       final modeDropdown = find.descendant(
         of: find.byType(PhotoDetailsSession),
-        matching: find.byType(DropdownButtonFormField<String>),
+        matching: find.byType(ColorOsDropdown<String>),
       );
       expect(modeDropdown, findsOneWidget);
       await chooseDropdownItem(tester, modeDropdown, 'Google 动态照片 JPEG');

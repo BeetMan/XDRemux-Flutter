@@ -6,6 +6,7 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
@@ -179,7 +180,7 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> selectOutputTarget(String label) async {
-      final field = find.byType(DropdownButtonFormField<OutputTarget>);
+      final field = find.byType(ColorOsDropdown<OutputTarget>);
       expect(field, findsOneWidget);
       await tester.ensureVisible(field);
       await tester.pumpAndSettle();
@@ -241,7 +242,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      final language = find.byType(DropdownButtonFormField<AppLanguage>);
+      final language = find.byType(ColorOsDropdown<AppLanguage>);
       await tester.tap(language);
       await tester.pumpAndSettle();
       await tester.tap(find.text('English').last);
@@ -249,7 +250,7 @@ void main() {
       expect(find.text('Default conversion settings'), findsOneWidget);
 
       Future<void> select<T extends Enum>(T value, String label) async {
-        final picker = find.byType(DropdownButton<T>);
+        final picker = find.byType(ColorOsDropdown<T>);
         await tester.ensureVisible(picker);
         await tester.pumpAndSettle();
         expect(picker.hitTestable(), findsOneWidget);
@@ -260,7 +261,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(choice);
         await tester.pumpAndSettle();
-        expect(tester.widget<DropdownButton<T>>(picker).value, value);
+        expect(tester.widget<ColorOsDropdown<T>>(picker).value, value);
         expect(tester.takeException(), isNull);
       }
 

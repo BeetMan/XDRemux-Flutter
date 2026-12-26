@@ -10,6 +10,7 @@ import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 
 import 'support/isolated_path_provider.dart';
 
@@ -88,17 +89,11 @@ void main() {
     expect(find.text('motion1.jpg'), findsOneWidget);
 
     // Only motion1.jpg is a Motion Photo; the plain HEIC has no policy menu.
-    final menus = find.byType(PopupMenuButton<MotionPhotoMode>);
+    final menus = find.byType(ColorOsDropdown<MotionPhotoMode>);
     expect(menus, findsOneWidget);
     await tester.tap(menus.first);
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is PopupMenuItem<MotionPhotoMode> &&
-            widget.value == MotionPhotoMode.stillAndVideo,
-      ),
-    );
+    await tester.tap(find.byKey(const ValueKey(MotionPhotoMode.stillAndVideo)));
     await tester.pumpAndSettle();
 
     final motion = home.queueItems.singleWhere(
@@ -136,7 +131,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.byType(DropdownButtonFormField<AppLanguage>));
+    await tester.tap(find.byType(ColorOsDropdown<AppLanguage>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('English').last);
     await tester.pumpAndSettle();

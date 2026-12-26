@@ -4,6 +4,7 @@ import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/photo_execution.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 
 void main() {
@@ -261,7 +262,7 @@ void main() {
               );
               expect(dual, findsOneWidget);
               final menu = find.byWidgetPredicate(
-                (widget) => widget is PopupMenuButton<MotionPhotoMode>,
+                (widget) => widget is ColorOsDropdown<MotionPhotoMode>,
               );
               final cardRect = tester.getRect(find.byType(MobileQueueCard));
               final menuRect = tester.getRect(menu);
@@ -284,11 +285,9 @@ void main() {
                 await tester.tap(menu);
                 await tester.pumpAndSettle();
                 expect(tester.takeException(), isNull);
-                final firstOption = find
-                    .byWidgetPredicate(
-                      (widget) => widget is PopupMenuItem<MotionPhotoMode>,
-                    )
-                    .first;
+                final firstOption = find.byKey(
+                  ValueKey(MotionPhotoMode.values.first),
+                );
                 popupRect ??= tester.getRect(firstOption);
                 expect(
                   tester.getRect(firstOption),
@@ -296,12 +295,7 @@ void main() {
                   reason:
                       'Popup must open at the same position for every selection',
                 );
-                await tester.tap(
-                  find.byWidgetPredicate(
-                    (w) =>
-                        w is PopupMenuItem<MotionPhotoMode> && w.value == next,
-                  ),
-                );
+                await tester.tap(find.byKey(ValueKey(next)));
                 await tester.pumpAndSettle();
                 expect(selected, next);
                 expect(item.motionPhotoMode, next);

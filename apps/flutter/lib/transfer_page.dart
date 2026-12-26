@@ -13,6 +13,7 @@ import 'services/transfer/transfer_live_photo.dart';
 import 'services/transfer/transfer_models.dart';
 import 'transfer_storage_dialog.dart';
 import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_dropdown.dart';
 
 part 'transfer_page_receive.dart';
 part 'transfer_page_send.dart';

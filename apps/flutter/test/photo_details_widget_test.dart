@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/ui/material/frosted_surface.dart';
 import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/file_action_service.dart';
@@ -274,7 +275,7 @@ Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
     await tester.pumpAndSettle();
     return;
   }
-  final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+  final dropdown = find.byType(ColorOsDropdown<OutputTarget>);
   final label = switch (target) {
     OutputTarget.oppoHeic => 'OPPO 兼容 HEIC',
     OutputTarget.appleHeic => 'Apple 标准 HEIC',
@@ -607,7 +608,7 @@ void main() {
       );
       expect(styles2.onChanged, isNull);
 
-      final liveDropdown = find.byType(DropdownButtonFormField<String>);
+      final liveDropdown = find.byType(ColorOsDropdown<String>);
       await chooseDropdownItem(tester, liveDropdown.first, '跟随输出目标');
       expect(
         item.appleLivePhotoModeOverride,
@@ -639,7 +640,7 @@ void main() {
       );
       await pumpDetails(tester, host);
 
-      final motionDropdown = find.byType(DropdownButtonFormField<String>);
+      final motionDropdown = find.byType(ColorOsDropdown<String>);
       await chooseDropdownItem(tester, motionDropdown.first, '合成 Apple 实况');
       expect(item.motionPhotoModeOverride, MotionPhotoMode.livePhotoPair);
 

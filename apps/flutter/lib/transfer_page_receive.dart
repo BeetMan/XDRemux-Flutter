@@ -347,40 +347,21 @@ extension _ReceiveTab on _TransferPageState {
       ),
       children: [
         if (!transfer.receiving) ...[
-          DropdownButtonFormField<String>(
+          ColorOsDropdown<String>(
             key: const ValueKey('discovery-interface'),
-            initialValue: transfer.discoveryInterface ?? '',
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: t('使用的网卡', 'Network'),
-            ),
-            items: [
-              DropdownMenuItem(
-                value: '',
-                child: Text(
-                  t('所有网卡（含 VPN/虚拟网卡）', 'All networks (including VPN/virtual)'),
-                ),
-              ),
+            value: transfer.discoveryInterface ?? '',
+            title: t('使用的网卡', 'Network'),
+            options: {
+              '': t('所有网卡（含 VPN/虚拟网卡）', 'All networks (including VPN/virtual)'),
               for (final entry in transfer.interfaces.entries)
-                DropdownMenuItem(
-                  value: entry.key,
-                  child: Text(
-                    '${entry.value} · ${entry.key}',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
+                entry.key: '${entry.value} · ${entry.key}',
               if (transfer.discoveryInterface != null &&
                   !transfer.interfaces.containsKey(transfer.discoveryInterface))
-                DropdownMenuItem(
-                  value: transfer.discoveryInterface,
-                  child: Text(
-                    t(
-                      '原网卡已断开，请重新选择',
-                      'Previous network disconnected; choose again',
-                    ),
-                  ),
+                transfer.discoveryInterface!: t(
+                  '原网卡已断开，请重新选择',
+                  'Previous network disconnected; choose again',
                 ),
-            ],
+            },
             onChanged: disabled
                 ? null
                 : (value) => _update(() {

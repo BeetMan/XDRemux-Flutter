@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 
 import 'photo_details_widget_test.dart'
     show detailsItem, detailsConfig, FakePhotoDetailsHost, pumpDetails;
@@ -83,7 +84,7 @@ void main() {
       expect(paragraph.didExceedMaxLines, isFalse, reason: label);
     }
 
-    final targetDropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+    final targetDropdown = find.byType(ColorOsDropdown<OutputTarget>);
     await tester.ensureVisible(targetDropdown);
     await tester.pumpAndSettle();
     await tester.tap(targetDropdown);
@@ -96,7 +97,7 @@ void main() {
     expectFullLabel(targetDropdown, OutputTarget.oppoHeic.appTitle);
     expect(tester.takeException(), isNull);
 
-    final modeDropdown = find.byType(DropdownButtonFormField<String>);
+    final modeDropdown = find.byType(ColorOsDropdown<String>);
     await tester.ensureVisible(modeDropdown);
     await tester.pumpAndSettle();
     await tester.tap(modeDropdown);

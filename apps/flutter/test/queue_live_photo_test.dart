@@ -14,6 +14,7 @@ import 'package:xdremux/services/output_export_service.dart';
 import 'package:xdremux/services/photo_execution.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/widgets/queue_photo_labels.dart';
 
 void main() {
@@ -128,7 +129,7 @@ void main() {
           final drop = tester.widget<DragTarget<List<String>>>(
             find.byType(DragTarget<List<String>>),
           );
-          final menu = find.byType(PopupMenuButton<AppleLivePhotoMode>);
+          final menu = find.byType(ColorOsDropdown<AppleLivePhotoMode>);
           await tester.runAsync(() async {
             drop.onAcceptWithDetails!(
               DragTargetDetails(

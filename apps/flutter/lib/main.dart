@@ -56,6 +56,7 @@ import 'ui/motion/reduce_motion.dart';
 import 'ui/primitives/coloros_button.dart';
 import 'ui/primitives/coloros_chip.dart';
 import 'ui/primitives/coloros_confirm_dialog.dart';
+import 'ui/primitives/coloros_dropdown.dart';
 import 'ui/primitives/coloros_floating_bar.dart';
 import 'ui/primitives/coloros_floating_menu.dart';
 import 'ui/primitives/coloros_group_card.dart';
@@ -7541,35 +7542,19 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                 ColorOsGroupCard(
                   title: _t('常用设置', 'General'),
                   children: [
-                    DropdownButtonFormField<AppLanguage>(
-                      initialValue: _cfg.language,
-                      isExpanded: true,
-                      isDense: false,
-                      itemHeight: null,
-                      style: theme.textTheme.titleSmall,
-                      selectedItemBuilder: (_) => [
-                        for (final language in AppLanguage.values)
-                          Text(language.appTitle),
-                      ],
-                      decoration: InputDecoration(
-                        labelText: _t('界面语言', 'Language'),
-                        border: const OutlineInputBorder(),
-                      ),
-                      items: AppLanguage.values
-                          .map(
-                            (language) => DropdownMenuItem(
-                              value: language,
-                              child: Text(language.appTitle),
-                            ),
-                          )
-                          .toList(),
+                    ColorOsDropdown<AppLanguage>(
+                      title: _t('界面语言', 'Language'),
+                      value: _cfg.language,
+                      options: {
+                        for (final item in AppLanguage.values)
+                          item: item.appTitle,
+                      },
                       onChanged: (language) {
-                        if (language == null) return;
                         setState(() => _cfg.language = language);
                         _emit();
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const Divider(height: 12),
                     Text(
                       _t(
                         '未单独设置的选项跟随默认值。',
@@ -7822,7 +7807,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         _emit();
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const Divider(height: 16),
 
                     // Advanced output-format options. Defaults are correct
                     // for OPPO/OnePlus HDR files; changing them can make the
@@ -7876,27 +7861,16 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           ),
                         ),
                         const SizedBox(height: 20),
-                        DropdownButtonFormField<OppoCompatMode>(
-                          initialValue: _cfg.oppoCompatibility,
-                          decoration: InputDecoration(
-                            labelText: t(
-                              'OPPO 兼容模式',
-                              'OPPO compatibility mode',
-                            ),
-                            border: const OutlineInputBorder(),
-                          ),
-                          items: OppoCompatMode.values
-                              .map(
-                                (mode) => DropdownMenuItem(
-                                  value: mode,
-                                  child: Text(mode.appTitle),
-                                ),
-                              )
-                              .toList(),
+                        ColorOsDropdown<OppoCompatMode>(
+                          title: t('OPPO 兼容模式', 'OPPO compatibility mode'),
+                          value: _cfg.oppoCompatibility,
+                          options: {
+                            for (final item in OppoCompatMode.values)
+                              item: item.appTitle,
+                          },
                           onChanged: _cfg.outputMode == OutputMode.apple
                               ? null
                               : (mode) {
-                                  if (mode == null) return;
                                   setState(() {
                                     _cfg.outputMode = OutputMode.oppo;
                                     _cfg.oppoCompatibility = mode;
@@ -7917,27 +7891,16 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           ),
                         ),
                         const SizedBox(height: 20),
-                        DropdownButtonFormField<OppoCameraTailMode>(
-                          initialValue: _cfg.oppoCameraTail,
-                          decoration: InputDecoration(
-                            labelText: t(
-                              '保留 OPPO 相机附加信息',
-                              'Keep OPPO camera extras',
-                            ),
-                            border: const OutlineInputBorder(),
-                          ),
-                          items: OppoCameraTailMode.values
-                              .map(
-                                (mode) => DropdownMenuItem(
-                                  value: mode,
-                                  child: Text(mode.appTitle),
-                                ),
-                              )
-                              .toList(),
+                        ColorOsDropdown<OppoCameraTailMode>(
+                          title: t('保留 OPPO 相机附加信息', 'Keep OPPO camera extras'),
+                          value: _cfg.oppoCameraTail,
+                          options: {
+                            for (final item in OppoCameraTailMode.values)
+                              item: item.appTitle,
+                          },
                           onChanged: _cfg.outputMode == OutputMode.apple
                               ? null
                               : (mode) {
-                                  if (mode == null) return;
                                   setState(() {
                                     _cfg.outputMode = OutputMode.oppo;
                                     _cfg.oppoCameraTail = mode;
@@ -7954,7 +7917,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
+                    const Divider(height: 16),
 
                     // Skip existing
                     ColorOsSwitchRow(
@@ -7990,7 +7953,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         _emit();
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const Divider(height: 16),
                     PhotoPolicyField<AppleLivePhotoDefaultPolicy>(
                       title: t(
                         'Apple 实况默认处理',
@@ -8010,7 +7973,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         _emit();
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const Divider(height: 16),
 
                     // Live Photo container: loose HEIC + MOV or one .pvt bundle.
                     ColorOsSwitchRow(

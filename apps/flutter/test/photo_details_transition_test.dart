@@ -12,6 +12,7 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/photo_details_service.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/widgets/photo_details_route.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 import 'package:xdremux/widgets/queue_progress_bar.dart';
@@ -1060,7 +1061,7 @@ void main() {
       final beforeCustom = item.hasCustomPhotoSettings;
       expect(beforeCustom, isFalse);
       final choices = find.byKey(const Key('photo-output-targets'));
-      final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+      final dropdown = find.byType(ColorOsDropdown<OutputTarget>);
       expect(tester.any(choices) || tester.any(dropdown), isTrue);
       if (tester.any(choices)) {
         await tester.tap(find.text('ISO HDR JPEG').first);

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../ui/primitives/coloros_chip.dart';
+import '../ui/primitives/coloros_dropdown.dart';
 import '../ui/primitives/coloros_switch.dart';
 import '../ui/theme/coloros_text.dart';
 import 'photo_settings_motion.dart';
@@ -28,28 +29,13 @@ class PhotoOutputTargetField extends StatelessWidget {
         // The detail sidebar has room for two chips per row at normal size.
         final useDropdown = constraints.maxWidth < 340 || scaler.scale(16) > 24;
         if (useDropdown) {
-          return DropdownButtonFormField<OutputTarget>(
-            initialValue: value,
-            style: theme.textTheme.titleSmall,
-            itemHeight: null,
-            isExpanded: true,
-            isDense: false,
-            selectedItemBuilder: (_) => [
-              for (final target in OutputTarget.values) Text(target.appTitle),
-            ],
-            decoration: InputDecoration(
-              labelText: t('输出目标', 'Output target'),
-              border: const OutlineInputBorder(),
-            ),
-            items: [
-              for (final target in OutputTarget.values)
-                DropdownMenuItem(value: target, child: Text(target.appTitle)),
-            ],
-            onChanged: !enabled || onChanged == null
-                ? null
-                : (target) {
-                    if (target != null) onChanged!(target);
-                  },
+          return ColorOsDropdown<OutputTarget>(
+            title: t('输出目标', 'Output target'),
+            value: value,
+            options: {
+              for (final target in OutputTarget.values) target: target.appTitle,
+            },
+            onChanged: enabled ? onChanged : null,
           );
         }
         return Column(
@@ -96,18 +82,11 @@ class PhotoPolicyField<T extends Enum> extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(title, style: theme.textTheme.titleSmall),
-        DropdownButton<T>(
+        ColorOsDropdown<T>(
+          title: title,
           value: value,
-          isExpanded: true,
-          itemHeight: null,
-          items: [
-            for (final option in options)
-              DropdownMenuItem(value: option, child: Text(label(option))),
-          ],
-          onChanged: (next) {
-            if (next != null) onChanged(next);
-          },
+          options: {for (final option in options) option: label(option)},
+          onChanged: onChanged,
         ),
         Text(
           description,
@@ -475,22 +454,10 @@ class PhotoAppleLiveModeField extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        DropdownButtonFormField<String>(
-          initialValue: value,
-          itemHeight: null,
-          isExpanded: true,
-          isDense: false,
-          selectedItemBuilder: (_) => [
-            for (final (_, label, _) in entries) Text(label),
-          ],
-          decoration: InputDecoration(
-            labelText: t('实况处理', 'Live Photo handling'),
-            border: const OutlineInputBorder(),
-          ),
-          items: [
-            for (final (entryValue, label, _) in entries)
-              DropdownMenuItem(value: entryValue, child: Text(label)),
-          ],
+        ColorOsDropdown<String>(
+          title: t('实况处理', 'Live Photo handling'),
+          value: value,
+          options: {for (final (key, title, _) in entries) key: title},
           onChanged: !enabled
               ? null
               : (selection) {
@@ -577,22 +544,10 @@ class PhotoMotionModeField extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        DropdownButtonFormField<String>(
-          initialValue: value,
-          itemHeight: null,
-          isExpanded: true,
-          isDense: false,
-          selectedItemBuilder: (_) => [
-            for (final (_, label, _) in entries) Text(label),
-          ],
-          decoration: InputDecoration(
-            labelText: t('动态照片处理', 'Motion Photo handling'),
-            border: const OutlineInputBorder(),
-          ),
-          items: [
-            for (final (entryValue, label, _) in entries)
-              DropdownMenuItem(value: entryValue, child: Text(label)),
-          ],
+        ColorOsDropdown<String>(
+          title: t('动态照片处理', 'Motion Photo handling'),
+          value: value,
+          options: {for (final (key, title, _) in entries) key: title},
           onChanged: !enabled
               ? null
               : (selection) {
