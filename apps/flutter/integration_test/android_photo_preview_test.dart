@@ -27,6 +27,7 @@ void main() {
       expect(File(input).existsSync(), isTrue);
       final done = Completer<void>();
       bool direct = false;
+      int? primaryId;
       String? temporary;
       bool jpegVerified = false;
       bool nativeGainMap = false;
@@ -41,6 +42,7 @@ void main() {
             return frame;
           }
           direct = frame.hasGainMap;
+          primaryId = frame.nativeId;
           if (direct || frame.displayHdr) return frame;
           // An SDR emulator can exercise the render path by supplying the
           // capability signal for the input only. Readback remains unmodified.
@@ -60,7 +62,12 @@ void main() {
       preview.select(previewRequestFor(item));
       await done.future;
       expect(preview.frame, isNotNull);
-      if (!direct) {
+      if (!direct && primaryId != null) {
+        expect(temporary, isNull);
+        expect(preview.frame!.nativeId, primaryId);
+        expect(preview.frame!.hasGainMap, isTrue);
+        expect(preview.role, PreviewRole.hdrPreview);
+      } else if (!direct) {
         expect(temporary, endsWith('.jpg'));
         expect(jpegVerified, isTrue);
         expect(nativeGainMap, isTrue);

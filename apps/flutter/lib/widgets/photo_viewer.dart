@@ -38,6 +38,7 @@ class PhotoViewer extends StatefulWidget {
 enum _Gesture { page, dismiss, zoom }
 
 class _PhotoViewerState extends State<PhotoViewer> {
+  static const _pageThreshold = .18;
   late int _index = widget.initialIndex;
   late final _pages = PageController(initialPage: _index);
   final _theme = colorOsTheme(Brightness.dark);
@@ -63,6 +64,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
 
   @override
   void dispose() {
+    widget.preview.discardPageTurn();
     _transform.dispose();
     _pages.dispose();
     super.dispose();
@@ -93,11 +95,13 @@ class _PhotoViewerState extends State<PhotoViewer> {
   Future<void> _go(int delta) async {
     if (_settling) return;
     final target = (_index + delta).clamp(0, widget.items.length - 1);
+    if (target == _index) widget.preview.discardPageTurn();
     _settling = true;
     final duration = _duration;
     if (duration == Duration.zero) {
       _pages.jumpToPage(target);
     } else {
+      if (target != _index) widget.preview.beginPageTurn(widget.items[target]);
       await _pages.animateToPage(
         target,
         duration: duration,
@@ -106,6 +110,10 @@ class _PhotoViewerState extends State<PhotoViewer> {
     }
     if (!mounted) return;
     _settling = false;
+    if (ModalRoute.isCurrentOf(context) == false) {
+      widget.preview.discardPageTurn();
+      return;
+    }
     if (target == _index) return;
     setState(() {
       _index = target;
@@ -174,6 +182,12 @@ class _PhotoViewerState extends State<PhotoViewer> {
           widget.items.length - 1.0,
         );
         _pages.jumpTo(page * width);
+        final distance = page - _index;
+        if (distance.abs() >= _pageThreshold) {
+          widget.preview.beginPageTurn(
+            widget.items[_index + distance.sign.toInt()],
+          );
+        }
       case _Gesture.dismiss:
         _pull = math.max(0, drag.dy);
         _move();
@@ -185,7 +199,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
     final velocity = details.velocity.pixelsPerSecond;
     if (_gesture == _Gesture.page) {
       final distance = _pages.page! - _index;
-      final step = distance.abs() >= .18
+      final step = distance.abs() >= _pageThreshold
           ? distance.sign.toInt()
           : velocity.dx.abs() > 550
           ? -velocity.dx.sign.toInt()
@@ -363,6 +377,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final statusHeight = MediaQuery.viewPaddingOf(context).top;
     if (_viewport != size) {
       _viewport = size;
       _reset();
@@ -404,7 +419,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
                       ),
                     ),
                   ),
-                  if (_controls) ...[
+                  if (_controls)
                     const IgnorePointer(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
@@ -422,8 +437,37 @@ class _PhotoViewerState extends State<PhotoViewer> {
                         ),
                       ),
                     ),
-                    _navigation(),
-                  ],
+                  if (statusHeight > 0)
+                    // A magnified sky can fill the space behind the white
+                    // system icons even with all viewer controls hidden.
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      height: statusHeight + 20,
+                      child: IgnorePointer(
+                        key: const Key('photo-status-shade'),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: const [
+                                Color(0xEB000000),
+                                Color(0xDE000000),
+                                Colors.transparent,
+                              ],
+                              stops: [
+                                0,
+                                statusHeight * .7 / (statusHeight + 20),
+                                1,
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_controls) _navigation(),
                 ],
               ),
             ),

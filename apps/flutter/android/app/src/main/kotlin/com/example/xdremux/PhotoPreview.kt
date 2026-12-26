@@ -3,6 +3,8 @@ package com.example.xdremux
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
+import android.graphics.Gainmap
 import android.graphics.ImageDecoder
 import android.os.Build
 import android.os.Handler
@@ -17,6 +19,7 @@ import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.concurrent.Executor
 
 private const val PREVIEW = "xdremux/photo-preview"
@@ -25,7 +28,7 @@ private const val PREVIEW = "xdremux/photo-preview"
 // window without replacing the Dart detail session or its decoded photo.
 class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE), MethodChannel.MethodCallHandler {
-    private class Photo(val image: Bitmap, val base: Bitmap?, val hasGainMap: Boolean) {
+    private class Photo(var image: Bitmap, var base: Bitmap?, var hasGainMap: Boolean) {
         var comparing = false
         val displayed get() = if (comparing && base != null) base else image
     }
@@ -79,10 +82,8 @@ class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
                             // primary and a separately rendered JPEG are usable.
                             result.success(mapOf("displayHdr" to displayHdr))
                         } else {
-                            val id = ++nextId
-                            photos[id] = photo
                             result.success(mapOf(
-                                "id" to id,
+                                "id" to retain(photo),
                                 "width" to photo.image.width,
                                 "height" to photo.image.height,
                                 "hasGainMap" to photo.hasGainMap,
@@ -92,13 +93,32 @@ class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
                     }
                 }
             }
+            "attachGainMap" -> {
+                val id = call.argument<Int>("id")
+                val photo = photos[id]
+                if (Build.VERSION.SDK_INT < 34 || photo == null) return result.success(false)
+                val base = photo.image
+                decoder.execute {
+                    val image = attachGainMap(base, call)
+                    main.post {
+                        if (image == null || photos[id] !== photo) {
+                            result.success(false)
+                        } else {
+                            photo.base = base
+                            photo.image = image
+                            photo.hasGainMap = true
+                            updateWindow()
+                            refresh(photo)
+                            result.success(true)
+                        }
+                    }
+                }
+            }
             "compare" -> {
                 val photo = photos[call.argument<Int>("id")]
                 if (photo?.base != null) {
                     photo.comparing = call.argument<Boolean>("sdr") == true
-                    visible.forEach { (view, value) ->
-                        if (photo === value) view.setImageBitmap(photo.displayed)
-                    }
+                    refresh(photo)
                 }
                 result.success(null)
             }
@@ -107,6 +127,59 @@ class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
                 result.success(null)
             }
             else -> result.notImplemented()
+        }
+    }
+
+    private fun refresh(photo: Photo) {
+        visible.forEach { (view, value) ->
+            if (photo === value) view.setImageBitmap(photo.displayed)
+        }
+    }
+
+    private fun retain(photo: Photo): Int {
+        val id = ++nextId
+        photos[id] = photo
+        return id
+    }
+
+    // Keep the original HEIF primary, including its color space and bit depth.
+    // Only the gain pixels cross the channel. Never mutate a displayed bitmap.
+    @android.annotation.TargetApi(34)
+    private fun attachGainMap(base: Bitmap, call: MethodCall): Bitmap? {
+        val full = call.argument<Double>("displayHdr")!!.toFloat()
+        val start = call.argument<Double>("displaySdr")!!.toFloat()
+        if (full <= start || start < 1f) return null
+        val alternate = when (call.argument<Int>("alternatePrimaries")) {
+            0 -> null
+            1 -> ColorSpace.get(ColorSpace.Named.SRGB)
+            9 -> ColorSpace.get(ColorSpace.Named.BT2020)
+            12 -> ColorSpace.get(ColorSpace.Named.DISPLAY_P3)
+            else -> return null
+        }
+        if (alternate != null && Build.VERSION.SDK_INT < 36 && base.colorSpace != alternate) return null
+        return try {
+            val pixels = Bitmap.createBitmap(
+                call.argument<Int>("width")!!, call.argument<Int>("height")!!,
+                Bitmap.Config.ARGB_8888,
+            )
+            pixels.copyPixelsFromBuffer(ByteBuffer.wrap(call.argument<ByteArray>("rgba")!!))
+            val gain = Gainmap(pixels).apply {
+                call.argument<FloatArray>("ratioMin")!!.let { setRatioMin(it[0], it[1], it[2]) }
+                call.argument<FloatArray>("ratioMax")!!.let { setRatioMax(it[0], it[1], it[2]) }
+                call.argument<FloatArray>("gamma")!!.let { setGamma(it[0], it[1], it[2]) }
+                call.argument<FloatArray>("epsilonSdr")!!.let { setEpsilonSdr(it[0], it[1], it[2]) }
+                call.argument<FloatArray>("epsilonHdr")!!.let { setEpsilonHdr(it[0], it[1], it[2]) }
+                displayRatioForFullHdr = full
+                minDisplayRatioForHdrTransition = start
+                if (alternate != null && Build.VERSION.SDK_INT >= 36) {
+                    alternativeImagePrimaries = alternate
+                }
+            }
+            val image = base.copy(base.config ?: Bitmap.Config.ARGB_8888, false) ?: return null
+            image.gainmap = gain
+            image.takeIf { it.hasGainmap() }
+        } catch (_: IllegalArgumentException) {
+            null
         }
     }
 

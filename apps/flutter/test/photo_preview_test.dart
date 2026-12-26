@@ -164,7 +164,7 @@ void main() {
   );
 
   test(
-    'paging cancels a render and only decodes the newest pending page',
+    'the newest HDR page is ready before a cancelled conversion exits',
     () async {
       final started = Completer<String>();
       final finish = Completer<bool>();
@@ -172,7 +172,7 @@ void main() {
       final preview = PhotoPreviewController(
         decode: (path) async {
           reads.add(path);
-          return frame();
+          return frame(hdr: path.endsWith('/C.heic'));
         },
         render: (input, output) {
           started.complete(output);
@@ -189,11 +189,101 @@ void main() {
       preview.select(previewRequestFor(photo('B')));
       preview.select(previewRequestFor(last));
       expect(preview.frame, isNull);
-      finish.complete(true);
       await settled(preview);
       expect(preview.itemId, last.id);
+      expect(preview.frame!.isHdr, isTrue);
       expect(reads, [first.inputPath, last.inputPath]);
+      final current = preview.frame;
+      finish.complete(true);
+      await preview.pendingFallbackForTesting;
+      expect(preview.frame, same(current));
       expect(File(temp).parent.existsSync(), isFalse);
+    },
+  );
+
+  test('a queued HDR render is dropped when its page is skipped', () async {
+    final first = Completer<void>();
+    final finish = Completer<bool>();
+    final renders = <String>[];
+    final preview = PhotoPreviewController(
+      decode: (path) async => frame(hdr: path.endsWith('photo.heic')),
+      render: (input, output) async {
+        renders.add(input);
+        if (renders.length == 1) {
+          first.complete();
+          return finish.future;
+        }
+        return true;
+      },
+    );
+    addTearDown(preview.dispose);
+    final photos = [
+      for (final id in ['A', 'B', 'C']) photo(id, kind: 'lhdr'),
+    ];
+    preview.select(previewRequestFor(photos.first));
+    await first.future;
+    for (final item in photos.skip(1)) {
+      preview.select(previewRequestFor(item));
+      await Future<void>.delayed(Duration.zero);
+      expect(preview.itemId, item.id);
+      expect(preview.frame, isNotNull);
+      expect(preview.rendering, isTrue);
+      expect(renders, [photos.first.inputPath]);
+    }
+    finish.complete(false);
+    await settled(preview);
+    expect(renders, [photos.first.inputPath, photos.last.inputPath]);
+    expect(preview.role, PreviewRole.hdrPreview);
+  });
+
+  test(
+    'a committed turn overlaps decode but publishes only on selection',
+    () async {
+      final current = photo('A');
+      final next = photo('B');
+      final reads = <String>[];
+      final preview = PhotoPreviewController(
+        decode: (path) async {
+          reads.add(path);
+          return frame(hdr: true);
+        },
+      );
+      addTearDown(preview.dispose);
+      preview.select(previewRequestFor(current));
+      await settled(preview);
+      final outgoing = preview.frame;
+      preview.beginPageTurn(next);
+      expect(reads, [current.inputPath, next.inputPath]);
+      expect(preview.frame, same(outgoing));
+      expect(preview.itemId, current.id);
+      preview.select(previewRequestFor(next));
+      await settled(preview);
+      expect(reads, hasLength(2));
+      expect(preview.itemId, next.id);
+      expect(preview.frame, isNot(same(outgoing)));
+    },
+  );
+
+  test(
+    'a result published during a page turn replaces the in-flight original',
+    () async {
+      final next = photo('B');
+      final reads = <String>[];
+      final preview = PhotoPreviewController(
+        decode: (path) async {
+          reads.add(path);
+          return frame(hdr: path == next.outputPath);
+        },
+      );
+      addTearDown(preview.dispose);
+      preview.beginPageTurn(next);
+      next.status = QueueItemStatus.converted;
+      next.publishedOutputPaths.add(next.outputPath);
+      preview.select(previewRequestFor(next));
+      await settled(preview);
+      expect(reads, [next.inputPath, next.outputPath]);
+      expect(preview.role, PreviewRole.output);
+      expect(preview.frame!.isHdr, isTrue);
     },
   );
 
@@ -212,6 +302,7 @@ void main() {
       final complete = Completer<PreviewFrame>();
       final preview = PhotoPreviewController(decode: (_) => complete.future);
       preview.select(previewRequestFor(photo('A')));
+      await Future<void>.delayed(Duration.zero);
       preview.dispose();
       complete.complete(frame(id: 19));
       expect(await released.future, 19);
@@ -223,6 +314,25 @@ void main() {
     Platform.environment['XDREMUX_TRANSFER_QUEUE_FIXTURE'] ??
         '../../../test-media/p0-2-verify/IMG20260807144352.heic',
   ).absolute;
+  final uhdr = Platform.environment['XDREMUX_UHDR_HEIF_SAMPLE'];
+  test(
+    'native gain companion retains its full extent, RGB and display ratios',
+    () {
+      final gain = XdRemuxFFI.previewGainMap(uhdr!, 1830, 3072)!;
+      expect(gain['width'], 1622);
+      expect(gain['height'], 2722);
+      final rgba = gain['rgba'] as List<int>;
+      expect(rgba.length, 1622 * 2722 * 4);
+      expect(rgba[3], 255);
+      expect(gain['ratioMax'], hasLength(3));
+      expect(gain['displaySdr'], 1);
+      expect(gain['alternatePrimaries'], 0);
+      expect(gain['displayHdr'], closeTo(4.926, .001));
+      expect(XdRemuxFFI.previewGainMap(uhdr, 3072, 1830), isNull);
+    },
+    skip: !Platform.isMacOS || uhdr == null,
+  );
+
   test(
     'real ProXDR render passes core readback and leaves no result',
     () async {

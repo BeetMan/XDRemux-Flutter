@@ -57,16 +57,17 @@ class PreviewFrame {
     this.nativeId,
     this.image,
     this.displayHdr = false,
-    this.hasGainMap = false,
-  });
+    bool hasGainMap = false,
+  }) : _hasGainMap = hasGainMap;
 
   final int width;
   final int height;
   final int? nativeId;
   final ui.Image? image;
   final bool displayHdr;
-  final bool hasGainMap;
+  bool _hasGainMap;
 
+  bool get hasGainMap => _hasGainMap;
   bool get isHdr => displayHdr && hasGainMap;
   double get aspect => width / height;
 
@@ -135,9 +136,12 @@ Future<PreviewFrame?> decodePreview(String path) async {
   }
 }
 
-/// A viewer session owns one high-resolution decode. Only the most recently
-/// settled page can start a render. Paging, closing or publishing a result
-/// cancels the preview work without touching the queue's conversion handle.
+// Keep the isolate payload independent of the native frame and the session.
+Future<Map<String, Object>?> _readGainMap(String path, int width, int height) =>
+    Isolate.run(() => XdRemuxFFI.previewGainMap(path, width, height));
+
+/// Only the current page owns a full frame. Native decoding is independent of
+/// fallback conversions, which can only stop between the core's export stages.
 class PhotoPreviewController extends ChangeNotifier {
   PhotoPreviewController({
     Future<PreviewFrame?> Function(String) decode = decodePreview,
@@ -152,6 +156,11 @@ class PhotoPreviewController extends ChangeNotifier {
   bool _busy = false;
   bool _disposed = false;
   bool _pending = false;
+  Future<void>? _fallback;
+  ({PreviewRequest request, Future<PreviewFrame?> decode})? _turn;
+
+  @visibleForTesting
+  Future<void>? get pendingFallbackForTesting => _fallback;
 
   PreviewFrame? _frame;
   PreviewFrame? get frame => _frame;
@@ -171,9 +180,28 @@ class PhotoPreviewController extends ChangeNotifier {
     return frame.hasGainMap || hdrSource;
   }
 
+  /// Start one decode once the drag crosses the paging threshold. The
+  /// outgoing frame and selection stay intact until the page settles.
+  void beginPageTurn(QueueItem item) {
+    if (_disposed || _busy || _pending || _turn != null || itemId == item.id) {
+      return;
+    }
+    final request = previewRequestFor(item);
+    _turn = (request: request, decode: _read(request.output ?? request.input));
+  }
+
+  void discardPageTurn() {
+    final turn = _turn;
+    _turn = null;
+    if (turn != null) {
+      unawaited(turn.decode.then((frame) => frame?.dispose()));
+    }
+  }
+
   void select(PreviewRequest request) {
     if (_request == request) return;
     _cancel();
+    if (_turn?.request != request) discardPageTurn();
     if (request.id != itemId || request.input != _request?.input) {
       _replace(null, PreviewRole.source);
     }
@@ -182,7 +210,8 @@ class PhotoPreviewController extends ChangeNotifier {
     outputUnavailable = false;
     _revision++;
     _pending = true;
-    unawaited(_pump());
+    // Coalesce changes in the same event before submitting native work.
+    scheduleMicrotask(_pump);
     notifyListeners();
   }
 
@@ -218,7 +247,7 @@ class PhotoPreviewController extends ChangeNotifier {
         final revision = _revision;
         await _load(_request!, revision);
         if (_current(revision)) {
-          loading = rendering = false;
+          loading = false;
           notifyListeners();
         }
       }
@@ -229,7 +258,9 @@ class PhotoPreviewController extends ChangeNotifier {
 
   Future<void> _load(PreviewRequest request, int revision) async {
     var path = request.output ?? request.input;
-    var next = await _read(path);
+    final turn = _turn;
+    _turn = null;
+    var next = await (turn?.decode ?? _read(path));
     if (!_current(revision)) {
       next?.dispose();
       return;
@@ -254,19 +285,75 @@ class PhotoPreviewController extends ChangeNotifier {
       return;
     }
 
-    // ColorOS can decode some OPPO HEICs directly. For standard HEICs with
-    // an unrecognized gain map use ISO dual-layer JPEG on Android. Apple's
-    // decoder needs the core's HEIC for a private ProXDR source.
     final proXdr = request.hdrKind == 'uhdr' || request.hdrKind == 'lhdr';
     final androidHeic =
         Platform.isAndroid &&
         RegExp(r'\.hei[cf]$', caseSensitive: false).hasMatch(path) &&
         (!source || request.hdrKind == 'iso' || request.hdrKind == 'apple');
     if (!(source && proXdr) && !androidHeic) return;
-    loading = false;
     rendering = true;
-    notifyListeners();
+    final role = source ? PreviewRole.hdrPreview : targetRole;
+    unawaited(_enhance(path, next, role, revision));
+  }
 
+  Future<void> _enhance(
+    String path,
+    PreviewFrame base,
+    PreviewRole role,
+    int revision,
+  ) async {
+    try {
+      if (Platform.isAndroid &&
+          base.nativeId != null &&
+          await _attachGainMap(path, base, revision)) {
+        if (_current(revision)) {
+          base._hasGainMap = true;
+          this.role = role;
+        }
+        return;
+      }
+
+      // Only a second full conversion needs to wait for the old one. A
+      // newly selected original or result can already be on screen.
+      final active = _fallback;
+      if (active != null) await active;
+      if (!_current(revision)) return;
+      final task = _renderTemporary(path, role, revision);
+      _fallback = task;
+      await task;
+      if (_fallback == task) _fallback = null;
+    } finally {
+      if (_current(revision)) {
+        rendering = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<bool> _attachGainMap(
+    String path,
+    PreviewFrame base,
+    int revision,
+  ) async {
+    try {
+      final gain = await _readGainMap(path, base.width, base.height);
+      if (gain == null || !_current(revision)) return false;
+      return await _channel.invokeMethod<bool>('attachGainMap', {
+            'id': base.nativeId,
+            ...gain,
+          }) ==
+          true;
+    } catch (error) {
+      debugPrint('Native gain map: $error');
+      return false;
+    }
+  }
+
+  Future<void> _renderTemporary(
+    String path,
+    PreviewRole role,
+    int revision,
+  ) async {
     Directory? directory;
     try {
       directory = await Directory.systemTemp.createTemp('xdremux-preview-');
@@ -281,7 +368,7 @@ class PhotoPreviewController extends ChangeNotifier {
         hdr?.dispose();
         return;
       }
-      _replace(hdr, source ? PreviewRole.hdrPreview : targetRole);
+      _replace(hdr, role);
     } catch (error) {
       debugPrint('HDR preview: $error');
     } finally {
@@ -324,6 +411,7 @@ class PhotoPreviewController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancel();
+    discardPageTurn();
     _frame?.dispose();
     super.dispose();
   }

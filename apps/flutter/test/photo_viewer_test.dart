@@ -134,6 +134,36 @@ void main() {
   );
 
   testWidgets(
+    'hiding controls keeps a narrow shade behind white system icons',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewPadding = const FakeViewPadding(top: 48);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewPadding);
+      await open(tester);
+      final shade = find.byKey(const Key('photo-status-shade'));
+      expect(shade, findsOneWidget);
+      expect(find.text('1 / 3'), findsOneWidget);
+      await doubleTap(tester);
+      await tester.tap(surface);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 3'), findsNothing);
+      expect(
+        tester.getRect(shade),
+        Rect.fromLTWH(0, 0, tester.getSize(surface).width, 68),
+      );
+      expect(zoom(tester), 2.5);
+      await tester.tapAt(const Offset(400, 46));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(shade, findsOneWidget);
+      expect(find.text('1 / 3'), findsOneWidget);
+      expect(zoom(tester), 2.5);
+    },
+  );
+
+  testWidgets(
     'opening reuses the card, single tap hides chrome and a double tap keeps it hidden',
     (tester) async {
       await open(tester);
@@ -206,11 +236,41 @@ void main() {
     expect(zoom(tester), 1);
   });
 
+  testWidgets('pulling back before release discards the tentative page', (
+    tester,
+  ) async {
+    await open(tester);
+    final drag = await tester.startGesture(tester.getCenter(surface));
+    await drag.moveBy(const Offset(-60, 0));
+    await tester.pump();
+    expect(reads, [documents.first.inputPath]);
+    await drag.moveBy(const Offset(-210, 0));
+    await tester.pump();
+    expect(reads, [documents.first.inputPath, documents[1].inputPath]);
+    expect(visits, isEmpty);
+    await drag.moveBy(const Offset(260, 0));
+    await tester.pump(const Duration(milliseconds: 200));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(visits, isEmpty);
+    expect(find.text('A.heic'), findsOneWidget);
+    await tester.drag(surface, const Offset(-380, 0));
+    await tester.pumpAndSettle();
+    expect(reads, [
+      documents.first.inputPath,
+      documents[1].inputPath,
+      documents[1].inputPath,
+    ]);
+    expect(visits, ['B']);
+  });
+
   testWidgets('swipe loads one settled page, down dismisses only when fitted', (
     tester,
   ) async {
     await open(tester);
     await tester.drag(surface, const Offset(-380, 0));
+    expect(reads, [documents.first.inputPath, documents[1].inputPath]);
+    expect(visits, isEmpty);
     await tester.pumpAndSettle();
     expect(visits, ['B']);
     expect(find.text('B.heic'), findsOneWidget);
