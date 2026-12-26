@@ -105,6 +105,29 @@ void main() {
     },
   );
 
+  testWidgets('an unreadable selection stays visible above existing photos', (
+    tester,
+  ) async {
+    _setView(tester, const Size(390, 844), top: 34, bottom: 24);
+    await tester.pumpWidget(const XdRemuxApp());
+    await tester.pumpAndSettle();
+    await _dropFiles(tester, ['/nonexistent/queued.heic']);
+    final home = tester.state<HomePageState>(find.byType(HomePage));
+    await tester.runAsync(
+      () => home.ingestPickedFiles([
+        (name: 'missing.jpg', path: null, uri: null, readBytes: null),
+      ], source: 'file_picker'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1 个无法读取'), findsOneWidget);
+    expect(find.text('queued.heic'), findsOneWidget);
+    expect(
+      find.byKey(const Key('batch-primary')).hitTestable(),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final language in ['english', 'chinese']) {
     testWidgets('320 wide library actions stay accessible at 2x in $language', (
       tester,

@@ -562,7 +562,7 @@ class HomePageState extends State<HomePage>
   PageStorageBucket _queueScroll = PageStorageBucket();
   ConversionConfig _config = ConversionConfig();
   String _statusText = t('就绪', 'Ready');
-  String _currentFileName = '';
+  String _intakeMessage = '';
   int _currentConcurrency = 0;
   bool _isProcessing = false;
   final List<_PreflightIssue> _preflightIssues = <_PreflightIssue>[];
@@ -876,6 +876,7 @@ class HomePageState extends State<HomePage>
       _applyPhotoItemPlan(item, plan);
     }
 
+    if (!mounted) return;
     _checkpoint = checkpoint;
     _validateOutputPlans();
     _updateStatusText();
@@ -901,8 +902,13 @@ class HomePageState extends State<HomePage>
           ),
         );
       }
-      _currentFileName = message.toString();
+      _intakeMessage = message.toString();
     });
+    if (unavailable > 0 && restored > 0) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_intakeMessage)));
+    }
   }
 
   void _initDropChannel() {
@@ -1148,7 +1154,7 @@ class HomePageState extends State<HomePage>
     _queueIntakes++;
     final result = _queueIntakeTail
         .then((_) {
-          if (mounted) setState(() {});
+          if (mounted) setState(() => _intakeMessage = '');
           return intake();
         })
         .whenComplete(() {
@@ -1160,6 +1166,15 @@ class HomePageState extends State<HomePage>
       onError: (Object _, StackTrace _) {},
     );
     return result;
+  }
+
+  void _showIntakeProgress(int current, int total) {
+    setState(
+      () => _intakeMessage = t(
+        '正在添加 $current/$total…',
+        'Adding $current/$total…',
+      ),
+    );
   }
 
   // Queue actions are gated on TransferQueue.importing, which changes outside
@@ -1180,14 +1195,6 @@ class HomePageState extends State<HomePage>
   bool get _canSaveAll => _canEditQueue && !_manualGallerySavePending;
 
   int get _totalFiles => _queue.length;
-
-  int get _visibleTotalFiles => _activeRound?.stats.total ?? _totalFiles;
-
-  int get _visibleProcessedCount =>
-      _activeRound?.stats.finished ?? _processedCount;
-
-  int get _processedCount =>
-      _queue.where((item) => item.status.isTerminal).length;
 
   int get _pendingCount =>
       _queue.where((item) => item.status == QueueItemStatus.pending).length;
@@ -1448,29 +1455,21 @@ class HomePageState extends State<HomePage>
         lower.contains('unsupported');
   }
 
-  double get _progressFraction {
-    final total = _visibleTotalFiles;
-    if (total == 0) return 0.0;
-
-    // Count fully completed files in the active round; outside a round this
-    // falls back to the queue-wide summary shown on the cards.
-    final round = _activeRound;
-    final completed =
-        round?.stats.finished ?? _convertedCount + _skippedCount + _failedCount;
-
-    // Sum partial progress from the running items of this round.
-    double partial = 0.0;
+  double _progressFraction(
+    PhotoExecutionRound round,
+    PhotoExecutionRoundStats stats,
+  ) {
+    var completed = stats.finished.toDouble();
     for (final item in _queue) {
-      if (round != null && !round.contains(item.id)) continue;
-      final p = item.progress;
-      if (p != null && item.status == QueueItemStatus.running) {
-        if (p.total > 0) {
-          partial += (p.current / p.total).clamp(0.0, 1.0);
-        }
+      if (item.status != QueueItemStatus.running || !round.contains(item.id)) {
+        continue;
+      }
+      final progress = item.progress;
+      if (progress != null && progress.total > 0) {
+        completed += (progress.current / progress.total).clamp(0.0, 1.0);
       }
     }
-
-    return (completed + partial) / total;
+    return completed / stats.total;
   }
 
   void _updateStatusText() {
@@ -1749,7 +1748,7 @@ class HomePageState extends State<HomePage>
     if (picked.isEmpty) {
       debugPrint('[XDRemux][file_picker] picker returned nothing');
       if (mounted)
-        setState(() => _currentFileName = t('未选择文件', 'No file selected'));
+        setState(() => _intakeMessage = t('未选择文件', 'No file selected'));
       return;
     }
     final files = picked
@@ -1912,7 +1911,7 @@ class HomePageState extends State<HomePage>
     if (TransferQueue.importing) {
       if (mounted)
         setState(
-          () => _currentFileName = t(
+          () => _intakeMessage = t(
             '输入文件正在处理，请稍后重新选择',
             'Input files are busy; select again after the current operation',
           ),
@@ -1931,10 +1930,8 @@ class HomePageState extends State<HomePage>
     if (files.isEmpty) {
       if (mounted)
         setState(
-          () => _currentFileName = t(
-            '文件选择器未返回文件',
-            'File picker returned no files',
-          ),
+          () =>
+              _intakeMessage = t('文件选择器未返回文件', 'File picker returned no files'),
         );
       return;
     }
@@ -2083,19 +2080,14 @@ class HomePageState extends State<HomePage>
         firstError ??= '$e';
         debugPrint('[XDRemux][$source] classify failed for $path: $e');
         if (mounted) {
-          setState(() => _currentFileName = t('添加失败: $e', 'Add failed: $e'));
+          setState(() => _intakeMessage = t('添加失败: $e', 'Add failed: $e'));
         }
       } finally {
         // Show cards as they are probed, without a rebuild per file.
         if (mounted &&
             stopwatch.elapsedMilliseconds - lastRefreshMs >= _intakeRefreshMs) {
           lastRefreshMs = stopwatch.elapsedMilliseconds;
-          setState(
-            () => _currentFileName = t(
-              '正在添加 ${index + 1}/${stillFiles.length}…',
-              'Adding ${index + 1}/${stillFiles.length}…',
-            ),
-          );
+          _showIntakeProgress(index + 1, stillFiles.length);
         }
       }
     }
@@ -2165,7 +2157,7 @@ class HomePageState extends State<HomePage>
         );
       }
       if (firstError != null) parts.add(firstError);
-      _currentFileName = parts.isEmpty
+      _intakeMessage = parts.isEmpty
           ? t('未添加新文件', 'No new files added')
           : parts.join(t('，', ', '));
     });
@@ -2175,7 +2167,15 @@ class HomePageState extends State<HomePage>
     if (planRefusedFiles.isNotEmpty && mounted) {
       await _showPlanRefusal(planRefusedFiles);
     }
-    if (skippedExisting > 0 && mounted) {
+    if (!mounted) return;
+    if (_queue.isNotEmpty &&
+        (skipped > 0 ||
+            firstError != null ||
+            (added == 0 && skippedExisting == 0))) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_intakeMessage)));
+    } else if (skippedExisting > 0) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -3424,7 +3424,6 @@ class HomePageState extends State<HomePage>
           item.status = QueueItemStatus.running;
           item.startedAt = DateTime.now();
           item.errorMessage = null;
-          _currentFileName = item.fileName;
           _activeConversions++;
           _notifyCardUpdate(item);
           final conversion = _convertOne(item.id, task).catchError((
@@ -4334,7 +4333,7 @@ class HomePageState extends State<HomePage>
     setState(() {
       _isProcessing = false;
       _currentConcurrency = 0;
-      _currentFileName = '';
+      _intakeMessage = '';
     });
     _lastCompletedRound = round;
     _activeRound = null;
@@ -4514,27 +4513,13 @@ class HomePageState extends State<HomePage>
         t('取消 ${stats.cancelled}', 'cancelled ${stats.cancelled}'),
     ];
     if (mounted && stats.finished > 0) {
-      setState(() {
-        _statusText = stats.failed > 0
-            ? t(
-                '完成：${outcomeParts.join('，')}',
-                'Done: ${outcomeParts.join(', ')}',
-              )
-            : stats.cancelled > 0
-            ? t(
-                '已取消：${outcomeParts.join('，')}',
-                'Cancelled: ${outcomeParts.join(', ')}',
-              )
-            : stats.skippedPolicy > 0
-            ? t(
-                '完成：成功 ${stats.converted}，${stats.skippedPolicy} 个按策略跳过',
-                'Done: ${stats.converted} succeeded, ${stats.skippedPolicy} skipped by policy',
-              )
-            : t(
-                '全部完成：${stats.converted} 个文件',
-                'All done: ${stats.converted} files',
-              );
-      });
+      final summary = t(
+        '本轮${outcomeParts.join('，')}',
+        'This round: ${outcomeParts.join(', ')}',
+      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(summary)));
     }
 
     if (stats.converted + stats.skipped + stats.failed > 0) {
@@ -4545,20 +4530,6 @@ class HomePageState extends State<HomePage>
         cancelled: stats.cancelled,
         failedUnsupported: unsupported,
       );
-      if (mounted) {
-        final outcome = stats.failed > 0
-            ? t('完成（有失败）', 'Done (with failures)')
-            : stats.cancelled > 0
-            ? t('已取消', 'Cancelled')
-            : t('完成', 'Done');
-        final summary = t(
-          '$outcome，成功 ${stats.converted} 个',
-          '$outcome, ${stats.converted} succeeded',
-        );
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(summary)));
-      }
     }
 
     // Mobile: auto-save only outputs newly converted in this round. Outputs
@@ -4665,7 +4636,7 @@ class HomePageState extends State<HomePage>
       _queue.clear();
       _preflightIssues.clear();
       _statusText = t('就绪', 'Ready');
-      _currentFileName = '';
+      _intakeMessage = '';
     });
     _releaseQueueInputs({
       ...removedPaths,
@@ -4692,7 +4663,7 @@ class HomePageState extends State<HomePage>
         _forgetPhotoCard(id);
       }
       if (_queue.isEmpty) {
-        _currentFileName = '';
+        _intakeMessage = '';
         _statusText = t('就绪', 'Ready');
       }
     });
@@ -4733,7 +4704,7 @@ class HomePageState extends State<HomePage>
       _queue.removeAt(index);
       _preflightIssues.clear();
       if (_queue.isEmpty) {
-        _currentFileName = '';
+        _intakeMessage = '';
         _statusText = t('就绪', 'Ready');
       }
     });
@@ -4998,7 +4969,7 @@ class HomePageState extends State<HomePage>
         if (mounted &&
             stopwatch.elapsedMilliseconds - lastRefreshMs >= _intakeRefreshMs) {
           lastRefreshMs = stopwatch.elapsedMilliseconds;
-          setState(() {});
+          _showIntakeProgress(index + 1, stillPaths.length);
         }
       }
     }
@@ -5070,7 +5041,7 @@ class HomePageState extends State<HomePage>
     final summary = parts.isEmpty
         ? t('未添加新文件', 'No new files added')
         : parts.join(t('，', ', '));
-    setState(() => _currentFileName = summary);
+    setState(() => _intakeMessage = summary);
     if (unsupportedPortraitFiles.isNotEmpty && mounted) {
       await _showPortraitImportRejection(unsupportedPortraitFiles);
     }
@@ -6457,6 +6428,9 @@ class HomePageState extends State<HomePage>
 
   (IconData, String, VoidCallback?) _mobilePrimaryAction(int count) {
     if (_isProcessing) {
+      if (_activeRound == null || _activeRound!.cancelRequested) {
+        return (Icons.hourglass_top_rounded, _statusText, null);
+      }
       return (
         Icons.stop_circle_outlined,
         t('取消转换', 'Cancel conversion'),
@@ -6557,17 +6531,18 @@ class HomePageState extends State<HomePage>
       final file = File('screenshots/windows_main.png');
       await file.writeAsBytes(byteData.buffer.asUint8List());
       if (mounted) {
-        setState(
-          () => _currentFileName = t(
-            '截图已保存: ${file.path}',
-            'Screenshot saved: ${file.path}',
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              t('截图已保存：${file.path}', 'Screenshot saved: ${file.path}'),
+            ),
           ),
         );
       }
     } catch (e) {
       if (mounted) {
-        setState(
-          () => _currentFileName = t('截图失败: $e', 'Screenshot failed: $e'),
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(t('截图失败：$e', 'Screenshot failed: $e'))),
         );
       }
     }
@@ -6587,6 +6562,9 @@ class HomePageState extends State<HomePage>
   }
 
   Widget _buildProgressBar(ThemeData theme) {
+    final round = _activeRound;
+    if (round == null) return const SizedBox.shrink();
+    final stats = round.stats;
     final running = _queue
         .where((item) => item.status == QueueItemStatus.running)
         .firstOrNull;
@@ -6623,7 +6601,7 @@ class HomePageState extends State<HomePage>
               ),
               const SizedBox(width: 8),
               Text(
-                '$_visibleProcessedCount/$_visibleTotalFiles',
+                '${stats.finished}/${stats.total}',
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontFeatures: ColorOsText.counterFeatures,
                 ),
@@ -6633,7 +6611,7 @@ class HomePageState extends State<HomePage>
           const SizedBox(height: 6),
           LinearProgressIndicator(
             key: const Key('batch-progress'),
-            value: _progressFraction,
+            value: _progressFraction(round, stats),
             minHeight: 4,
             borderRadius: BorderRadius.circular(2),
           ),
@@ -6649,7 +6627,7 @@ class HomePageState extends State<HomePage>
       onPhotos: photos ? _addFromPhotos : null,
       importing: !_canEditQueue,
       desktop: PlatformX.isDesktop && !_compactLayout,
-      message: _currentFileName,
+      message: _intakeMessage,
     );
   }
 
@@ -6671,6 +6649,16 @@ class HomePageState extends State<HomePage>
             output: _config.outputTarget.appTitle,
             onSettings: () => _openSettings(context),
           ),
+          if (_queueIntakes > 0 && _intakeMessage.isNotEmpty)
+            Text(
+              _intakeMessage,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontFeatures: ColorOsText.counterFeatures,
+              ),
+            ),
           if (_canStart && _preflightIssues.isNotEmpty)
             Row(
               children: [
