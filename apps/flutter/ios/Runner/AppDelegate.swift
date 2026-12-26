@@ -288,6 +288,9 @@ private final class SwiftBackendProgressStreamHandler: NSObject, FlutterStreamHa
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "NativePhotoPreview") {
+      NativePhotoPreview.register(with: registrar)
+    }
 
     // iOS Swift backend (Phase 2): install the in-process providers for the
     // upstream helper executables the pipeline otherwise compiles+runs on

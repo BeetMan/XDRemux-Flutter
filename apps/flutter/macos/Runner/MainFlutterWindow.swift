@@ -14,6 +14,7 @@ class MainFlutterWindow: NSWindow {
     self.contentMinSize = NSSize(width: 480, height: 800)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    NativePhotoPreview.register(with: flutterViewController.registrar(forPlugin: "NativePhotoPreview"))
 
     super.awakeFromNib()
   }

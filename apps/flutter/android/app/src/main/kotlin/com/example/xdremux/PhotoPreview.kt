@@ -1,0 +1,172 @@
+package com.example.xdremux
+
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.Window
+import android.widget.ImageView
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
+import java.io.File
+import java.util.concurrent.Executor
+
+private const val PREVIEW = "xdremux/photo-preview"
+
+// Engine-scoped, like the picker. Android can replace the activity and its
+// window without replacing the Dart detail session or its decoded photo.
+class PhotoPreview(engine: FlutterEngine, private val decoder: Executor) :
+    PlatformViewFactory(StandardMessageCodec.INSTANCE), MethodChannel.MethodCallHandler {
+    private class Photo(val image: Bitmap, val base: Bitmap?, val hasGainMap: Boolean) {
+        var comparing = false
+        val displayed get() = if (comparing && base != null) base else image
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val channel = MethodChannel(engine.dartExecutor.binaryMessenger, PREVIEW)
+    private val photos = mutableMapOf<Int, Photo>()
+    private val visible = mutableMapOf<ImageView, Photo>()
+    private var nextId = 0
+    private var window: Window? = null
+    private var previousMode: Int? = null
+
+    init {
+        engine.platformViewsController.registry.registerViewFactory(PREVIEW, this)
+        channel.setMethodCallHandler(this)
+    }
+
+    fun attach(target: Window?) {
+        if (Build.VERSION.SDK_INT < 34) return
+        previousMode?.let { window?.colorMode = it }
+        previousMode = null
+        window = target
+        updateWindow()
+    }
+
+    private fun updateWindow() {
+        if (Build.VERSION.SDK_INT < 34) return
+        val target = window ?: return
+        val showHdr = visible.values.any { it.base != null }
+        if (showHdr && previousMode == null) {
+            previousMode = target.colorMode
+            target.colorMode = ActivityInfo.COLOR_MODE_HDR
+        } else if (!showHdr) {
+            previousMode?.let { target.colorMode = it }
+            previousMode = null
+        }
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "prepare" -> {
+                val path = call.argument<String>("path")!!
+                val limit = call.argument<Int>("maxPixelSize")!!
+                if (Build.VERSION.SDK_INT < 34) return result.success(null)
+                val displayHdr = window?.decorView?.display?.isHdr == true
+                decoder.execute {
+                    val photo = decode(File(path), limit, displayHdr)
+                    main.post {
+                        if (photo == null) {
+                            // A HEIC auxiliary item can fail even when the SDR
+                            // primary and a separately rendered JPEG are usable.
+                            result.success(mapOf("displayHdr" to displayHdr))
+                        } else {
+                            val id = ++nextId
+                            photos[id] = photo
+                            result.success(mapOf(
+                                "id" to id,
+                                "width" to photo.image.width,
+                                "height" to photo.image.height,
+                                "hasGainMap" to photo.hasGainMap,
+                                "displayHdr" to displayHdr,
+                            ))
+                        }
+                    }
+                }
+            }
+            "compare" -> {
+                val photo = photos[call.argument<Int>("id")]
+                if (photo?.base != null) {
+                    photo.comparing = call.argument<Boolean>("sdr") == true
+                    visible.forEach { (view, value) ->
+                        if (photo === value) view.setImageBitmap(photo.displayed)
+                    }
+                }
+                result.success(null)
+            }
+            "release" -> {
+                photos.remove(call.arguments as Int)
+                result.success(null)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun decode(file: File, limit: Int, displayHdr: Boolean): Photo? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        return try {
+            val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val size = info.size
+                val longest = maxOf(size.width, size.height)
+                if (longest > limit) {
+                    decoder.setTargetSize(
+                        (size.width * limit / longest).coerceAtLeast(1),
+                        (size.height * limit / longest).coerceAtLeast(1),
+                    )
+                }
+            }
+            val hasGainMap = bitmap.hasGainmap() &&
+                (bitmap.gainmap?.displayRatioForFullHdr ?: 1f) > 1f
+            // Keep the SDR base independent of the bitmap already submitted
+            // to RenderThread. Switching renditions never re-decodes the file.
+            val base = if (hasGainMap && displayHdr) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false).apply { gainmap = null }
+            } else null
+            Photo(bitmap, base, hasGainMap)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
+        PhotoView(context, photos[args as Int])
+
+    private inner class PhotoView(context: Context, private val photo: Photo?) :
+        ImageView(context), PlatformView {
+        init {
+            scaleType = ScaleType.FIT_CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setImageBitmap(photo?.displayed)
+        }
+
+        override fun getView(): View = this
+
+        // Hybrid composition can hide the view without detaching it, for
+        // example when the card scrolls out of the detail viewport.
+        override fun onVisibilityAggregated(isVisible: Boolean) {
+            super.onVisibilityAggregated(isVisible)
+            if (isVisible && photo != null) {
+                visible[this] = photo
+                setImageBitmap(photo.displayed)
+            } else {
+                visible.remove(this)
+            }
+            updateWindow()
+        }
+
+        override fun dispose() {
+            visible.remove(this)
+            updateWindow()
+            setImageDrawable(null)
+        }
+    }
+}

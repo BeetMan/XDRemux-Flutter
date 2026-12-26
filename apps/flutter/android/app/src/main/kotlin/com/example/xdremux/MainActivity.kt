@@ -50,7 +50,7 @@ class MainActivity : FlutterActivity() {
         val thumbnailExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "xdremux-thumbnail").apply { priority = Thread.NORM_PRIORITY }
         }
-        val thumbnailCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray?>()
+        val photoPreview = PhotoPreview(engine, thumbnailExecutor)
 
         // Picked-file copies get their own worker so a batch import does not wait
         // behind the thumbnail decodes of the cards it is filling in (and vice
@@ -131,6 +131,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         transferMulticast.release()
+        ui.photoPreview.attach(null)
         if (!isChangingConfigurations) ui.close()
         super.onDestroy()
     }
@@ -143,6 +144,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         ui = retainedUi ?: RetainedUi(flutterEngine, applicationContext)
+        ui.photoPreview.attach(window)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         ui.photoPicker.configure(this, MethodChannel(messenger, "xdremux/photo-picker"))
         ui.transferDocuments.configure(this, MethodChannel(messenger, "xdremux/transfer-documents"))
@@ -246,19 +248,10 @@ class MainActivity : FlutterActivity() {
                             result.error("bad_args", "path is required", null)
                             return@setMethodCallHandler
                         }
-                        // Keyed by size too: a small list thumbnail must not
-                        // answer a later full-size preview of the same file.
-                        val cacheKey = "$path@$maxPixelSize"
-                        ui.thumbnailCache[cacheKey]?.let {
-                            if (it != null) result.success(it) else result.success(null)
-                            return@setMethodCallHandler
-                        }
+                        // Dart invalidates wall thumbnails when a redo replaces
+                        // an output. Do not keep a second path-only copy here.
                         ui.thumbnailExecutor.execute {
                             val jpeg = renderThumbnailJpeg(path, maxPixelSize)
-                            // ConcurrentHashMap rejects null values (putVal
-                            // throws NPE), so only cache successful decodes. A
-                            // failed decode is worth retrying next time anyway.
-                            if (jpeg != null) ui.thumbnailCache[cacheKey] = jpeg
                             runOnUiThread { result.success(jpeg) }
                         }
                     }
