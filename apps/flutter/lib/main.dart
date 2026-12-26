@@ -8840,6 +8840,10 @@ class MobileQueueCard extends StatelessWidget {
     final outputDescription = plan == null
         ? null
         : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
+    final showOutputRow =
+        outputDescription == null ||
+        item.hasAppleLivePair ||
+        item.motionPhoto != null;
 
     final flight = PhotoDetailsFlightScope.maybeOf(context);
     final hideImage =
@@ -8917,7 +8921,7 @@ class MobileQueueCard extends StatelessWidget {
                               child: PhotoOutputSummary(
                                 description: outputDescription,
                                 compact: true,
-                                showStatusIcon: false,
+                                showStatusIcon: !showOutputRow,
                               ),
                             ),
                             PhotoSettingsFade(
@@ -8934,14 +8938,16 @@ class MobileQueueCard extends StatelessWidget {
                           ],
                         ),
                       ],
-                      const SizedBox(height: 5),
-                      QueueOutputRow(
-                        item: item,
-                        target: outputTarget,
-                        plan: plan,
-                        onMotionModeChanged: onMotionModeChanged,
-                        onAppleLiveModeChanged: onAppleLiveModeChanged,
-                      ),
+                      if (showOutputRow) ...[
+                        const SizedBox(height: 5),
+                        QueueOutputRow(
+                          item: item,
+                          target: outputTarget,
+                          plan: plan,
+                          onMotionModeChanged: onMotionModeChanged,
+                          onAppleLiveModeChanged: onAppleLiveModeChanged,
+                        ),
+                      ],
                       if (item.appleLivePairError != null &&
                           !item.hasAppleLivePair)
                         Padding(
@@ -9150,6 +9156,10 @@ class _PhotoCard extends StatelessWidget {
     final outputDescription = plan == null
         ? null
         : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
+    final showOutputRow =
+        outputDescription == null ||
+        item.hasAppleLivePair ||
+        item.motionPhoto != null;
 
     final flight = PhotoDetailsFlightScope.maybeOf(context);
     final hideImage =
@@ -9334,14 +9344,14 @@ class _PhotoCard extends StatelessWidget {
             ),
             if (outputDescription != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
+                padding: EdgeInsets.fromLTRB(8, 0, 8, showOutputRow ? 2 : 8),
                 child: Row(
                   children: [
                     Expanded(
                       child: PhotoOutputSummary(
                         description: outputDescription,
                         compact: true,
-                        showStatusIcon: false,
+                        showStatusIcon: !showOutputRow,
                       ),
                     ),
                     PhotoSettingsFade(
@@ -9359,16 +9369,17 @@ class _PhotoCard extends StatelessWidget {
                   ],
                 ),
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
-              child: QueueOutputRow(
-                item: item,
-                target: outputTarget,
-                plan: plan,
-                onMotionModeChanged: onMotionModeChanged,
-                onAppleLiveModeChanged: onAppleLiveModeChanged,
+            if (showOutputRow)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
+                child: QueueOutputRow(
+                  item: item,
+                  target: outputTarget,
+                  plan: plan,
+                  onMotionModeChanged: onMotionModeChanged,
+                  onAppleLiveModeChanged: onAppleLiveModeChanged,
+                ),
               ),
-            ),
           ],
         ),
       ),

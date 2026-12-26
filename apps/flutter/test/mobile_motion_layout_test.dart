@@ -82,6 +82,39 @@ void main() {
     },
   );
 
+  testWidgets('a static queue card shows its planned output once', (
+    tester,
+  ) async {
+    final config = ConversionConfig()..outputTarget = OutputTarget.oppoHeic;
+    final item = QueueItem(
+      id: 'static',
+      inputPath: '/missing/static.heic',
+      outputPath: '/out/static.heic',
+    );
+    final plan = buildPhotoQueuePlanSnapshot([item], config).byItemId[item.id]!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            child: MobileQueueCard(
+              item: item,
+              plan: plan,
+              isSelected: false,
+              onTap: () {},
+              onRetry: () {},
+              onRemove: () {},
+              onMotionModeChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('OPPO 兼容 HEIC'), findsOneWidget);
+    expect(find.byTooltip('选择输出方式'), findsNothing);
+  });
+
   testWidgets('redo-pending card keeps output and re-convert actions', (
     tester,
   ) async {
