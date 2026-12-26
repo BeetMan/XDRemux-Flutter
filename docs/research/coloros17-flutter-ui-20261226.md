@@ -19,6 +19,15 @@
 
 固件中的底栏模糊半径参数为 25。Flutter 使用 `ImageFilter.blur` 的 sigma 18，面板沿用底栏配色。滑动选中背景、轮廓光和投影由原型绘制。
 
+**正式 App 校准（2026-12-27）**　主按钮和选项菜单对照同版固件的系统设置与真机截图，HDR 翻页对照 Find X8 Ultra 实装的系统相册 17.31.17。画面与交互见[工作包 F 真机验证](../validation/v1.5.0-f-coloros17.md)。
+
+| 对象 | 系统依据 | 正式 App 取值 |
+|---|---|---|
+| 主按钮 | `Widget.COUI.Button.Large` 的 `drawableColor` 引用 `couiColorContainerTheme`，默认蓝为 `coui_color_container_theme_blue` | 浅色底 `#0080FF`，暗色底 `#1A8CFF`。系统「字体」页「应用」按钮中部约 `#198CFF`，上下边缘更亮。Flutter 主按钮分开绘制底色和高光，保留 48 dp 最小触控高度。 |
+| 下拉选项 | `coui_popup_list_window_*` 与「自动息屏」菜单 | 常规字号下宽 168–256 dp，距屏幕边缘至少 16 dp，行高至少 40 dp。标题 16 sp，右侧 24 dp 勾选区域。 |
+| 弹出列表材质 | `coui_popup_list_mix_blur_*`、`coui_popup_list_blend_blur_*` | 浅色先混入 `#99CDCDCD`，再以 Overlay 混合 `#BFEEEEEE`。暗色两层均为 `#99262626`。嵌在设置卡片上的菜单还需四周投影。 |
+| 相册 HDR 切页 | `PhotoBrightenSection` 结合当前照片、滑入方向和相邻照片判断 HDR，静止后校正 | 复用原生主图和增益图，预读相邻页，仅在已显示 HDR 后保持全屏窗口模式。长按只切换同一构图的 SDR 底图。 |
+
 ---
 
 ## 1. 参考 App 架构拆解与取舍
