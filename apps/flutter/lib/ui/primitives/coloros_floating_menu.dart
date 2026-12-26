@@ -1,6 +1,7 @@
 // Flutter OHOS 3.41 still ships Material in the framework.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../material/coloros_shaders.dart';
 import '../material/frosted_surface.dart';
@@ -19,7 +20,7 @@ Future<T?> showColorOsFloatingMenu<T>({
   constraints: const BoxConstraints(maxWidth: 520),
   builder: (context) {
     final theme = Theme.of(context);
-    return SafeArea(
+    final panel = SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
@@ -33,7 +34,7 @@ Future<T?> showColorOsFloatingMenu<T>({
                   color: theme.colorScheme.onSurface,
                 ),
                 subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                  color: theme.colorScheme.onSurface.withAlpha(218),
                 ),
                 iconColor: theme.colorScheme.primary,
                 shape: RoundedSuperellipseBorder(
@@ -62,6 +63,10 @@ Future<T?> showColorOsFloatingMenu<T>({
           ),
         ),
       ),
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: colorOsSystemBars(Brightness.dark),
+      child: panel,
     );
   },
 );

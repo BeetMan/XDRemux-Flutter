@@ -19,6 +19,7 @@ void main() {
                 results.add(
                   await showDialog<bool>(
                     context: context,
+                    useSafeArea: false,
                     builder: (_) => const ColorOsConfirmDialog(
                       title: 'Clear output directory?',
                       content: Text(

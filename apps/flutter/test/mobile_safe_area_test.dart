@@ -30,6 +30,68 @@ void main() {
     );
   });
 
+  testWidgets('system icons follow the library and sheet in both themes', (
+    tester,
+  ) async {
+    _setView(tester, const Size(390, 844), top: 34, bottom: 24);
+    final dispatcher = tester.platformDispatcher;
+    addTearDown(dispatcher.clearPlatformBrightnessTestValue);
+    for (final brightness in Brightness.values) {
+      dispatcher.platformBrightnessTestValue = brightness;
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpAndSettle();
+      final icons = brightness == Brightness.light
+          ? Brightness.dark
+          : Brightness.light;
+      void expectBars() {
+        final style = SystemChrome.latestStyle!;
+        expect(style.statusBarColor, Colors.transparent);
+        expect(style.statusBarIconBrightness, icons);
+        expect(style.systemNavigationBarIconBrightness, icons);
+        expect(style.systemNavigationBarColor, Colors.transparent);
+        expect(style.systemNavigationBarContrastEnforced, isFalse);
+      }
+
+      expectBars();
+      await tester.tap(find.byIcon(Icons.tune));
+      await tester.pumpAndSettle();
+      expectBars();
+      final settings = find
+          .ancestor(
+            of: find.text('开源许可'),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
+      expect(tester.getBottomLeft(settings).dy, lessThanOrEqualTo(844 - 24));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+    'a floating menu uses light navigation icons on the dimmed library',
+    (tester) async {
+      _setView(tester, const Size(390, 844), top: 34, bottom: 48);
+      await tester.pumpWidget(
+        const XdRemuxApp(mobileGalleryPlatformOverride: true),
+      );
+      await tester.pumpAndSettle();
+      await _dropFiles(tester, ['/nonexistent/kept.heic']);
+      Brightness? icons() =>
+          SystemChrome.latestStyle?.systemNavigationBarIconBrightness;
+      expect(icons(), Brightness.dark);
+      await tester.tap(find.byKey(const Key('library-add')));
+      await tester.pumpAndSettle();
+      expect(icons(), Brightness.light);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(icons(), Brightness.dark);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets(
     'the last settings group clears the gesture bar and the keyboard',
     (tester) async {

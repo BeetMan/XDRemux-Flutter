@@ -1,13 +1,16 @@
 // Flutter OHOS 3.41 still ships Material in the framework.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../material/coloros_shaders.dart';
 import '../material/frosted_surface.dart';
+import '../theme/coloros_theme.dart';
 import 'coloros_button.dart';
 import 'smooth_rounded_border.dart';
 
-/// A two-way decision presented with `showDialog<bool>`.
+/// A two-way decision. Use `showDialog(useSafeArea: false)` so the scrim
+/// also supplies the system bar appearance. The dialog insets its own content.
 class ColorOsConfirmDialog extends StatelessWidget {
   const ColorOsConfirmDialog({
     super.key,
@@ -31,7 +34,7 @@ class ColorOsConfirmDialog extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     const inset = SmoothRoundedBorder.dialogInset;
-    return Dialog(
+    final dialog = Dialog(
       insetPadding: const EdgeInsets.all(16),
       constraints: const BoxConstraints(maxWidth: 420),
       shape: const SmoothRoundedBorder.dialog(),
@@ -74,6 +77,10 @@ class ColorOsConfirmDialog extends StatelessWidget {
           ),
         ),
       ),
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: colorOsSystemBars(Brightness.dark),
+      child: SafeArea(child: dialog),
     );
   }
 

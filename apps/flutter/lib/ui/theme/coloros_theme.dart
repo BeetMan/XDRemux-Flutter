@@ -1,6 +1,7 @@
 // Flutter OHOS 3.41 still ships Material in the framework.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../primitives/smooth_rounded_border.dart';
 import 'coloros_text.dart';
@@ -76,6 +77,22 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
   }
 }
 
+SystemUiOverlayStyle colorOsSystemBars(Brightness brightness) {
+  final icons = brightness == Brightness.dark
+      ? Brightness.light
+      : Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarBrightness: brightness,
+    statusBarIconBrightness: icons,
+    systemStatusBarContrastEnforced: false,
+    systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarIconBrightness: icons,
+    systemNavigationBarContrastEnforced: false,
+  );
+}
+
 ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
   final dark = brightness == Brightness.dark;
   final tokens = dark ? ColorOsTokens.dark : ColorOsTokens.light;
@@ -103,6 +120,9 @@ ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
     colorScheme: scheme,
     extensions: [tokens],
     scaffoldBackgroundColor: tokens.background,
+    appBarTheme: AppBarThemeData(
+      systemOverlayStyle: colorOsSystemBars(brightness),
+    ),
     dividerColor: scheme.outlineVariant,
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant,

@@ -450,6 +450,18 @@ class XdRemuxApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: colorOsTheme(Brightness.light, fontFamily: fontFamily),
       darkTheme: colorOsTheme(Brightness.dark, fontFamily: fontFamily),
+      builder: (context, child) {
+        final bars = colorOsSystemBars(Theme.of(context).brightness);
+        // Flutter OHOS 3.41 omits the navigation fields from annotated regions.
+        if (PlatformX.isOhos) {
+          SystemChrome.setSystemUIOverlayStyle(bars);
+          return child!;
+        }
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: bars,
+          child: child!,
+        );
+      },
       home: HomePage(
         outputExportService: outputExportService,
         mobileGalleryPlatformOverride: mobileGalleryPlatformOverride,
@@ -790,6 +802,7 @@ class HomePageState extends State<HomePage>
     // Show resume dialog
     final shouldResume = await showDialog<bool>(
       context: context,
+      useSafeArea: false,
       barrierDismissible: false,
       builder: (ctx) => _ResumeCheckpointDialog(checkpoint: checkpoint),
     );
@@ -7089,7 +7102,11 @@ class HomePageState extends State<HomePage>
         height: MediaQuery.sizeOf(ctx).width < 600
             ? MediaQuery.sizeOf(ctx).height * 0.9
             : null,
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+        padding: EdgeInsets.only(
+          bottom:
+              MediaQuery.viewInsetsOf(ctx).bottom +
+              MediaQuery.paddingOf(ctx).bottom,
+        ),
         child: _SettingsSheet(
           config: _config,
           onChanged: () {
@@ -7501,12 +7518,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         ),
         Flexible(
           child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              gutter,
-              0,
-              gutter,
-              gutter + MediaQuery.paddingOf(context).bottom,
-            ),
+            padding: EdgeInsets.fromLTRB(gutter, 0, gutter, gutter),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -8455,6 +8467,7 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
   Future<void> _clearOutput() async {
     final confirmed = await showDialog<bool>(
       context: context,
+      useSafeArea: false,
       builder: (_) => ColorOsConfirmDialog(
         title: t('清除输出目录？', 'Clear output directory?'),
         content: Text(
