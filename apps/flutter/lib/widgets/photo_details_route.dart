@@ -3,9 +3,11 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../ui/primitives/smooth_rounded_border.dart';
 import 'queue_card_motion.dart';
 import 'queue_photo_thumbnail.dart';
 
+const photoDetailsSheetBreakpoint = 640.0;
 const photoDetailsFlightKey = Key('photo-details-flight');
 const photoDetailsScrimKey = Key('photo-details-scrim');
 const photoDetailsPreviewFrameKey = Key('photo-details-preview-frame');
@@ -501,7 +503,10 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
     final photoRect = hasOrigin
         ? Rect.lerp(origin.imageRect, destPreview, t)!
         : destPreview;
-    final radius = ui.lerpDouble(12, 24, t)!;
+    const card = SmoothRoundedBorder.card();
+    final panelShape = overlaySize.width < photoDetailsSheetBreakpoint
+        ? ShapeBorder.lerp(card, const SmoothRoundedBorder.sheet(), t)!
+        : card;
     final photoRadius = ui.lerpDouble(12, 16, t)!;
     final scrimOpacity = reduceMotion ? 0.54 : (0.54 * t);
     final chromeOpacity = hasOrigin ? 1.0 : t;
@@ -536,10 +541,14 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
             child: Opacity(
               opacity: chromeOpacity,
               child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(radius),
-                  boxShadow: [
+                decoration: ShapeDecoration(
+                  color: Color.lerp(
+                    theme.colorScheme.surface,
+                    theme.scaffoldBackgroundColor,
+                    t,
+                  ),
+                  shape: panelShape,
+                  shadows: [
                     BoxShadow(
                       color: Colors.black.withValues(alpha: 0.28 * t),
                       blurRadius: 24,

@@ -419,6 +419,11 @@ void main() {
       final items = await seedQueue(tester, temp, count: 8);
       final target = items[4];
       await tester.scrollUntilVisible(card(target), 80);
+      // Start below the preview so this exercises upward travel at any row height.
+      await Scrollable.ensureVisible(
+        tester.element(card(target)),
+        alignment: 0.75,
+      );
       await tester.pump();
       final scrollable = tester.state<ScrollableState>(
         find.byType(Scrollable).first,

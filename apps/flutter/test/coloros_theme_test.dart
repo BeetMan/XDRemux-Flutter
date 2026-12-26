@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/ui/primitives/coloros_group_card.dart';
+import 'package:xdremux/ui/primitives/smooth_rounded_border.dart';
 import 'package:xdremux/ui/theme/coloros_text.dart';
 import 'package:xdremux/ui/theme/coloros_theme.dart';
 import 'package:xdremux/widgets/photo_details_content.dart'
@@ -22,6 +24,16 @@ void main() {
       ColorOsText.formatMixedText('10 MBps, HEIC + JPEG'),
       '10 MBps, HEIC + JPEG',
     );
+  });
+
+  test('card outlines clip corners and preserve the selected stroke inset', () {
+    const shape = SmoothRoundedBorder.card(side: BorderSide(width: 2));
+    const bounds = Rect.fromLTWH(10, 20, 300, 96);
+    final outline = shape.getOuterPath(bounds);
+    expect(outline.contains(bounds.topLeft), isFalse);
+    expect(outline.contains(bounds.center), isTrue);
+    expect(outline.getBounds(), bounds);
+    expect(shape.getInnerPath(bounds).getBounds(), bounds.deflate(2));
   });
 
   test('platform fonts survive theme construction and colors interpolate', () {
@@ -56,6 +68,7 @@ void main() {
         expect(theme.extension<ColorOsTokens>()?.accent, tokens.accent);
         expect(theme.scaffoldBackgroundColor, tokens.background);
         expect(theme.cardTheme.color, tokens.card);
+        expect(theme.cardTheme.shape, isA<SmoothRoundedBorder>());
         expect(tester.widget<Text>(find.text('0/0')).style!.fontFeatures, [
           const FontFeature.tabularFigures(),
         ]);
@@ -83,6 +96,13 @@ void main() {
             ),
           ),
         ),
+      );
+      expect(
+        find.ancestor(
+          of: find.text('上海HDR2.heic'),
+          matching: find.byType(ColorOsGroupCard),
+        ),
+        findsOneWidget,
       );
       expect(find.text('上海HDR2.heic'), findsOneWidget);
       expect(find.text('2.50\u00a0MB'), findsOneWidget);

@@ -13,6 +13,8 @@ import '../services/hardware_encoder.dart';
 import '../services/output_export_service.dart';
 import '../services/photo_details_service.dart';
 import '../services/photo_execution.dart';
+import '../ui/primitives/coloros_group_card.dart';
+import '../ui/primitives/smooth_rounded_border.dart';
 import '../ui/theme/coloros_text.dart';
 import 'photo_conversion_options.dart';
 import 'photo_details_route.dart';
@@ -380,82 +382,70 @@ class PhotoDetailsMetadataSections extends StatelessWidget {
   }
 
   Widget _buildFileSummaryCard(ThemeData theme) {
-    return Card(
-      elevation: 0,
-      color: theme.colorScheme.surfaceContainerHighest.withAlpha(120),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return ColorOsGroupCard(
+      padding: const EdgeInsets.all(12),
+      children: [
+        SelectableText(
+          item.fileName,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
           children: [
-            SelectableText(
-              item.fileName,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
+            photoDetailChip(
+              theme,
+              ColorOsText.formatMixedText('$fileSizeMb MB'),
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                photoDetailChip(
-                  theme,
-                  ColorOsText.formatMixedText('$fileSizeMb MB'),
-                ),
-                if (details.hdrParseError != null || details.hdrKind != null)
-                  photoDetailChip(
-                    theme,
-                    details.hdrFormatLabel(),
-                    color: details.hdrParseError != null
-                        ? Colors.red
-                        : Colors.orange,
-                  ),
-                if (item.motionPhoto != null)
-                  photoDetailChip(
-                    theme,
-                    t('实况照片', 'Live Photo'),
-                    color: Colors.blue,
-                  ),
-                photoDetailChip(
-                  theme,
-                  item.status.displayName,
-                  color: photoStatusColor(item.status),
-                ),
-              ],
+            if (details.hdrParseError != null || details.hdrKind != null)
+              photoDetailChip(
+                theme,
+                details.hdrFormatLabel(),
+                color: details.hdrParseError != null
+                    ? Colors.red
+                    : Colors.orange,
+              ),
+            if (item.motionPhoto != null)
+              photoDetailChip(
+                theme,
+                t('实况照片', 'Live Photo'),
+                color: Colors.blue,
+              ),
+            photoDetailChip(
+              theme,
+              item.status.displayName,
+              color: photoStatusColor(item.status),
             ),
           ],
         ),
-      ),
+      ],
     );
   }
 
   Widget _buildXiaomiSection(ThemeData theme, XiaomiPrivateDetails xiaomi) {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: theme.colorScheme.outlineVariant.withAlpha(100),
-        ),
-      ),
-      child: Theme(
-        data: theme.copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          initiallyExpanded: true,
-          tilePadding: const EdgeInsets.symmetric(horizontal: 14),
-          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-          title: PhotoDetailsHeading(
-            icon: Icons.inventory_2_outlined,
-            title: t('小米私有数据', 'Xiaomi Private Data'),
+    return ColorOsGroupCard(
+      padding: EdgeInsets.zero,
+      children: [
+        Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            initiallyExpanded: true,
+            tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+            childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            title: PhotoDetailsHeading(
+              icon: Icons.inventory_2_outlined,
+              title: t('小米私有数据', 'Xiaomi Private Data'),
+            ),
+            children: [
+              for (final row in xiaomi.rows())
+                photoDetailRow(theme, row.label, row.value),
+            ],
           ),
-          children: [
-            for (final row in xiaomi.rows())
-              photoDetailRow(theme, row.label, row.value),
-          ],
         ),
-      ),
+      ],
     );
   }
 }
@@ -809,8 +799,10 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
         animation != null &&
         animation.status != AnimationStatus.completed &&
         animation.status != AnimationStatus.dismissed;
-    _openedNarrow ??= screenSize.width < 640;
-    final narrow = inFlight ? _openedNarrow! : screenSize.width < 640;
+    _openedNarrow ??= screenSize.width < photoDetailsSheetBreakpoint;
+    final narrow = inFlight
+        ? _openedNarrow!
+        : screenSize.width < photoDetailsSheetBreakpoint;
     final scaler = MediaQuery.textScalerOf(context);
 
     final customBadge = PhotoSettingsFade(
@@ -1503,12 +1495,12 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
               key: const Key('photo-details-surface'),
               child: Material(
                 key: widget.flight?.surfaceKey,
-                color: theme.colorScheme.surface,
+                color: theme.scaffoldBackgroundColor,
                 elevation: narrow ? 8 : 16,
                 shadowColor: Colors.black54,
-                borderRadius: narrow
-                    ? const BorderRadius.vertical(top: Radius.circular(24))
-                    : BorderRadius.circular(24),
+                shape: narrow
+                    ? const SmoothRoundedBorder.sheet()
+                    : const SmoothRoundedBorder.card(),
                 clipBehavior: Clip.antiAlias,
                 child: SizedBox(
                   width: narrow ? screenSize.width : contentWidth,

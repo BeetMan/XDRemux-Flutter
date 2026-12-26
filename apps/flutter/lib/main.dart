@@ -48,6 +48,8 @@ import 'platform_x.dart';
 import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
+import 'ui/primitives/coloros_group_card.dart';
+import 'ui/primitives/smooth_rounded_border.dart';
 import 'ui/theme/coloros_text.dart';
 import 'ui/theme/coloros_theme.dart';
 import 'widgets/photo_conversion_options.dart';
@@ -7053,7 +7055,8 @@ class HomePageState extends State<HomePage>
       outputPath: item.outputPath,
       cardShowsConverted: item.status == QueueItemStatus.converted,
     );
-    final narrow = MediaQuery.sizeOf(context).width < 640;
+    final narrow =
+        MediaQuery.sizeOf(context).width < photoDetailsSheetBreakpoint;
     final reduceMotion = reduceQueueMotion(context);
     _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
     _photoDetailsFlight.begin(
@@ -7237,21 +7240,29 @@ class HomePageState extends State<HomePage>
   }
 
   void _openSettings(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < 600;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      constraints: BoxConstraints(maxWidth: compact ? double.infinity : 720),
-      builder: (ctx) => _SettingsSheet(
-        config: _config,
-        onChanged: () {
-          _scheduleConfigSave();
-          // Never overwrite outputPath of already-converted items: they keep
-          // pointing to the real files on disk until the user re-converts.
-          _refreshOutputPaths();
-          _syncHuaweiHdrPolicy();
-        },
+      constraints: const BoxConstraints(maxWidth: 720),
+      backgroundColor: Colors.transparent,
+      shape: const SmoothRoundedBorder.sheet(),
+      clipBehavior: Clip.antiAlias,
+      builder: (ctx) => Container(
+        color: Theme.of(ctx).scaffoldBackgroundColor,
+        height: MediaQuery.sizeOf(ctx).width < 600
+            ? MediaQuery.sizeOf(ctx).height * 0.9
+            : null,
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+        child: _SettingsSheet(
+          config: _config,
+          onChanged: () {
+            _scheduleConfigSave();
+            // Keep converted items pointing at their actual output on disk.
+            _refreshOutputPaths();
+            _syncHuaweiHdrPolicy();
+          },
+        ),
       ),
     );
   }
@@ -7617,59 +7628,55 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     final appleEditing = _cfg.outputTarget == OutputTarget.appleHeic;
 
     final compact = MediaQuery.sizeOf(context).width < 600;
-
-    return SizedBox(
-      height: compact ? MediaQuery.sizeOf(context).height * 0.9 : null,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          compact ? 20 : 28,
-          compact ? 10 : 28,
-          compact ? 20 : 28,
-          compact ? 16 : 28,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (compact)
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 6),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.onSurfaceVariant.withAlpha(90),
-                    borderRadius: BorderRadius.circular(99),
-                  ),
+    final gutter = compact ? 16.0 : 24.0;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (compact)
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.only(top: 10, bottom: 6),
+              decoration: BoxDecoration(
+                color: ColorOsTokens.of(theme).controls,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(gutter + 4, compact ? 0 : 14, gutter, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _t('默认转换设置', 'Default conversion settings'),
+                  style: theme.textTheme.titleLarge,
                 ),
               ),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _t('默认转换设置', 'Default conversion settings'),
-                    style: theme.textTheme.titleLarge,
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
+              IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: _t('关闭', 'Close'),
+                onPressed: () => Navigator.pop(context),
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              gutter,
+              0,
+              gutter,
+              gutter + MediaQuery.paddingOf(context).bottom,
             ),
-            const SizedBox(height: 16),
-            Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ColorOsGroupCard(
+                  title: _t('常用设置', 'General'),
                   children: [
-                    Text(
-                      _t('常用设置', 'General'),
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
                     DropdownButtonFormField<AppLanguage>(
                       initialValue: _cfg.language,
                       isExpanded: true,
@@ -7891,18 +7898,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       ),
                       const SizedBox(height: 12),
                     ],
-
-                    // Output directory — desktop only. Android scoped storage
-                    // and the iOS sandbox both make an arbitrary writable
-                    // directory impossible; output goes to the app-scoped dir
-                    // and is exported via 保存到图库 / 分享.
-                    Text(
-                      t('输出与性能', 'Output & performance'),
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
+                  ],
+                ),
+                ColorOsGroupCard(
+                  title: _t('输出设置', 'Output'),
+                  children: [
                     if (!Platform.isAndroid && !Platform.isIOS) ...[
                       Row(
                         children: [
@@ -8126,8 +8126,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         _emit();
                       },
                     ),
-                    const SizedBox(height: 12),
-
+                  ],
+                ),
+                ColorOsGroupCard(
+                  title: _t('实况与动态照片', 'Live & Motion Photos'),
+                  children: [
                     PhotoPolicyField<MotionPhotoMode>(
                       title: t('动态照片默认策略', 'Default Motion Photo policy'),
                       description: t(
@@ -8183,9 +8186,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         _emit();
                       },
                     ),
-                    const SizedBox(height: 12),
-
-                    // Concurrency
+                  ],
+                ),
+                ColorOsGroupCard(
+                  title: _t('性能与存储', 'Performance & storage'),
+                  children: [
                     Row(
                       children: [
                         Expanded(
@@ -8493,9 +8498,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         onTap: () => launchUrl(Uri.parse('shareddocuments://')),
                       ),
                     ],
-
-                    // Cache management (Android / iOS)
-                    const Divider(),
+                  ],
+                ),
+                ColorOsGroupCard(
+                  title: _t('诊断与许可', 'Diagnostics & licenses'),
+                  children: [
                     CodecDiagnosticsTile(
                       english: _cfg.language == AppLanguage.english,
                     ),
@@ -8525,11 +8532,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     ],
                   ],
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -8841,15 +8848,12 @@ class MobileQueueCard extends StatelessWidget {
 
     return Card(
       key: cardKey,
-      color: isSelected
-          ? theme.colorScheme.secondaryContainer.withAlpha(150)
-          : theme.colorScheme.surface,
+      color: isSelected ? theme.colorScheme.secondaryContainer : null,
       clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
+      shape: SmoothRoundedBorder.card(
         side: isSelected
-            ? BorderSide(color: theme.colorScheme.primary, width: 1.5)
-            : BorderSide(color: theme.dividerColor.withAlpha(90)),
+            ? BorderSide(color: ColorOsTokens.of(theme).accent, width: 1.5)
+            : BorderSide.none,
       ),
       child: InkWell(
         onTap: onTap,
@@ -9161,11 +9165,10 @@ class _PhotoCard extends StatelessWidget {
       child: Card(
         key: cardKey,
         clipBehavior: Clip.antiAlias,
-        elevation: isSelected ? 4 : 1,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+        color: isSelected ? theme.colorScheme.secondaryContainer : null,
+        shape: SmoothRoundedBorder.card(
           side: isSelected
-              ? BorderSide(color: theme.colorScheme.primary, width: 2)
+              ? BorderSide(color: ColorOsTokens.of(theme).accent, width: 2)
               : BorderSide.none,
         ),
         child: Column(

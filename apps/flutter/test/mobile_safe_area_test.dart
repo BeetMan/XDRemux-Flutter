@@ -13,6 +13,38 @@ void main() {
     );
   });
 
+  testWidgets(
+    'the last settings group clears the gesture bar and the keyboard',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 34);
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.tap(find.byIcon(Icons.tune));
+      await tester.pumpAndSettle();
+
+      final licenses = find.text('开源许可');
+      final scroll = find
+          .ancestor(of: licenses, matching: find.byType(SingleChildScrollView))
+          .first;
+      await tester.drag(scroll, const Offset(0, -6000));
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(licenses).dy, lessThan(844 - 34));
+      expect(licenses.hitTestable(), findsOneWidget);
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      tester.view.padding = const FakeViewPadding(top: 44);
+      await tester.pumpAndSettle();
+      await tester.drag(scroll, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(licenses).dy, lessThan(844 - 320));
+      expect(licenses.hitTestable(), findsOneWidget);
+      expect(tester.getTopLeft(find.text('默认转换设置')).dy, greaterThan(44));
+    },
+  );
+
   for (final bottomInset in [0.0, 16.0, 24.0, 48.0]) {
     testWidgets('Home buttons retain inner spacing above $bottomInset inset', (
       tester,

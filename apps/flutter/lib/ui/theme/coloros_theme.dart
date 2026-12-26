@@ -2,6 +2,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../primitives/smooth_rounded_border.dart';
 import 'coloros_text.dart';
 
 @immutable
@@ -108,7 +109,7 @@ ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
       color: tokens.card,
       elevation: 0,
       margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      shape: const SmoothRoundedBorder.card(),
     ),
     dialogTheme: DialogThemeData(backgroundColor: tokens.elevated),
     filledButtonTheme: const FilledButtonThemeData(style: buttonStyle),
