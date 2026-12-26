@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import '../ui/primitives/coloros_switch.dart';
 import '../models/app_models.dart';
 import '../ui/theme/coloros_text.dart';
 import 'photo_settings_motion.dart';
@@ -307,8 +308,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
         ],
         if (showGainMap444) ...[
           const SizedBox(height: 8),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(
               t(
                 '新建三通道增益图时使用 4:4:4',
@@ -359,8 +359,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(t('摄影风格 2', 'Photographic Styles 2')),
             subtitle: Text(
               applePhotographicStyles3
@@ -378,8 +377,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
                 ? null
                 : onStyles2Changed,
           ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(t('摄影风格 3', 'Photographic Styles 3')),
             subtitle: Text(
               t(
@@ -390,8 +388,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
             value: applePhotographicStyles3,
             onChanged: !appleEnabled ? null : onStyles3Changed,
           ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(t('人像模式', 'Portrait Mode')),
             subtitle: Text(
               t(

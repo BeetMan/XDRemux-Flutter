@@ -128,20 +128,5 @@ ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
       color: tokens.accent,
       linearTrackColor: tokens.controls,
     ),
-    switchTheme: SwitchThemeData(
-      trackColor: WidgetStateProperty.resolveWith((states) {
-        if (states.contains(WidgetState.disabled)) return null;
-        return states.contains(WidgetState.selected)
-            ? tokens.accent
-            : tokens.controls;
-      }),
-      trackOutlineColor: WidgetStateProperty.resolveWith(
-        (states) =>
-            states.contains(WidgetState.disabled) ? null : Colors.transparent,
-      ),
-      thumbColor: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.disabled) ? null : Colors.white,
-      ),
-    ),
   );
 }

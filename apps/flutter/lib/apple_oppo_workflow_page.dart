@@ -14,6 +14,7 @@ import 'services/motion_photo_service.dart';
 import 'services/picked_file_resolver.dart';
 import 'platform_x.dart';
 import 'l10n/l10n.dart';
+import 'ui/primitives/coloros_switch.dart';
 
 /// Dedicated Apple/OPPO round-trip workflow.
 ///
@@ -596,8 +597,7 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
+                ColorOsSwitchRow(
                   title: Text(t('按 OPPO 原始照片恢复可见原机水印', 'Restore visible original watermark from OPPO source')),
                   subtitle: Text(
                     _writebackOptions.canRestore

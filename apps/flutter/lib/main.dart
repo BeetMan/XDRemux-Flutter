@@ -50,6 +50,7 @@ import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
 import 'ui/primitives/coloros_confirm_dialog.dart';
 import 'ui/primitives/coloros_group_card.dart';
+import 'ui/primitives/coloros_switch.dart';
 import 'ui/primitives/smooth_rounded_border.dart';
 import 'ui/theme/coloros_text.dart';
 import 'ui/theme/coloros_theme.dart';
@@ -7673,8 +7674,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                   : (value) => _setOutputMode(value.first),
                             ),
                           ),
-                          SwitchListTile.adaptive(
-                            contentPadding: EdgeInsets.zero,
+                          ColorOsSwitchRow(
                             title: Text(
                               _t(
                                 '按 OPPO 原始照片恢复可见原机水印',
@@ -7787,8 +7787,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       const SizedBox(height: 20),
                     ],
 
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
+                    ColorOsSwitchRow(
                       title: Text(
                         (Platform.isAndroid || Platform.isIOS)
                             ? t('按拍摄模式分相册', 'Group into albums by capture mode')
@@ -7959,8 +7958,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     const SizedBox(height: 12),
 
                     // Skip existing
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
+                    ColorOsSwitchRow(
                       title: Text(t('跳过已有有效输出', 'Skip existing valid output')),
                       subtitle: Text(
                         t(
@@ -7969,7 +7967,6 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         ),
                       ),
                       value: _cfg.skipExisting,
-                      dense: true,
                       onChanged: (v) {
                         setState(() => _cfg.skipExisting = v);
                         _emit();
@@ -8017,8 +8014,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     const SizedBox(height: 12),
 
                     // Live Photo container: loose HEIC + MOV or one .pvt bundle.
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
+                    ColorOsSwitchRow(
                       title: Text(
                         t('Live Photo 打包为 .pvt', 'Package Live Photos as .pvt'),
                       ),
@@ -8029,7 +8025,6 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         ),
                       ),
                       value: _cfg.livePhotoBundle,
-                      dense: true,
                       onChanged: (v) {
                         setState(() => _cfg.livePhotoBundle = v);
                         _emit();
@@ -8108,8 +8103,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
 
                     // Auto-save to gallery (mobile: Android/iOS)
                     if (Platform.isAndroid || Platform.isIOS) ...[
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
+                      ColorOsSwitchRow(
                         title: Text(
                           t(
                             '转换完成后自动保存到图库',
@@ -8124,7 +8118,6 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           style: theme.textTheme.bodySmall,
                         ),
                         value: _cfg.autoSaveToGallery,
-                        dense: true,
                         onChanged: (v) {
                           setState(() => _cfg.autoSaveToGallery = v);
                           _emit();
@@ -8224,8 +8217,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     if (Platform.isAndroid ||
                         Platform.isMacOS ||
                         Platform.isIOS) ...[
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
+                      ColorOsSwitchRow(
                         title: Text(_t('GPU 硬件编码', 'GPU hardware encoding')),
                         subtitle: Text(
                           _gpuExcludesAppleEditing &&
@@ -8244,7 +8236,6 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                           style: theme.textTheme.bodySmall,
                         ),
                         value: _cfg.hardwareEncode,
-                        dense: true,
                         onChanged:
                             _gpuExcludesAppleEditing &&
                                 (_cfg.applePhotographicStyles ||

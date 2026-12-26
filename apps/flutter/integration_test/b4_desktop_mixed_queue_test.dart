@@ -7,6 +7,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
@@ -355,7 +356,7 @@ void main() {
 
       await openDetails(tester, 'B.heic');
       await tapOutputTarget(tester, OutputTarget.appleHeic);
-      final styles3 = find.widgetWithText(SwitchListTile, '摄影风格 3');
+      final styles3 = find.widgetWithText(ColorOsSwitchRow, '摄影风格 3');
       await tester.ensureVisible(styles3);
       await tester.tap(styles3);
       await tester.pumpAndSettle();

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
@@ -255,7 +256,7 @@ void main() {
         // B receives a persistent per-photo conversion-options snapshot.
         await openDetails(tester, 'b.heic');
         await tapOutputTarget(tester, OutputTarget.appleHeic);
-        final styles3 = find.widgetWithText(SwitchListTile, '摄影风格 3');
+        final styles3 = find.widgetWithText(ColorOsSwitchRow, '摄影风格 3');
         await tester.ensureVisible(styles3);
         await tester.tap(styles3);
         await tester.pumpAndSettle();

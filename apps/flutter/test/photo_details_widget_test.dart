@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/file_action_service.dart';
 import 'package:xdremux/services/photo_execution.dart';
@@ -554,16 +555,16 @@ void main() {
       await tapOutputTarget(tester, OutputTarget.hdrJpeg);
       expect(item.photoOptions?.outputTarget, OutputTarget.hdrJpeg);
       expect(find.text('自定义'), findsOneWidget);
-      expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 3'), findsNothing);
 
       await tapOutputTarget(tester, OutputTarget.appleHeic);
-      final styles3 = find.widgetWithText(SwitchListTile, '摄影风格 3');
+      final styles3 = find.widgetWithText(ColorOsSwitchRow, '摄影风格 3');
       await tester.ensureVisible(styles3);
       await tester.tap(styles3);
       await tester.pumpAndSettle();
       expect(item.photoOptions?.applePhotographicStyles3, isTrue);
-      final styles2 = tester.widget<SwitchListTile>(
-        find.widgetWithText(SwitchListTile, '摄影风格 2'),
+      final styles2 = tester.widget<ColorOsSwitchRow>(
+        find.widgetWithText(ColorOsSwitchRow, '摄影风格 2'),
       );
       expect(styles2.onChanged, isNull);
 

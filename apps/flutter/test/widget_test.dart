@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
@@ -140,8 +141,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(section);
       await tester.pumpAndSettle();
-      final control = tester.widget<SwitchListTile>(
-        find.widgetWithText(SwitchListTile, '按 OPPO 原始照片恢复可见原机水印'),
+      final control = tester.widget<ColorOsSwitchRow>(
+        find.widgetWithText(ColorOsSwitchRow, '按 OPPO 原始照片恢复可见原机水印'),
       );
       expect(control.value, isFalse);
       expect(control.onChanged, isNull);
@@ -173,22 +174,22 @@ void main() {
     }
 
     Future<void> toggle(String label) async {
-      final tile = find.widgetWithText(SwitchListTile, label);
+      final tile = find.widgetWithText(ColorOsSwitchRow, label);
       await tester.ensureVisible(tile);
       await tester.pumpAndSettle();
       await tester.tap(tile);
       await tester.pumpAndSettle();
     }
 
-    SwitchListTile tile(String label) => tester.widget<SwitchListTile>(
-      find.widgetWithText(SwitchListTile, label),
+    ColorOsSwitchRow tile(String label) => tester.widget<ColorOsSwitchRow>(
+      find.widgetWithText(ColorOsSwitchRow, label),
     );
 
     // Apple-only editing controls are hidden while the inherited default is
     // an OPPO-compatible or JPEG output.
-    expect(find.widgetWithText(SwitchListTile, '摄影风格 2'), findsNothing);
-    expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
-    expect(find.widgetWithText(SwitchListTile, '人像模式'), findsNothing);
+    expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 2'), findsNothing);
+    expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 3'), findsNothing);
+    expect(find.widgetWithText(ColorOsSwitchRow, '人像模式'), findsNothing);
 
     await selectOutputTarget('Apple 标准 HEIC');
     expect(find.textContaining('调整背景虚化强度'), findsOneWidget);
@@ -200,9 +201,9 @@ void main() {
 
     for (final target in ['OPPO 兼容 HEIC', 'ISO HDR JPEG']) {
       await selectOutputTarget(target);
-      expect(find.widgetWithText(SwitchListTile, '摄影风格 2'), findsNothing);
-      expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
-      expect(find.widgetWithText(SwitchListTile, '人像模式'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 2'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 3'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '人像模式'), findsNothing);
       await selectOutputTarget('Apple 标准 HEIC');
       expect(tile('摄影风格 2').value, isTrue);
       expect(tile('摄影风格 3').value, isTrue);
