@@ -16,7 +16,10 @@ import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
+import 'package:xdremux/services/photo_preview.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/widgets/photo_preview.dart';
+import 'package:xdremux/widgets/photo_viewer.dart';
 
 import 'support/isolated_path_provider.dart';
 
@@ -121,6 +124,24 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     }
     expect(find.byType(PhotoDetailsSession), findsNothing);
+  }
+
+  Future<PhotoPreviewController> waitForPhoto(
+    WidgetTester tester,
+    QueueItem item,
+  ) async {
+    final card = tester.widget<PhotoPreviewCard>(find.byType(PhotoPreviewCard));
+    expect(card.item.id, item.id);
+    final preview = card.controller;
+    for (var i = 0; i < 150 && (preview.loading || preview.rendering); i++) {
+      await pumpReal(tester);
+    }
+    await tester.pumpAndSettle();
+    expect(preview.itemId, item.id);
+    expect(preview.rendering, isFalse);
+    expect(preview.frame?.nativeId, isNotNull);
+    expect(find.byType(AppKitView), findsOneWidget);
+    return preview;
   }
 
   Future<void> chooseDropdownItem(
@@ -341,10 +362,33 @@ void main() {
       expect(state.queueItems, hasLength(3));
 
       await openDetails(tester, 'A.heic');
-      await closeDetails(tester);
+      final preview = await waitForPhoto(tester, a);
+      final opening = preview.frame;
+      debugPrint('A: ${preview.role.name}, HDR=${opening?.isHdr}');
+      await tester.tap(find.byKey(const Key('photo-preview-open')));
+      await tester.pumpAndSettle();
+      final viewer = tester.widget<PhotoViewer>(find.byType(PhotoViewer));
+      expect(viewer.preview.frame, same(opening));
+      expect(find.byType(AppKitView), findsOneWidget);
+      if (opening!.displayHdr) {
+        expect(opening.isHdr, isTrue);
+        final canvas = find.byKey(const Key('photo-viewer'));
+        final press = await tester.startGesture(tester.getCenter(canvas));
+        await pumpReal(tester, const Duration(milliseconds: 320));
+        expect(find.text('SDR'), findsOneWidget);
+        await press.up();
+        await tester.pumpAndSettle();
+        expect(find.text('HDR'), findsOneWidget);
+        expect(viewer.preview.frame, same(opening));
+      }
+      await tester.tap(find.byTooltip('下一张'));
+      await tester.pumpAndSettle();
+      expect(viewer.preview.itemId, b.id);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      await waitForPhoto(tester, b);
       expect(a.hasCustomPhotoSettings, isFalse);
 
-      await openDetails(tester, 'B.heic');
       await tapOutputTarget(tester, OutputTarget.appleHeic);
       final styles3 = find.widgetWithText(ColorOsSwitchRow, '摄影风格 3');
       await tester.ensureVisible(styles3);
@@ -404,6 +448,10 @@ void main() {
       );
       final shareFiles = await OutputExportService().filesFor(c);
       expect(shareFiles, [c.outputPath]);
+      final product = await waitForPhoto(tester, c);
+      expect(product.role, PreviewRole.output);
+      expect(product.frame?.hasGainMap, isTrue);
+      debugPrint('C: ${product.role.name}, HDR=${product.frame?.isHdr}');
       await closeDetails(tester);
 
       final cCopy = File('${compareDir.path}/C_MP.jpg');

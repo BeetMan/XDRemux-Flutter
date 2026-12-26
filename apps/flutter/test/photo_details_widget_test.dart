@@ -23,6 +23,8 @@ class FakePhotoDetailsHost implements PhotoDetailsHost {
   final ValueNotifier<int> queueRevision = ValueNotifier<int>(0);
 
   final QueueItem item;
+  @override
+  List<QueueItem> get queueItems => [item];
   final ConversionConfig config;
   final String fallbackDir;
   PhotoItemPlan? plan;
@@ -320,6 +322,37 @@ void main() {
     final restoredControls = tester.getTopLeft(find.text('本次输出'));
     expect(restoredControls.dx, greaterThan(widePreview.dx + 180));
   });
+
+  testWidgets(
+    'landscape details give the photo full height beside the safe action',
+    (tester) async {
+      final host = FakePhotoDetailsHost(
+        detailsItem(temp),
+        detailsConfig(OutputTarget.oppoHeic),
+        fallbackDir: temp.path,
+      );
+      const size = Size(872, 393);
+      tester.view.padding = const FakeViewPadding(left: 49, top: 24, right: 48);
+      tester.view.viewPadding = tester.view.padding;
+      await pumpDetails(tester, host, size: size);
+      final photo = find.byKey(const Key('photo-preview-open'));
+      final action = find.text('转换这张');
+      final rect = tester.getRect(photo);
+      expect(rect.height, greaterThan(240));
+      expect(rect.left, greaterThanOrEqualTo(49));
+      expect(tester.getRect(action).left, greaterThan(rect.right));
+      expect(tester.getRect(action).right, lessThan(size.width - 48));
+      expect(tester.getBottomLeft(action).dy, lessThan(size.height));
+      expect(find.byType(BackButton).hitTestable(), findsOneWidget);
+      await pumpDetails(tester, host, size: size, textScale: 2);
+      expect(action.hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(action).dy,
+        greaterThan(tester.getTopLeft(photo).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'narrow details fill the screen and keep file info behind a disclosure',

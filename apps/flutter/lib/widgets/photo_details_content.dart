@@ -13,6 +13,7 @@ import '../services/hardware_encoder.dart';
 import '../services/output_export_service.dart';
 import '../services/photo_details_service.dart';
 import '../services/photo_execution.dart';
+import '../services/photo_preview.dart';
 import '../ui/primitives/coloros_button.dart';
 import '../ui/primitives/coloros_chip.dart';
 import '../ui/primitives/coloros_floating_menu.dart';
@@ -24,12 +25,15 @@ import 'photo_conversion_options.dart';
 import 'photo_details_route.dart';
 import 'photo_details_section.dart';
 import 'photo_output_summary.dart';
+import 'photo_preview.dart';
 import 'photo_settings_motion.dart';
+import 'photo_viewer.dart';
+import 'queue_card_motion.dart';
 import 'queue_photo_labels.dart';
-import 'queue_photo_thumbnail.dart';
 
 abstract class PhotoDetailsHost {
   ValueListenable<int> get queueRevision;
+  List<QueueItem> get queueItems;
   QueueItem? queueItemById(String itemId);
   PhotoItemPlan? photoExecutionPlanForItem(String itemId);
   bool get canEditQueue;
@@ -580,6 +584,7 @@ class PhotoDetailsSession extends StatefulWidget {
   final PhotoDetailsModel? details;
   final String? fileSizeMb;
   final PhotoDetailsFlightController? flight;
+  final ValueChanged<QueueItem>? onPhotoChanged;
 
   const PhotoDetailsSession({
     super.key,
@@ -588,6 +593,7 @@ class PhotoDetailsSession extends StatefulWidget {
     this.details,
     this.fileSizeMb,
     this.flight,
+    this.onPhotoChanged,
   });
 
   @override
@@ -595,6 +601,9 @@ class PhotoDetailsSession extends StatefulWidget {
 }
 
 class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
+  late String _itemId = widget.itemId;
+  final _preview = PhotoPreviewController();
+  bool _viewerOpen = false;
   bool _editingCompleted = false;
   bool _metadataExpanded = false;
   bool _launchingConversion = false;
@@ -606,9 +615,9 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
   bool? _openedNarrow;
 
   PhotoDetailsModel get _resolvedDetails =>
-      _details ?? widget.details ?? const PhotoDetailsModel(success: true);
+      _details ?? const PhotoDetailsModel(success: true);
 
-  String get _resolvedFileSize => _fileSizeMb ?? widget.fileSizeMb ?? '-';
+  String get _resolvedFileSize => _fileSizeMb ?? '-';
 
   bool get _canCopyDetails =>
       _metadataReady && _metadataError == null && _details?.success != false;
@@ -625,19 +634,72 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     } else {
       _startMetadataLoad();
     }
+    _syncPreview();
   }
 
   @override
   void didUpdateWidget(PhotoDetailsSession oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.itemId != widget.itemId) {
-      _loadGeneration++;
-      _details = widget.details;
-      _fileSizeMb = widget.fileSizeMb;
-      _metadataReady = widget.details != null && widget.fileSizeMb != null;
-      _metadataError = null;
-      _metadataExpanded = false;
-      if (!_metadataReady) _startMetadataLoad();
+      _selectPhoto(
+        widget.itemId,
+        details: widget.details,
+        size: widget.fileSizeMb,
+      );
+    }
+  }
+
+  void _selectPhoto(String id, {PhotoDetailsModel? details, String? size}) {
+    _itemId = id;
+    _loadGeneration++;
+    _details = details;
+    _fileSizeMb = size;
+    _metadataReady = details != null && size != null;
+    _metadataError = null;
+    _metadataExpanded = _editingCompleted = _launchingConversion = false;
+    if (!_metadataReady) _startMetadataLoad();
+    _syncPreview();
+  }
+
+  void _syncPreview() {
+    if (widget.flight?.flightActive == true) return;
+    final item = widget.host.queueItemById(_itemId);
+    if (item == null) return;
+    final request = previewRequestFor(item, inspectedKind: _details?.hdrKind);
+    widget.flight?.previewPath = request.output;
+    _preview.select(request);
+  }
+
+  Future<void> _openViewer() async {
+    if (_viewerOpen) return;
+    final items = widget.host.queueItems;
+    final index = items.indexWhere((item) => item.id == _itemId);
+    if (index < 0) return;
+    final duration = reduceQueueMotion(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 180);
+    _viewerOpen = true;
+    final route = PageRouteBuilder<void>(
+      transitionDuration: duration,
+      reverseTransitionDuration: duration,
+      pageBuilder: (context, animation, secondary) => PhotoViewer(
+        items: items,
+        initialIndex: index,
+        preview: _preview,
+        onChanged: (item) {
+          if (!mounted || widget.host.queueItemById(item.id) == null) return;
+          setState(() => _selectPhoto(item.id));
+          widget.onPhotoChanged?.call(item);
+        },
+      ),
+      transitionsBuilder: (context, animation, secondary, child) =>
+          FadeTransition(opacity: animation, child: child),
+    );
+    Navigator.of(context).push(route);
+    await route.completed;
+    _viewerOpen = false;
+    if (mounted && widget.host.queueItemById(_itemId) == null) {
+      _onQueueChanged();
     }
   }
 
@@ -646,16 +708,19 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     _loadGeneration++;
     widget.host.queueRevision.removeListener(_onQueueChanged);
     widget.flight?.removeListener(_onFlightChanged);
+    _preview.dispose();
     super.dispose();
   }
 
   void _onFlightChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncPreview();
+    setState(() {});
   }
 
   Future<void> _startMetadataLoad() async {
     final generation = ++_loadGeneration;
-    final item = widget.host.queueItemById(widget.itemId);
+    final item = widget.host.queueItemById(_itemId);
     if (item == null) return;
     try {
       final snapshot = await PhotoDetailsService.load(item.inputPath);
@@ -668,6 +733,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
             snapshot.fileError ??
             (snapshot.details.success ? null : snapshot.details.errorMessage);
       });
+      _syncPreview();
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -684,7 +750,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
 
   void _onQueueChanged() {
     if (!mounted) return;
-    final item = widget.host.queueItemById(widget.itemId);
+    final item = widget.host.queueItemById(_itemId);
     if (item == null) {
       scheduleMicrotask(() {
         if (!mounted) return;
@@ -693,20 +759,24 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       });
       return;
     }
+    _syncPreview();
     setState(() {});
   }
 
   Future<void> _startConversion(bool rerun) async {
     if (_launchingConversion) return;
+    final id = _itemId;
     setState(() => _launchingConversion = true);
     try {
       if (rerun) {
-        await widget.host.reconvertQueueItem(widget.itemId);
+        await widget.host.reconvertQueueItem(id);
       } else {
-        await widget.host.convertQueueItem(widget.itemId);
+        await widget.host.convertQueueItem(id);
       }
     } finally {
-      if (mounted) setState(() => _launchingConversion = false);
+      if (mounted && _itemId == id) {
+        setState(() => _launchingConversion = false);
+      }
     }
   }
 
@@ -766,9 +836,9 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.host.queueItemById(widget.itemId);
+    final item = widget.host.queueItemById(_itemId);
     if (item == null) return const SizedBox.shrink();
-    final plan = widget.host.photoExecutionPlanForItem(widget.itemId);
+    final plan = widget.host.photoExecutionPlanForItem(_itemId);
     if (plan == null) return const SizedBox.shrink();
     final resolution = plan.resolution;
     final theme = Theme.of(context);
@@ -779,7 +849,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
         animation.status != AnimationStatus.completed &&
         animation.status != AnimationStatus.dismissed;
     if (!inFlight || _openedNarrow == null) {
-      _openedNarrow = screenSize.width < photoDetailsFullscreenBreakpoint;
+      _openedNarrow = photoDetailsUseFullScreen(screenSize);
     }
     final narrow = _openedNarrow!;
     final scaler = MediaQuery.textScalerOf(context);
@@ -837,17 +907,24 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
         : null;
 
     final contentWidth = narrow
-        ? screenSize.width
+        ? screenSize.width - MediaQuery.paddingOf(context).horizontal
         : (screenSize.width - 48).clamp(520.0, 1080.0);
     final contentHeight = narrow
         ? screenSize.height
         : (screenSize.height - 48).clamp(420.0, 820.0);
-    final previewWidth = narrow
-        ? 0.0
-        : (contentWidth * 0.34).clamp(220.0, 340.0);
-    final rightPaneWidth = contentWidth - previewWidth - 1;
+    // Short landscape windows keep the action in the settings column so
+    // neither dialog margins nor a full-width footer squeeze the photo.
+    final compactLandscape =
+        narrow &&
+        screenSize.height < 500 &&
+        contentWidth >= 600 &&
+        scaler.scale(16) <= 24;
     final twoColumn =
-        !narrow && rightPaneWidth >= 320 && scaler.scale(16) <= 24;
+        compactLandscape ||
+        (!narrow && contentWidth >= 800 && scaler.scale(16) <= 24);
+    final rightPaneWidth = compactLandscape
+        ? (contentWidth * .46).clamp(312.0, 390.0)
+        : (contentWidth * .42).clamp(370.0, 410.0);
 
     Widget conversionSection() {
       return PhotoDetailsSection(
@@ -1333,59 +1410,53 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
       ],
     ];
 
-    Widget previewPane({required bool scrollable, double? previewHeight}) {
-      final hidePreview = widget.flight?.hidePreviewImage == true;
-      final preview = Column(
+    Widget preview(double availableHeight) => PhotoPreviewCard(
+      frameKey: widget.flight?.previewKey ?? photoDetailsPreviewFrameKey,
+      hide: widget.flight?.hidePreviewImage == true,
+      item: item,
+      controller: _preview,
+      openViewer: _openViewer,
+      availableHeight: availableHeight,
+      sideBySide: twoColumn,
+    );
+
+    Widget previewPane() => Padding(
+      padding: EdgeInsets.all(compactLandscape ? 8 : 20),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ClipRRect(
-            key: widget.flight?.previewKey ?? photoDetailsPreviewFrameKey,
-            borderRadius: BorderRadius.circular(16),
-            child: SizedBox(
-              height: previewHeight ?? previewWidth - 40,
-              child: ColoredBox(
-                color: theme.colorScheme.surfaceContainerHighest,
-                child: Opacity(
-                  opacity: hidePreview ? 0 : 1,
-                  child: QueuePhotoThumbnail(
-                    inputPath: item.inputPath,
-                    showToggle: false,
-                    fit: BoxFit.contain,
-                  ),
-                ),
-              ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) => preview(constraints.maxHeight),
             ),
           ),
           const SizedBox(height: 10),
-          QueueSourceLabels(item: item),
+          Center(child: QueueSourceLabels(item: item)),
         ],
-      );
-      if (!scrollable) return preview;
-      return ListView(padding: const EdgeInsets.all(20), children: [preview]);
-    }
+      ),
+    );
 
     Widget rightPane() {
       return ListView(
-        padding: const EdgeInsets.all(20),
+        key: ValueKey(_itemId),
+        padding: EdgeInsets.all(compactLandscape ? 12 : 20),
         children: detailSections,
       );
     }
 
-    Widget verticalBody() {
-      return ListView(
+    Widget verticalBody() => LayoutBuilder(
+      builder: (context, constraints) => ListView(
+        key: ValueKey(_itemId),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
         children: [
-          previewPane(
-            scrollable: false,
-            previewHeight: narrow
-                ? (contentHeight * 0.32).clamp(160.0, 320.0)
-                : 280,
-          ),
+          preview(constraints.maxHeight),
+          const SizedBox(height: 10),
+          QueueSourceLabels(item: item),
           const SizedBox(height: 16),
           ...detailSections,
         ],
-      );
-    }
+      ),
+    );
 
     Widget primaryAction() {
       if (item.status == QueueItemStatus.running) {
@@ -1516,6 +1587,18 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
         style: theme.textTheme.titleMedium,
       ),
     );
+    Widget mobileAction() => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PhotoSettingsSize(child: customBadge),
+          primaryAction(),
+        ],
+      ),
+    );
+
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1554,17 +1637,26 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
               ? Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    SizedBox(
-                      width: previewWidth,
-                      child: previewPane(scrollable: true),
-                    ),
+                    Expanded(child: previewPane()),
                     const VerticalDivider(width: 1),
-                    Expanded(child: rightPane()),
+                    SizedBox(
+                      width: rightPaneWidth,
+                      child: compactLandscape
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(child: rightPane()),
+                                const Divider(height: 1),
+                                mobileAction(),
+                              ],
+                            )
+                          : rightPane(),
+                    ),
                   ],
                 )
               : verticalBody(),
         ),
-        const Divider(height: 1),
+        if (!compactLandscape) const Divider(height: 1),
         if (!narrow)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1597,24 +1689,10 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
         child: narrow
             ? Scaffold(
                 key: widget.flight?.surfaceKey,
-                body: SafeArea(bottom: false, child: content),
-                bottomNavigationBar: SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        PhotoSettingsSize(child: customBadge),
-                        primaryAction(),
-                      ],
-                    ),
-                  ),
-                ),
+                body: SafeArea(bottom: compactLandscape, child: content),
+                bottomNavigationBar: compactLandscape
+                    ? null
+                    : SafeArea(top: false, child: mobileAction()),
               )
             : SafeArea(
                 child: Center(

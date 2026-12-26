@@ -43,6 +43,7 @@ import 'services/import_probe.dart';
 import 'services/plan_admission.dart';
 import 'services/background_ffi.dart';
 import 'services/photo_execution.dart';
+import 'services/photo_preview.dart';
 import 'services/conversion_backend.dart';
 import 'platform_x.dart';
 import 'services/drop_file_service.dart';
@@ -3312,6 +3313,7 @@ class HomePageState extends State<HomePage>
   /// Read-only queue view for detail/editor surfaces. Mutations must go
   /// through the ID-based methods below so checkpoint, admission and conflict
   /// state stay synchronized.
+  @override
   List<QueueItem> get queueItems => List.unmodifiable(_queue);
 
   @override
@@ -6902,24 +6904,18 @@ class HomePageState extends State<HomePage>
     );
   }
 
-  void _showPhotoDetails(QueueItem item) {
-    if (_photoDetailsOpen) return;
-    if (_queueItemById(item.id) == null) return;
-    _photoDetailsOpen = true;
+  void _preparePhotoFlight(QueueItem item, {required bool hideEndpoints}) {
     _photoDetailsReturnFocusId = item.id;
-    final generation = ++_photoDetailsGeneration;
+    final previewPath = previewOutputPath(item);
     final origin = capturePhotoDetailsOrigin(
       overlayContext: context,
       cardKey: _photoCardKey(item.id),
       imageKey: _photoCardImageKey(item.id),
       inputPath: item.inputPath,
       outputPath: item.outputPath,
+      previewPath: previewPath,
       cardShowsConverted: item.status == QueueItemStatus.converted,
     );
-    final narrow =
-        MediaQuery.sizeOf(context).width < photoDetailsFullscreenBreakpoint;
-    final reduceMotion = reduceQueueMotion(context);
-    _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
     _photoDetailsFlight.begin(
       item.id,
       origin,
@@ -6927,9 +6923,21 @@ class HomePageState extends State<HomePage>
       sourceImageKey: _photoCardImageKey(item.id),
       inputPath: item.inputPath,
       outputPath: item.outputPath,
+      previewPath: previewPath,
       cardShowsConverted: item.status == QueueItemStatus.converted,
-      hideEndpoints: !reduceMotion,
+      hideEndpoints: hideEndpoints,
     );
+  }
+
+  void _showPhotoDetails(QueueItem item) {
+    if (_photoDetailsOpen) return;
+    if (_queueItemById(item.id) == null) return;
+    _photoDetailsOpen = true;
+    final generation = ++_photoDetailsGeneration;
+    final narrow = photoDetailsUseFullScreen(MediaQuery.sizeOf(context));
+    final reduceMotion = reduceQueueMotion(context);
+    _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
+    _preparePhotoFlight(item, hideEndpoints: !reduceMotion);
     final route = PhotoDetailsRoute(
       flight: _photoDetailsFlight,
       narrow: narrow,
@@ -6938,6 +6946,10 @@ class HomePageState extends State<HomePage>
         itemId: item.id,
         host: this,
         flight: _photoDetailsFlight,
+        onPhotoChanged: (photo) {
+          _selectPhotoCard(photo);
+          _preparePhotoFlight(photo, hideEndpoints: false);
+        },
       ),
     );
     Navigator.of(context).push(route);
@@ -7030,13 +7042,17 @@ class HomePageState extends State<HomePage>
   /// details surface. Independent output/retry/remove actions stay on their
   /// own controls so each activation is handled exactly once.
   void _handleItemTap(QueueItem item) {
+    _selectPhotoCard(item);
+    _showPhotoDetails(item);
+  }
+
+  void _selectPhotoCard(QueueItem item) {
     if (_selectedItemId != item.id) {
       final previous = _selectedItemId;
       _selectedItemId = item.id;
       _cardUpdates[previous]?.value++;
       _cardUpdates[item.id]?.value++;
     }
-    _showPhotoDetails(item);
   }
 
   Widget _buildFailureSummary(ThemeData theme) {

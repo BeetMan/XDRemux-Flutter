@@ -25,7 +25,8 @@ class PhotoOutputTargetField extends StatelessWidget {
     final scaler = MediaQuery.textScalerOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final useDropdown = constraints.maxWidth < 560 || scaler.scale(16) > 24;
+        // The detail sidebar has room for two chips per row at normal size.
+        final useDropdown = constraints.maxWidth < 340 || scaler.scale(16) > 24;
         if (useDropdown) {
           return DropdownButtonFormField<OutputTarget>(
             initialValue: value,

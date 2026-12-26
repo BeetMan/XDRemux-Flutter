@@ -1365,6 +1365,52 @@ void main() {
   });
 
   testWidgets(
+    'leaving the viewer keeps the new detail and returns focus to that card',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-viewer-focus-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 3,
+        size: const Size(390, 844),
+      );
+      await openCard(tester, items.first);
+      await tester.tap(find.byKey(const Key('photo-preview-open')));
+      await tester.pumpAndSettle();
+      final viewer = find.byKey(const Key('photo-viewer'));
+      await tester.drag(viewer, const Offset(-235, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      final session = find.byType(PhotoDetailsSession);
+      final selected = items[1];
+      expect(
+        find.descendant(of: session, matching: find.text(selected.fileName)),
+        findsOneWidget,
+      );
+      final thumb = tester.widget<QueuePhotoThumbnail>(
+        find.descendant(
+          of: session,
+          matching: find.byType(QueuePhotoThumbnail),
+        ),
+      );
+      expect(thumb.inputPath, selected.inputPath);
+      await closeDetails(tester);
+      final focus = tester.widget<FocusableActionDetector>(
+        find
+            .ancestor(
+              of: card(selected),
+              matching: find.byType(FocusableActionDetector),
+            )
+            .first,
+      );
+      expect(focus.focusNode?.hasFocus, isTrue);
+    },
+  );
+
+  testWidgets(
     'source toggle updates card bytes, takeoff, return thumbnail, and redo',
     (tester) async {
       QueuePhotoThumbnail.debugForceShowToggle = true;

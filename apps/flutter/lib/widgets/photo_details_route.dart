@@ -8,6 +8,10 @@ import 'queue_card_motion.dart';
 import 'queue_photo_thumbnail.dart';
 
 const photoDetailsFullscreenBreakpoint = 640.0;
+
+bool photoDetailsUseFullScreen(Size viewport) =>
+    viewport.width < photoDetailsFullscreenBreakpoint || viewport.height < 500;
+
 const photoDetailsFlightKey = Key('photo-details-flight');
 const photoDetailsScrimKey = Key('photo-details-scrim');
 const photoDetailsPreviewFrameKey = Key('photo-details-preview-frame');
@@ -47,6 +51,7 @@ class PhotoDetailsFlightController extends ChangeNotifier {
   GlobalKey? sourceImageKey;
   String? inputPath;
   String? outputPath;
+  String? previewPath;
   bool cardShowsConverted = false;
   final GlobalKey surfaceKey = GlobalKey(debugLabel: 'photo-details-surface');
   final GlobalKey previewKey = GlobalKey(debugLabel: 'photo-details-preview');
@@ -61,6 +66,7 @@ class PhotoDetailsFlightController extends ChangeNotifier {
     GlobalKey? sourceImageKey,
     String? inputPath,
     String? outputPath,
+    String? previewPath,
     bool cardShowsConverted = false,
     bool hideEndpoints = true,
   }) {
@@ -70,6 +76,7 @@ class PhotoDetailsFlightController extends ChangeNotifier {
     this.sourceImageKey = sourceImageKey;
     this.inputPath = inputPath;
     this.outputPath = outputPath;
+    this.previewPath = previewPath;
     this.cardShowsConverted = cardShowsConverted;
     final hide = hideEndpoints && origin.hasOrigin;
     hideSourceImage = hide;
@@ -103,6 +110,7 @@ class PhotoDetailsFlightController extends ChangeNotifier {
     sourceImageKey = null;
     inputPath = null;
     outputPath = null;
+    previewPath = null;
     cardShowsConverted = false;
     hideSourceImage = false;
     hidePreviewImage = false;
@@ -166,6 +174,7 @@ PhotoDetailsOrigin capturePhotoDetailsOrigin({
   required GlobalKey imageKey,
   required String inputPath,
   String? outputPath,
+  String? previewPath,
   required bool cardShowsConverted,
 }) {
   final overlay =
@@ -192,13 +201,14 @@ PhotoDetailsOrigin capturePhotoDetailsOrigin({
       );
   final takeoffBytes =
       thumb?.visibleBytes ?? QueuePhotoThumbnail.cache[takeoffPath];
-  final landingBytes = QueuePhotoThumbnail.cache[inputPath];
+  final landingPath = previewPath ?? inputPath;
+  final landingBytes = QueuePhotoThumbnail.cache[landingPath];
   return PhotoDetailsOrigin(
     cardRect: cardRect,
     imageRect: imageRect,
     takeoffBytes: takeoffBytes,
     landingBytes: landingBytes,
-    imagesDiffer: takeoffPath != inputPath,
+    imagesDiffer: takeoffPath != landingPath,
   );
 }
 
@@ -403,6 +413,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
       imageKey: imageKey,
       inputPath: inputPath,
       outputPath: widget.flight.outputPath,
+      previewPath: widget.flight.previewPath,
       cardShowsConverted: widget.flight.cardShowsConverted,
     );
     widget.flight.origin = recaptured.hasOrigin
@@ -497,7 +508,7 @@ class _PhotoDetailsTransitionState extends State<PhotoDetailsTransition> {
         ? Rect.lerp(origin.imageRect, destPreview, t)!
         : destPreview;
     const card = SmoothRoundedBorder.card();
-    final panelShape = overlaySize.width < photoDetailsFullscreenBreakpoint
+    final panelShape = photoDetailsUseFullScreen(overlaySize)
         ? ShapeBorder.lerp(card, const RoundedSuperellipseBorder(), t)!
         : card;
     final photoRadius = ui.lerpDouble(12, 16, t)!;
