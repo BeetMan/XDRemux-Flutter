@@ -344,6 +344,13 @@ void main() {
     matching: find.byType(QueuePhotoThumbnail),
   );
 
+  BoxDecoration cardDecoration(WidgetTester tester, QueueItem item) {
+    final box = tester.widget<DecoratedBox>(
+      find.ancestor(of: card(item), matching: find.byType(DecoratedBox)).first,
+    );
+    return box.decoration as BoxDecoration;
+  }
+
   Future<void> openCard(
     WidgetTester tester,
     QueueItem item, {
@@ -1027,6 +1034,12 @@ void main() {
                 }),
         isTrue,
       );
+      final row = cardDecoration(tester, items.first);
+      expect(row.border, isNull);
+      expect(
+        row.borderRadius,
+        const BorderRadius.vertical(top: Radius.circular(22)),
+      );
     },
   );
 
@@ -1598,14 +1611,8 @@ void main() {
         size: const Size(1024, 800),
       );
       await tester.pumpAndSettle();
-      Border? outline(QueueItem item) {
-        final box = tester.widget<DecoratedBox>(
-          find
-              .ancestor(of: card(item), matching: find.byType(DecoratedBox))
-              .first,
-        );
-        return (box.decoration as BoxDecoration).border as Border?;
-      }
+      Border? outline(QueueItem item) =>
+          cardDecoration(tester, item).border as Border?;
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer();

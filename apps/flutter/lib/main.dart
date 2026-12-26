@@ -6708,7 +6708,7 @@ class HomePageState extends State<HomePage>
   Widget _queueCard(
     QueueItem item,
     int index, {
-    required bool narrow,
+    BorderRadius? rowRadius,
     required WidgetBuilder builder,
   }) {
     final updates = _cardUpdates.putIfAbsent(item.id, () => ValueNotifier(0));
@@ -6719,7 +6719,7 @@ class HomePageState extends State<HomePage>
       shift: _cardShifts[item.id] ?? Offset.zero,
       focusNode: _photoCardFocusNode(item.id),
       onActivate: () => _handleItemTap(item),
-      narrow: narrow,
+      rowRadius: rowRadius,
       child: KeyedSubtree(
         key: photoDetailsCardKey(item.id),
         child: ListenableBuilder(
@@ -6755,17 +6755,18 @@ class HomePageState extends State<HomePage>
       separatorBuilder: (_, _) => const SizedBox(height: _queueRowGap),
       itemBuilder: (context, itemIndex) {
         final item = _queue[itemIndex];
+        final radius = BorderRadius.vertical(
+          top: itemIndex == 0 ? const Radius.circular(22) : Radius.zero,
+          bottom: itemIndex == _queue.length - 1
+              ? const Radius.circular(22)
+              : Radius.zero,
+        );
         return _queueCard(
           item,
           itemIndex,
-          narrow: true,
+          rowRadius: radius,
           builder: (context) => MobileQueueCard(
-            borderRadius: BorderRadius.vertical(
-              top: itemIndex == 0 ? const Radius.circular(22) : Radius.zero,
-              bottom: itemIndex == _queue.length - 1
-                  ? const Radius.circular(22)
-                  : Radius.zero,
-            ),
+            borderRadius: radius,
             cardKey: _photoCardKey(item.id),
             imageKey: _photoCardImageKey(item.id),
             outputTarget: _config.outputTarget,
@@ -6837,7 +6838,6 @@ class HomePageState extends State<HomePage>
             return _queueCard(
               item,
               index,
-              narrow: false,
               builder: (context) => _PhotoCard(
                 cardKey: _photoCardKey(item.id),
                 imageKey: _photoCardImageKey(item.id),
@@ -8837,17 +8837,15 @@ class MobileQueueCard extends StatelessWidget {
         ),
       ],
     );
+    final colors = ColorOsTokens.of(theme);
     return Card(
       key: cardKey,
-      color: isSelected ? theme.colorScheme.secondaryContainer : null,
+      color: isSelected
+          ? Color.alphaBlend(colors.accent.withAlpha(26), colors.card)
+          : null,
       clipBehavior: Clip.antiAlias,
       margin: EdgeInsets.zero,
-      shape: RoundedSuperellipseBorder(
-        borderRadius: borderRadius,
-        side: isSelected
-            ? BorderSide(color: ColorOsTokens.of(theme).accent, width: 1.5)
-            : BorderSide.none,
-      ),
+      shape: RoundedSuperellipseBorder(borderRadius: borderRadius),
       child: InkWell(
         onTap: onTap,
         onHighlightChanged: context

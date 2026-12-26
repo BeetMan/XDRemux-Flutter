@@ -23,7 +23,7 @@ class QueueCardMotion extends StatefulWidget {
     required this.shift,
     required this.focusNode,
     required this.onActivate,
-    required this.narrow,
+    this.rowRadius,
     required this.child,
   });
 
@@ -32,8 +32,10 @@ class QueueCardMotion extends StatefulWidget {
   final Offset shift;
   final FocusNode focusNode;
   final VoidCallback onActivate;
-  final bool narrow;
+  final BorderRadius? rowRadius;
   final Widget child;
+
+  bool get narrow => rowRadius != null;
 
   @override
   State<QueueCardMotion> createState() => QueueCardMotionState();
@@ -52,7 +54,7 @@ class QueueCardMotionState extends State<QueueCardMotion>
   );
 
   bool _hovered = false;
-  bool _focused = false;
+  bool _showFocus = false;
   bool _fade = false;
   Offset _from = Offset.zero;
 
@@ -68,6 +70,13 @@ class QueueCardMotionState extends State<QueueCardMotion>
   }
 
   void hover(bool value) => setState(() => _hovered = value);
+
+  void _syncFocus(bool _) {
+    final node = widget.focusNode;
+    final show =
+        node.hasFocus && node.highlightMode == FocusHighlightMode.traditional;
+    if (show != _showFocus) setState(() => _showFocus = show);
+  }
 
   @override
   void initState() {
@@ -127,7 +136,8 @@ class QueueCardMotionState extends State<QueueCardMotion>
       },
       child: FocusableActionDetector(
         focusNode: widget.focusNode,
-        onFocusChange: (value) => setState(() => _focused = value),
+        onFocusChange: _syncFocus,
+        onShowFocusHighlight: _syncFocus,
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) {
@@ -139,11 +149,11 @@ class QueueCardMotionState extends State<QueueCardMotion>
         child: DecoratedBox(
           position: DecorationPosition.foreground,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(widget.narrow ? 18 : 12),
-            border: _focused || _hovered
+            borderRadius: widget.rowRadius ?? BorderRadius.circular(24),
+            border: _showFocus || _hovered
                 ? Border.all(
-                    color: _focused ? color : color.withAlpha(135),
-                    width: _focused ? 2 : 1,
+                    color: _showFocus ? color : color.withAlpha(135),
+                    width: _showFocus ? 2 : 1,
                   )
                 : null,
           ),
