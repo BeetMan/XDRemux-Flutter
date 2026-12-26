@@ -255,7 +255,7 @@ void main() {
               await tester.pump();
               expect(tester.takeException(), isNull);
               expect(find.textContaining('1728'), findsNothing);
-              final dual = find.text(
+              final dual = find.textContaining(
                 language == AppLanguage.chinese ? '双码流' : 'Dual stream',
               );
               expect(dual, findsOneWidget);

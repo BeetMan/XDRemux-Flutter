@@ -15,7 +15,7 @@ class QueueSourceLabels extends StatelessWidget {
   final QueueItem item;
   final bool overlay;
 
-  String get _format {
+  static String _format(QueueItem item) {
     if (item.huaweiHdr) return 'Huawei HDR';
     final jpeg = RegExp(
       r'\.jpe?g$',
@@ -32,6 +32,28 @@ class QueueSourceLabels extends StatelessWidget {
     };
   }
 
+  static bool _portrait(QueueItem item) =>
+      item.captureModeKey == 'portrait' || item.captureModeLabel == '人像';
+
+  static bool _hasPortrait(QueueItem item) =>
+      _portrait(item) ||
+      item.sourcePortrait ||
+      item.huaweiPortrait?['safeToTransform'] == true;
+
+  static String summary(QueueItem item) {
+    final type = switch (item) {
+      _ when item.motionPhoto?.isDualStream == true => t('双码流', 'Dual stream'),
+      _ when item.hasAppleLivePair => t('Apple 实况', 'Apple Live Photo'),
+      _ when item.motionPhoto != null => t('动态照片', 'Motion Photo'),
+      _ when _hasPortrait(item) => t('人像', 'Portrait'),
+      _ => item.captureModeLabel,
+    };
+    return [
+      _format(item),
+      if (type != null && type.isNotEmpty) type,
+    ].join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final lightInk = overlay || Theme.of(context).brightness == Brightness.dark;
@@ -43,8 +65,6 @@ class QueueSourceLabels extends StatelessWidget {
         : Colors.deepPurple.shade700;
     final live = lightInk ? Colors.blue.shade100 : Colors.blue.shade800;
     final edit = lightInk ? Colors.orange.shade200 : Colors.orange.shade900;
-    final portrait =
-        item.captureModeKey == 'portrait' || item.captureModeLabel == '人像';
     final hasHdr =
         item.huaweiHdr || ![null, 'sdr', 'unknown'].contains(item.hdrKind);
 
@@ -68,17 +88,14 @@ class QueueSourceLabels extends StatelessWidget {
       spacing: 5,
       runSpacing: 4,
       children: [
-        chip(_format, hasHdr ? hdr : neutral),
+        chip(_format(item), hasHdr ? hdr : neutral),
         if (item.hasAppleLivePair)
           chip(t('Apple 实况', 'Apple Live Photo'), live)
         else if (item.motionPhoto != null)
           chip(t('动态照片', 'Motion Photo'), live),
         if (item.motionPhoto?.isDualStream == true)
           chip(t('双码流', 'Dual stream'), live),
-        if (portrait ||
-            item.sourcePortrait ||
-            item.huaweiPortrait?['safeToTransform'] == true)
-          chip(t('人像', 'Portrait'), edit),
+        if (_hasPortrait(item)) chip(t('人像', 'Portrait'), edit),
         if (item.sourceStyles > 0)
           chip(
             t(
@@ -87,7 +104,7 @@ class QueueSourceLabels extends StatelessWidget {
             ),
             edit,
           ),
-        if (!portrait && (item.captureModeLabel?.isNotEmpty ?? false))
+        if (!_portrait(item) && (item.captureModeLabel?.isNotEmpty ?? false))
           chip(item.captureModeLabel!, neutral),
       ],
     );
@@ -125,7 +142,8 @@ class QueueOutputRow extends StatelessWidget {
       color: color,
       fontWeight: FontWeight.w600,
     );
-    Widget label(String text) => Text(text, style: style);
+    Widget label(String text) =>
+        Text(text, style: style, maxLines: 2, overflow: TextOverflow.ellipsis);
 
     Widget menu<T extends Enum>(
       T value,

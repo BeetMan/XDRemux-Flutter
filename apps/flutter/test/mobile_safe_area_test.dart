@@ -77,6 +77,57 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'five complete photo rows fit between the toolbar and the batch action',
+    (tester) async {
+      _setView(tester, const Size(390, 844), top: 34, bottom: 24);
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpAndSettle();
+      await _dropFiles(tester, [
+        for (var i = 0; i < 8; i++) '/nonexistent/photo-$i.heic',
+      ]);
+      final list = find.byKey(const PageStorageKey('photo-queue-list'));
+      final cards = find.byType(MobileQueueCard);
+      final visible = tester.getRect(list);
+      for (var i = 0; i < 5; i++) {
+        final row = tester.getRect(cards.at(i));
+        expect(visible.contains(row.topLeft), isTrue);
+        expect(row.bottom, lessThanOrEqualTo(visible.bottom));
+      }
+      await tester.drag(list, const Offset(0, -900));
+      await tester.pumpAndSettle();
+      expect(find.text('photo-7.heic').hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(cards.last).bottom,
+        lessThan(tester.getRect(find.byKey(const Key('batch-primary'))).top),
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final language in ['english', 'chinese']) {
+    testWidgets('320 wide library actions stay accessible at 2x in $language', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({'language': language});
+      _setView(tester, const Size(320, 720), top: 40, bottom: 24);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpAndSettle();
+      final importButton = find.byKey(const Key('library-import'));
+      await tester.ensureVisible(importButton);
+      expect(importButton.hitTestable(), findsOneWidget);
+      await _dropFiles(tester, ['/nonexistent/IMG_00000000000000000001.heic']);
+      for (final key in ['library-add', 'library-defaults', 'batch-primary']) {
+        expect(find.byKey(Key(key)).hitTestable(), findsOneWidget, reason: key);
+      }
+      expect(find.byType(MobileQueueCard).hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   for (final bottomInset in [0.0, 16.0, 24.0, 48.0]) {
     testWidgets('Home buttons retain inner spacing above $bottomInset inset', (
       tester,
@@ -306,6 +357,7 @@ void main() {
 void _setView(
   WidgetTester tester,
   Size logicalSize, {
+  double top = 0,
   double left = 0,
   double right = 0,
   double bottom = 0,
@@ -314,6 +366,7 @@ void _setView(
   tester.view.physicalSize = logicalSize * ratio;
   tester.view.devicePixelRatio = ratio;
   final padding = FakeViewPadding(
+    top: top * ratio,
     left: left * ratio,
     right: right * ratio,
     bottom: bottom * ratio,

@@ -6709,7 +6709,7 @@ class HomePageState extends State<HomePage>
     );
   }
 
-  static const _queueRowGap = 10.0;
+  static const _queueRowGap = 1.0;
 
   int? _cardIndex(Key key) {
     if (key is! ValueKey<String>) return null;
@@ -6772,6 +6772,12 @@ class HomePageState extends State<HomePage>
           itemIndex,
           narrow: true,
           builder: (context) => MobileQueueCard(
+            borderRadius: BorderRadius.vertical(
+              top: itemIndex == 0 ? const Radius.circular(22) : Radius.zero,
+              bottom: itemIndex == _queue.length - 1
+                  ? const Radius.circular(22)
+                  : Radius.zero,
+            ),
             cardKey: _photoCardKey(item.id),
             imageKey: _photoCardImageKey(item.id),
             outputTarget: _config.outputTarget,
@@ -8552,6 +8558,7 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
 /// populated motion-photo data rather than only an empty home page.
 class MobileQueueCard extends StatelessWidget {
   final OutputTarget outputTarget;
+  final BorderRadius borderRadius;
   final QueueItem item;
   final PhotoItemPlan? plan;
   final bool isSelected;
@@ -8569,6 +8576,7 @@ class MobileQueueCard extends StatelessWidget {
   const MobileQueueCard({
     super.key,
     this.outputTarget = OutputTarget.oppoHeic,
+    this.borderRadius = const BorderRadius.all(Radius.circular(22)),
     required this.item,
     this.plan,
     required this.isSelected,
@@ -8592,7 +8600,7 @@ class MobileQueueCard extends StatelessWidget {
       QueueItemStatus.skippedExisting ||
       QueueItemStatus.skippedPolicy ||
       QueueItemStatus.cancelled => theme.colorScheme.onSurfaceVariant,
-      QueueItemStatus.pending => Colors.orange.shade800,
+      QueueItemStatus.pending => theme.colorScheme.onSurfaceVariant,
     };
   }
 
@@ -8622,13 +8630,26 @@ class MobileQueueCard extends StatelessWidget {
     final canRetry =
         item.status == QueueItemStatus.failed ||
         item.status == QueueItemStatus.cancelled;
-    final outputDescription = plan == null
-        ? null
-        : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
-    final showOutputRow =
-        outputDescription == null ||
-        item.hasAppleLivePair ||
-        item.motionPhoto != null;
+    final useSelector =
+        (item.hasAppleLivePair || item.motionPhoto != null) &&
+        (item.status == QueueItemStatus.pending ||
+            item.status == QueueItemStatus.failed);
+    final output = plan == null || useSelector
+        ? QueueOutputRow(
+            item: item,
+            target: outputTarget,
+            plan: plan,
+            onMotionModeChanged: onMotionModeChanged,
+            onAppleLiveModeChanged: onAppleLiveModeChanged,
+          )
+        : PhotoOutputSummary(
+            description: describePhotoOutput(
+              item,
+              plan!,
+              actualResult: item.isSuccessful,
+            ),
+            compact: true,
+          );
 
     final flight = PhotoDetailsFlightScope.maybeOf(context);
     final hideImage =
@@ -8638,7 +8659,9 @@ class MobileQueueCard extends StatelessWidget {
       key: cardKey,
       color: isSelected ? theme.colorScheme.secondaryContainer : null,
       clipBehavior: Clip.antiAlias,
-      shape: SmoothRoundedBorder.card(
+      margin: EdgeInsets.zero,
+      shape: RoundedSuperellipseBorder(
+        borderRadius: borderRadius,
         side: isSelected
             ? BorderSide(color: ColorOsTokens.of(theme).accent, width: 1.5)
             : BorderSide.none,
@@ -8650,12 +8673,12 @@ class MobileQueueCard extends StatelessWidget {
             ?.highlight,
         onHover: context.findAncestorStateOfType<QueueCardMotionState>()?.hover,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 2, 10),
           child: Row(
             children: [
               SizedBox(
-                width: 76,
-                height: 76,
+                width: 64,
+                height: 64,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: Opacity(
@@ -8677,62 +8700,56 @@ class MobileQueueCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            item.fileName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          _MobileStatusPill(
-                            label: item.status.displayName,
-                            color: statusColor,
-                          ),
-                        ],
+                      Text(
+                        item.fileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                      const SizedBox(height: 5),
-                      QueueSourceLabels(item: item),
-                      if (outputDescription != null) ...[
-                        const SizedBox(height: 5),
-                        Row(
+                      const SizedBox(height: 2),
+                      Text.rich(
+                        TextSpan(
                           children: [
-                            Expanded(
-                              child: PhotoOutputSummary(
-                                description: outputDescription,
-                                compact: true,
-                                showStatusIcon: !showOutputRow,
-                              ),
+                            TextSpan(
+                              text: item.status.displayName,
+                              style: TextStyle(color: statusColor),
                             ),
-                            PhotoSettingsFade(
-                              child: item.hasCustomPhotoSettings
-                                  ? Padding(
-                                      padding: const EdgeInsets.only(left: 6),
-                                      child: _MobileStatusPill(
-                                        label: t('自定义', 'Custom'),
-                                        color: theme.colorScheme.primary,
-                                      ),
-                                    )
-                                  : null,
+                            TextSpan(
+                              text: ' · ${QueueSourceLabels.summary(item)}',
                             ),
                           ],
                         ),
-                      ],
-                      if (showOutputRow) ...[
-                        const SizedBox(height: 5),
-                        QueueOutputRow(
-                          item: item,
-                          target: outputTarget,
-                          plan: plan,
-                          onMotionModeChanged: onMotionModeChanged,
-                          onAppleLiveModeChanged: onAppleLiveModeChanged,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
                         ),
-                      ],
+                        maxLines:
+                            MediaQuery.textScalerOf(context).scale(12) > 16
+                            ? 2
+                            : 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Expanded(child: output),
+                          PhotoSettingsFade(
+                            child: item.hasCustomPhotoSettings
+                                ? Padding(
+                                    padding: const EdgeInsets.only(left: 6),
+                                    child: Text(
+                                      t('自定义', 'Custom'),
+                                      style: theme.textTheme.labelSmall
+                                          ?.copyWith(
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                    ),
+                                  )
+                                : null,
+                          ),
+                        ],
+                      ),
                       if (item.appleLivePairError != null &&
                           !item.hasAppleLivePair)
                         Padding(
@@ -8762,21 +8779,17 @@ class MobileQueueCard extends StatelessWidget {
                           ),
                         ),
                       ],
-                      // Per-file progress bar for the running item. Constrained to
-                      // the column width so it never overflows the card.
                       if (item.status == QueueItemStatus.running) ...[
                         const SizedBox(height: 7),
-                        LayoutBuilder(
-                          builder: (context, constraints) => ClipRRect(
-                            borderRadius: BorderRadius.circular(3),
-                            child: QueueProgressBar(
-                              itemId: item.id,
-                              startedAt: item.startedAt,
-                              progress: item.progress,
-                              backgroundColor:
-                                  theme.colorScheme.surfaceContainerHighest,
-                              color: theme.colorScheme.primary,
-                            ),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(3),
+                          child: QueueProgressBar(
+                            itemId: item.id,
+                            startedAt: item.startedAt,
+                            progress: item.progress,
+                            backgroundColor:
+                                theme.colorScheme.surfaceContainerHighest,
+                            color: theme.colorScheme.primary,
                           ),
                         ),
                       ],
@@ -8788,70 +8801,77 @@ class MobileQueueCard extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (onDetails != null)
-                    IconButton(
-                      tooltip: t('照片详情', 'Photo details'),
-                      icon: const Icon(Icons.info_outline),
-                      onPressed: onDetails,
+                    SizedBox.square(
+                      dimension: 40,
+                      child: IconButton(
+                        tooltip: t('照片详情', 'Photo details'),
+                        icon: const Icon(Icons.info_outline, size: 20),
+                        onPressed: onDetails,
+                      ),
                     ),
                   if (item.status != QueueItemStatus.running)
-                    PopupMenuButton<_MobileQueueAction>(
-                      tooltip: t('项目操作', 'Item actions'),
-                      icon: const Icon(Icons.more_vert),
-                      onSelected: (action) {
-                        switch (action) {
-                          case _MobileQueueAction.output:
-                            onOutputActions?.call();
-                          case _MobileQueueAction.sendOriginal:
-                            onSendOriginal?.call();
-                          case _MobileQueueAction.retry:
-                            onRetry();
-                          case _MobileQueueAction.remove:
-                            onRemove();
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        if (onSendOriginal != null)
-                          PopupMenuItem(
-                            value: _MobileQueueAction.sendOriginal,
-                            child: ListTile(
-                              leading: const Icon(Icons.send),
-                              title: Text(
-                                t('局域网发送原文件', 'Send original over LAN'),
+                    SizedBox.square(
+                      dimension: onDetails == null ? 48 : 40,
+                      child: PopupMenuButton<_MobileQueueAction>(
+                        tooltip: t('项目操作', 'Item actions'),
+                        icon: const Icon(Icons.more_vert),
+                        onSelected: (action) {
+                          switch (action) {
+                            case _MobileQueueAction.output:
+                              onOutputActions?.call();
+                            case _MobileQueueAction.sendOriginal:
+                              onSendOriginal?.call();
+                            case _MobileQueueAction.retry:
+                              onRetry();
+                            case _MobileQueueAction.remove:
+                              onRemove();
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          if (onSendOriginal != null)
+                            PopupMenuItem(
+                              value: _MobileQueueAction.sendOriginal,
+                              child: ListTile(
+                                leading: const Icon(Icons.send),
+                                title: Text(
+                                  t('局域网发送原文件', 'Send original over LAN'),
+                                ),
+                                contentPadding: EdgeInsets.zero,
                               ),
-                              contentPadding: EdgeInsets.zero,
                             ),
-                          ),
-                        if (canUseOutputResult(item) && onOutputActions != null)
-                          PopupMenuItem(
-                            value: _MobileQueueAction.output,
-                            child: ListTile(
-                              leading: const Icon(Icons.output_outlined),
-                              title: Text(t('成品操作', 'Output actions')),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                        if (canRetry || item.isSuccessful || item.redoPending)
-                          PopupMenuItem(
-                            value: _MobileQueueAction.retry,
-                            child: ListTile(
-                              leading: const Icon(Icons.refresh),
-                              title: Text(
-                                item.isSuccessful || item.redoPending
-                                    ? t('重新转换', 'Re-convert')
-                                    : t('重新尝试', 'Retry'),
+                          if (canUseOutputResult(item) &&
+                              onOutputActions != null)
+                            PopupMenuItem(
+                              value: _MobileQueueAction.output,
+                              child: ListTile(
+                                leading: const Icon(Icons.output_outlined),
+                                title: Text(t('成品操作', 'Output actions')),
+                                contentPadding: EdgeInsets.zero,
                               ),
+                            ),
+                          if (canRetry || item.isSuccessful || item.redoPending)
+                            PopupMenuItem(
+                              value: _MobileQueueAction.retry,
+                              child: ListTile(
+                                leading: const Icon(Icons.refresh),
+                                title: Text(
+                                  item.isSuccessful || item.redoPending
+                                      ? t('重新转换', 'Re-convert')
+                                      : t('重新尝试', 'Retry'),
+                                ),
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                          PopupMenuItem(
+                            value: _MobileQueueAction.remove,
+                            child: ListTile(
+                              leading: const Icon(Icons.delete_outline),
+                              title: Text(t('移出队列', 'Remove from queue')),
                               contentPadding: EdgeInsets.zero,
                             ),
                           ),
-                        PopupMenuItem(
-                          value: _MobileQueueAction.remove,
-                          child: ListTile(
-                            leading: const Icon(Icons.delete_outline),
-                            title: Text(t('移出队列', 'Remove from queue')),
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                 ],
               ),
@@ -8868,32 +8888,6 @@ enum _ImportSource { photos, files }
 enum _OutputAction { save, share, reveal, open, details, reconvert, sendOutput }
 
 enum _MobileQueueAction { output, sendOriginal, retry, remove }
-
-class _MobileStatusPill extends StatelessWidget {
-  final String label;
-  final Color color;
-
-  const _MobileStatusPill({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withAlpha(24),
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
-  }
-}
 
 class _PhotoCard extends StatelessWidget {
   final OutputTarget outputTarget;
