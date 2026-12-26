@@ -14,11 +14,13 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
     required this.card,
     required this.elevated,
     required this.labelPrimary,
+    required this.labelPrimaryVariant,
     required this.labelSecondary,
     required this.labelTertiary,
     required this.onPrimary,
     required this.primary,
     required this.primaryDisabled,
+    required this.controls,
     required this.pressOverlay,
     required this.buttonSubBg,
     required this.chipGroupBg,
@@ -34,11 +36,13 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
   final Color card;
   final Color elevated;
   final Color labelPrimary;
+  final Color labelPrimaryVariant;
   final Color labelSecondary;
   final Color labelTertiary;
   final Color onPrimary;
   final Color primary;
   final Color primaryDisabled;
+  final Color controls;
   final Color pressOverlay;
   final Color buttonSubBg;
   final Color chipGroupBg;
@@ -54,16 +58,18 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
     card: Color(0xFFFFFFFF),
     elevated: Color(0xFFFFFFFF),
     labelPrimary: Color(0xE6000000),
+    labelPrimaryVariant: Color(0xB8000000),
     labelSecondary: Color(0x8A000000),
     labelTertiary: Color(0x42000000),
     onPrimary: Color(0xFFFFFFFF),
     primary: Color(0xFF0080FF),
     primaryDisabled: Color(0x4D0080FF),
+    controls: Color(0x29000000),
     pressOverlay: Color(0x14000000),
     buttonSubBg: Color(0x12000000),
     chipGroupBg: Color(0xFFE5E6E8),
-    divider: Color(0x14000000),
-    error: Color(0xFFEA3447),
+    divider: Color(0x1F000000),
+    error: Color(0xFFDB382C),
     success: Color(0xFF00BD13),
     onImageScrim: Color(0x73000000),
   );
@@ -75,15 +81,17 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
     card: Color(0xFF1A1A1A),
     elevated: Color(0xFF1E1E1E),
     labelPrimary: Color(0xE6FFFFFF),
+    labelPrimaryVariant: Color(0xB8FFFFFF),
     labelSecondary: Color(0x8AFFFFFF),
-    labelTertiary: Color(0x66FFFFFF),
+    labelTertiary: Color(0x4DFFFFFF),
     onPrimary: Color(0xFFFFFFFF),
     primary: Color(0xFF1A8CFF),
     primaryDisabled: Color(0x4D1A8CFF),
+    controls: Color(0x40FFFFFF),
     pressOverlay: Color(0x26FFFFFF),
     buttonSubBg: Color(0x24FFFFFF),
     chipGroupBg: Color(0x33202020),
-    divider: Color(0x1FFFFFFF),
+    divider: Color(0x33FFFFFF),
     error: Color(0xFFFF6C61),
     success: Color(0xFF24B232),
     onImageScrim: Color(0x99000000),
@@ -121,11 +129,13 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
     Color? card,
     Color? elevated,
     Color? labelPrimary,
+    Color? labelPrimaryVariant,
     Color? labelSecondary,
     Color? labelTertiary,
     Color? onPrimary,
     Color? primary,
     Color? primaryDisabled,
+    Color? controls,
     Color? pressOverlay,
     Color? buttonSubBg,
     Color? chipGroupBg,
@@ -141,11 +151,13 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
       card: card ?? this.card,
       elevated: elevated ?? this.elevated,
       labelPrimary: labelPrimary ?? this.labelPrimary,
+      labelPrimaryVariant: labelPrimaryVariant ?? this.labelPrimaryVariant,
       labelSecondary: labelSecondary ?? this.labelSecondary,
       labelTertiary: labelTertiary ?? this.labelTertiary,
       onPrimary: onPrimary ?? this.onPrimary,
       primary: primary ?? this.primary,
       primaryDisabled: primaryDisabled ?? this.primaryDisabled,
+      controls: controls ?? this.controls,
       pressOverlay: pressOverlay ?? this.pressOverlay,
       buttonSubBg: buttonSubBg ?? this.buttonSubBg,
       chipGroupBg: chipGroupBg ?? this.chipGroupBg,
@@ -161,17 +173,26 @@ class ColorOsTokens extends ThemeExtension<ColorOsTokens> {
     if (other is! ColorOsTokens) return this;
     return ColorOsTokens(
       isDark: t < 0.5 ? isDark : other.isDark,
-      backgroundWithCard:
-          Color.lerp(backgroundWithCard, other.backgroundWithCard, t)!,
+      backgroundWithCard: Color.lerp(
+        backgroundWithCard,
+        other.backgroundWithCard,
+        t,
+      )!,
       background: Color.lerp(background, other.background, t)!,
       card: Color.lerp(card, other.card, t)!,
       elevated: Color.lerp(elevated, other.elevated, t)!,
       labelPrimary: Color.lerp(labelPrimary, other.labelPrimary, t)!,
+      labelPrimaryVariant: Color.lerp(
+        labelPrimaryVariant,
+        other.labelPrimaryVariant,
+        t,
+      )!,
       labelSecondary: Color.lerp(labelSecondary, other.labelSecondary, t)!,
       labelTertiary: Color.lerp(labelTertiary, other.labelTertiary, t)!,
       onPrimary: Color.lerp(onPrimary, other.onPrimary, t)!,
       primary: Color.lerp(primary, other.primary, t)!,
       primaryDisabled: Color.lerp(primaryDisabled, other.primaryDisabled, t)!,
+      controls: Color.lerp(controls, other.controls, t)!,
       pressOverlay: Color.lerp(pressOverlay, other.pressOverlay, t)!,
       buttonSubBg: Color.lerp(buttonSubBg, other.buttonSubBg, t)!,
       chipGroupBg: Color.lerp(chipGroupBg, other.chipGroupBg, t)!,
@@ -306,10 +327,9 @@ class VisualBaselineTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context).clamp(
-      minScaleFactor: 1.0,
-      maxScaleFactor: 1.35,
-    );
+    final textScaler = MediaQuery.textScalerOf(
+      context,
+    ).clamp(minScaleFactor: 1.0, maxScaleFactor: 1.35);
 
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),

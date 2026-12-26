@@ -3,6 +3,22 @@
 参考项目：[`21Z121Z1/OPPO-RAW-MAX-Patch`](https://github.com/21Z121Z1/OPPO-RAW-MAX-Patch/releases/tag/v1.0)（应用名 **集团影像能力**，`com.imaging.capability` v1.0.0）
 对应原型：[`experiments/coloros_ui_demo/`](../../experiments/coloros_ui_demo/)
 
+## ColorOS 17 固件基准
+
+校准样本为 OPPO Find X8 Ultra 国行固件 `PKJ110_17.0.2.300(CN01)`（Android 17，API 37）。系统相册 `com.coloros.gallery3d` 17.31.12 的 `main_tab_layout` 使用 `BottomFloatingNavigationBar`，继承自 `COUIBottomFloatingAccessoryNavigationBar`。下表的尺寸与颜色同时对照了系统设置 `com.android.settings` 17.0.0 中的 COUI 资源。
+
+| 对象 | 固件依据 | 原型取值 |
+| --- | --- | --- |
+| 悬浮底栏 | `coui_bottom_floating_navigation_bar_*` | 侧键与胶囊高 56 dp，选中区域高 48 dp，容器高 88 dp。手机左右间距 16 dp，侧键与菜单至少相隔 12 dp |
+| 菜单 | `BaseBottomFloatingMenuView`、`COUIBottomFloatingToolbarItemView` | 每项最宽 70 dp，项间 8 dp，两端各 12 dp，两项共 172 dp。图标 24 dp，图文间隔 2 dp，标题 10 dp，触点光斑半径 40 dp |
+| 设置开关 | `COUISwitchStyle`、`bar_width`、`bar_height`、`outer_circle_width`、`circle_padding` | 轨道 44 × 24 dp，滑块直径 18 dp，内距 3 dp，行程 20 dp。关闭时使用 `coui_color_controls`，浅色 `#29000000`，深色 `#40FFFFFF` |
+| 点按动效 | `COUISwitchParams`、`COUISpringForce` | 响应时间 0.4 s，回弹参数 0.3，对应阻尼比 0.7。在行程的 133/383 处，滑块宽度达到静止时的 1.3 倍 |
+| 底栏玻璃 | `COUIMaterialBlurEffect.TYPE_FRAMEWORK_BOTTOM_BAR` | 浅色依次叠加 Color Dodge `#B3666666` 和 Luminosity `#99F5F5F5`。深色依次叠加 Overlay `#80666666` 和 Luminosity `#B3262626` |
+
+原型按可用宽度收窄菜单，宽屏将整组控件居中。横滑时只预选标签，在栏内松手才切换页面。开关可点整行或直接拖动，系统中断手势时保留原值。系统栏和挖孔按当前窗口的安全区布局。
+
+固件中的底栏模糊半径参数为 25。Flutter 使用 `ImageFilter.blur` 的 sigma 18，面板沿用底栏配色。滑动选中背景、轮廓光和投影由原型绘制。
+
 ---
 
 ## 1. 参考 App 架构拆解与取舍
@@ -73,8 +89,9 @@
 
 ### 平台覆盖
 
-- Flutter 3.50.3 和 Flutter OHOS 3.41.9-1.0.2 均通过静态分析及 29 项测试。覆盖系统栏明暗、挖孔横屏、平板旋转、桌面窗口缩放、键盘焦点、扫选与纵向滚动、进度暂停恢复和弹簧反向。
-- Android arm64 Release 在 API 36 模拟器验证了浅色和深色、手势导航、三键导航、横屏侧边导航及大字号。iOS 在 iPhone、iPad 模拟器验证布局和系统外观，另构建无签名设备包。macOS 构建 Release 应用。
+- Flutter 3.50.3 和 Flutter OHOS 3.41.9-1.0.2 均通过静态分析及 32 项测试。覆盖系统栏明暗、挖孔横屏、平板旋转、桌面窗口缩放、键盘焦点、扫选与纵向滚动、进度暂停恢复、弹簧反向、底栏布局与横滑、开关拖动和手势取消。
+- Android arm64 Release 在 API 36 和 37 模拟器验证了浅色和深色、手势导航、三键导航和横屏侧键。切换导航方式触发 Activity 重建时，接续原 Flutter 引擎和返回键处理状态。打开设置面板后切换，返回应先收起面板并保留当前标签和开关值。API 36 另验证了大字号。
+- iOS 在 iPhone、iPad 模拟器验证布局和系统外观，另构建无签名设备包。macOS 构建双架构 Release 应用。
 - HarmonyOS 使用 Profile HAP 在 Mate 90 Pro 和 Mate X7 模拟器验证系统栏样式和返回键，并在面板打开时切换内外屏。Windows 和 Linux 的原生 Release 构建由[独立桌面任务](../../.github/workflows/coloros-ui-demo.yml)执行。
 
 ### Android 帧耗时
@@ -90,7 +107,7 @@
 | 模拟导入 | 1 | 1.47 | 0.72 | 21.76 | 20.90 | 60 | 173 |
 | 模拟导入 | 2 | 2.57 | 1.00 | 25.34 | 14.31 | 56 | 172 |
 
-基线为 `06065085`。网格扫选两轮的 UI P95 都低于 0.9 ms。导入时间保持 2.8 秒，进度条从每 70 ms 跳一次改为随帧绘制。采样帧数包含启动和结束时的按钮动效。
+表中原版为 `06065085`，新版为 `ed33d517`。网格扫选两轮的 UI P95 都低于 0.9 ms。导入时间保持 2.8 秒，进度条随帧绘制。采样帧数包含启动和结束时的按钮动效。
 
 ### 验证边界
 

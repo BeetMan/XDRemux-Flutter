@@ -1,3 +1,5 @@
+import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 
 import '../material.dart';
@@ -232,7 +234,7 @@ class _ArrowPainter extends CustomPainter {
       oldDelegate.color != color || oldDelegate.isSpinner != isSpinner;
 }
 
-class ColorOsSwitch extends StatelessWidget {
+class ColorOsSwitch extends StatefulWidget {
   const ColorOsSwitch({
     super.key,
     required this.value,
@@ -245,47 +247,154 @@ class ColorOsSwitch extends StatelessWidget {
   final bool enabled;
 
   @override
+  State<ColorOsSwitch> createState() => _ColorOsSwitchState();
+}
+
+class _ColorOsSwitchState extends State<ColorOsSwitch>
+    with SingleTickerProviderStateMixin {
+  static const _track = Size(44, 24);
+  static final _toggle = SpringDescription.withDurationAndBounce(
+    duration: const Duration(milliseconds: 400),
+    bounce: 0.3,
+  );
+  late final _position = AnimationController.unbounded(
+    vsync: this,
+    value: widget.value ? 1 : 0,
+  );
+  bool _dragging = false;
+
+  @override
+  void didUpdateWidget(ColorOsSwitch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value ||
+        oldWidget.enabled != widget.enabled) {
+      _dragging = false;
+      _settle();
+    }
+  }
+
+  void _settle() {
+    final target = widget.value ? 1.0 : 0.0;
+    if (MediaQuery.disableAnimationsOf(context) || _position.value == target) {
+      _position.value = target;
+      return;
+    }
+    _position.animateWith(
+      SpringSimulation(
+        _toggle,
+        _position.value,
+        target,
+        _position.velocity,
+        snapToEnd: true,
+        tolerance: const Tolerance(distance: 0.002, velocity: 0.04),
+      ),
+    );
+  }
+
+  void _dragTo(Offset point) {
+    _dragging = true;
+    _position.value = (point.dx / _track.width).clamp(0.0, 1.0);
+  }
+
+  void _endDrag({required bool commit}) {
+    if (!_dragging) return;
+    _dragging = false;
+    final value = _position.value >= 0.5;
+    if (commit && value != widget.value) widget.onChanged(value);
+    // The parent owns the value. A rejected change slides back as well.
+    _settle();
+  }
+
+  @override
+  void dispose() {
+    _position.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final tokens = ColorOsTokens.of(context);
-    final trackColor = value
-        ? tokens.primary
-        : (tokens.isDark ? const Color(0x33FFFFFF) : const Color(0x24000000));
-
-    return GestureDetector(
-      onTap: enabled ? () => onChanged(!value) : null,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        width: 50,
-        height: 30,
-        padding: const EdgeInsets.all(2.5),
-        decoration: BoxDecoration(
-          color: enabled ? trackColor : trackColor.withValues(alpha: 0.45),
-          borderRadius: BorderRadius.circular(15),
-        ),
-        child: AnimatedAlign(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            width: 25,
-            height: 25,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.14),
-                  blurRadius: 4,
-                  offset: const Offset(0, 1.5),
-                ),
-              ],
+    return Semantics(
+      toggled: widget.value,
+      enabled: widget.enabled,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
+        onTap: widget.enabled ? () => widget.onChanged(!widget.value) : null,
+        onHorizontalDragStart: widget.enabled
+            ? (d) => _dragTo(d.localPosition)
+            : null,
+        onHorizontalDragUpdate: widget.enabled
+            ? (d) => _dragTo(d.localPosition)
+            : null,
+        onHorizontalDragEnd: widget.enabled
+            ? (_) => _endDrag(commit: true)
+            : null,
+        // An accepted drag can end on a system pointer cancellation.
+        child: Listener(
+          onPointerCancel: (_) => _endDrag(commit: false),
+          child: RepaintBoundary(
+            child: CustomPaint(
+              size: _track,
+              painter: _SwitchPainter(
+                _position,
+                tokens.controls,
+                widget.enabled ? tokens.primary : tokens.primaryDisabled,
+                widget.enabled,
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+class _SwitchPainter extends CustomPainter {
+  _SwitchPainter(this.position, this.off, this.on, this.enabled)
+    : super(repaint: position);
+
+  final Animation<double> position;
+  final Color off;
+  final Color on;
+  final bool enabled;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = position.value.clamp(0.0, 1.0);
+    final paint = Paint()..color = Color.lerp(off, on, t)!;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Offset.zero & size,
+        Radius.circular(size.height / 2),
+      ),
+      paint,
+    );
+
+    // COUISwitch reaches 1.3x thumb width at 133/383 of its travel.
+    const peak = 133 / 383;
+    final stretch = t < peak ? t / peak : (1 - t) / (1 - peak);
+    const inset = 3.0;
+    final diameter = size.height - 2 * inset;
+    final thumb = Rect.fromLTWH(
+      inset + (size.width - size.height) * position.value,
+      inset,
+      diameter * (1 + 0.3 * stretch),
+      diameter,
+    );
+    paint.color = enabled ? Colors.white : const Color(0x8AFFFFFF);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(thumb, Radius.circular(diameter / 2)),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SwitchPainter oldDelegate) =>
+      position != oldDelegate.position ||
+      off != oldDelegate.off ||
+      on != oldDelegate.on ||
+      enabled != oldDelegate.enabled;
 }
 
 class ColorOsSwitchRow extends StatelessWidget {
@@ -306,15 +415,17 @@ class ColorOsSwitchRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ColorOsSettingRow(
-      title: title,
-      subtitle: subtitle,
-      enabled: enabled,
-      onTap: enabled ? () => onChanged(!value) : null,
-      trailing: ColorOsSwitch(
-        value: value,
-        onChanged: onChanged,
+    return MergeSemantics(
+      child: ColorOsSettingRow(
+        title: title,
+        subtitle: subtitle,
         enabled: enabled,
+        onTap: enabled ? () => onChanged(!value) : null,
+        trailing: ColorOsSwitch(
+          value: value,
+          onChanged: onChanged,
+          enabled: enabled,
+        ),
       ),
     );
   }
@@ -448,7 +559,7 @@ class ColorOsIconCircle extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.tooltip,
-    this.size = 48.0,
+    this.size = 56.0,
     this.blurEnabled = true,
     this.iconColor,
     this.enableDragDeform = true,
@@ -480,7 +591,7 @@ class ColorOsIconCircle extends StatelessWidget {
           child: Center(
             child: Icon(
               icon,
-              size: 22,
+              size: size >= 56 ? 24 : 22,
               color: iconColor ?? tokens.labelPrimary,
             ),
           ),
@@ -514,7 +625,12 @@ class ColorOsFloatingBottomBar extends StatefulWidget {
 }
 
 class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
+  static const _tabs = <(IconData, String)>[
+    (Icons.auto_fix_high_rounded, '转换'),
+    (Icons.photo_library_rounded, '结果'),
+  ];
   final ValueNotifier<Offset?> _spotlight = ValueNotifier<Offset?>(null);
+  int? _preview;
 
   @override
   void dispose() {
@@ -522,17 +638,25 @@ class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
     super.dispose();
   }
 
+  void _previewAt(Offset position, Size size) {
+    final next = (Offset.zero & size).contains(position)
+        ? (position.dx / size.width * _tabs.length).floor()
+        : null;
+    if (next != _preview) setState(() => _preview = next);
+  }
+
+  void _endDrag({required bool commit}) {
+    final index = _preview;
+    if (index == null) return;
+    setState(() => _preview = null);
+    if (commit && index != widget.selectedIndex) widget.onSelect(index);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final tokens = ColorOsTokens.of(context);
-    const tabs = <(IconData, String)>[
-      (Icons.auto_fix_high_rounded, '转换'),
-      (Icons.photo_library_rounded, '结果'),
-    ];
-
     return BackdropGroup(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        padding: const EdgeInsets.all(16),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -545,63 +669,12 @@ class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
               ),
             ),
             const SizedBox(width: 12),
-            Expanded(
-              child: Listener(
-                onPointerDown: (e) => _spotlight.value = e.localPosition,
-                onPointerMove: (e) => _spotlight.value = e.localPosition,
-                onPointerUp: (_) => _spotlight.value = null,
-                onPointerCancel: (_) => _spotlight.value = null,
-                child: SizedBox(
-                  height: 58,
-                  child: FrostedSurface(
-                    radius: 29,
-                    isDark: tokens.isDark,
-                    child: CustomPaint(
-                      painter: _SpotlightPainter(
-                        _spotlight,
-                        tokens.primary.withValues(
-                          alpha: tokens.isDark ? 0.34 : 0.22,
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            FractionallySizedBox(
-                              alignment: Alignment.centerLeft,
-                              widthFactor: 1 / tabs.length,
-                              child: AnimatedSlide(
-                                duration: const Duration(milliseconds: 260),
-                                curve: Curves.easeOutCubic,
-                                offset: Offset(
-                                  widget.selectedIndex.toDouble(),
-                                  0,
-                                ),
-                                child: ClipPath(
-                                  clipper: const SmoothRoundedClipper(
-                                    radius: 25,
-                                  ),
-                                  child: ColoredBox(
-                                    color: tokens.isDark
-                                        ? const Color(0x28FFFFFF)
-                                        : const Color(0x16000000),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Row(
-                              children: [
-                                for (var i = 0; i < tabs.length; i++)
-                                  Expanded(child: _tab(tokens, i, tabs[i])),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+            Flexible(
+              child: SizedBox(
+                // Two items up to 70 dp, an 8 dp gap and 12 dp side padding.
+                width: 172,
+                height: 56,
+                child: LayoutBuilder(builder: _buildMenu),
               ),
             ),
             const SizedBox(width: 12),
@@ -612,26 +685,92 @@ class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
     );
   }
 
-  Widget _tab(ColorOsTokens tokens, int index, (IconData, String) tab) {
-    final selected = widget.selectedIndex == index;
-    final color = selected ? tokens.primary : tokens.labelSecondary;
+  Widget _buildMenu(BuildContext context, BoxConstraints constraints) {
+    final tokens = ColorOsTokens.of(context);
+    final size = constraints.biggest;
+    final active = _preview ?? widget.selectedIndex;
+    // The selection mask extends 8 dp beyond the item on each side.
+    final step = (size.width - 16) / _tabs.length;
+    final maskWidth = step + 8;
+    return Listener(
+      onPointerDown: (e) => _spotlight.value = e.localPosition,
+      onPointerMove: (e) => _spotlight.value = e.localPosition,
+      onPointerUp: (_) => _spotlight.value = null,
+      onPointerCancel: (_) {
+        _spotlight.value = null;
+        _endDrag(commit: false);
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onHorizontalDragStart: (d) => _previewAt(d.localPosition, size),
+        onHorizontalDragUpdate: (d) => _previewAt(d.localPosition, size),
+        onHorizontalDragEnd: (_) => _endDrag(commit: true),
+        child: FrostedSurface(
+          radius: 28,
+          isDark: tokens.isDark,
+          child: CustomPaint(
+            painter: _SpotlightPainter(_spotlight),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  top: 4,
+                  bottom: 4,
+                  left: 4,
+                  width: maskWidth,
+                  child: AnimatedSlide(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    offset: Offset(active * step / maskWidth, 0),
+                    child: ClipPath(
+                      clipper: const SmoothRoundedClipper(radius: 24),
+                      child: ColoredBox(color: tokens.pressOverlay),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < _tabs.length; i++)
+                        Expanded(child: _tab(tokens, i, active == i)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tab(ColorOsTokens tokens, int index, bool active) {
+    final tab = _tabs[index];
+    final color = active ? tokens.labelPrimary : tokens.labelPrimaryVariant;
     return ColorOsAction(
-      selected: selected,
-      radius: 25,
+      selected: widget.selectedIndex == index,
+      radius: 24,
       onTap: () => widget.onSelect(index),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(tab.$1, size: 20, color: color),
-          const SizedBox(height: 1),
+          const SizedBox(height: 4),
+          Icon(tab.$1, size: 24, color: color),
+          const SizedBox(height: 2),
           Flexible(
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
                 tab.$2,
                 style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  fontSize: 10,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                   color: color,
                 ),
               ),
@@ -644,23 +783,23 @@ class _ColorOsFloatingBottomBarState extends State<ColorOsFloatingBottomBar> {
 }
 
 class _SpotlightPainter extends CustomPainter {
-  _SpotlightPainter(this.position, this.color) : super(repaint: position);
+  _SpotlightPainter(this.position) : super(repaint: position);
 
   final ValueNotifier<Offset?> position;
-  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = position.value;
     if (center == null) return;
+    const radius = 40.0;
     final paint = Paint()
-      ..shader = RadialGradient(
-        colors: [color, color.withValues(alpha: 0.0)],
-      ).createShader(Rect.fromCircle(center: center, radius: 64));
-    canvas.drawCircle(center, 64, paint);
+      ..shader = const RadialGradient(
+        colors: [Color(0x26FFFFFF), Color(0x00FFFFFF)],
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
+    canvas.drawCircle(center, radius, paint);
   }
 
   @override
-  bool shouldRepaint(covariant _SpotlightPainter oldDelegate) =>
-      oldDelegate.position != position || oldDelegate.color != color;
+  bool shouldRepaint(_SpotlightPainter oldDelegate) =>
+      oldDelegate.position != position;
 }

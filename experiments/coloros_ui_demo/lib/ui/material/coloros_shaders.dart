@@ -38,9 +38,9 @@ class ColorOsGlassSpec {
     switch (preset) {
       case ColorOsGlassPreset.floatingBar:
       case ColorOsGlassPreset.floatingPanel:
+        // ColorOS 17.0.2.300 TYPE_FRAMEWORK_BOTTOM_BAR. The first
+        // blend is followed by a luminosity layer in both themes.
         if (isDark) {
-          // Measured ColorOS 17 TYPE_FRAMEWORK_BOTTOM_BAR recipe:
-          // c1 = 0x80666666 OVERLAY, c2 = 0xB3262626 LUMINOSITY (renders RGB ~27 on OLED black).
           return const ColorOsGlassSpec(
             mixColor: Color(0xB3262626),
             blendColor: Color(0x80666666),
@@ -56,8 +56,8 @@ class ColorOsGlassSpec {
           );
         }
         return const ColorOsGlassSpec(
-          mixColor: Color(0x8CECEDF0),
-          blendColor: Color(0x7A5E6066),
+          mixColor: Color(0x99F5F5F5),
+          blendColor: Color(0xB3666666),
           useColorDodge: true,
           useLuminosity: true,
           nativeOrder: true,

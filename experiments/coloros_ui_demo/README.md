@@ -40,6 +40,8 @@ The unsigned HAP is at `ohos/entry/build/default/outputs/default/entry-default-u
 
 ## Try it
 
+- Press a tab and slide across the floating bar to preview the other tab. Release inside to switch pages or slide out to cancel.
+- Tap a settings row or drag its switch. Scroll vertically from the switch to move the list without changing the setting.
 - Tap a tile to toggle it, sweep horizontally to add several, or scroll vertically through the page. The queue summary updates as the selection changes.
 - Open settings, tap outside to close, then tap the shrinking surface to reverse the transition. The same gesture works on a result card and the queue confirmation.
 - Tap **+** to run a 2.8 s import. Pause and resume from either tab. The results view pairs a tabular percentage with a continuous progress bar.
@@ -48,6 +50,8 @@ The unsigned HAP is at `ohos/entry/build/default/outputs/default/entry-default-u
 
 ## Rendering and motion
 
+- The [firmware reference](../../docs/research/coloros17-flutter-ui-20261226.md#coloros-17-固件基准) records the Find X8 Ultra system gallery and Settings values. The 56 dp floating controls use a two-item menu up to 172 dp wide. The 44 × 24 dp switch paints its spring-driven thumb independently of the row.
+- On Android, switch between gesture and three-button navigation with the settings panel open. After the activity is recreated, Back closes the panel and leaves the selected tab and switches intact.
 - The app draws behind the system bars. Safe insets position the controls, panel bounds and scroll endpoints. Wide landscape layouts split the grid and settings into two columns.
 - The floating toolbar groups its three backdrop filters. The header buttons use a tint over the edge gradient. The glass shader samples the output of a blur. Backends without shader filters use the same blur with a tint. The rim and shadow use their own fragment programs with Canvas fallbacks.
 - The six-axis analytic spring preserves velocity when a panel reverses. Grid transforms and shadows repaint with the Duffing simulation. A steady hold stops the ticker until the pointer moves or lifts.

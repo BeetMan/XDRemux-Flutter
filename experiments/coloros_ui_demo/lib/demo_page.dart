@@ -436,7 +436,11 @@ class _ColorOsDemoPageState extends State<ColorOsDemoPage>
                       ),
                       child: Center(
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 366),
+                          constraints: BoxConstraints(
+                            maxWidth: _safeArea.width < 600
+                                ? _safeArea.width
+                                : 340,
+                          ),
                           child: ColorOsFloatingBottomBar(
                             selectedIndex: _selectedTab,
                             settingsKey: _settingsBtnKey,

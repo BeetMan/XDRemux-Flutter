@@ -33,6 +33,119 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets(
+    'floating controls fit the safe width and share the same baseline',
+    (tester) async {
+      viewport(tester, const Size(390, 844), const FakeViewPadding(bottom: 34));
+      await tester.pumpWidget(const ColorOsDemoApp());
+      final surfaces = find.descendant(
+        of: find.byType(ColorOsFloatingBottomBar),
+        matching: find.byType(FrostedSurface),
+      );
+      expect(surfaces, findsNWidgets(3));
+      expect(
+        tester.getRect(surfaces.first),
+        const Rect.fromLTWH(16, 738, 56, 56),
+      );
+      expect(
+        tester.getRect(surfaces.at(1)),
+        const Rect.fromLTWH(109, 738, 172, 56),
+      );
+      expect(
+        tester.getRect(surfaces.last),
+        const Rect.fromLTWH(318, 738, 56, 56),
+      );
+      expect(tester.getSize(find.byType(AnimatedSlide)), const Size(86, 48));
+
+      viewport(tester, const Size(320, 568), const FakeViewPadding(bottom: 48));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(surfaces.at(1)),
+        const Rect.fromLTWH(84, 448, 152, 56),
+      );
+      expect(
+        tester.getRect(surfaces.last).left -
+            tester.getRect(surfaces.at(1)).right,
+        12,
+      );
+    },
+  );
+
+  testWidgets(
+    'slide previews a tab and commits once on release inside the bar',
+    (tester) async {
+      viewport(tester, const Size(390, 844));
+      await tester.pumpWidget(const ColorOsDemoApp(initialDark: false));
+      final start = tester.getCenter(find.byIcon(Icons.auto_fix_high_rounded));
+      final end = tester.getCenter(find.byIcon(Icons.photo_library_rounded));
+      final indicator = find.descendant(
+        of: find.byType(AnimatedSlide),
+        matching: find.byType(ClipPath),
+      );
+      final original = tester.getCenter(indicator);
+      Future<TestGesture> slide() async {
+        final drag = await tester.startGesture(start);
+        await drag.moveTo(end);
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(indicator).dx, closeTo(end.dx, 0.01));
+        expect(find.byType(DuffingGrid), findsOneWidget);
+        return drag;
+      }
+
+      final interrupted = await slide();
+      await interrupted.cancel();
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(indicator), original);
+      final outside = await slide();
+      await outside.moveBy(const Offset(0, -80));
+      await outside.up();
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(indicator), original);
+      final commit = await slide();
+      await commit.up();
+      await tester.pumpAndSettle();
+      expect(find.byType(DuffingGrid), findsNothing);
+      expect(find.text('IMG_2401.dng'), findsOneWidget);
+    },
+  );
+
+  testWidgets('switch merges row semantics and handles tap, drag and cancel', (
+    tester,
+  ) async {
+    viewport(tester, const Size(390, 844));
+    await tester.pumpWidget(const ColorOsDemoApp());
+    final knob = find.byType(ColorOsSwitch).first;
+    final label = find.text('无损 JPEG XL DNG');
+    await Scrollable.ensureVisible(tester.element(knob), alignment: 0.5);
+    await tester.pumpAndSettle();
+    bool value() => tester.widget<ColorOsSwitch>(knob).value;
+    expect(tester.getSize(knob), const Size(44, 24));
+    expect(
+      tester.getSemantics(label),
+      isSemantics(isToggled: true, hasTapAction: true),
+    );
+    await tester.tap(label);
+    await tester.pump();
+    expect(value(), isFalse);
+    await tester.pump(const Duration(milliseconds: 70));
+    await tap(tester, knob);
+    expect(value(), isTrue);
+    final cancel = await tester.startGesture(tester.getCenter(knob));
+    await cancel.moveBy(const Offset(-35, 0));
+    await cancel.cancel();
+    await tester.pumpAndSettle();
+    expect(value(), isTrue);
+    await tester.drag(knob, const Offset(-36, 0));
+    await tester.pumpAndSettle();
+    expect(value(), isFalse);
+    expect(tester.getSemantics(label), isSemantics(isToggled: false));
+    final y = tester.getCenter(knob).dy;
+    await tester.drag(knob, const Offset(0, 64));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(knob).dy, greaterThan(y));
+    expect(value(), isFalse);
+  });
+
   testWidgets('edge-to-edge list and readable system icons in both themes', (
     tester,
   ) async {
