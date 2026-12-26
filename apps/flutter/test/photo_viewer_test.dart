@@ -117,6 +117,40 @@ void main() {
   }
 
   testWidgets(
+    'a transparent menu keeps the detail frame until the viewer covers it',
+    (tester) async {
+      await open(tester, viewer: false);
+      final detail = find.descendant(
+        of: find.byType(PhotoPreviewCard, skipOffstage: false),
+        matching: find.byType(PreviewPixels, skipOffstage: false),
+        skipOffstage: false,
+      );
+      PreviewFrame? frame() => tester.widget<PreviewPixels>(detail).frame;
+      final original = frame();
+      expect(original?.isHdr, isTrue);
+      final menu = showGeneralDialog<void>(
+        context: tester.element(tapped),
+        barrierColor: Colors.transparent,
+        pageBuilder: (_, animation, secondary) =>
+            const Center(child: SizedBox.square(dimension: 100)),
+      );
+      await tester.pumpAndSettle();
+      expect(frame(), same(original));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await menu;
+      expect(frame(), same(original));
+      await tester.tap(tapped);
+      await tester.pumpAndSettle();
+      expect(frame(), isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(frame(), same(original));
+      expect(reads, hasLength(1));
+    },
+  );
+
+  testWidgets(
     'hold on card compares the actual base without opening, cancel restores HDR',
     (tester) async {
       await open(tester, viewer: false);

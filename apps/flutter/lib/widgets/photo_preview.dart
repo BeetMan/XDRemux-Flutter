@@ -319,7 +319,9 @@ class PhotoPreviewCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visible = !hide && ModalRoute.isCurrentOf(context) != false;
+    // The overlay silences entries behind opaque routes. A translucent
+    // options menu still shows this photo and needs its native HDR view.
+    final visible = !hide && TickerMode.valuesOf(context).enabled;
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) => LayoutBuilder(
