@@ -48,6 +48,7 @@ import 'platform_x.dart';
 import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
+import 'ui/primitives/coloros_confirm_dialog.dart';
 import 'ui/primitives/coloros_group_card.dart';
 import 'ui/primitives/smooth_rounded_border.dart';
 import 'ui/theme/coloros_text.dart';
@@ -8624,25 +8625,17 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
   Future<void> _clearOutput() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.warning_amber),
-        title: Text(t('清除输出目录？', 'Clear output directory?')),
+      builder: (_) => ColorOsConfirmDialog(
+        title: t('清除输出目录？', 'Clear output directory?'),
         content: Text(
           t(
             '输出目录中的已转换文件将被删除，此操作不可撤销。',
             'Converted files in the output directory will be deleted; this cannot be undone.',
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(t('取消', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(t('确认清除', 'Confirm clear')),
-          ),
-        ],
+        destructive: true,
+        cancelLabel: t('取消', 'Cancel'),
+        confirmLabel: t('确认清除', 'Confirm clear'),
       ),
     );
     if (confirmed != true) return;
@@ -9452,11 +9445,11 @@ class _ResumeCheckpointDialog extends StatelessWidget {
     final timeStr =
         '${startedAt.month}/${startedAt.day} ${startedAt.hour.toString().padLeft(2, '0')}:${startedAt.minute.toString().padLeft(2, '0')}';
 
-    return AlertDialog(
-      title: Text(t('发现未完成的转换任务', 'Unfinished conversion found')),
+    return ColorOsConfirmDialog(
+      title: t('发现未完成的转换任务', 'Unfinished conversion found'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             t(
@@ -9466,17 +9459,24 @@ class _ResumeCheckpointDialog extends StatelessWidget {
             style: theme.textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
-          Row(
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              _cpStat(t('已完成', 'Completed'), completed, Colors.green),
-              const SizedBox(width: 12),
+              _cpStat(
+                t('已完成', 'Completed'),
+                completed,
+                ColorOsTokens.of(theme).success,
+              ),
               _cpStat(
                 t('失败', 'Failed'),
                 failed,
-                failed > 0 ? Colors.red : Colors.grey,
+                failed > 0
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.onSurfaceVariant,
               ),
-              const SizedBox(width: 12),
-              _cpStat(t('待处理', 'Pending'), pending, Colors.orange),
+              _cpStat(t('待处理', 'Pending'), pending, theme.colorScheme.primary),
             ],
           ),
           const SizedBox(height: 12),
@@ -9491,17 +9491,9 @@ class _ResumeCheckpointDialog extends StatelessWidget {
           ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: Text(t('放弃', 'Discard')),
-        ),
-        FilledButton.icon(
-          icon: const Icon(Icons.play_arrow, size: 18),
-          label: Text(t('恢复', 'Resume')),
-          onPressed: () => Navigator.of(context).pop(true),
-        ),
-      ],
+      cancelLabel: t('放弃', 'Discard'),
+      confirmLabel: t('恢复', 'Resume'),
+      confirmIcon: Icons.play_arrow,
     );
   }
 
