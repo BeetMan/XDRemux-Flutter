@@ -98,9 +98,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(conversions, 0);
     await tester.tap(find.byIcon(Icons.add));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(
+      tester
+          .widgetList<BackdropFilter>(filters)
+          .any((filter) => filter.enabled),
+      isFalse,
+    );
     await tester.pumpAndSettle();
     final menu = find.ancestor(of: find.text('从相册选择'), matching: filters);
     expect(tester.renderObject<RenderBackdropFilter>(menu).backdropKey, isNull);
+    expect(
+      tester
+          .widgetList<BackdropFilter>(filters)
+          .where((filter) => filter.enabled),
+      hasLength(1),
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(choices, [null]);
@@ -112,6 +126,39 @@ void main() {
     await tester.tap(find.text('转换'));
     await tester.pumpAndSettle();
     expect(conversions, 1);
+  });
+
+  testWidgets('vertical scroll suspends glass and keeps the same button', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          extendBody: true,
+          body: ListView(children: const [SizedBox(height: 2000)]),
+          bottomNavigationBar: ColorOsFloatingBottomBar(
+            action: ColorOsButton(label: '全部转换', onPressed: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final action = find.byType(ColorOsButton);
+    final state = tester.state(action);
+    bool live() =>
+        tester.widget<BackdropFilter>(find.byType(BackdropFilter)).enabled;
+    expect(live(), isTrue);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.byType(ListView)),
+    );
+    await finger.moveBy(const Offset(0, -200));
+    await tester.pump();
+    expect(live(), isFalse);
+    expect(tester.state(action), same(state));
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(live(), isTrue);
+    expect(tester.state(action), same(state));
   });
 
   testWidgets(

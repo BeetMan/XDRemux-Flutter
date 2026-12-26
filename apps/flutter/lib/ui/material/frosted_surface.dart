@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import 'coloros_shaders.dart';
+import 'glass_clipper.dart';
 
 /// Analytical SDF top-lit downward Gaussian drop shadow (light mode: subtle
 /// dark shadow 6.2%; dark OLED mode: tight white caustic glow 8.2%).
@@ -74,14 +75,13 @@ class _SdfShadowPainter extends CustomPainter {
 
     // Fallback when shader program isn't loaded (e.g. unit tests).
     final fallbackRect = (Offset.zero & size).shift(Offset(0, offsetY));
-    final outline = RSuperellipse.fromRectAndRadius(
-      fallbackRect,
-      Radius.circular(radius),
-    );
+    final outline = GlassClipper(
+      radius,
+    ).getClip(size).shift(fallbackRect.topLeft);
     final paint = Paint()
       ..color = shadowColor.withValues(alpha: alpha)
       ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma);
-    canvas.drawRSuperellipse(outline, paint);
+    canvas.drawPath(outline, paint);
   }
 
   @override
@@ -155,10 +155,9 @@ class _BevelRimPainter extends CustomPainter {
     // Fallback vertical gradient stroke.
     final inset = width * 0.5;
     final rect = (Offset.zero & size).deflate(inset);
-    final outline = RSuperellipse.fromRectAndRadius(
-      rect,
-      Radius.circular(math.max(0.0, radius - inset)),
-    );
+    final outline = GlassClipper(
+      math.max(0.0, radius - inset),
+    ).getClip(rect.size).shift(rect.topLeft);
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = width
@@ -168,7 +167,7 @@ class _BevelRimPainter extends CustomPainter {
         colors: [topColor, midColor, botColor],
         stops: const [0.0, 0.5, 1.0],
       ).createShader(rect);
-    canvas.drawRSuperellipse(outline, paint);
+    canvas.drawPath(outline, paint);
   }
 
   @override
@@ -205,6 +204,41 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
   ui.FragmentShader? _glass;
   ui.ImageFilter? _filter;
   ColorOsGlassSpec? _spec;
+  ScrollNotificationObserverState? _scrollObserver;
+  Animation<double>? _transition;
+  bool _scrolling = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final observer = widget.preset == ColorOsGlassPreset.floatingBar
+        ? ScrollNotificationObserver.maybeOf(context)
+        : null;
+    if (observer != _scrollObserver) {
+      _scrollObserver?.removeListener(_onScroll);
+      _scrollObserver = observer;
+      _scrollObserver?.addListener(_onScroll);
+      _scrolling = false;
+    }
+    final transition = ModalRoute.of(context)?.animation;
+    if (transition != _transition) {
+      _transition?.removeStatusListener(_onTransition);
+      _transition = transition;
+      _transition?.addStatusListener(_onTransition);
+    }
+  }
+
+  // Repaint at the boundaries of a scroll or route transition. The moving
+  // list and sheet must not request a new backdrop sample on every frame.
+  void _onScroll(ScrollNotification event) {
+    if (event.depth != 0 || event.metrics.axis != Axis.vertical) return;
+    if (event is ScrollStartNotification || event is ScrollEndNotification) {
+      final moving = event is ScrollStartNotification;
+      if (_scrolling != moving) setState(() => _scrolling = moving);
+    }
+  }
+
+  void _onTransition(AnimationStatus status) => setState(() {});
 
   void _prepare(ColorOsGlassSpec spec, bool solid) {
     if (identical(spec, _spec) && solid == (_filter == null)) return;
@@ -229,6 +263,8 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
 
   @override
   void dispose() {
+    _scrollObserver?.removeListener(_onScroll);
+    _transition?.removeStatusListener(_onTransition);
     _glass?.dispose();
     _shadow?.dispose();
     _rim?.dispose();
@@ -244,43 +280,55 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
         MediaQuery.highContrastOf(context) ||
         MediaQuery.disableAnimationsOf(context);
     _prepare(spec, solid);
-    final radius = BorderRadius.circular(widget.radius);
+    final clip = GlassClipper(widget.radius);
     if (solid) {
-      return ClipRSuperellipse(
-        borderRadius: radius,
+      return ClipPath(
+        clipper: clip,
         child: ColoredBox(color: spec.fallbackSurface, child: widget.child),
       );
     }
 
-    Widget body = widget.child;
-    if (_glass == null) {
+    final live =
+        !_scrolling &&
+        (ModalRoute.isCurrentOf(context) ?? true) &&
+        (_transition?.isCompleted ?? true);
+    var tint = live ? Colors.transparent : spec.fallbackSurface;
+    if (live && _glass == null) {
       // Skia can blur even when fragment programs cannot be used as filters.
-      final tint = Color.alphaBlend(
+      tint = Color.alphaBlend(
         spec.mixColor.withValues(alpha: spec.mixColor.a * 0.55),
         spec.blendColor.withValues(alpha: spec.blendColor.a * 0.25),
       );
-      body = ColoredBox(color: tint, child: body);
     }
+    final body = ColoredBox(color: tint, child: widget.child);
     return CustomPaint(
-      painter: _SdfShadowPainter(
-        shader: _shadow,
-        radius: widget.radius,
-        isDark: dark,
-        dpr: dpr,
-      ),
-      foregroundPainter: _BevelRimPainter(
-        shader: _rim,
-        radius: widget.radius,
-        topColor: spec.rimTopColor,
-        midColor: spec.rimMidColor,
-        botColor: spec.rimBotColor,
-        dpr: dpr,
-      ),
-      child: ClipRSuperellipse(
-        borderRadius: radius,
+      painter: !live
+          ? null
+          : _SdfShadowPainter(
+              shader: _shadow,
+              radius: widget.radius,
+              isDark: dark,
+              dpr: dpr,
+            ),
+      foregroundPainter: !live
+          ? null
+          : _BevelRimPainter(
+              shader: _rim,
+              radius: widget.radius,
+              topColor: spec.rimTopColor,
+              midColor: spec.rimMidColor,
+              botColor: spec.rimBotColor,
+              dpr: dpr,
+            ),
+      child: ClipPath(
+        clipper: clip,
         child: widget.preset == ColorOsGlassPreset.floatingBar
-            ? BackdropFilter.grouped(filter: _filter!, child: body)
-            : BackdropFilter(filter: _filter!, child: body),
+            ? BackdropFilter.grouped(
+                enabled: live,
+                filter: _filter!,
+                child: body,
+              )
+            : BackdropFilter(enabled: live, filter: _filter!, child: body),
       ),
     );
   }
