@@ -620,10 +620,23 @@ void main() {
           () => File(c.outputPath).readAsBytes(),
         );
         final checkpointFile = File('${temp.path}/xdremux_checkpoint.jsonl');
-        for (var i = 0; i < 50 && !checkpointFile.existsSync(); i++) {
+        // The file may still describe the start of the round. Restart after
+        // the scheduler's final save, including the single published result.
+        var saved = false;
+        CheckpointService.pendingWritesForTesting.then((_) => saved = true);
+        for (var i = 0; i < 100 && !saved; i++) {
           await pumpReal(tester);
         }
-        expect(checkpointFile.existsSync(), isTrue);
+        expect(saved, isTrue, reason: 'checkpoint writes still pending');
+        final persisted = Checkpoint.fromJsonl(
+          checkpointFile.readAsStringSync(),
+        );
+        expect(
+          persisted?.items
+              .singleWhere((i) => i.inputPath == c.inputPath)
+              .status,
+          CheckpointItemStatus.converted,
+        );
 
         // Restart the app in-place. The queue-shaped checkpoint must restore
         // unselected A/B while retaining C as a completed Google single file.
