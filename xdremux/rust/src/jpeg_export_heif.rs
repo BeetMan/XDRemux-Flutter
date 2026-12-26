@@ -303,10 +303,11 @@ fn orient_component(
 }
 
 fn validate_companion_geometry(
-    primary: &ComponentImage,
+    width: u32,
+    height: u32,
     gain: &ComponentImage,
 ) -> Result<(), String> {
-    let primary_aspect = f64::from(primary.width) / f64::from(primary.height);
+    let primary_aspect = f64::from(width) / f64::from(height);
     let gain_aspect = f64::from(gain.width) / f64::from(gain.height);
     let relative_delta = (primary_aspect / gain_aspect - 1.0).abs();
     if relative_delta > 0.02 {
@@ -314,11 +315,75 @@ fn validate_companion_geometry(
             "geometry",
             format!(
                 "primary is {}x{} but gain map is {}x{} after orientation (aspect mismatch)",
-                primary.width, primary.height, gain.width, gain.height
+                width, height, gain.width, gain.height
             ),
         ));
     }
     Ok(())
+}
+
+// The native preview and JPEG export share the exact same gain plane,
+// including OPPO mask reconstruction and the container/EXIF transform.
+fn oriented_gain(
+    data: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+) -> Result<(GainSource, ExifOrientation), String> {
+    let mut gain = match locate_standard_iso_gain(data, meta)? {
+        Some(gain) => gain,
+        None => locate_oppo_tail_gain(data)?.ok_or_else(|| {
+            invalid(
+                "locate",
+                "no primary tmap/gain pair and no OPPO LHDR/UHDR gain payload",
+            )
+        })?,
+    };
+    crate::iso21496::validate_iso_meta(&gain.metadata)
+        .map_err(|error| invalid("gain metadata", error))?;
+    if gain.metadata.base_rendition_is_hdr {
+        return Err(invalid(
+            "gain metadata",
+            "an HDR base rendition cannot be exported as this SDR-base JPEG",
+        ));
+    }
+
+    let idat = crate::isobmff::find_idat_box(data);
+    let exif_orientation = crate::exif::read_heif_exif_orientation(
+        data,
+        &meta.items,
+        &meta.iloc_entries,
+        idat.as_ref(),
+    )
+    .map_err(|error| invalid("Exif orientation", error))?;
+    let (primary_orientation, gain_orientation) =
+        orientations_for_export(meta, gain.item_id, exif_orientation)?;
+    gain.image = orient_component(gain.image, gain_orientation)?;
+    Ok((gain, primary_orientation))
+}
+
+// The alternate rendition's primaries belong to the tmap item. The gain
+// image's own colr describes its sample encoding, not the application gamut.
+fn preview_primaries(meta: &crate::isobmff::ParsedMeta, use_base: bool) -> Result<u16, String> {
+    if use_base {
+        return Ok(0);
+    }
+    crate::isobmff::primary_tone_map(meta)
+        .and_then(|(tmap, _)| heif_item_decode::colr_facts(meta, tmap).0)
+        .map(|nclx| nclx.primaries)
+        .filter(|&code| code != 0)
+        .ok_or_else(|| "no alternate primaries declared on the tone map".into())
+}
+
+/// Android already has the presented primary. Only decode its companion.
+pub(crate) fn preview_gain_map(
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(ComponentImage, IsoMeta, u16), String> {
+    let meta = crate::isobmff::parse_source_meta(data)?;
+    let (gain, _) = oriented_gain(data, &meta)?;
+    validate_companion_geometry(width, height, &gain.image)?;
+    let primaries = preview_primaries(&meta, gain.metadata.use_base_color_space)?;
+    Ok((gain.image, gain.metadata, primaries))
 }
 
 fn bare_tiff_from_heif_exif(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
@@ -465,24 +530,7 @@ where
     let meta = crate::isobmff::parse_source_meta(data)
         .map_err(|error| invalid("container parse", error))?;
 
-    let gain = match locate_standard_iso_gain(data, &meta)? {
-        Some(gain) => gain,
-        None => locate_oppo_tail_gain(data)?.ok_or_else(|| {
-            invalid(
-                "locate",
-                "no primary tmap/gain pair and no OPPO LHDR/UHDR gain payload",
-            )
-        })?,
-    };
-    crate::iso21496::validate_iso_meta(&gain.metadata)
-        .map_err(|error| invalid("gain metadata", error))?;
-    if gain.metadata.base_rendition_is_hdr {
-        return Err(invalid(
-            "gain metadata",
-            "an HDR base rendition cannot be exported as this SDR-base JPEG",
-        ));
-    }
-
+    let (gain, primary_orientation) = oriented_gain(data, &meta)?;
     let primary = heif_item_decode::decode_item_components8(data, &meta, meta.primary_id)
         .map_err(|error| invalid("primary decode", error))?;
     if primary.channels != 3 {
@@ -495,19 +543,9 @@ where
         ));
     }
 
-    let idat = crate::isobmff::find_idat_box(data);
-    let exif_orientation = crate::exif::read_heif_exif_orientation(
-        data,
-        &meta.items,
-        &meta.iloc_entries,
-        idat.as_ref(),
-    )
-    .map_err(|error| invalid("Exif orientation", error))?;
-    let (primary_orientation, gain_orientation) =
-        orientations_for_export(&meta, gain.item_id, exif_orientation)?;
     let primary = orient_component(primary, primary_orientation)?;
-    let gain_image = orient_component(gain.image, gain_orientation)?;
-    validate_companion_geometry(&primary, &gain_image)?;
+    let gain_image = gain.image;
+    validate_companion_geometry(primary.width, primary.height, &gain_image)?;
 
     let primary_jpeg = jpeg_export::encode_jpeg_with_quality(
         primary.width,
@@ -622,6 +660,38 @@ mod tests {
     }
 
     #[test]
+    fn preview_uses_the_tone_map_primaries_only_for_alternate_gamut() {
+        use crate::isobmff::{IrefEntry, ItemInfo, COLR_BT2020_PQ_BOX};
+        let mut meta = transform_meta(None, None);
+        for (item_id, itype) in [(1, "hvc1"), (2, "hvc1"), (3, "tmap")] {
+            meta.items.push(ItemInfo {
+                item_id,
+                itype: itype.into(),
+                flags: 0,
+                raw_infe: vec![],
+            });
+        }
+        meta.refs.push(IrefEntry {
+            rtype: "dimg".into(),
+            from: 3,
+            to: vec![1, 2],
+        });
+        meta.props.push(PropertyInfo {
+            index: 1,
+            ptype: "colr".into(),
+            raw: COLR_BT2020_PQ_BOX.to_vec(),
+        });
+        meta.ipma_entries[1].associations.push((1, true));
+        assert!(preview_primaries(&meta, false).is_err());
+        meta.ipma_entries.push(IpmaEntry {
+            item_id: 3,
+            associations: vec![(1, true)],
+        });
+        assert_eq!(preview_primaries(&meta, false).unwrap(), 9);
+        assert_eq!(preview_primaries(&meta, true).unwrap(), 0);
+    }
+
+    #[test]
     fn zero_turn_primary_makes_untransformed_gain_follow_exif_frame() {
         let meta = transform_meta(Some(0), None);
         let (primary, gain) =
@@ -673,9 +743,9 @@ mod tests {
             icc_profile: None,
             nclx: crate::heif_item_decode::Nclx::default(),
         };
-        let error = validate_companion_geometry(&primary, &gain).unwrap_err();
+        let error = validate_companion_geometry(primary.width, primary.height, &gain).unwrap_err();
         assert!(error.contains("aspect mismatch"), "{error}");
         gain.height = 750;
-        assert!(validate_companion_geometry(&primary, &gain).is_ok());
+        assert!(validate_companion_geometry(primary.width, primary.height, &gain).is_ok());
     }
 }

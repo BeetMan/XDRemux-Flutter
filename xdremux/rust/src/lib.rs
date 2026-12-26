@@ -3761,18 +3761,49 @@ fn verify_iso_gain_map(data: &[u8]) -> bool {
 
 /// Result of thumbnail extraction. Dart must call `xdremux_free_thumbnail`.
 #[repr(C)]
+#[derive(Default)]
 pub struct ThumbnailResult {
     pub data: *mut u8,
     pub len: usize,
     pub success: bool,
 }
 
+/// Oriented RGBA8 gain pixels and linear display parameters for an existing
+/// SDR primary. Free `rgba` once with `xdremux_free_thumbnail`.
+#[repr(C)]
+#[derive(Default)]
+pub struct PreviewGainMap {
+    pub rgba: ThumbnailResult,
+    pub width: u32,
+    pub height: u32,
+    pub ratio_min: [f32; 3],
+    pub ratio_max: [f32; 3],
+    pub gamma: [f32; 3],
+    pub epsilon_sdr: [f32; 3],
+    pub epsilon_hdr: [f32; 3],
+    pub display_sdr: f32,
+    pub display_hdr: f32,
+    /// 0 uses the primary's gamut. Otherwise the tmap's H.273 colour primaries.
+    pub alternate_primaries: u16,
+}
+
+/// Decode only the gain plane of a HEIF file. The supplied dimensions refer
+/// to the already oriented native preview, including any decoder downscaling.
+#[no_mangle]
+pub extern "C" fn xdremux_preview_gain_map(
+    path: *const c_char,
+    width: u32,
+    height: u32,
+) -> PreviewGainMap {
+    ffi_guard::catch_or_else(PreviewGainMap::default, || {
+        ffi_guard::borrow_cstr(path)
+            .and_then(|path| preview::gain_map(path, width, height).ok())
+            .unwrap_or_default()
+    })
+}
+
 fn thumbnail_fail() -> ThumbnailResult {
-    ThumbnailResult {
-        data: ptr::null_mut(),
-        len: 0,
-        success: false,
-    }
+    ThumbnailResult::default()
 }
 
 /// Extract an embedded JPEG thumbnail from a HEIC file.

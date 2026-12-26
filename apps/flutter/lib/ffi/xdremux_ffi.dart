@@ -94,6 +94,32 @@ final class ThumbnailResult extends ffi.Struct {
   external bool success;
 }
 
+/// Gain samples in display orientation. Only [rgba] owns native storage.
+final class PreviewGainMap extends ffi.Struct {
+  external ThumbnailResult rgba;
+
+  @ffi.Uint32()
+  external int width;
+  @ffi.Uint32()
+  external int height;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> ratioMin;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> ratioMax;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> gamma;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> epsilonSdr;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> epsilonHdr;
+  @ffi.Float()
+  external double displaySdr;
+  @ffi.Float()
+  external double displayHdr;
+  @ffi.Uint16()
+  external int alternatePrimaries;
+}
+
 /// Result of `xdremux_prepare_tiles`. Must be freed with [freePrepared].
 final class PreparedTilesResult extends ffi.Struct {
   @ffi.Bool()
@@ -547,6 +573,10 @@ class XdRemuxFFI {
   static final _freeThumbnail = _lib.lookupFunction<
       ffi.Void Function(ThumbnailResult),
       void Function(ThumbnailResult)>('xdremux_free_thumbnail');
+
+  static final _previewGainMap = _lib.lookupFunction<
+      PreviewGainMap Function(ffi.Pointer<Utf8>, ffi.Uint32, ffi.Uint32),
+      PreviewGainMap Function(ffi.Pointer<Utf8>, int, int)>('xdremux_preview_gain_map');
 
   static final _prepareTiles = _lib.lookupFunction<
       PreparedTilesResult Function(ffi.Pointer<Utf8>, ffi.Pointer<ConvertConfig>, ffi.Uint32),
@@ -1586,9 +1616,37 @@ class XdRemuxFFI {
     }
   }
 
-  // -------------------------------------------------------------------------
-  // Hardware-encoding split: prepare → Dart/MediaCodec encodes tiles → assemble
-  // -------------------------------------------------------------------------
+  /// For Android's Gainmap. The base is already decoded and oriented by
+  /// ImageDecoder. Read the smaller companion off the UI isolate.
+  static Map<String, Object>? previewGainMap(String path, int width, int height) {
+    Float32List rgb(ffi.Array<ffi.Float> v) =>
+        Float32List.fromList([v[0], v[1], v[2]]);
+    final input = path.toNativeUtf8();
+    try {
+      final gain = _previewGainMap(input, width, height);
+      final pixels = gain.rgba;
+      try {
+        if (!pixels.success) return null;
+        return {
+          'width': gain.width,
+          'height': gain.height,
+          'rgba': Uint8List.fromList(pixels.data.asTypedList(pixels.len)),
+          'ratioMin': rgb(gain.ratioMin),
+          'ratioMax': rgb(gain.ratioMax),
+          'gamma': rgb(gain.gamma),
+          'epsilonSdr': rgb(gain.epsilonSdr),
+          'epsilonHdr': rgb(gain.epsilonHdr),
+          'displaySdr': gain.displaySdr,
+          'displayHdr': gain.displayHdr,
+          'alternatePrimaries': gain.alternatePrimaries,
+        };
+      } finally {
+        _freeThumbnail(pixels);
+      }
+    } finally {
+      calloc.free(input);
+    }
+  }
 
   /// Primary SDR preview; missing additive API is handled by the service.
   static Uint8List? renderThumbnail(String inputPath, {int maxPixelSize = 320}) {
