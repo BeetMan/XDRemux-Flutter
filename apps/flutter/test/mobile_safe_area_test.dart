@@ -125,6 +125,36 @@ void main() {
   );
 
   testWidgets(
+    'landscape Android keeps the add FAB clear of three-button navigation',
+    (tester) async {
+      const screen = Size(872, 393);
+      const inset = 48.0;
+      _setView(tester, screen, top: 24, right: inset);
+      await tester.pumpWidget(
+        const XdRemuxApp(mobileGalleryPlatformOverride: true),
+      );
+      await tester.pumpAndSettle();
+      await _dropFiles(tester, ['/nonexistent/landscape.heic']);
+      final add = find.byKey(const Key('library-add'));
+      expect(find.byType(FloatingActionButton), findsOneWidget);
+      expect(tester.widget<FloatingActionButton>(add).onPressed, isNotNull);
+      final rect = tester.getRect(add);
+      expect(rect.right, lessThanOrEqualTo(screen.width - inset));
+      expect(rect.bottom, greaterThan(screen.height - 40));
+      expect(
+        find.byKey(const Key('batch-primary')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(find.text('从相册选择').hitTestable(), findsOneWidget);
+      expect(find.text('从文件选择').hitTestable(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
     'five complete photo rows fit between the toolbar and the batch action',
     (tester) async {
       _setView(tester, const Size(390, 844), top: 34, bottom: 24);

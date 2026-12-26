@@ -590,7 +590,7 @@ class HomePageState extends State<HomePage>
       widget.mobileGalleryPlatformOverride ??
       (Platform.isAndroid || Platform.isIOS);
 
-  bool get _hasPhotoPicker => _isMobileGalleryPlatform || PlatformX.isOhos;
+  bool get _mobilePhotoLibrary => _isMobileGalleryPlatform || PlatformX.isOhos;
 
   @override
   bool get showsMobileGallerySave => _isMobileGalleryPlatform;
@@ -1652,7 +1652,7 @@ class HomePageState extends State<HomePage>
 
   Future<void> _addFiles() async {
     if (!_canEditQueue) return;
-    if (_hasPhotoPicker) {
+    if (_mobilePhotoLibrary) {
       final source = await chooseLibrarySource(context);
       if (!mounted || !_canEditQueue || source == null) return;
       if (source == LibrarySource.photos) {
@@ -5974,12 +5974,11 @@ class HomePageState extends State<HomePage>
     return content;
   }
 
-  /// In-content fallback palette for side-inset windows that do NOT report a
-  /// system vertical bar, and only where it does not starve the content
-  /// (regular-width windows). Devices with a vertical bar use that strip
-  /// instead, so the two never render together (landscape used to show both).
+  /// Wide windows with a side inset can use the fallback palette. Android's
+  /// landscape three-button navigation bar only needs the normal safe area.
   bool get _showSidePalette =>
       !_hasVerticalBar &&
+      Theme.of(context).platform != TargetPlatform.android &&
       MediaQuery.paddingOf(context).right >= 40 &&
       MediaQuery.sizeOf(context).width >= 700;
 
@@ -6001,7 +6000,7 @@ class HomePageState extends State<HomePage>
 
   bool get _showAddFab =>
       _queue.isNotEmpty &&
-      (_compactLayout || PlatformX.isMobile) &&
+      (_compactLayout || _mobilePhotoLibrary) &&
       !_hasVerticalBar &&
       !_showSidePalette;
 
@@ -6067,7 +6066,7 @@ class HomePageState extends State<HomePage>
       centerTitle: false,
       titleSpacing: compact ? 20 : 16,
       title: Text(
-        compact ? 'XDRemux' : 'XDRemux$_versionSuffix',
+        compact || _mobilePhotoLibrary ? 'XDRemux' : 'XDRemux$_versionSuffix',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: theme.textTheme.titleLarge?.copyWith(
@@ -6653,7 +6652,7 @@ class HomePageState extends State<HomePage>
   Widget _buildEmptyState() {
     return EmptyPhotoLibrary(
       onFiles: _addFilesFromFiles,
-      onPhotos: _hasPhotoPicker ? _addFromPhotos : null,
+      onPhotos: _mobilePhotoLibrary ? _addFromPhotos : null,
       importing: !_canEditQueue,
       desktop: PlatformX.isDesktop && !_compactLayout,
       message: _intakeMessage,
