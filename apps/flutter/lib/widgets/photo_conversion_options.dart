@@ -1,9 +1,8 @@
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
+import '../ui/theme/coloros_text.dart';
 import 'photo_settings_motion.dart';
 
 Text _selectedDropdownLabel(String label) =>
@@ -176,7 +175,7 @@ class _PhotoQualitySliderState extends State<PhotoQualitySlider> {
             Text(
               '$shown',
               style: theme.textTheme.titleSmall?.copyWith(
-                fontFeatures: const [ui.FontFeature.tabularFigures()],
+                fontFeatures: ColorOsText.counterFeatures,
                 color: theme.colorScheme.primary,
               ),
             ),

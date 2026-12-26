@@ -13,6 +13,7 @@ import '../services/hardware_encoder.dart';
 import '../services/output_export_service.dart';
 import '../services/photo_details_service.dart';
 import '../services/photo_execution.dart';
+import '../ui/theme/coloros_text.dart';
 import 'photo_conversion_options.dart';
 import 'photo_details_route.dart';
 import 'photo_details_section.dart';
@@ -399,7 +400,10 @@ class PhotoDetailsMetadataSections extends StatelessWidget {
               spacing: 6,
               runSpacing: 6,
               children: [
-                photoDetailChip(theme, '$fileSizeMb MB'),
+                photoDetailChip(
+                  theme,
+                  ColorOsText.formatMixedText('$fileSizeMb MB'),
+                ),
                 if (details.hdrParseError != null || details.hdrKind != null)
                   photoDetailChip(
                     theme,

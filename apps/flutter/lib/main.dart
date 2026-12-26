@@ -48,6 +48,8 @@ import 'platform_x.dart';
 import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
+import 'ui/theme/coloros_text.dart';
+import 'ui/theme/coloros_theme.dart';
 import 'widgets/photo_conversion_options.dart';
 import 'widgets/photo_details_content.dart';
 import 'widgets/photo_details_route.dart';
@@ -433,61 +435,8 @@ class XdRemuxApp extends StatelessWidget {
     return MaterialApp(
       title: 'XDRemux',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        fontFamily: fontFamily,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF2856D7),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF8F9FC),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-      ),
-      darkTheme: ThemeData(
-        fontFamily: fontFamily,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF7C9AFF),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-        cardTheme: CardThemeData(
-          elevation: 0,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-      ),
+      theme: colorOsTheme(Brightness.light, fontFamily: fontFamily),
+      darkTheme: colorOsTheme(Brightness.dark, fontFamily: fontFamily),
       home: HomePage(
         outputExportService: outputExportService,
         mobileGalleryPlatformOverride: mobileGalleryPlatformOverride,
@@ -6096,7 +6045,7 @@ class HomePageState extends State<HomePage>
         centerTitle: false,
         titleSpacing: compact ? 16 : null,
         title: compact ? const Text('XDRemux') : Text('XDRemux$_versionSuffix'),
-        backgroundColor: theme.colorScheme.surfaceContainerHighest,
+        backgroundColor: theme.scaffoldBackgroundColor,
         surfaceTintColor: Colors.transparent,
       );
     }
@@ -6172,7 +6121,7 @@ class HomePageState extends State<HomePage>
     return AppBar(
       titleSpacing: compact ? 16 : null,
       title: compact ? const Text('XDRemux') : Text('XDRemux$_versionSuffix'),
-      backgroundColor: theme.colorScheme.surfaceContainerHighest,
+      backgroundColor: theme.scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
       actions: actions,
     );
@@ -6571,7 +6520,7 @@ class HomePageState extends State<HomePage>
     final hPad = narrow ? 12.0 : 16.0;
     final vPad = narrow ? 8.0 : 12.0;
     return Container(
-      color: theme.colorScheme.surfaceContainerHighest,
+      color: theme.colorScheme.surface,
       padding: EdgeInsets.fromLTRB(
         hPad + _leftContentInset,
         vPad,
@@ -6585,7 +6534,7 @@ class HomePageState extends State<HomePage>
           Row(
             children: [
               if (currentItem != null)
-                Icon(Icons.bolt, size: 14, color: Colors.blue.shade700),
+                Icon(Icons.bolt, size: 14, color: theme.colorScheme.primary),
               if (currentItem != null) const SizedBox(width: 4),
               Expanded(
                 child: Text(
@@ -6594,7 +6543,9 @@ class HomePageState extends State<HomePage>
                       : _statusText,
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
-                    color: currentItem != null ? Colors.blue.shade700 : null,
+                    color: currentItem != null
+                        ? theme.colorScheme.primary
+                        : null,
                   ),
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1,
@@ -6603,7 +6554,7 @@ class HomePageState extends State<HomePage>
               Text(
                 '$_visibleProcessedCount/$_visibleTotalFiles',
                 style: theme.textTheme.bodySmall?.copyWith(
-                  fontFamily: 'monospace',
+                  fontFeatures: ColorOsText.counterFeatures,
                 ),
               ),
             ],
@@ -6620,14 +6571,18 @@ class HomePageState extends State<HomePage>
                 ),
               ),
               const SizedBox(width: 8),
-              _buildStatChip('✓', _convertedCount, Colors.green),
+              _buildStatChip(
+                '✓',
+                _convertedCount,
+                ColorOsTokens.of(theme).success,
+              ),
               if (_skippedCount > 0) ...[
                 const SizedBox(width: 4),
                 _buildStatChip('⏭', _skippedCount, Colors.grey),
               ],
               if (_failedCount > 0) ...[
                 const SizedBox(width: 4),
-                _buildStatChip('✗', _failedCount, Colors.red),
+                _buildStatChip('✗', _failedCount, theme.colorScheme.error),
               ],
             ],
           ),
@@ -6681,6 +6636,7 @@ class HomePageState extends State<HomePage>
         '$label $count',
         style: TextStyle(
           fontSize: 11,
+          fontFeatures: ColorOsText.counterFeatures,
           color: color,
           fontWeight: FontWeight.w600,
         ),
@@ -6815,7 +6771,7 @@ class HomePageState extends State<HomePage>
         ? t('$warnings 项警告待确认', '$warnings warnings to confirm')
         : t('可以开始转换', 'Ready to convert');
     final color = done && _failedCount == 0
-        ? Colors.green.shade700
+        ? ColorOsTokens.of(theme).success
         : blocking > 0
         ? theme.colorScheme.error
         : warnings > 0
@@ -6941,9 +6897,7 @@ class HomePageState extends State<HomePage>
                     t('待转换队列', 'Conversion queue'),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: theme.textTheme.titleMedium,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -8252,7 +8206,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                         Text(
                           '${_cfg.maxConcurrentJobs}',
                           style: theme.textTheme.titleMedium?.copyWith(
-                            fontFamily: 'monospace',
+                            fontFeatures: ColorOsText.counterFeatures,
                           ),
                         ),
                         IconButton(
@@ -8699,12 +8653,14 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
   }
 
   String _formatSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    }
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    final size = switch (bytes) {
+      < 1024 => '$bytes B',
+      < 1024 * 1024 => '${(bytes / 1024).toStringAsFixed(1)} KB',
+      < 1024 * 1024 * 1024 =>
+        '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB',
+      _ => '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB',
+    };
+    return ColorOsText.formatMixedText(size);
   }
 
   @override
@@ -8839,7 +8795,7 @@ class MobileQueueCard extends StatelessWidget {
 
   Color _statusColor(ThemeData theme) {
     return switch (item.status) {
-      QueueItemStatus.converted => Colors.green.shade700,
+      QueueItemStatus.converted => ColorOsTokens.of(theme).success,
       QueueItemStatus.failed => theme.colorScheme.error,
       QueueItemStatus.running => theme.colorScheme.primary,
       QueueItemStatus.skippedExisting ||
@@ -9328,7 +9284,8 @@ class _PhotoCard extends StatelessWidget {
                       '${item.progress!.current}/${item.progress!.total}',
                       style: TextStyle(
                         fontSize: 10,
-                        color: Colors.blue.shade700,
+                        fontFeatures: ColorOsText.counterFeatures,
+                        color: theme.colorScheme.primary,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
