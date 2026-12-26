@@ -203,7 +203,7 @@ class PhotoLibraryHeading extends StatelessWidget {
         ),
       ),
     );
-    final settings = TextButton.icon(
+    Widget settings({required bool stacked}) => TextButton.icon(
       key: const Key('library-defaults'),
       onPressed: onSettings,
       style: TextButton.styleFrom(
@@ -213,8 +213,12 @@ class PhotoLibraryHeading extends StatelessWidget {
       ),
       icon: const Icon(Icons.tune, size: 17),
       label: Text(
-        t('默认 · $output', 'Default · $output'),
-        textAlign: TextAlign.end,
+        stacked ? output : t('默认 · $output', 'Default · $output'),
+        semanticsLabel: t(
+          '默认转换设置，$output',
+          'Default conversion settings, $output',
+        ),
+        textAlign: stacked ? TextAlign.start : TextAlign.end,
       ),
     );
     return LayoutBuilder(
@@ -225,7 +229,7 @@ class PhotoLibraryHeading extends StatelessWidget {
         if (stacked) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [title, settings],
+            children: [title, settings(stacked: true)],
           );
         }
         return Row(
@@ -233,7 +237,10 @@ class PhotoLibraryHeading extends StatelessWidget {
             title,
             const SizedBox(width: 8),
             Expanded(
-              child: Align(alignment: Alignment.centerRight, child: settings),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: settings(stacked: false),
+              ),
             ),
           ],
         );

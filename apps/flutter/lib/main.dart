@@ -8618,6 +8618,7 @@ class MobileQueueCard extends StatelessWidget {
     final canRetry =
         item.status == QueueItemStatus.failed ||
         item.status == QueueItemStatus.cancelled;
+    final largeText = MediaQuery.textScalerOf(context).scale(12) > 16;
     final useSelector =
         (item.hasAppleLivePair || item.motionPhoto != null) &&
         (item.status == QueueItemStatus.pending ||
@@ -8636,13 +8637,206 @@ class MobileQueueCard extends StatelessWidget {
               plan!,
               actualResult: item.isSuccessful,
             ),
-            compact: true,
+            compact: !largeText,
           );
 
     final flight = PhotoDetailsFlightScope.maybeOf(context);
     final hideImage =
         flight?.itemId == item.id && flight?.hideSourceImage == true;
 
+    final outputLine = Row(
+      children: [
+        Expanded(child: output),
+        PhotoSettingsFade(
+          child: item.hasCustomPhotoSettings
+              ? Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    t('自定义', 'Custom'),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                )
+              : null,
+        ),
+      ],
+    );
+    final photo = Row(
+      children: [
+        SizedBox(
+          width: 64,
+          height: 64,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Opacity(
+              opacity: hideImage ? 0 : 1,
+              child: QueuePhotoThumbnail(
+                key: imageKey,
+                inputPath: item.inputPath,
+                outputPath: item.outputPath,
+                showToggle: false,
+                isConverted: item.status == QueueItemStatus.converted,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.fileName,
+                  maxLines: largeText ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: item.status.displayName,
+                        style: TextStyle(color: statusColor),
+                      ),
+                      TextSpan(text: ' · ${QueueSourceLabels.summary(item)}'),
+                    ],
+                  ),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  maxLines: largeText ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (!largeText) ...[const SizedBox(height: 3), outputLine],
+                if (item.appleLivePairError != null && !item.hasAppleLivePair)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      t(
+                        '同目录实况视频未配对：${item.appleLivePairError}',
+                        'Companion video not paired: ${item.appleLivePairError}',
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: Colors.orange.shade800,
+                      ),
+                    ),
+                  ),
+                if (_supportingText.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    _supportingText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: item.status == QueueItemStatus.failed
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (item.status == QueueItemStatus.running) ...[
+                  const SizedBox(height: 7),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: QueueProgressBar(
+                      itemId: item.id,
+                      startedAt: item.startedAt,
+                      progress: item.progress,
+                      backgroundColor:
+                          theme.colorScheme.surfaceContainerHighest,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (onDetails != null)
+              SizedBox.square(
+                dimension: 40,
+                child: IconButton(
+                  tooltip: t('照片详情', 'Photo details'),
+                  icon: const Icon(Icons.info_outline, size: 20),
+                  onPressed: onDetails,
+                ),
+              ),
+            if (item.status != QueueItemStatus.running)
+              SizedBox.square(
+                dimension: onDetails == null ? 48 : 40,
+                child: PopupMenuButton<_MobileQueueAction>(
+                  tooltip: t('项目操作', 'Item actions'),
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (action) {
+                    switch (action) {
+                      case _MobileQueueAction.output:
+                        onOutputActions?.call();
+                      case _MobileQueueAction.sendOriginal:
+                        onSendOriginal?.call();
+                      case _MobileQueueAction.retry:
+                        onRetry();
+                      case _MobileQueueAction.remove:
+                        onRemove();
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    if (onSendOriginal != null)
+                      PopupMenuItem(
+                        value: _MobileQueueAction.sendOriginal,
+                        child: ListTile(
+                          leading: const Icon(Icons.send),
+                          title: Text(t('局域网发送原文件', 'Send original over LAN')),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    if (canUseOutputResult(item) && onOutputActions != null)
+                      PopupMenuItem(
+                        value: _MobileQueueAction.output,
+                        child: ListTile(
+                          leading: const Icon(Icons.output_outlined),
+                          title: Text(t('成品操作', 'Output actions')),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    if (canRetry || item.isSuccessful || item.redoPending)
+                      PopupMenuItem(
+                        value: _MobileQueueAction.retry,
+                        child: ListTile(
+                          leading: const Icon(Icons.refresh),
+                          title: Text(
+                            item.isSuccessful || item.redoPending
+                                ? t('重新转换', 'Re-convert')
+                                : t('重新尝试', 'Retry'),
+                          ),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    PopupMenuItem(
+                      value: _MobileQueueAction.remove,
+                      child: ListTile(
+                        leading: const Icon(Icons.delete_outline),
+                        title: Text(t('移出队列', 'Remove from queue')),
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
     return Card(
       key: cardKey,
       color: isSelected ? theme.colorScheme.secondaryContainer : null,
@@ -8662,209 +8856,19 @@ class MobileQueueCard extends StatelessWidget {
         onHover: context.findAncestorStateOfType<QueueCardMotionState>()?.hover,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 2, 10),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 64,
-                height: 64,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Opacity(
-                    opacity: hideImage ? 0 : 1,
-                    child: QueuePhotoThumbnail(
-                      key: imageKey,
-                      inputPath: item.inputPath,
-                      outputPath: item.outputPath,
-                      showToggle: false,
-                      isConverted: item.status == QueueItemStatus.converted,
+          child: largeText
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    photo,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8, right: 10),
+                      child: outputLine,
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.fileName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text: item.status.displayName,
-                              style: TextStyle(color: statusColor),
-                            ),
-                            TextSpan(
-                              text: ' · ${QueueSourceLabels.summary(item)}',
-                            ),
-                          ],
-                        ),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        maxLines:
-                            MediaQuery.textScalerOf(context).scale(12) > 16
-                            ? 2
-                            : 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 3),
-                      Row(
-                        children: [
-                          Expanded(child: output),
-                          PhotoSettingsFade(
-                            child: item.hasCustomPhotoSettings
-                                ? Padding(
-                                    padding: const EdgeInsets.only(left: 6),
-                                    child: Text(
-                                      t('自定义', 'Custom'),
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(
-                                            color: theme.colorScheme.primary,
-                                          ),
-                                    ),
-                                  )
-                                : null,
-                          ),
-                        ],
-                      ),
-                      if (item.appleLivePairError != null &&
-                          !item.hasAppleLivePair)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            t(
-                              '同目录实况视频未配对：${item.appleLivePairError}',
-                              'Companion video not paired: ${item.appleLivePairError}',
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: Colors.orange.shade800,
-                            ),
-                          ),
-                        ),
-                      if (_supportingText.isNotEmpty) ...[
-                        const SizedBox(height: 5),
-                        Text(
-                          _supportingText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: item.status == QueueItemStatus.failed
-                                ? theme.colorScheme.error
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                      if (item.status == QueueItemStatus.running) ...[
-                        const SizedBox(height: 7),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(3),
-                          child: QueueProgressBar(
-                            itemId: item.id,
-                            startedAt: item.startedAt,
-                            progress: item.progress,
-                            backgroundColor:
-                                theme.colorScheme.surfaceContainerHighest,
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (onDetails != null)
-                    SizedBox.square(
-                      dimension: 40,
-                      child: IconButton(
-                        tooltip: t('照片详情', 'Photo details'),
-                        icon: const Icon(Icons.info_outline, size: 20),
-                        onPressed: onDetails,
-                      ),
-                    ),
-                  if (item.status != QueueItemStatus.running)
-                    SizedBox.square(
-                      dimension: onDetails == null ? 48 : 40,
-                      child: PopupMenuButton<_MobileQueueAction>(
-                        tooltip: t('项目操作', 'Item actions'),
-                        icon: const Icon(Icons.more_vert),
-                        onSelected: (action) {
-                          switch (action) {
-                            case _MobileQueueAction.output:
-                              onOutputActions?.call();
-                            case _MobileQueueAction.sendOriginal:
-                              onSendOriginal?.call();
-                            case _MobileQueueAction.retry:
-                              onRetry();
-                            case _MobileQueueAction.remove:
-                              onRemove();
-                          }
-                        },
-                        itemBuilder: (context) => [
-                          if (onSendOriginal != null)
-                            PopupMenuItem(
-                              value: _MobileQueueAction.sendOriginal,
-                              child: ListTile(
-                                leading: const Icon(Icons.send),
-                                title: Text(
-                                  t('局域网发送原文件', 'Send original over LAN'),
-                                ),
-                                contentPadding: EdgeInsets.zero,
-                              ),
-                            ),
-                          if (canUseOutputResult(item) &&
-                              onOutputActions != null)
-                            PopupMenuItem(
-                              value: _MobileQueueAction.output,
-                              child: ListTile(
-                                leading: const Icon(Icons.output_outlined),
-                                title: Text(t('成品操作', 'Output actions')),
-                                contentPadding: EdgeInsets.zero,
-                              ),
-                            ),
-                          if (canRetry || item.isSuccessful || item.redoPending)
-                            PopupMenuItem(
-                              value: _MobileQueueAction.retry,
-                              child: ListTile(
-                                leading: const Icon(Icons.refresh),
-                                title: Text(
-                                  item.isSuccessful || item.redoPending
-                                      ? t('重新转换', 'Re-convert')
-                                      : t('重新尝试', 'Retry'),
-                                ),
-                                contentPadding: EdgeInsets.zero,
-                              ),
-                            ),
-                          PopupMenuItem(
-                            value: _MobileQueueAction.remove,
-                            child: ListTile(
-                              leading: const Icon(Icons.delete_outline),
-                              title: Text(t('移出队列', 'Remove from queue')),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ),
+                  ],
+                )
+              : photo,
         ),
       ),
     );

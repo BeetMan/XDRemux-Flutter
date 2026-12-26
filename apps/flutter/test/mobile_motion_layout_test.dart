@@ -4,6 +4,7 @@ import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/photo_execution.dart';
+import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 
 void main() {
   testWidgets(
@@ -264,6 +265,13 @@ void main() {
               );
               final cardRect = tester.getRect(find.byType(MobileQueueCard));
               final menuRect = tester.getRect(menu);
+              if (scale == 2 && width == 320) {
+                final thumbnail = tester.getRect(
+                  find.byType(QueuePhotoThumbnail),
+                );
+                expect(menuRect.top, greaterThanOrEqualTo(thumbnail.bottom));
+                expect(menuRect.width, greaterThan(width / 2));
+              }
               final nextRect = tester.getRect(
                 find.byKey(const ValueKey('following-item')),
               );
