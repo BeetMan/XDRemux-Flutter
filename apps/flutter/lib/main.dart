@@ -885,8 +885,8 @@ class HomePageState extends State<HomePage>
     setState(() {
       final message = StringBuffer(
         t(
-          '已恢复 ${checkpoint.completedCount}/${checkpoint.items.length} 个文件的进度',
-          'Restored progress for ${checkpoint.completedCount}/${checkpoint.items.length} files',
+          '已恢复 $restored/${checkpoint.items.length} 个文件',
+          'Restored $restored of ${checkpoint.items.length} files',
         ),
       );
       if (restored == 0 && unavailable > 0) {
@@ -9259,15 +9259,15 @@ class _ResumeCheckpointDialog extends StatelessWidget {
         '${startedAt.month}/${startedAt.day} ${startedAt.hour.toString().padLeft(2, '0')}:${startedAt.minute.toString().padLeft(2, '0')}';
 
     return ColorOsConfirmDialog(
-      title: t('发现未完成的转换任务', 'Unfinished conversion found'),
+      title: t('恢复上次的队列？', 'Restore the previous queue?'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             t(
-              '上次转换开始于 $timeStr，共 $total 个文件：',
-              'Last conversion started at $timeStr, $total files:',
+              '创建于 $timeStr，共 $total 个文件',
+              'Created $timeStr · $total ${total == 1 ? 'file' : 'files'}',
             ),
             style: theme.textTheme.bodyMedium,
           ),
@@ -9295,8 +9295,8 @@ class _ResumeCheckpointDialog extends StatelessWidget {
           const SizedBox(height: 12),
           Text(
             t(
-              '是否恢复并继续转换未完成的文件？',
-              'Resume and continue converting unfinished files?',
+              '恢复后可先检查照片和设置，再开始转换。',
+              'You can review photos and settings before starting conversion.',
             ),
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
@@ -9305,8 +9305,8 @@ class _ResumeCheckpointDialog extends StatelessWidget {
         ],
       ),
       cancelLabel: t('放弃', 'Discard'),
-      confirmLabel: t('恢复', 'Resume'),
-      confirmIcon: Icons.play_arrow,
+      confirmLabel: t('恢复', 'Restore'),
+      confirmIcon: Icons.restore_rounded,
     );
   }
 

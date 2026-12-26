@@ -865,11 +865,14 @@ void main() {
       for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
         await pumpReal(tester);
       }
+      expect(find.text('恢复上次的队列？'), findsOneWidget);
+      expect(find.text('待处理 1'), findsOneWidget);
       await tester.tap(find.text('恢复'));
       await tester.pump();
       final state = homeState(tester);
       await waitForTerminal(tester, () => state.queueItems.isNotEmpty);
       final restored = state.queueItems.single;
+      expect(restored.status, QueueItemStatus.pending);
       expect(restored.motionPhoto!.videoBytes, greaterThan(1));
       expect(restored.motionPhoto!.hasSeparatePrimaryVideo, isFalse);
       expect(restored.motionPhotoModeOverride, MotionPhotoMode.stillAndVideo);
