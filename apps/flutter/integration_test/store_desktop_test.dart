@@ -13,6 +13,7 @@ import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/widgets/photo_conversion_options.dart';
+import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 
 class _Profile extends PathProviderPlatform {
   final String root;
@@ -88,7 +89,21 @@ void main() {
     );
     final item = home().queueItems.single;
     expect(item.motionPhoto, isNotNull);
-    await tester.pumpAndSettle();
+    bool thumbnailReady({required bool converted}) {
+      final image = find.descendant(
+        of: find.byWidgetPredicate(
+          (w) => w is QueuePhotoThumbnail && w.isConverted == converted,
+        ),
+        matching: find.byType(RawImage),
+      );
+      return tester.widgetList<RawImage>(image).any((w) => w.image != null);
+    }
+
+    await until(
+      () => thumbnailReady(converted: false),
+      'Missing input thumbnail',
+    );
+    await capture('input');
     await tester.tap(find.text('motion1.jpg').last);
     final resolution = find.text('3072 × 4608 (14.2 MP)');
     await until(
@@ -133,7 +148,19 @@ void main() {
     debugPrint(
       'XDRemux ${XdRemuxFFI.version()}: 3072 x 4608, HEIC ${still.lengthSync()} bytes, MP4 ${movie.lengthSync()} bytes',
     );
-    await tester.pumpAndSettle();
+    final cache = QueuePhotoThumbnail.cache;
+    await until(
+      () =>
+          thumbnailReady(converted: true) ||
+          (cache.containsKey(item.outputPath) &&
+              cache[item.outputPath] == null),
+      'Output thumbnail request did not finish',
+    );
+    debugPrint('HEIC thumbnail rendered: ${thumbnailReady(converted: true)}');
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Result')),
+      alignment: 0.06,
+    );
     await capture('result');
     await tester.tap(
       find
@@ -143,7 +170,10 @@ void main() {
           )
           .first,
     );
-    await tester.pumpAndSettle();
+    await until(
+      () => !tester.any(find.byType(SnackBar)),
+      'Notification stayed open',
+    );
     await capture('queue');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
