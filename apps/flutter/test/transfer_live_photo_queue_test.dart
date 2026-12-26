@@ -62,10 +62,7 @@ void main() {
       }
 
       Future<void> export() async {
-        tester
-            .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-            .singleWhere((b) => b.heroTag == 'duo-primary-action')
-            .onPressed!();
+        await tester.tap(find.byKey(const Key('batch-primary')));
         for (var i = 0; i < 400 && !queueItem().status.isTerminal; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 100));
           await tester.pump();

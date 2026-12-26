@@ -3278,15 +3278,28 @@ void main() {
         tester.view.physicalSize = const Size(400, 800);
         addTearDown(tester.view.reset);
         await tester.pump();
+        final primary = find.byKey(const Key('batch-primary'));
+        expect(
+          find.descendant(of: primary, matching: find.text('全部转换（1）')),
+          findsOneWidget,
+        );
         final saveAll = find.byTooltip('全部保存到相册');
-        expect(saveAll, findsWidgets);
-        await tester.tap(saveAll.first);
+        expect(saveAll.hitTestable(), findsOneWidget);
+        await tester.tap(saveAll);
         await waitForTerminal(
           tester,
           () => imageWrites >= 2,
           tenthsOfSecond: 100,
         );
 
+        expect(
+          tester
+              .widget<IconButton>(
+                find.ancestor(of: saveAll, matching: find.byType(IconButton)),
+              )
+              .onPressed,
+          isNull,
+        );
         final firstName = 'first_iso.heic';
         final secondName = 'second_iso.heic';
         final scratches = galleryScratchDirs('${temp.path}/out');
@@ -3320,6 +3333,19 @@ void main() {
           items[1].outputPath,
         ]);
         expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+
+        state.removeQueueItem(
+          state.queueItems
+              .singleWhere((item) => item.status == QueueItemStatus.pending)
+              .id,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(of: primary, matching: find.text('全部保存到相册')),
+          findsOneWidget,
+        );
+        expect(tester.widget<FilledButton>(primary).onPressed, isNotNull);
+        expect(saveAll, findsNothing);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(

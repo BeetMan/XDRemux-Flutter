@@ -56,6 +56,7 @@ import 'ui/theme/coloros_theme.dart';
 import 'widgets/photo_conversion_options.dart';
 import 'widgets/photo_details_content.dart';
 import 'widgets/photo_details_route.dart';
+import 'widgets/photo_library.dart';
 import 'widgets/photo_output_summary.dart';
 import 'widgets/photo_settings_motion.dart';
 import 'widgets/queue_card_motion.dart';
@@ -449,6 +450,9 @@ class XdRemuxApp extends StatelessWidget {
 }
 
 enum _QueueMenuAction {
+  roundTrip,
+  organize,
+  reveal,
   retryFailed,
   reconvertAll,
   clearCompleted,
@@ -1168,16 +1172,12 @@ class HomePageState extends State<HomePage>
   // blockers, so the user can see the preflight explanation instead of a
   // mysteriously disabled button.
   bool get _canStart =>
-      !TransferQueue.importing &&
-      _queueIntakes == 0 &&
-      _activeConversions == 0 &&
-      !_isProcessing &&
-      _queue.any(
-        (item) =>
-            item.status == QueueItemStatus.pending ||
-            item.status == QueueItemStatus.failed ||
-            item.status == QueueItemStatus.cancelled,
-      );
+      _canEditQueue &&
+      _queue.any((item) => _roundSelectableStatus(item.status));
+
+  bool get _hasGalleryResults =>
+      _isMobileGalleryPlatform && _convertedCount > 0;
+  bool get _canSaveAll => _canEditQueue && !_manualGallerySavePending;
 
   int get _totalFiles => _queue.length;
 
@@ -4663,6 +4663,7 @@ class HomePageState extends State<HomePage>
         _forgetPhotoCard(item.id);
       }
       _queue.clear();
+      _preflightIssues.clear();
       _statusText = t('就绪', 'Ready');
       _currentFileName = '';
     });
@@ -4686,10 +4687,12 @@ class HomePageState extends State<HomePage>
     _prepareCardShifts(removed.keys.toSet());
     setState(() {
       _queue.removeWhere((item) => removed.containsKey(item.id));
+      _preflightIssues.clear();
       for (final id in removed.keys) {
         _forgetPhotoCard(id);
       }
       if (_queue.isEmpty) {
+        _currentFileName = '';
         _statusText = t('就绪', 'Ready');
       }
     });
@@ -4728,7 +4731,9 @@ class HomePageState extends State<HomePage>
     _prepareCardShifts({removed.id});
     setState(() {
       _queue.removeAt(index);
+      _preflightIssues.clear();
       if (_queue.isEmpty) {
+        _currentFileName = '';
         _statusText = t('就绪', 'Ready');
       }
     });
@@ -5192,18 +5197,8 @@ class HomePageState extends State<HomePage>
   }
 
   void _revealOutputs() {
-    final outputs = _queue
-        .where((item) => item.isSuccessful)
-        .map((item) => item.outputPath)
-        .toList();
-    if (outputs.isEmpty) return;
-    if (Platform.isWindows) {
-      Process.run('explorer', ['/select,', outputs.first]);
-    } else if (Platform.isMacOS) {
-      Process.run('open', ['-R', outputs.first]);
-    } else if (Platform.isAndroid || Platform.isIOS) {
-      _revealInExplorer(outputs.first);
-    }
+    final first = _queue.where((item) => item.isSuccessful).firstOrNull;
+    if (first != null) _revealInExplorer(resultOutputPathFor(first));
   }
 
   // Queue only the gallery writes. Conversion can continue while the platform
@@ -5514,14 +5509,14 @@ class HomePageState extends State<HomePage>
 
   Future<void> _saveAllToGallery() async {
     if (_manualGallerySavePending) return;
-    _manualGallerySavePending = true;
+    setState(() => _manualGallerySavePending = true);
     try {
       await _saveItemsToGallery(
         _queue.where((item) => item.status == QueueItemStatus.converted),
         config: _config,
       );
     } finally {
-      _manualGallerySavePending = false;
+      if (mounted) setState(() => _manualGallerySavePending = false);
     }
   }
 
@@ -5595,7 +5590,7 @@ class HomePageState extends State<HomePage>
   Future<void> _saveOutputToGallery(QueueItem item) async {
     if (_manualGallerySavePending) return;
     if (!canSaveOutputToGallery(item)) return;
-    _manualGallerySavePending = true;
+    setState(() => _manualGallerySavePending = true);
     try {
       final job = _prepareGallerySnapshotJobs([item], config: _config).single;
       final save = await _copyGallerySnapshotJob(job);
@@ -5624,7 +5619,7 @@ class HomePageState extends State<HomePage>
               },
       );
     } finally {
-      _manualGallerySavePending = false;
+      if (mounted) setState(() => _manualGallerySavePending = false);
     }
   }
 
@@ -5905,8 +5900,11 @@ class HomePageState extends State<HomePage>
           key: _rootKey,
           child: Scaffold(
             appBar: _buildAppBar(theme, compact),
-            bottomNavigationBar: compact && !_floatPrimaryAction
-                ? _buildMobileActionBar(theme)
+            bottomNavigationBar: _useBottomBar
+                ? ListenableBuilder(
+                    listenable: _queueRevision,
+                    builder: (context, _) => _buildMobileActionBar(theme),
+                  )
                 : null,
             body: Stack(
               children: [
@@ -5919,7 +5917,7 @@ class HomePageState extends State<HomePage>
                   Positioned(
                     left: _verticalBarOnLeft ? 6 : null,
                     right: _verticalBarOnLeft ? null : 6,
-                    bottom: 10 + _overlayBottomInset(compact),
+                    bottom: 10 + _overlayBottomInset,
                     child: _buildTrailingBar(theme),
                   ),
                 if (!_hasVerticalBar && _floatPrimaryAction)
@@ -5928,7 +5926,7 @@ class HomePageState extends State<HomePage>
                         20 +
                         MediaQuery.paddingOf(context).right +
                         (_showSidePalette ? 56 : 0),
-                    bottom: 20 + _overlayBottomInset(compact),
+                    bottom: 20 + _overlayBottomInset,
                     child: _buildPrimaryFab(theme),
                   ),
               ],
@@ -5942,11 +5940,11 @@ class HomePageState extends State<HomePage>
   Widget _buildBody(ThemeData theme, bool compact) {
     final content = Column(
       children: [
-        ListenableBuilder(
-          listenable: _progressUpdates,
-          builder: (context, _) => _buildProgressBar(theme),
-        ),
-        const Divider(height: 1),
+        if (_isProcessing && !_useBottomBar)
+          ListenableBuilder(
+            listenable: _progressUpdates,
+            builder: (context, _) => _buildProgressBar(theme),
+          ),
         if (_queue.isNotEmpty)
           ListenableBuilder(
             listenable: _queueRevision,
@@ -5957,21 +5955,17 @@ class HomePageState extends State<HomePage>
             padding: EdgeInsets.only(
               left: _leftContentInset,
               right: _rightContentInset,
-              // Without the bottom bar the list runs to the screen edge; keep
-              // the last row clear of the home indicator.
-              bottom: _floatPrimaryAction
-                  ? MediaQuery.paddingOf(context).bottom
-                  : 0,
+              bottom: !compact && _failedCount > 0 ? 0 : _overlayBottomInset,
             ),
             child: _queue.isEmpty
-                ? _buildEmptyState(theme)
+                ? _buildEmptyState()
                 : _buildQueueView(theme, compact),
           ),
         ),
         if (_queue.isNotEmpty && !compact)
           ListenableBuilder(
             listenable: _queueRevision,
-            builder: (context, _) => _buildFooter(theme),
+            builder: (context, _) => _buildFailureSummary(theme),
           ),
       ],
     );
@@ -5998,18 +5992,19 @@ class HomePageState extends State<HomePage>
       MediaQuery.paddingOf(context).right >= 40 &&
       MediaQuery.sizeOf(context).width >= 700;
 
-  /// Once the queue grows past this length the primary conversion action
-  /// leaves the bottom bar and floats in the trailing strip instead, so the
-  /// list keeps the full height. Empty/short queues keep the familiar bottom
-  /// bar.
+  // Folded devices can move the batch action into their system strip to
+  // preserve list height. Normal desktop windows use the toolbar only.
   static const int kFloatingActionQueueThreshold = 4;
 
-  /// True when the primary conversion action leaves the bottom bar: either the
-  /// queue grew long enough, or the layout has no bottom bar at all (wide
-  /// windows). Without this the action would only live in the app bar.
+  bool get _useBottomBar =>
+      _compactLayout &&
+      _queue.isNotEmpty &&
+      !(_hasVerticalBar && _queue.length >= kFloatingActionQueueThreshold);
+
   bool get _floatPrimaryAction =>
-      !_compactLayout ||
-      (_hasVerticalBar && _queue.length >= kFloatingActionQueueThreshold);
+      _queue.isNotEmpty &&
+      !_useBottomBar &&
+      (_hasVerticalBar || _showSidePalette);
 
   bool get _compactLayout => MediaQuery.sizeOf(context).width < 600;
 
@@ -6031,102 +6026,115 @@ class HomePageState extends State<HomePage>
   /// Bottom inset for the floating overlays. With the bottom bar in place the
   /// body already ends above the home indicator; without it the body runs to
   /// the screen edge.
-  double _overlayBottomInset(bool compact) => compact && !_floatPrimaryAction
-      ? 0
-      : MediaQuery.paddingOf(context).bottom;
+  double get _overlayBottomInset =>
+      _useBottomBar ? 0 : MediaQuery.paddingOf(context).bottom;
 
   /// Horizontal content insets: the content stays out of side strips, while
   /// the vertical bar draws inside its own strip.
   double get _leftContentInset => MediaQuery.paddingOf(context).left;
   double get _rightContentInset => MediaQuery.paddingOf(context).right;
 
-  AppBar _buildAppBar(ThemeData theme, bool compact) {
-    // Devices with a side-mounted status strip (iPhone Duo) get a dedicated
-    // tool palette, so the app bar keeps only the title.
-    if (_showSidePalette || _hasVerticalBar) {
-      return AppBar(
-        centerTitle: false,
-        titleSpacing: compact ? 16 : null,
-        title: compact ? const Text('XDRemux') : Text('XDRemux$_versionSuffix'),
-        backgroundColor: theme.scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-      );
-    }
-    final actions = <Widget>[
-      if (TransferBindings.available)
-        IconButton(
-          key: const ValueKey('open-local-transfer'),
-          icon: const Icon(Icons.wifi_tethering),
-          tooltip: t('局域网互传', 'Local transfer'),
-          onPressed: _openTransfer,
-        ),
-      if (!compact)
-        IconButton(
-          icon: const Icon(Icons.add_photo_alternate),
-          tooltip: t('添加 HEIC', 'Add HEIC'),
-          onPressed: _canEditQueue ? _addFiles : null,
-        ),
-      if (!compact && _canStart)
-        Padding(
-          padding: const EdgeInsets.only(right: 4),
-          child: FilledButton.icon(
-            icon: const Icon(Icons.play_arrow),
-            label: Text(t('开始转换', 'Start conversion')),
-            onPressed: _startConversion,
-          ),
-        ),
-      if (!compact)
-        IconButton(
-          icon: const Icon(Icons.stop),
-          tooltip: t('取消', 'Cancel'),
-          onPressed: _isProcessing ? _cancelConversion : null,
-        ),
-      // Desktop: one-tap output-folder access without digging the menu.
-      // iOS 上 open_filex 只能预览单个文件而非打开目录，改为设置页入口
-      // （shareddocuments:// 跳转 Files）。
-      if (!Platform.isAndroid && !Platform.isIOS)
-        IconButton(
-          icon: const Icon(Icons.folder_open),
-          tooltip: t('打开输出目录', 'Open output directory'),
-          onPressed: !_isProcessing && _queue.any((item) => item.isSuccessful)
-              ? _revealOutputs
-              : null,
-        ),
-      IconButton(
-        icon: const Icon(Icons.tune),
-        tooltip: t('设置', 'Settings'),
-        onPressed: () => _openSettings(context),
-      ),
-      if (Platform.isMacOS ||
-          Platform.isIOS ||
-          Platform.isWindows ||
-          Platform.isAndroid ||
-          PlatformX.isOhos)
-        IconButton(
-          icon: const Icon(Icons.auto_awesome_motion_outlined),
-          tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
-          onPressed: _openAppleOppoWorkflow,
-        ),
-      // 整理页依赖目录递归扫描 + 任意位置复制，Android scoped storage 和
-      // iOS/OHOS 沙盒下都不可用。
-      if (!Platform.isAndroid && !Platform.isIOS && !PlatformX.isOhos)
-        IconButton(
-          icon: const Icon(Icons.folder_copy_outlined),
-          tooltip: t('按拍摄模式整理', 'Organize by capture mode'),
-          onPressed: _openOrganizePage,
-        ),
-      _buildQueueOverflowMenu(),
-      // Keep the actions out of a side-mounted status/camera strip while
-      // letting the app bar surface stay edge-to-edge.
-      SizedBox(width: 4 + MediaQuery.paddingOf(context).right),
-    ];
+  bool get _canRoundTrip =>
+      Platform.isMacOS ||
+      Platform.isIOS ||
+      Platform.isWindows ||
+      Platform.isAndroid ||
+      PlatformX.isOhos;
 
+  bool get _showToolShortcuts =>
+      MediaQuery.sizeOf(context).width >= 780 &&
+      MediaQuery.textScalerOf(context).scale(16) <= 24 &&
+      !_hasVerticalBar &&
+      !_showSidePalette;
+
+  Widget _transferButton() => IconButton(
+    key: const ValueKey('open-local-transfer'),
+    icon: const Icon(Icons.wifi_tethering),
+    tooltip: t('局域网互传', 'Local transfer'),
+    onPressed: _openTransfer,
+  );
+
+  AppBar _buildAppBar(ThemeData theme, bool compact) {
+    final sideTools = _hasVerticalBar || _showSidePalette;
+    final hasPhotos = _queue.isNotEmpty;
+    final shortcuts = _showToolShortcuts;
+    final hasMore =
+        hasPhotos ||
+        (!shortcuts && (_canRoundTrip || PlatformX.isDesktop)) ||
+        Platform.isWindows;
     return AppBar(
-      titleSpacing: compact ? 16 : null,
-      title: compact ? const Text('XDRemux') : Text('XDRemux$_versionSuffix'),
+      centerTitle: false,
+      titleSpacing: compact ? 20 : 16,
+      title: Text(
+        compact ? 'XDRemux' : 'XDRemux$_versionSuffix',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.titleLarge?.copyWith(
+          fontSize: compact ? 26 : 22,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
       backgroundColor: theme.scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
-      actions: actions,
+      actions: sideTools
+          ? null
+          : [
+              if (hasPhotos)
+                IconButton(
+                  key: const Key('library-add'),
+                  icon: Icon(
+                    compact ? Icons.add_rounded : Icons.add_photo_alternate,
+                  ),
+                  tooltip: t('添加文件', 'Add files'),
+                  onPressed: _canEditQueue ? _addFiles : null,
+                ),
+              if (TransferBindings.available) _transferButton(),
+              if (!compact && (_canStart || _isProcessing))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: FilledButton.icon(
+                    key: const Key('batch-primary'),
+                    icon: Icon(_isProcessing ? Icons.stop : Icons.play_arrow),
+                    label: Text(
+                      _isProcessing
+                          ? t('取消', 'Cancel')
+                          : t('开始转换', 'Start conversion'),
+                    ),
+                    onPressed: _isProcessing
+                        ? _cancelConversion
+                        : _startConversion,
+                  ),
+                ),
+              if (shortcuts && hasPhotos && PlatformX.isDesktop)
+                IconButton(
+                  icon: const Icon(Icons.folder_open),
+                  tooltip: t('打开输出目录', 'Open output directory'),
+                  onPressed:
+                      !_isProcessing && _queue.any((item) => item.isSuccessful)
+                      ? _revealOutputs
+                      : null,
+                ),
+              if (!hasPhotos)
+                IconButton(
+                  icon: const Icon(Icons.tune),
+                  tooltip: t('设置', 'Settings'),
+                  onPressed: () => _openSettings(context),
+                ),
+              if (shortcuts && _canRoundTrip)
+                IconButton(
+                  icon: const Icon(Icons.auto_awesome_motion_outlined),
+                  tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
+                  onPressed: _openAppleOppoWorkflow,
+                ),
+              if (shortcuts && PlatformX.isDesktop)
+                IconButton(
+                  icon: const Icon(Icons.folder_copy_outlined),
+                  tooltip: t('按拍摄模式整理', 'Organize by capture mode'),
+                  onPressed: _openOrganizePage,
+                ),
+              if (hasMore) _buildQueueOverflowMenu(),
+              const SizedBox(width: 6),
+            ],
     );
   }
 
@@ -6136,6 +6144,12 @@ class HomePageState extends State<HomePage>
       icon: const Icon(Icons.more_vert),
       onSelected: (action) {
         switch (action) {
+          case _QueueMenuAction.roundTrip:
+            _openAppleOppoWorkflow();
+          case _QueueMenuAction.organize:
+            _openOrganizePage();
+          case _QueueMenuAction.reveal:
+            _revealOutputs();
           case _QueueMenuAction.retryFailed:
             _retryFailed();
           case _QueueMenuAction.reconvertAll:
@@ -6150,71 +6164,100 @@ class HomePageState extends State<HomePage>
             _clearQueue();
         }
       },
-      itemBuilder: (context) => [
-        PopupMenuItem(
-          value: _QueueMenuAction.retryFailed,
-          enabled: _canEditQueue && _failedCount > 0,
+      itemBuilder: (context) {
+        PopupMenuItem<_QueueMenuAction> command(
+          _QueueMenuAction action,
+          IconData icon,
+          String label, {
+          bool enabled = true,
+        }) => PopupMenuItem(
+          value: action,
+          enabled: enabled,
           child: ListTile(
-            leading: const Icon(Icons.refresh),
-            title: Text(t('重试失败项', 'Retry failed')),
+            leading: Icon(icon),
+            title: Text(label),
+            enabled: enabled,
             contentPadding: EdgeInsets.zero,
           ),
-        ),
-        PopupMenuItem(
-          value: _QueueMenuAction.reconvertAll,
-          enabled: _canEditQueue && (_convertedCount + _skippedCount) > 0,
-          child: ListTile(
-            leading: const Icon(Icons.replay),
-            title: Text(t('全部重新转换', 'Re-convert all')),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-        PopupMenuItem(
-          value: _QueueMenuAction.clearCompleted,
-          enabled: _canEditQueue && (_convertedCount + _skippedCount) > 0,
-          child: ListTile(
-            leading: Icon(Icons.checklist),
-            title: Text(t('清除已完成', 'Clear completed')),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-        if (Platform.isAndroid || Platform.isIOS)
-          PopupMenuItem(
-            value: _QueueMenuAction.saveAllToGallery,
-            enabled: _canEditQueue && _convertedCount > 0,
-            child: ListTile(
-              leading: Icon(Icons.photo_library),
-              title: Text(t('全部保存到相册', 'Save all to gallery')),
-              contentPadding: EdgeInsets.zero,
+        );
+        final editable = _canEditQueue;
+        final completed = _convertedCount + _skippedCount > 0;
+        final tools = !_showToolShortcuts;
+        return [
+          if (tools && _canRoundTrip && !_hasVerticalBar && !_showSidePalette)
+            command(
+              _QueueMenuAction.roundTrip,
+              Icons.auto_awesome_motion_outlined,
+              t('一帧影像，动用两台手机', 'One photo, two phones'),
             ),
-          ),
-        if (Platform.isWindows)
-          PopupMenuItem(
-            value: _QueueMenuAction.minimizeToTray,
-            child: ListTile(
-              leading: Icon(Icons.minimize),
-              title: Text(t('最小化到托盘', 'Minimize to tray')),
-              contentPadding: EdgeInsets.zero,
+          if (tools && PlatformX.isDesktop)
+            command(
+              _QueueMenuAction.organize,
+              Icons.folder_copy_outlined,
+              t('按拍摄模式整理', 'Organize by capture mode'),
             ),
-          ),
-        const PopupMenuDivider(),
-        PopupMenuItem(
-          value: _QueueMenuAction.clearQueue,
-          enabled: _canEditQueue && _queue.isNotEmpty,
-          child: ListTile(
-            leading: Icon(Icons.delete_outline),
-            title: Text(t('清空队列', 'Clear queue')),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-      ],
+          if (tools &&
+              PlatformX.isDesktop &&
+              _queue.any((item) => item.isSuccessful))
+            command(
+              _QueueMenuAction.reveal,
+              Icons.folder_open,
+              t('打开输出目录', 'Open output directory'),
+              enabled: !_isProcessing,
+            ),
+          if (Platform.isWindows)
+            command(
+              _QueueMenuAction.minimizeToTray,
+              Icons.minimize,
+              t('最小化到托盘', 'Minimize to tray'),
+            ),
+          if (_queue.isNotEmpty) ...[
+            if (_failedCount > 0)
+              command(
+                _QueueMenuAction.retryFailed,
+                Icons.refresh,
+                t('重试失败项', 'Retry failed'),
+                enabled: editable,
+              ),
+            if (completed) ...[
+              command(
+                _QueueMenuAction.reconvertAll,
+                Icons.replay,
+                t('全部重新转换', 'Re-convert all'),
+                enabled: editable,
+              ),
+              if (_hasGalleryResults &&
+                  !_useBottomBar &&
+                  !_hasVerticalBar &&
+                  !_showSidePalette)
+                command(
+                  _QueueMenuAction.saveAllToGallery,
+                  Icons.photo_library,
+                  t('全部保存到相册', 'Save all to gallery'),
+                  enabled: _canSaveAll,
+                ),
+              command(
+                _QueueMenuAction.clearCompleted,
+                Icons.checklist,
+                t('清除已完成', 'Clear completed'),
+                enabled: editable,
+              ),
+            ],
+            command(
+              _QueueMenuAction.clearQueue,
+              Icons.delete_outline,
+              t('清空队列', 'Clear queue'),
+              enabled: editable,
+            ),
+          ],
+        ];
+      },
     );
   }
 
   /// Vertical tool palette shown on devices whose safe area is on a side edge
   /// (iPhone Duo's 84pt status/camera strip). It replaces the app-bar actions
-  /// and the bottom bar's add button, reclaiming vertical space on a short
-  /// screen while keeping every control inside the usable area.
+  /// to keep controls inside the usable area.
   Widget _buildSideToolPalette(ThemeData theme) {
     return Container(
       width: 56,
@@ -6231,17 +6274,14 @@ class HomePageState extends State<HomePage>
               tooltip: t('添加文件', 'Add files'),
               onPressed: _canEditQueue ? _addFiles : null,
             ),
-            if (!_isProcessing && _convertedCount > 0)
+            if (!_isProcessing && _hasGalleryResults)
               IconButton(
                 icon: const Icon(Icons.photo_library_outlined),
                 tooltip: t('全部保存到相册', 'Save all to gallery'),
-                onPressed: _saveAllToGallery,
+                onPressed: _canSaveAll ? _saveAllToGallery : null,
               ),
-            if (Platform.isMacOS ||
-                Platform.isIOS ||
-                Platform.isWindows ||
-                Platform.isAndroid ||
-                PlatformX.isOhos)
+            if (TransferBindings.available) _transferButton(),
+            if (_canRoundTrip)
               IconButton(
                 icon: const Icon(Icons.auto_awesome_motion_outlined),
                 tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
@@ -6252,7 +6292,8 @@ class HomePageState extends State<HomePage>
               tooltip: t('设置', 'Settings'),
               onPressed: () => _openSettings(context),
             ),
-            _buildQueueOverflowMenu(),
+            if (_queue.isNotEmpty || PlatformX.isDesktop)
+              _buildQueueOverflowMenu(),
             const SizedBox(height: 6),
           ],
         ),
@@ -6310,18 +6351,15 @@ class HomePageState extends State<HomePage>
                 'Add files',
                 _canEditQueue ? _addFiles : null,
               ),
-            if (!_isProcessing && _convertedCount > 0)
+            if (!_isProcessing && _hasGalleryResults && !_useBottomBar)
               item(
                 Icons.photo_library_outlined,
                 '全部保存到相册',
                 'Save all to gallery',
-                _saveAllToGallery,
+                _canSaveAll ? _saveAllToGallery : null,
               ),
-            if (Platform.isMacOS ||
-                Platform.isIOS ||
-                Platform.isWindows ||
-                Platform.isAndroid ||
-                PlatformX.isOhos)
+            if (TransferBindings.available) _transferButton(),
+            if (_canRoundTrip)
               item(
                 Icons.auto_awesome_motion_outlined,
                 '一帧影像，动用两台手机',
@@ -6329,11 +6367,12 @@ class HomePageState extends State<HomePage>
                 _openAppleOppoWorkflow,
               ),
             item(Icons.tune, '设置', 'Settings', () => _openSettings(context)),
-            SizedBox(
-              width: capsuleWidth,
-              height: 46,
-              child: _buildQueueOverflowMenu(),
-            ),
+            if (_queue.isNotEmpty || PlatformX.isDesktop)
+              SizedBox(
+                width: capsuleWidth,
+                height: 46,
+                child: _buildQueueOverflowMenu(),
+              ),
             const SizedBox(height: 4),
           ],
         ),
@@ -6416,55 +6455,87 @@ class HomePageState extends State<HomePage>
     );
   }
 
-  Widget _buildMobileActionBar(ThemeData theme) {
-    final primaryLabel = _isProcessing
-        ? t('取消转换', 'Cancel conversion')
-        : t('开始转换', 'Start conversion');
-    final primaryIcon = _isProcessing
-        ? Icons.stop_circle_outlined
-        : Icons.play_arrow;
-    final primaryAction = _isProcessing
-        ? _cancelConversion
-        : (_canStart ? _startConversion : null);
-    final showSaveAll = !_isProcessing && _convertedCount > 0;
+  (IconData, String, VoidCallback?) _mobilePrimaryAction(int count) {
+    if (_isProcessing) {
+      return (
+        Icons.stop_circle_outlined,
+        t('取消转换', 'Cancel conversion'),
+        _cancelConversion,
+      );
+    }
+    if (_queueIntakes > 0 || TransferQueue.importing) {
+      return (Icons.downloading_rounded, t('正在导入…', 'Importing…'), null);
+    }
+    if (count > 0) {
+      return (
+        Icons.play_arrow_rounded,
+        t('全部转换（$count）', 'Convert all ($count)'),
+        _canEditQueue ? _startConversion : null,
+      );
+    }
+    if (_hasGalleryResults) {
+      return (
+        Icons.photo_library_outlined,
+        t('全部保存到相册', 'Save all to gallery'),
+        _canSaveAll ? _saveAllToGallery : null,
+      );
+    }
+    if (PlatformX.isDesktop && _queue.any((item) => item.isSuccessful)) {
+      return (
+        Icons.folder_open,
+        t('打开输出目录', 'Open output directory'),
+        _revealOutputs,
+      );
+    }
+    return (
+      Icons.replay,
+      t('全部重新转换', 'Re-convert all'),
+      _canEditQueue ? _reconvertAll : null,
+    );
+  }
 
-    // 两侧的辅助动作用纯图标按钮，给中间的主按钮留足文字空间，避免换行。
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(top: BorderSide(color: theme.dividerColor)),
-      ),
+  Widget _buildMobileActionBar(ThemeData theme) {
+    final count = _queue
+        .where((item) => _roundSelectableStatus(item.status))
+        .length;
+    final (icon, label, action) = _mobilePrimaryAction(count);
+    return Material(
+      color: theme.colorScheme.surface,
       child: SafeArea(
         top: false,
-        // SafeArea.minimum takes max(inset, minimum), not their sum.
-        // Keep the button's own spacing inside the system-safe region.
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (!_showSidePalette && !_hasVerticalBar) ...[
-                IconButton.filledTonal(
-                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                  tooltip: t('添加文件', 'Add files'),
-                  onPressed: _canEditQueue ? _addFiles : null,
+              if (_isProcessing) ...[
+                ListenableBuilder(
+                  listenable: _progressUpdates,
+                  builder: (context, _) => _buildProgressBar(theme),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(height: 10),
               ],
-              Expanded(
-                child: FilledButton.icon(
-                  icon: Icon(primaryIcon),
-                  label: Text(primaryLabel),
-                  onPressed: primaryAction,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const Key('batch-primary'),
+                      icon: Icon(icon),
+                      onPressed: action,
+                      label: Text(label, textAlign: TextAlign.center),
+                    ),
+                  ),
+                  if (count > 0 && !_isProcessing && _hasGalleryResults) ...[
+                    const SizedBox(width: 12),
+                    IconButton.filledTonal(
+                      icon: const Icon(Icons.photo_library_outlined),
+                      tooltip: t('全部保存到相册', 'Save all to gallery'),
+                      onPressed: _canSaveAll ? _saveAllToGallery : null,
+                    ),
+                  ],
+                ],
               ),
-              if (showSaveAll) ...[
-                const SizedBox(width: 12),
-                IconButton.filledTonal(
-                  icon: const Icon(Icons.photo_library_outlined),
-                  tooltip: t('全部保存到相册', 'Save all to gallery'),
-                  onPressed: _saveAllToGallery,
-                ),
-              ],
             ],
           ),
         ),
@@ -6516,44 +6587,41 @@ class HomePageState extends State<HomePage>
   }
 
   Widget _buildProgressBar(ThemeData theme) {
-    final currentItem = _queue
-        .where((i) => i.status == QueueItemStatus.running)
+    final running = _queue
+        .where((item) => item.status == QueueItemStatus.running)
         .firstOrNull;
-    final narrow = MediaQuery.of(context).size.width < 480;
-    final hPad = narrow ? 12.0 : 16.0;
-    final vPad = narrow ? 8.0 : 12.0;
-    return Container(
-      color: theme.colorScheme.surface,
-      padding: EdgeInsets.fromLTRB(
-        hPad + _leftContentInset,
-        vPad,
-        hPad + _rightContentInset,
-        vPad,
-      ),
+    final caption = [
+      if (!_compactLayout && _currentConcurrency > 0)
+        t('并发 $_currentConcurrency', 'Concurrency $_currentConcurrency'),
+      if (running == null)
+        _statusText
+      else ...[
+        if (running.progressLabel.isNotEmpty) running.progressLabel,
+        running.fileName,
+      ],
+    ].join(' · ');
+    return Padding(
+      padding: _useBottomBar
+          ? EdgeInsets.zero
+          : EdgeInsets.fromLTRB(
+              20 + _leftContentInset,
+              4,
+              20 + _rightContentInset,
+              6,
+            ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Status row: status text + file count
           Row(
             children: [
-              if (currentItem != null)
-                Icon(Icons.bolt, size: 14, color: theme.colorScheme.primary),
-              if (currentItem != null) const SizedBox(width: 4),
               Expanded(
                 child: Text(
-                  currentItem != null
-                      ? '${currentItem.progressLabel} · ${currentItem.fileName}'
-                      : _statusText,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: currentItem != null
-                        ? theme.colorScheme.primary
-                        : null,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+                  caption,
+                  style: theme.textTheme.bodySmall,
                   maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 '$_visibleProcessedCount/$_visibleTotalFiles',
                 style: theme.textTheme.bodySmall?.copyWith(
@@ -6562,283 +6630,91 @@ class HomePageState extends State<HomePage>
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          // Progress bar + stat chips
-          Row(
-            children: [
-              Expanded(
-                child: LinearProgressIndicator(
-                  value: _progressFraction,
-                  minHeight: 6,
-                  borderRadius: BorderRadius.circular(3),
-                ),
-              ),
-              const SizedBox(width: 8),
-              _buildStatChip(
-                '✓',
-                _convertedCount,
-                ColorOsTokens.of(theme).success,
-              ),
-              if (_skippedCount > 0) ...[
-                const SizedBox(width: 4),
-                _buildStatChip('⏭', _skippedCount, Colors.grey),
-              ],
-              if (_failedCount > 0) ...[
-                const SizedBox(width: 4),
-                _buildStatChip('✗', _failedCount, theme.colorScheme.error),
-              ],
-            ],
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            key: const Key('batch-progress'),
+            value: _progressFraction,
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(2),
           ),
-          // Extra info row (desktop only)
-          if (!narrow) ...[
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                const Icon(Icons.memory, size: 14),
-                const SizedBox(width: 4),
-                Text(
-                  t(
-                    '并发 ${_currentConcurrency > 0 ? _currentConcurrency : _config.maxConcurrentJobs}',
-                    'Concurrency ${_currentConcurrency > 0 ? _currentConcurrency : _config.maxConcurrentJobs}',
-                  ),
-                  style: theme.textTheme.labelSmall,
-                ),
-                const SizedBox(width: 16),
-                const Icon(Icons.schedule, size: 14),
-                const SizedBox(width: 4),
-                Text(
-                  t('待处理 $_pendingCount', 'Pending $_pendingCount'),
-                  style: theme.textTheme.labelSmall,
-                ),
-                const SizedBox(width: 16),
-                if (_currentFileName.isNotEmpty) ...[
-                  Flexible(
-                    child: Text(
-                      _currentFileName,
-                      style: theme.textTheme.labelSmall,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ],
         ],
       ),
     );
   }
 
-  Widget _buildStatChip(String label, int count, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withAlpha(30),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        '$label $count',
-        style: TextStyle(
-          fontSize: 11,
-          fontFeatures: ColorOsText.counterFeatures,
-          color: color,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEmptyState(ThemeData theme) {
-    final isAndroid = Platform.isAndroid;
-    final compact = MediaQuery.sizeOf(context).width < 600;
-    return Center(
-      child: SingleChildScrollView(
-        padding: EdgeInsets.all(compact ? 20 : 32),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Card(
-            color: theme.colorScheme.surface,
-            child: Padding(
-              padding: EdgeInsets.all(compact ? 24 : 40),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: compact ? 72 : 88,
-                    height: compact ? 72 : 88,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Icon(
-                      Icons.auto_awesome,
-                      size: compact ? 36 : 44,
-                      color: theme.colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                  SizedBox(height: compact ? 20 : 24),
-                  Text(
-                    t(
-                      '让 ProXDR HEIC 更容易分享',
-                      'Make ProXDR HEIC easier to share',
-                    ),
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    isAndroid
-                        ? t(
-                            '选择 OPPO / OnePlus / realme 的 HEIC，转换为通用 HDR 格式。',
-                            'Choose OPPO / OnePlus / realme HEICs to convert to a universal HDR format.',
-                          )
-                        : t(
-                            '拖拽 HEIC 到窗口，或选择文件后转换为通用 HDR 格式。',
-                            'Drop HEICs into the window, or pick files to convert to a universal HDR format.',
-                          ),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      height: 1.45,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 20),
-                  if (Platform.isIOS || PlatformX.isOhos)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            icon: const Icon(Icons.photo_library_outlined),
-                            label: Text(t('从相册选择', 'Choose from Photos')),
-                            onPressed: _addFromPhotos,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            icon: const Icon(Icons.folder_open_outlined),
-                            label: Text(t('从文件选择', 'Choose from files')),
-                            onPressed: _addFilesFromFiles,
-                          ),
-                        ),
-                      ],
-                    )
-                  else
-                    FilledButton.icon(
-                      icon: const Icon(Icons.add_photo_alternate_outlined),
-                      label: Text(t('添加文件', 'Add files')),
-                      onPressed: _addFiles,
-                    ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _FeatureChip(
-                        icon: Icons.shield_outlined,
-                        label: t('本地处理', 'On-device'),
-                      ),
-                      _FeatureChip(
-                        icon: Icons.hdr_on_outlined,
-                        label: t('保留 HDR', 'Preserve HDR'),
-                      ),
-                      _FeatureChip(
-                        icon: Icons.batch_prediction_outlined,
-                        label: t('支持批量', 'Batch support'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+  Widget _buildEmptyState() {
+    final photos = Platform.isIOS || PlatformX.isOhos;
+    return EmptyPhotoLibrary(
+      onFiles: _addFilesFromFiles,
+      onPhotos: photos ? _addFromPhotos : null,
+      importing: !_canEditQueue,
+      desktop: PlatformX.isDesktop && !_compactLayout,
+      message: _currentFileName,
     );
   }
 
   Widget _buildQueueSummary(ThemeData theme) {
     final blocking = _preflightIssues.where((issue) => issue.isBlocking).length;
     final warnings = _preflightIssues.length - blocking;
-    final done =
-        _visibleProcessedCount == _visibleTotalFiles && _visibleTotalFiles > 0;
-    final summary = done
-        ? (_failedCount > 0
-              ? t('已完成：失败 $_failedCount 项', 'Done: $_failedCount failed')
-              : t('已完成，可导出结果', 'Done, ready to export'))
-        : blocking > 0
-        ? t('需要修复 $blocking 项问题', 'Fix $blocking blocking issues')
-        : warnings > 0
-        ? t('$warnings 项警告待确认', '$warnings warnings to confirm')
-        : t('可以开始转换', 'Ready to convert');
-    final color = done && _failedCount == 0
-        ? ColorOsTokens.of(theme).success
-        : blocking > 0
-        ? theme.colorScheme.error
-        : warnings > 0
-        ? theme.colorScheme.tertiary
-        : theme.colorScheme.onSurfaceVariant;
-
-    return Card(
-      margin: EdgeInsets.fromLTRB(
-        12 + _leftContentInset,
-        12,
-        12 + _rightContentInset,
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20 + _leftContentInset,
         0,
+        12 + _rightContentInset,
+        4,
       ),
-      color: theme.colorScheme.surface,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            Icon(
-              done && _failedCount > 0
-                  ? Icons.error_outline
-                  : blocking > 0
-                  ? Icons.error_outline
-                  : warnings > 0
-                  ? Icons.warning_amber_outlined
-                  : Icons.check_circle_outline,
-              size: 20,
-              color: color,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                t(
-                  '${_queue.length} 个文件 · 输出：${_config.outputMode.appTitle} · $summary',
-                  '${_queue.length} files · Output: ${_config.outputMode.appTitle} · $summary',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PhotoLibraryHeading(
+            count: _queue.length,
+            output: _config.outputTarget.appTitle,
+            onSettings: () => _openSettings(context),
+          ),
+          if (_canStart && _preflightIssues.isNotEmpty)
+            Row(
+              children: [
+                Icon(
+                  blocking > 0
+                      ? Icons.error_outline
+                      : Icons.warning_amber_outlined,
+                  color: blocking > 0
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.tertiary,
+                  size: 18,
                 ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(color: color),
-              ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    blocking > 0
+                        ? t(
+                            '需要修复 $blocking 项问题',
+                            'Fix $blocking blocking issues',
+                          )
+                        : t(
+                            '$warnings 项警告待确认',
+                            '$warnings warnings to confirm',
+                          ),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => unawaited(_confirmRound()),
+                  child: Text(t('检查', 'Check')),
+                ),
+              ],
             ),
-            if (!_isProcessing && blocking > 0)
-              TextButton(
-                onPressed: () => unawaited(_confirmRound()),
-                child: Text(t('检查', 'Check')),
-              ),
-            if (!_isProcessing && done && _totalFiles > 0)
-              TextButton.icon(
-                icon: const Icon(Icons.replay, size: 16),
-                label: Text(t('重新转换全部', 'Re-convert all')),
-                onPressed: _reconvertAll,
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
 
   static const _queueRowGap = 10.0;
 
-  int? _cardIndex(Key key, {int headerCount = 0}) {
+  int? _cardIndex(Key key) {
     if (key is! ValueKey<String>) return null;
     final index = _queue.indexWhere((item) => item.id == key.value);
-    return index < 0 ? null : index + headerCount;
+    return index < 0 ? null : index;
   }
 
   Widget _queueCard(
@@ -6885,43 +6761,11 @@ class HomePageState extends State<HomePage>
   Widget _buildMobileQueue(ThemeData theme) {
     return ListView.separated(
       key: const PageStorageKey('photo-queue-list'),
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
-      itemCount: _queue.length + 1,
-      findItemIndexCallback: (key) => _cardIndex(key, headerCount: 1),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+      itemCount: _queue.length,
+      findItemIndexCallback: _cardIndex,
       separatorBuilder: (_, _) => const SizedBox(height: _queueRowGap),
-      itemBuilder: (context, index) {
-        if (index == 0) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    t('待转换队列', 'Conversion queue'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    t('${_queue.length} 个文件', '${_queue.length} files'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      fontFeatures: ColorOsText.counterFeatures,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        final itemIndex = index - 1;
+      itemBuilder: (context, itemIndex) {
         final item = _queue[itemIndex];
         return _queueCard(
           item,
@@ -7180,61 +7024,37 @@ class HomePageState extends State<HomePage>
     _showPhotoDetails(item);
   }
 
-  Widget _buildFooter(ThemeData theme) {
-    final narrow = MediaQuery.of(context).size.width < 480;
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: theme.dividerColor)),
-      ),
+  Widget _buildFailureSummary(ThemeData theme) {
+    if (_failedCount == 0) return const SizedBox.shrink();
+    return Padding(
       padding: EdgeInsets.fromLTRB(
-        12 + _leftContentInset,
-        6,
+        16 + _leftContentInset,
+        0,
         12 + _rightContentInset,
-        6,
+        _overlayBottomInset,
       ),
       child: Row(
         children: [
-          if (_failedCount > 0 && !narrow)
-            Expanded(
-              child: Text(
-                _queue.reversed
-                    .where((item) => item.status == QueueItemStatus.failed)
-                    .take(3)
-                    .map(
-                      (item) => '${item.fileName}: ${item.errorMessage ?? '?'}',
-                    )
-                    .join(' | '),
-                style: theme.textTheme.labelSmall?.copyWith(color: Colors.red),
-                overflow: TextOverflow.ellipsis,
+          Expanded(
+            child: Text(
+              _queue.reversed
+                  .where((item) => item.status == QueueItemStatus.failed)
+                  .take(3)
+                  .map(
+                    (item) => '${item.fileName}: ${item.errorMessage ?? '?'}',
+                  )
+                  .join(' | '),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
               ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-          const Spacer(),
+          ),
           TextButton.icon(
             icon: const Icon(Icons.refresh, size: 16),
-            label: narrow
-                ? const SizedBox.shrink()
-                : Text(t('重试失败', 'Retry failed')),
-            onPressed: _canEditQueue && _failedCount > 0 ? _retryFailed : null,
-          ),
-          const SizedBox(width: 4),
-          TextButton.icon(
-            icon: const Icon(Icons.checklist, size: 16),
-            label: narrow
-                ? const SizedBox.shrink()
-                : Text(t('清除已完成', 'Clear completed')),
-            onPressed: _canEditQueue && (_convertedCount + _skippedCount) > 0
-                ? _clearCompleted
-                : null,
-          ),
-          const SizedBox(width: 4),
-          TextButton.icon(
-            icon: const Icon(Icons.folder_open, size: 16),
-            label: narrow
-                ? const SizedBox.shrink()
-                : Text(t('打开输出目录', 'Open output directory')),
-            onPressed: _queue.any((item) => item.isSuccessful)
-                ? _revealOutputs
-                : null,
+            label: Text(t('重试失败', 'Retry failed')),
+            onPressed: _canEditQueue ? _retryFailed : null,
           ),
         ],
       ),
@@ -8727,41 +8547,6 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
 // ============================================================================
 // Queue cards
 // ============================================================================
-
-class _FeatureChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-
-  const _FeatureChip({required this.icon, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
-          const SizedBox(width: 5),
-          Flexible(
-            fit: FlexFit.loose,
-            child: Text(
-              label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 /// Responsive queue item, public so layout regressions can be exercised with
 /// populated motion-photo data rather than only an empty home page.

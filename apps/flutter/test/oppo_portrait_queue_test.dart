@@ -91,10 +91,7 @@ void main() {
       () => state.canEditQueue && state.queueItems.isNotEmpty,
       'intake',
     );
-    tester
-        .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-        .singleWhere((b) => b.heroTag == 'duo-primary-action')
-        .onPressed!();
+    await tester.tap(find.byKey(const Key('batch-primary')));
     if (mixed) {
       final confirm = find.text('只转换可处理的 1 张');
       await waitFor(

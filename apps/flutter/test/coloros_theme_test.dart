@@ -61,7 +61,7 @@ void main() {
   });
 
   testWidgets(
-    'the running app follows system brightness and uses tabular counts',
+    'the running app follows system brightness without a zero progress counter',
     (tester) async {
       ReceiveSharingIntent.setMockValues(
         initialMedia: const [],
@@ -80,9 +80,7 @@ void main() {
         expect(theme.scaffoldBackgroundColor, tokens.background);
         expect(theme.cardTheme.color, tokens.card);
         expect(theme.cardTheme.shape, isA<SmoothRoundedBorder>());
-        expect(tester.widget<Text>(find.text('0/0')).style!.fontFeatures, [
-          const FontFeature.tabularFigures(),
-        ]);
+        expect(find.text('0/0'), findsNothing);
       }
     },
   );

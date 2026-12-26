@@ -1,11 +1,25 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    final support = Directory.systemTemp.createTempSync('xdremux-safe-area-');
+    addTearDown(() => support.deleteSync(recursive: true));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => support.path,
+        );
+  });
+
   setUpAll(() {
     ReceiveSharingIntent.setMockValues(
       initialMedia: const [],
@@ -45,6 +59,24 @@ void main() {
     },
   );
 
+  testWidgets('the library header counts photos and opens the defaults', (
+    tester,
+  ) async {
+    _setView(tester, const Size(390, 844), bottom: 24);
+    await tester.pumpWidget(const XdRemuxApp());
+    await tester.pumpAndSettle();
+    await _dropFiles(tester, ['/nonexistent/a.heic', '/nonexistent/b.jpg']);
+    final count = tester.widget<Text>(find.byKey(const Key('library-count')));
+    expect(count.data, '2 张照片');
+    expect(count.style!.fontFeatures, [const FontFeature.tabularFigures()]);
+    expect(find.byKey(const Key('batch-progress')), findsNothing);
+    expect(find.byKey(const Key('library-add')).hitTestable(), findsOneWidget);
+    await tester.tap(find.byKey(const Key('library-defaults')));
+    await tester.pumpAndSettle();
+    expect(find.text('默认转换设置'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final bottomInset in [0.0, 16.0, 24.0, 48.0]) {
     testWidgets('Home buttons retain inner spacing above $bottomInset inset', (
       tester,
@@ -57,7 +89,9 @@ void main() {
       await tester.pumpWidget(const XdRemuxApp());
       await tester.pumpAndSettle();
 
-      final button = find.widgetWithText(FilledButton, '开始转换');
+      await _dropFiles(tester, ['/nonexistent/home.heic']);
+      final button = find.byKey(const Key('batch-primary'));
+      expect(find.text('全部转换（1）'), findsOneWidget);
       final rect = tester.getRect(button);
       expect(844 - rect.bottom, greaterThanOrEqualTo(bottomInset + 12));
       expect(tester.takeException(), isNull);
@@ -127,7 +161,7 @@ void main() {
   // right edge (84pt, a side-mounted status/camera strip). Apple's own apps keep
   // surfaces edge-to-edge and inset only the content, so the Scaffold must stay
   // 466pt wide while the header/actions stay out of the strip.
-  testWidgets('Duo side inset keeps the app bar and progress header inside', (
+  testWidgets('Duo side inset keeps the app bar and import inside', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1398, 2034);
@@ -144,7 +178,7 @@ void main() {
     final scaffold = tester.getSize(find.byType(Scaffold).first);
     expect(scaffold.width, moreOrLessEquals(466.0, epsilon: 0.5));
 
-    final bar = tester.getRect(find.byType(LinearProgressIndicator).first);
+    final bar = tester.getRect(find.byKey(const Key('library-import')));
     expect(bar.right, greaterThan(0));
     expect(bar.right, lessThanOrEqualTo(usableWidth + 0.5));
 
@@ -183,7 +217,7 @@ void main() {
     }
 
     // Content still stops before the strip.
-    final bar = tester.getRect(find.byType(LinearProgressIndicator).first);
+    final bar = tester.getRect(find.byKey(const Key('library-import')));
     expect(bar.right, lessThanOrEqualTo(stripLeft + 0.5));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
@@ -198,12 +232,12 @@ void main() {
     ) async {
       PlatformLayoutTraits.verticalBarEdge = edge;
       addTearDown(() => PlatformLayoutTraits.verticalBarEdge = 'unspecified');
-      _setDuoView(tester, const Size(951, 669), left: 84, bottom: 21);
+      _setView(tester, const Size(951, 669), left: 84, bottom: 21);
 
       await tester.pumpWidget(const XdRemuxApp());
       await tester.pumpAndSettle();
 
-      final bar = tester.getRect(find.byType(LinearProgressIndicator).first);
+      final bar = tester.getRect(find.byKey(const Key('library-import')));
       expect(bar.left, greaterThanOrEqualTo(84 - 0.5));
       if (edge != 'unspecified') {
         for (final tooltip in ['添加文件', '设置']) {
@@ -230,7 +264,7 @@ void main() {
     ) async {
       PlatformLayoutTraits.verticalBarEdge = 'trailing';
       addTearDown(() => PlatformLayoutTraits.verticalBarEdge = 'unspecified');
-      _setDuoView(tester, size, right: right, bottom: bottom);
+      _setView(tester, size, right: right, bottom: bottom);
 
       await tester.pumpWidget(const XdRemuxApp());
       await tester.pumpAndSettle();
@@ -255,33 +289,21 @@ void main() {
     });
   }
 
-  // Unfolded portrait has no bottom bar, so "Start conversion" floats even
-  // over an empty queue; it must not look tappable while it is disabled.
-  testWidgets('Disabled floating start action uses disabled colours', (
+  testWidgets('an unfolded empty library has no dormant batch action', (
     tester,
   ) async {
-    _setDuoView(tester, const Size(669, 951), bottom: 21);
-
+    _setView(tester, const Size(669, 951), bottom: 21);
     await tester.pumpWidget(const XdRemuxApp());
     await tester.pumpAndSettle();
-
-    final fab = tester.widget<FloatingActionButton>(
-      find.byType(FloatingActionButton),
-    );
-    expect(fab.onPressed, isNull);
-    final scheme = Theme.of(
-      tester.element(find.byType(FloatingActionButton)),
-    ).colorScheme;
-    expect(fab.backgroundColor, isNot(scheme.primary));
-    expect(fab.foregroundColor, isNot(scheme.onPrimary));
-    final rect = tester.getRect(find.byType(FloatingActionButton));
-    expect(rect.bottom, lessThanOrEqualTo(951 - 21 + 0.5));
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
+    expect(find.byType(FloatingActionButton), findsNothing);
+    expect(find.byKey(const Key('batch-primary')), findsNothing);
+    final button = find.byKey(const Key('library-import'));
+    expect(button.hitTestable(), findsOneWidget);
+    expect(tester.getRect(button).bottom, lessThan(951 - 21));
   });
 }
 
-void _setDuoView(
+void _setView(
   WidgetTester tester,
   Size logicalSize, {
   double left = 0,
@@ -320,7 +342,8 @@ Future<void> _dropFiles(WidgetTester tester, List<String> paths) async {
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
     await tester.pump();
-    if (find.byTooltip('开始转换').evaluate().isNotEmpty) break;
+    final state = tester.state<HomePageState>(find.byType(HomePage));
+    if (state.canEditQueue && state.queueItems.length == paths.length) break;
   }
   await tester.pumpAndSettle();
 }

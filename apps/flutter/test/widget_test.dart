@@ -7,6 +7,7 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/widgets/photo_library.dart';
 
 void main() {
   setUpAll(() {
@@ -40,9 +41,45 @@ void main() {
     // Empty state shows "添加文件" button
     expect(find.widgetWithText(FilledButton, '添加文件'), findsOneWidget);
 
-    // Progress bar shows "就绪"
-    expect(find.text('就绪'), findsOneWidget);
+    expect(find.text('转换 HDR 照片'), findsOneWidget);
+    expect(find.text('0/0'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
   });
+
+  testWidgets(
+    'library sources open the intended picker and pause during intake',
+    (tester) async {
+      final calls = <String>[];
+      Future<void> library(bool importing) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EmptyPhotoLibrary(
+              onFiles: () => calls.add('files'),
+              onPhotos: () => calls.add('photos'),
+              importing: importing,
+              desktop: false,
+              message: '',
+            ),
+          ),
+        ),
+      );
+      await library(false);
+      await tester.tap(find.text('从相册选择'));
+      await tester.tap(find.text('从文件选择'));
+      expect(calls, ['photos', 'files']);
+      await library(true);
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('library-import')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester.widget<OutlinedButton>(find.byType(OutlinedButton)).onPressed,
+        isNull,
+      );
+    },
+  );
 
   testWidgets('AppBar no longer shows OPPO compat toggle', (
     WidgetTester tester,
@@ -253,8 +290,11 @@ void main() {
     // The empty-state button
     expect(find.widgetWithText(FilledButton, '添加文件'), findsOneWidget);
 
-    // The AppBar add button
-    expect(find.byIcon(Icons.add_photo_alternate), findsOneWidget);
+    final add = tester.widget<FilledButton>(
+      find.byKey(const Key('library-import')),
+    );
+    expect(add.onPressed, isNotNull);
+    expect(find.byKey(const Key('library-add')), findsNothing);
   });
 
   testWidgets('Apple/OPPO workflow has a desktop/Apple entry', (
@@ -281,21 +321,32 @@ void main() {
     expect(find.byIcon(Icons.camera_alt_outlined), findsNothing);
   });
 
-  testWidgets('Mobile layout keeps primary actions in the bottom action bar', (
-    WidgetTester tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'empty mobile library offers import and puts secondary tools in More',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpWidget(const XdRemuxApp());
 
-    expect(find.text('开始转换'), findsOneWidget);
-    expect(find.byIcon(Icons.add_photo_alternate), findsNothing);
-    expect(find.byIcon(Icons.add_photo_alternate_outlined), findsWidgets);
-    expect(find.byType(GridView), findsNothing);
-  });
+      expect(find.text('开始转换'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(
+        find.byKey(const Key('library-import')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.auto_awesome_motion_outlined), findsNothing);
+      expect(find.byType(GridView), findsNothing);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      if (Platform.isMacOS || Platform.isWindows) {
+        expect(find.text('一帧影像，动用两台手机'), findsOneWidget);
+      }
+      expect(find.text('清空队列'), findsNothing);
+    },
+  );
 
   test(
     'Motion Photo policy defaults to livePhotoPair and persists in config',

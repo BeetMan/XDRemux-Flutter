@@ -405,11 +405,9 @@ void main() {
 
         // The normal batch action selects only pending A/B. C's published
         // Google single file is neither re-converted nor overwritten.
-        final fab = tester
-            .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-            .singleWhere((button) => button.heroTag == 'duo-primary-action');
-        expect(fab.onPressed, isNotNull);
-        await tester.tap(find.byWidget(fab));
+        final convert = find.byKey(const Key('batch-primary'));
+        expect(convert.hitTestable(), findsOneWidget);
+        await tester.tap(convert);
         await tester.pump();
         await waitForTerminal(
           tester,
