@@ -70,7 +70,12 @@ void main() {
     expect(count.data, '2 张照片');
     expect(count.style!.fontFeatures, [const FontFeature.tabularFigures()]);
     expect(find.byKey(const Key('batch-progress')), findsNothing);
-    expect(find.byKey(const Key('library-add')).hitTestable(), findsOneWidget);
+    final add = find.byKey(const Key('library-add'));
+    expect(tester.widget<FloatingActionButton>(add).onPressed, isNotNull);
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: add),
+      findsNothing,
+    );
     await tester.tap(find.byKey(const Key('library-defaults')));
     await tester.pumpAndSettle();
     expect(find.text('默认转换设置'), findsOneWidget);
@@ -99,7 +104,7 @@ void main() {
       expect(find.text('photo-7.heic').hitTestable(), findsOneWidget);
       expect(
         tester.getRect(cards.last).bottom,
-        lessThan(tester.getRect(find.byKey(const Key('batch-primary'))).top),
+        lessThan(tester.getRect(find.byKey(const Key('library-add'))).top),
       );
       await tester.pumpWidget(const SizedBox());
     },
@@ -167,6 +172,11 @@ void main() {
       final button = find.byKey(const Key('batch-primary'));
       expect(find.text('全部转换（1）'), findsOneWidget);
       final rect = tester.getRect(button);
+      final add = find.byKey(const Key('library-add'));
+      expect(add.hitTestable(), findsOneWidget);
+      final fab = tester.getRect(add);
+      expect(fab.right, closeTo(rect.right, 1));
+      expect(rect.top - fab.bottom, inInclusiveRange(16, 32));
       expect(844 - rect.bottom, greaterThanOrEqualTo(bottomInset + 12));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());

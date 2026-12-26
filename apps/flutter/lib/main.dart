@@ -5871,6 +5871,16 @@ class HomePageState extends State<HomePage>
           key: _rootKey,
           child: Scaffold(
             appBar: _buildAppBar(theme, compact),
+            floatingActionButton: _showAddFab
+                ? _floatingAction(
+                    theme,
+                    key: const Key('library-add'),
+                    heroTag: 'library-add',
+                    tooltip: t('添加照片或文件', 'Add photos or files'),
+                    onPressed: _canEditQueue ? _addFiles : null,
+                    child: const Icon(Icons.add_rounded, size: 32),
+                  )
+                : null,
             bottomNavigationBar: _useBottomBar
                 ? ListenableBuilder(
                     listenable: _queueRevision,
@@ -5979,6 +5989,16 @@ class HomePageState extends State<HomePage>
 
   bool get _compactLayout => MediaQuery.sizeOf(context).width < 600;
 
+  bool get _showAddFab =>
+      _queue.isNotEmpty &&
+      (_compactLayout || PlatformX.isMobile) &&
+      !_hasVerticalBar &&
+      !_showSidePalette;
+
+  // Leave room to scroll the last item's menu clear of the 56 dp FAB.
+  double get _queueBottomPadding =>
+      _showAddFab ? 56 + 2 * kFloatingActionButtonMargin : 16;
+
   /// iPhone Duo reserves a side safe-area strip for the system's vertical bar;
   /// when the native side reports a bar, the tool bar moves into that strip.
   /// The reported edge says the device has one; the inset says where it is
@@ -6050,12 +6070,10 @@ class HomePageState extends State<HomePage>
       actions: sideTools
           ? null
           : [
-              if (hasPhotos)
+              if (hasPhotos && !_showAddFab)
                 IconButton(
                   key: const Key('library-add'),
-                  icon: Icon(
-                    compact ? Icons.add_rounded : Icons.add_photo_alternate,
-                  ),
+                  icon: const Icon(Icons.add_photo_alternate),
                   tooltip: t('添加文件', 'Add files'),
                   onPressed: _canEditQueue ? _addFiles : null,
                 ),
@@ -6403,6 +6421,7 @@ class HomePageState extends State<HomePage>
   /// colours instead.
   Widget _floatingAction(
     ThemeData theme, {
+    Key? key,
     required Object heroTag,
     required VoidCallback? onPressed,
     required Widget child,
@@ -6411,6 +6430,7 @@ class HomePageState extends State<HomePage>
     final scheme = theme.colorScheme;
     final enabled = onPressed != null;
     return FloatingActionButton(
+      key: key,
       heroTag: heroTag,
       tooltip: tooltip,
       onPressed: onPressed,
@@ -6749,7 +6769,7 @@ class HomePageState extends State<HomePage>
   Widget _buildMobileQueue(ThemeData theme) {
     return ListView.separated(
       key: const PageStorageKey('photo-queue-list'),
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+      padding: EdgeInsets.fromLTRB(12, 0, 12, _queueBottomPadding),
       itemCount: _queue.length,
       findItemIndexCallback: _cardIndex,
       separatorBuilder: (_, _) => const SizedBox(height: _queueRowGap),
@@ -6824,7 +6844,7 @@ class HomePageState extends State<HomePage>
             : 2;
         return GridView.builder(
           key: const PageStorageKey('photo-queue-grid'),
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, _queueBottomPadding),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: crossAxisCount,
             crossAxisSpacing: 16,
