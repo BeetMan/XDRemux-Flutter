@@ -84,7 +84,12 @@ ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
   final scheme = ColorScheme.fromSeed(
     brightness: brightness,
     seedColor: tokens.accent,
+    dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
     surface: tokens.card,
+    surfaceContainerLow: dark
+        ? const Color(0xFF282828)
+        : const Color(0xFFF3F4F5),
+    outlineVariant: dark ? const Color(0x33FFFFFF) : const Color(0x1F000000),
     onSurface: dark ? const Color(0xFFE6E6E6) : const Color(0xFF191919),
     onSurfaceVariant: dark ? const Color(0xFFB8B8B8) : const Color(0xFF585858),
   );
@@ -98,6 +103,11 @@ ThemeData colorOsTheme(Brightness brightness, {String? fontFamily}) {
     colorScheme: scheme,
     extensions: [tokens],
     scaffoldBackgroundColor: tokens.background,
+    dividerColor: scheme.outlineVariant,
+    dividerTheme: DividerThemeData(
+      color: scheme.outlineVariant,
+      thickness: 0.5,
+    ),
     textTheme: const TextTheme(
       titleLarge: ColorOsText.headline,
       titleMedium: ColorOsText.sectionTitle,

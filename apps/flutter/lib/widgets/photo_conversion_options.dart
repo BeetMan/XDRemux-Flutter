@@ -30,6 +30,8 @@ class PhotoOutputTargetField extends StatelessWidget {
         if (useDropdown) {
           return DropdownButtonFormField<OutputTarget>(
             initialValue: value,
+            style: theme.textTheme.titleSmall,
+            itemHeight: null,
             isExpanded: true,
             isDense: false,
             selectedItemBuilder: (_) => [

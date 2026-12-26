@@ -6904,13 +6904,14 @@ class HomePageState extends State<HomePage>
                   ),
                 ),
                 const SizedBox(width: 8),
-                Flexible(
+                Expanded(
                   child: Text(
                     t('${_queue.length} 个文件', '${_queue.length} files'),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.end,
                     style: theme.textTheme.labelLarge?.copyWith(
+                      fontFeatures: ColorOsText.counterFeatures,
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
@@ -7683,6 +7684,11 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       isExpanded: true,
                       isDense: false,
                       itemHeight: null,
+                      style: theme.textTheme.titleSmall,
+                      selectedItemBuilder: (_) => [
+                        for (final language in AppLanguage.values)
+                          Text(language.appTitle),
+                      ],
                       decoration: InputDecoration(
                         labelText: _t('界面语言', 'Language'),
                         border: const OutlineInputBorder(),

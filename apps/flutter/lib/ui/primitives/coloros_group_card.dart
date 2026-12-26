@@ -21,17 +21,35 @@ class ColorOsGroupCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    const field = OutlineInputBorder(
+      borderRadius: BorderRadius.all(Radius.circular(14)),
+      borderSide: BorderSide.none,
+    );
     final card = Card(
       margin: EdgeInsets.zero,
       elevation: 0,
       shape: const SmoothRoundedBorder.card(),
       clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: padding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
+      child: InputDecorationTheme(
+        data: InputDecorationTheme.of(context).copyWith(
+          filled: true,
+          fillColor: theme.colorScheme.surfaceContainerLow,
+          enabledBorder: field,
+          disabledBorder: field,
+          focusedBorder: field.copyWith(
+            borderSide: BorderSide(
+              color: theme.colorScheme.primary,
+              width: 1.5,
+            ),
+          ),
+        ),
+        child: Padding(
+          padding: padding,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
         ),
       ),
     );
