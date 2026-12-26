@@ -1,0 +1,179 @@
+name: Windows Store preview
+
+on:
+  push:
+    branches: [experiment/windows-store-1.4.9]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  X265_TAG: '4.2'
+  PUB_HOSTED_URL: https://pub.flutter-io.cn
+  APP_VERSION: '1.4.9'
+  APP_BUILD_NUMBER: '43'
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Restore x265 build
+        id: x265-cache
+        uses: actions/cache@v6
+        with:
+          path: xdremux/rust/vendor/x265
+          key: x265-windows-${{ env.X265_TAG }}-asm
+      - name: Install NASM
+        if: steps.x265-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: choco install nasm -y --no-progress
+
+      - name: Build x265
+        if: steps.x265-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch $env:X265_TAG `
+            https://bitbucket.org/multicoreware/x265_git.git `
+            xdremux/rust/vendor/x265
+          New-Item -ItemType Directory -Force `
+            xdremux/rust/vendor/x265/include | Out-Null
+          Copy-Item xdremux/rust/vendor/x265/source/x265.h `
+            xdremux/rust/vendor/x265/include/x265.h
+          cmake -S xdremux/rust/vendor/x265/source `
+            -B xdremux/rust/vendor/x265/build_windows `
+            -G 'Visual Studio 17 2022' -A x64 `
+            -DENABLE_SHARED=OFF -DENABLE_CLI=OFF `
+            -DXDREMUX_SKIP_RC=ON
+          cmake --build xdremux/rust/vendor/x265/build_windows `
+            --config Release --target x265-static
+          Copy-Item xdremux/rust/vendor/x265/build_windows/x265_config.h `
+            xdremux/rust/vendor/x265/include/x265_config.h
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2.24.0
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+
+      - name: Set the preview version in the Rust core
+        shell: python
+        run: |
+          import os, pathlib, re
+          for file in ('xdremux/rust/Cargo.toml', 'Cargo.lock'):
+              path = pathlib.Path(file)
+              path.write_text(re.sub(r'(name = "xdremux-core"\nversion = ")[^"]+',
+                                     lambda m: m[1] + os.environ["APP_VERSION"], path.read_text()))
+
+      - name: Build Rust core
+        run: cargo build --locked -p xdremux-core --release
+
+      - name: Build local transfer library
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          ./tools/native/build-transfer.ps1 -Platform windows
+
+      - name: Install Dart dependencies
+        working-directory: apps/flutter
+        run: flutter pub get --enforce-lockfile
+
+      # path_provider_android brings the jni FFI package into Flutter's
+      # generated Windows plugin list, but Windows does not ship a JVM.
+      - name: Exclude Android JNI plugin from Windows build
+        shell: pwsh
+        run: |
+          $plugins = 'apps/flutter/windows/flutter/generated_plugins.cmake'
+          (Get-Content $plugins) | Where-Object { $_ -notmatch '^\s+jni\s*$' } | Set-Content $plugins
+
+      - name: Build Windows app
+        working-directory: apps/flutter
+        run: flutter build windows --release --no-pub --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD_NUMBER"
+
+      - name: Verify Dart lockfile was not modified by the build
+        shell: bash
+        run: git diff --exit-code -- apps/flutter/pubspec.lock
+
+      - name: Pack the x64 Release directory
+        run: ./tools/installer/package-windows-store.ps1 -Version $env:APP_VERSION
+
+      - name: Start the packaged Release executable and check the bundled DLLs
+        run: |
+          $package = Get-Item dist/microsoft-store/*.msix
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/10.*/x64/makeappx.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          $dir = "$env:RUNNER_TEMP/unpacked"
+          & $sdk.FullName unpack /p $package.FullName /d $dir /o
+          if ($LASTEXITCODE) { throw 'Cannot unpack MSIX' }
+          $app = Start-Process "$dir/xdremux.exe" -WorkingDirectory $dir -PassThru
+          try {
+            if ($app.WaitForExit(8000)) { throw "Early exit: $($app.ExitCode)" }
+            $app.Refresh()
+            if ($app.MainWindowHandle -eq [IntPtr]::Zero -or !$app.Responding) { throw 'No responsive application window' }
+            if (!$app.Modules.Where({ $_.ModuleName -eq 'xdremux_core.dll' })) { throw 'Image core did not load' }
+            Push-Location apps/flutter
+            dart tool/store_package_smoke.dart "$dir" "$env:APP_VERSION"
+            if ($LASTEXITCODE) { throw 'Packaged libraries failed the motion photo test' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Windows-Store-Preview
+          path: dist/microsoft-store/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Exercise the desktop review path and capture the UI
+        working-directory: apps/flutter
+        run: |
+          $images = New-Item -ItemType Directory "$env:RUNNER_TEMP/listing"
+          flutter test --no-pub -d windows -r expanded integration_test/store_desktop_test.dart `
+            --dart-define="STORE_SAMPLE=$pwd/integration_test/assets/motion1.jpg" `
+            --dart-define="STORE_IMAGES=$($images.FullName)"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Windows-Store-Desktop
+          path: ${{ runner.temp }}/listing/*.png
+          if-no-files-found: error
+          retention-days: 7
+
+  installation:
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Windows-Store-Preview
+      - name: Install, activate and remove the unsigned preview on a fresh runner
+        shell: powershell
+        run: |
+          $msix = Get-Item *-preview.msix
+          $crt = "$env:RUNNER_TEMP/VCLibs.appx"
+          Invoke-WebRequest 'https://aka.ms/Microsoft.VCLibs.x64.14.00.Desktop.appx' -UseBasicParsing -OutFile $crt
+          Add-AppxPackage -Path $msix.FullName -DependencyPath $crt -AllowUnsigned
+          $pkg = Get-AppxPackage -Name XDRemux.Preview
+          if (!$pkg -or $pkg.Version -ne "$env:APP_VERSION.0") { throw 'Preview registration failed' }
+          try {
+            Start-Process explorer.exe "shell:AppsFolder\$($pkg.PackageFamilyName)!XDRemux"
+            Start-Sleep 10
+            $app = Get-Process xdremux | Where-Object { $_.Path -eq "$($pkg.InstallLocation)\xdremux.exe" }
+            if ($app.MainWindowHandle -eq [IntPtr]::Zero -or !$app.Responding) { throw 'App activation failed' }
+            Write-Host "Activated $($pkg.PackageFullName) at $($app.Path)"
+            $app.CloseMainWindow()
+            if (!$app.WaitForExit(15000)) { throw 'App did not close' }
+          } finally { Remove-AppxPackage $pkg.PackageFullName }
+          if (Get-AppxPackage -Name XDRemux.Preview) { throw 'Preview still installed' }
