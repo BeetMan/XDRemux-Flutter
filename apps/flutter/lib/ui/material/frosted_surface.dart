@@ -1,0 +1,287 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+// Flutter OHOS 3.41 still ships Material in the framework.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import 'coloros_shaders.dart';
+
+/// Analytical SDF top-lit downward Gaussian drop shadow (light mode: subtle
+/// dark shadow 6.2%; dark OLED mode: tight white caustic glow 8.2%).
+class _SdfShadowPainter extends CustomPainter {
+  _SdfShadowPainter({
+    required this.shader,
+    required this.radius,
+    required this.isDark,
+    required this.dpr,
+  });
+
+  final ui.FragmentShader? shader;
+  final double radius;
+  final bool isDark;
+  final double dpr;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 1 || size.height <= 1) return;
+    final sigma = isDark ? 3.4 : 7.6;
+    final offsetY = isDark ? 2.4 : 4.2;
+    final alpha = isDark ? 0.082 : 0.062;
+    final shadowColor = isDark ? Colors.white : Colors.black;
+    final pad = sigma * 3.3;
+    final drawRect = Rect.fromLTRB(
+      -pad,
+      size.height * 0.5,
+      size.width + pad,
+      size.height + offsetY + pad,
+    );
+
+    final s = shader;
+    if (s != null) {
+      final hw = size.width * 0.5;
+      final hh = size.height * 0.5;
+      final r = radius.clamp(0.0, math.min(hw, hh)).toDouble();
+      final invDpr = 1.0 / dpr.clamp(1.0, 6.0);
+
+      s.setFloat(0, hw); // uCenter1.x
+      s.setFloat(1, hh); // uCenter1.y
+      s.setFloat(2, hw); // uHalf1.x
+      s.setFloat(3, hh); // uHalf1.y
+      s.setFloat(4, r); // uRad1
+      s.setFloat(5, 0.0); // uHas2
+      s.setFloat(6, 0.0); // uCenter2.x
+      s.setFloat(7, 0.0); // uCenter2.y
+      s.setFloat(8, 1.0); // uHalf2.x
+      s.setFloat(9, 1.0); // uHalf2.y
+      s.setFloat(10, 0.0); // uRad2
+      s.setFloat(11, 0.0); // uSmoothK
+      s.setFloat(12, offsetY); // uOffsetY
+      s.setFloat(13, sigma); // uSigma
+      s.setFloat(14, alpha); // uAlpha
+      s.setFloat(15, 1.0); // uCutout
+      s.setFloat(16, shadowColor.r); // uShadowColor.r
+      s.setFloat(17, shadowColor.g); // uShadowColor.g
+      s.setFloat(18, shadowColor.b); // uShadowColor.b
+      s.setFloat(19, invDpr); // uInvDpr
+
+      final paint = Paint()
+        ..shader = s
+        ..isAntiAlias = true;
+      canvas.drawRect(drawRect, paint);
+      return;
+    }
+
+    // Fallback when shader program isn't loaded (e.g. unit tests).
+    final fallbackRect = (Offset.zero & size).shift(Offset(0, offsetY));
+    final outline = RSuperellipse.fromRectAndRadius(
+      fallbackRect,
+      Radius.circular(radius),
+    );
+    final paint = Paint()
+      ..color = shadowColor.withValues(alpha: alpha)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma);
+    canvas.drawRSuperellipse(outline, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SdfShadowPainter oldDelegate) =>
+      oldDelegate.radius != radius ||
+      oldDelegate.isDark != isDark ||
+      oldDelegate.dpr != dpr ||
+      oldDelegate.shader != shader;
+}
+
+/// ColorOS 17 dual-pole beveled glass optical rim (`pow(sdf, 4.0) * 0.8 + 0.2 * sdf`).
+class _BevelRimPainter extends CustomPainter {
+  _BevelRimPainter({
+    required this.shader,
+    required this.radius,
+    required this.topColor,
+    required this.midColor,
+    required this.botColor,
+    required this.dpr,
+  });
+
+  final double radius;
+  final ui.FragmentShader? shader;
+  final Color topColor;
+  final Color midColor;
+  final Color botColor;
+  final double dpr;
+  static const width = 1.6;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 2 || size.height <= 2) return;
+    final s = shader;
+    if (s != null) {
+      final hw = size.width * 0.5;
+      final hh = size.height * 0.5;
+      final r = radius.clamp(0.0, math.min(hw, hh)).toDouble();
+      final invDpr = 1.0 / dpr.clamp(1.0, 6.0);
+
+      s.setFloat(0, hw); // uCenter.x
+      s.setFloat(1, hh); // uCenter.y
+      s.setFloat(2, hw); // uHalfSize.x
+      s.setFloat(3, hh); // uHalfSize.y
+      s.setFloat(4, r); // uRadius
+      s.setFloat(5, width); // uWidth
+      s.setFloat(6, topColor.r);
+      s.setFloat(7, topColor.g);
+      s.setFloat(8, topColor.b);
+      s.setFloat(9, topColor.a);
+      s.setFloat(10, midColor.r);
+      s.setFloat(11, midColor.g);
+      s.setFloat(12, midColor.b);
+      s.setFloat(13, midColor.a);
+      s.setFloat(14, botColor.r);
+      s.setFloat(15, botColor.g);
+      s.setFloat(16, botColor.b);
+      s.setFloat(17, botColor.a);
+      s.setFloat(18, 1.0);
+      s.setFloat(19, invDpr);
+
+      final paint = Paint()
+        ..shader = s
+        ..isAntiAlias = true;
+      canvas.drawRect(
+        Rect.fromLTRB(-1.5, -1.5, size.width + 1.5, size.height + 1.5),
+        paint,
+      );
+      return;
+    }
+
+    // Fallback vertical gradient stroke.
+    final inset = width * 0.5;
+    final rect = (Offset.zero & size).deflate(inset);
+    final outline = RSuperellipse.fromRectAndRadius(
+      rect,
+      Radius.circular(math.max(0.0, radius - inset)),
+    );
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [topColor, midColor, botColor],
+        stops: const [0.0, 0.5, 1.0],
+      ).createShader(rect);
+    canvas.drawRSuperellipse(outline, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _BevelRimPainter oldDelegate) =>
+      oldDelegate.radius != radius ||
+      oldDelegate.topColor != topColor ||
+      oldDelegate.midColor != midColor ||
+      oldDelegate.botColor != botColor ||
+      oldDelegate.dpr != dpr ||
+      oldDelegate.shader != shader;
+}
+
+/// A clipped COUI surface. Only disjoint bottom-bar controls share the
+/// backdrop. A sheet or dialog must sample the composited route below it.
+class FrostedSurface extends StatefulWidget {
+  const FrostedSurface({
+    super.key,
+    required this.child,
+    this.radius = 28,
+    this.preset = ColorOsGlassPreset.floatingBar,
+  });
+
+  final double radius;
+  final ColorOsGlassPreset preset;
+  final Widget child;
+
+  @override
+  State<FrostedSurface> createState() => _FrostedSurfaceState();
+}
+
+class _FrostedSurfaceState extends State<FrostedSurface> {
+  final _shadow = ColorOsShaders.instance.shadowProgram?.fragmentShader();
+  final _rim = ColorOsShaders.instance.rimProgram?.fragmentShader();
+  ui.FragmentShader? _glass;
+  ui.ImageFilter? _filter;
+  ColorOsGlassSpec? _spec;
+
+  void _prepare(ColorOsGlassSpec spec, bool solid) {
+    if (identical(spec, _spec) && solid == (_filter == null)) return;
+    _spec = spec;
+    _glass?.dispose();
+    _glass = null;
+    _filter = null;
+    if (solid) return;
+    final blur = ui.ImageFilter.blur(
+      sigmaX: spec.blurSigma,
+      sigmaY: spec.blurSigma,
+      tileMode: TileMode.mirror,
+    );
+    _glass = ColorOsShaders.instance.createGlassShader(spec);
+    _filter = _glass == null
+        ? blur
+        : ui.ImageFilter.compose(
+            outer: ui.ImageFilter.shader(_glass!),
+            inner: blur,
+          );
+  }
+
+  @override
+  void dispose() {
+    _glass?.dispose();
+    _shadow?.dispose();
+    _rim?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final spec = ColorOsGlassSpec.forPreset(widget.preset, dark);
+    final solid =
+        MediaQuery.highContrastOf(context) ||
+        MediaQuery.disableAnimationsOf(context);
+    _prepare(spec, solid);
+    final radius = BorderRadius.circular(widget.radius);
+    if (solid) {
+      return ClipRSuperellipse(
+        borderRadius: radius,
+        child: ColoredBox(color: spec.fallbackSurface, child: widget.child),
+      );
+    }
+
+    Widget body = widget.child;
+    if (_glass == null) {
+      // Skia can blur even when fragment programs cannot be used as filters.
+      final tint = Color.alphaBlend(
+        spec.mixColor.withValues(alpha: spec.mixColor.a * 0.55),
+        spec.blendColor.withValues(alpha: spec.blendColor.a * 0.25),
+      );
+      body = ColoredBox(color: tint, child: body);
+    }
+    return CustomPaint(
+      painter: _SdfShadowPainter(
+        shader: _shadow,
+        radius: widget.radius,
+        isDark: dark,
+        dpr: dpr,
+      ),
+      foregroundPainter: _BevelRimPainter(
+        shader: _rim,
+        radius: widget.radius,
+        topColor: spec.rimTopColor,
+        midColor: spec.rimMidColor,
+        botColor: spec.rimBotColor,
+        dpr: dpr,
+      ),
+      child: ClipRSuperellipse(
+        borderRadius: radius,
+        child: widget.preset == ColorOsGlassPreset.floatingBar
+            ? BackdropFilter.grouped(filter: _filter!, child: body)
+            : BackdropFilter(filter: _filter!, child: body),
+      ),
+    );
+  }
+}

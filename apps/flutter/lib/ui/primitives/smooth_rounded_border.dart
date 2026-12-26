@@ -12,6 +12,7 @@ class SmoothRoundedBorder extends RoundedSuperellipseBorder {
 
   static const dialogInset = 14.0;
   static const _actionRadius = 24.0;
+  static const dialogRadius = _actionRadius + dialogInset;
 
   const SmoothRoundedBorder.action()
     : super(
@@ -20,8 +21,6 @@ class SmoothRoundedBorder extends RoundedSuperellipseBorder {
 
   const SmoothRoundedBorder.dialog()
     : super(
-        borderRadius: const BorderRadius.all(
-          Radius.circular(_actionRadius + dialogInset),
-        ),
+        borderRadius: const BorderRadius.all(Radius.circular(dialogRadius)),
       );
 }

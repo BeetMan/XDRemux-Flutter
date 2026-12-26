@@ -2,6 +2,8 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../material/coloros_shaders.dart';
+import '../material/frosted_surface.dart';
 import 'coloros_button.dart';
 import 'smooth_rounded_border.dart';
 
@@ -33,37 +35,43 @@ class ColorOsConfirmDialog extends StatelessWidget {
       insetPadding: const EdgeInsets.all(16),
       constraints: const BoxConstraints(maxWidth: 420),
       shape: const SmoothRoundedBorder.dialog(),
-      clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(inset, 24, inset, inset),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (destructive) ...[
-              Icon(Icons.warning_amber, color: colors.error),
-              const SizedBox(height: 8),
-            ],
-            Semantics(
-              namesRoute: true,
-              header: true,
-              child: Text(
-                title,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 12, 10, 20),
-              child: DefaultTextStyle.merge(
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      child: FrostedSurface(
+        radius: SmoothRoundedBorder.dialogRadius,
+        preset: ColorOsGlassPreset.dialog,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(inset, 24, inset, inset),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (destructive) ...[
+                Icon(Icons.warning_amber, color: colors.error),
+                const SizedBox(height: 8),
+              ],
+              Semantics(
+                namesRoute: true,
+                header: true,
+                child: Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
                 ),
-                child: content,
               ),
-            ),
-            _actions(context),
-          ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 12, 10, 20),
+                child: DefaultTextStyle.merge(
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                  child: content,
+                ),
+              ),
+              _actions(context),
+            ],
+          ),
         ),
       ),
     );

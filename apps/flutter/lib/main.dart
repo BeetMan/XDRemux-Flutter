@@ -48,7 +48,9 @@ import 'platform_x.dart';
 import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
+import 'ui/material/coloros_shaders.dart';
 import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_floating_menu.dart';
 import 'ui/primitives/coloros_chip.dart';
 import 'ui/primitives/coloros_confirm_dialog.dart';
 import 'ui/primitives/coloros_group_card.dart';
@@ -411,8 +413,10 @@ Future<Map<String, dynamic>> _pairAppleLiveMovieOnBackground(
   label: 'pair-apple-live',
 );
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
   registerAppLicenses();
+  await ColorOsShaders.instance.warmUp();
   runApp(const XdRemuxApp());
 }
 
@@ -5708,130 +5712,111 @@ class HomePageState extends State<HomePage>
   Future<void> _showOutputActions(QueueItem item) async {
     final canUseOutput = canUseOutputResult(item);
     final canSaveOutput = canSaveOutputToGallery(item);
-    final action = await showModalBottomSheet<_OutputAction>(
+    final action = await showColorOsFloatingMenu<_OutputAction>(
       context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (ctx) {
-        return SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (canSaveOutput && _isMobileGalleryPlatform)
-                  ListTile(
-                    leading: const Icon(Icons.photo_library),
-                    title: Text(
-                      hasLivePhotoOutput(item)
-                          ? (Platform.isIOS
-                                ? t('保存 Live Photo', 'Save Live Photo')
-                                : t('保存 HEIF + MOV', 'Save HEIF + MOV'))
-                          : t('保存到相册', 'Save to gallery'),
-                    ),
-                    subtitle: Text(_galleryAlbumSubtitle(item)),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.save),
-                  ),
-                if (canUseOutput && FileActionService.canShareFiles)
-                  ListTile(
-                    leading: const Icon(Icons.share),
-                    title: Text(
-                      hasLivePhotoOutput(item)
-                          ? (livePhotoBundleDir(resultOutputPathFor(item)) !=
-                                    null
-                                ? t('分享 .pvt 包', 'Share .pvt bundle')
-                                : t('分享配对原文件', 'Share paired originals'))
-                          : t('分享', 'Share'),
-                    ),
-                    subtitle: hasLivePhotoOutput(item)
-                        ? Text(
-                            livePhotoBundleDir(resultOutputPathFor(item)) !=
-                                    null
-                                ? (sharesLivePhotoBundleDirectly(
-                                        Platform.operatingSystem,
-                                      )
-                                      ? t(
-                                          '直接发送 .pvt 包，苹果设备收到即为 Live Photo',
-                                          'Sends the .pvt bundle; Apple devices receive one Live Photo',
-                                        )
-                                      : t(
-                                          '打包为 zip 发送；在 Mac 上解压后可导入照片',
-                                          'Sent as a zip; unzip on a Mac and import into Photos',
-                                        ))
-                                : t(
-                                    '一起发送 HEIF + MOV，不是仅静图',
-                                    'Send HEIF + MOV together, not just the still',
-                                  ),
-                          )
-                        : PlatformX.isOhos
-                        ? Text(t('以文件发送原件', 'Send the original as a file'))
-                        : null,
-                    onTap: () => Navigator.pop(ctx, _OutputAction.share),
-                  ),
-                if (canUseOutput && TransferBindings.available)
-                  ListTile(
-                    leading: const Icon(Icons.send),
-                    title: Text(t('局域网发送', 'Send over LAN')),
-                    subtitle: Text(
-                      t(
-                        '发送转换结果；原文件可在互传页添加',
-                        'Sends the converted file; add originals on the transfer page',
-                      ),
-                    ),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
-                  ),
-                if (canUseOutput && Platform.isMacOS)
-                  ListTile(
-                    leading: const Icon(Icons.folder_open),
-                    title: Text(t('在访达中显示', 'Reveal in Finder')),
-                    subtitle: Text(
-                      livePhotoBundleDir(resultOutputPathFor(item)) != null
-                          ? t(
-                              '定位生成的 .pvt 实况包',
-                              'Show the generated .pvt bundle',
-                            )
-                          : t('定位已转换的输出文件', 'Show the converted output file'),
-                    ),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
-                  ),
-                if (canUseOutput)
-                  ListTile(
-                    leading: const Icon(Icons.open_in_new),
-                    title: Text(t('打开', 'Open')),
-                    subtitle: Text(
-                      Platform.isMacOS
-                          ? t('用系统默认应用打开', 'Open with system default app')
-                          : t('用系统图库打开', 'Open with system gallery'),
-                    ),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.open),
-                  ),
-                ListTile(
-                  leading: const Icon(Icons.info_outline),
-                  title: Text(t('照片详情', 'Photo details')),
-                  subtitle: Text(
-                    t(
-                      '查看 EXIF、HDR 及实况参数',
-                      'View EXIF, HDR, and live photo parameters',
-                    ),
-                  ),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.details),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.refresh),
-                  title: Text(t('重新转换', 'Re-convert')),
-                  subtitle: Text(
-                    t(
-                      '按当前设置重新转换并覆盖旧输出',
-                      'Re-convert with current settings and overwrite',
-                    ),
-                  ),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.reconvert),
-                ),
-              ],
+      items: (ctx) => [
+        if (canSaveOutput && _isMobileGalleryPlatform)
+          ListTile(
+            leading: const Icon(Icons.photo_library),
+            title: Text(
+              hasLivePhotoOutput(item)
+                  ? (Platform.isIOS
+                        ? t('保存 Live Photo', 'Save Live Photo')
+                        : t('保存 HEIF + MOV', 'Save HEIF + MOV'))
+                  : t('保存到相册', 'Save to gallery'),
+            ),
+            subtitle: Text(_galleryAlbumSubtitle(item)),
+            onTap: () => Navigator.pop(ctx, _OutputAction.save),
+          ),
+        if (canUseOutput && FileActionService.canShareFiles)
+          ListTile(
+            leading: const Icon(Icons.share),
+            title: Text(
+              hasLivePhotoOutput(item)
+                  ? (livePhotoBundleDir(resultOutputPathFor(item)) != null
+                        ? t('分享 .pvt 包', 'Share .pvt bundle')
+                        : t('分享配对原文件', 'Share paired originals'))
+                  : t('分享', 'Share'),
+            ),
+            subtitle: hasLivePhotoOutput(item)
+                ? Text(
+                    livePhotoBundleDir(resultOutputPathFor(item)) != null
+                        ? (sharesLivePhotoBundleDirectly(
+                                Platform.operatingSystem,
+                              )
+                              ? t(
+                                  '直接发送 .pvt 包，苹果设备收到即为 Live Photo',
+                                  'Sends the .pvt bundle; Apple devices receive one Live Photo',
+                                )
+                              : t(
+                                  '打包为 zip 发送；在 Mac 上解压后可导入照片',
+                                  'Sent as a zip; unzip on a Mac and import into Photos',
+                                ))
+                        : t(
+                            '一起发送 HEIF + MOV，不是仅静图',
+                            'Send HEIF + MOV together, not just the still',
+                          ),
+                  )
+                : PlatformX.isOhos
+                ? Text(t('以文件发送原件', 'Send the original as a file'))
+                : null,
+            onTap: () => Navigator.pop(ctx, _OutputAction.share),
+          ),
+        if (canUseOutput && TransferBindings.available)
+          ListTile(
+            leading: const Icon(Icons.send),
+            title: Text(t('局域网发送', 'Send over LAN')),
+            subtitle: Text(
+              t(
+                '发送转换结果；原文件可在互传页添加',
+                'Sends the converted file; add originals on the transfer page',
+              ),
+            ),
+            onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
+          ),
+        if (canUseOutput && Platform.isMacOS)
+          ListTile(
+            leading: const Icon(Icons.folder_open),
+            title: Text(t('在访达中显示', 'Reveal in Finder')),
+            subtitle: Text(
+              livePhotoBundleDir(resultOutputPathFor(item)) != null
+                  ? t('定位生成的 .pvt 实况包', 'Show the generated .pvt bundle')
+                  : t('定位已转换的输出文件', 'Show the converted output file'),
+            ),
+            onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
+          ),
+        if (canUseOutput)
+          ListTile(
+            leading: const Icon(Icons.open_in_new),
+            title: Text(t('打开', 'Open')),
+            subtitle: Text(
+              Platform.isMacOS
+                  ? t('用系统默认应用打开', 'Open with system default app')
+                  : t('用系统图库打开', 'Open with system gallery'),
+            ),
+            onTap: () => Navigator.pop(ctx, _OutputAction.open),
+          ),
+        ListTile(
+          leading: const Icon(Icons.info_outline),
+          title: Text(t('照片详情', 'Photo details')),
+          subtitle: Text(
+            t('查看 EXIF、HDR 及实况参数', 'View EXIF, HDR, and live photo parameters'),
+          ),
+          onTap: () => Navigator.pop(ctx, _OutputAction.details),
+        ),
+        const Divider(height: 1),
+        ListTile(
+          leading: const Icon(Icons.refresh),
+          title: Text(t('重新转换', 'Re-convert')),
+          subtitle: Text(
+            t(
+              '按当前设置重新转换并覆盖旧输出',
+              'Re-convert with current settings and overwrite',
             ),
           ),
-        );
-      },
+          onTap: () => Navigator.pop(ctx, _OutputAction.reconvert),
+        ),
+      ],
     );
     if (!mounted || action == null) return;
 
