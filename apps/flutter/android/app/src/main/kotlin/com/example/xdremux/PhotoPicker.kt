@@ -1,6 +1,7 @@
 package com.example.xdremux
 
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
@@ -13,12 +14,12 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executor
 
 /** Return only the user's image grants. The queue streams each photo as it is admitted. */
-class PhotoPicker(private val activity: Activity, private val executor: Executor) {
+class PhotoPicker(private val resolver: ContentResolver, private val executor: Executor) {
     private val requestCode = 0x5850
     private val contract = PickMultipleVisualMedia()
     private var pending: MethodChannel.Result? = null
 
-    fun configure(channel: MethodChannel) {
+    fun configure(activity: Activity, channel: MethodChannel) {
         channel.setMethodCallHandler { call, result ->
             when {
                 call.method != "pickPhotos" -> result.notImplemented()
@@ -43,7 +44,7 @@ class PhotoPicker(private val activity: Activity, private val executor: Executor
         }
     }
 
-    fun onActivityResult(code: Int, resultCode: Int, data: Intent?): Boolean {
+    fun onActivityResult(activity: Activity, code: Int, resultCode: Int, data: Intent?): Boolean {
         if (code != requestCode) return false
         val result = pending ?: return true
         pending = null
@@ -62,7 +63,6 @@ class PhotoPicker(private val activity: Activity, private val executor: Executor
     }
 
     private fun displayName(uri: Uri, index: Int): String {
-        val resolver = activity.contentResolver
         val name = runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
