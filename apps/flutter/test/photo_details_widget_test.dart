@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/file_action_service.dart';
@@ -259,25 +260,13 @@ Future<void> chooseDropdownItem(
 }
 
 Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
-  final segmented = find.byType(SegmentedButton<OutputTarget>);
-  if (tester.any(segmented)) {
-    await tester.ensureVisible(segmented);
+  final choices = find.byKey(const Key('photo-output-targets'));
+  if (tester.any(choices)) {
+    await tester.ensureVisible(choices);
     await tester.pumpAndSettle();
-    final widget = tester.widget<SegmentedButton<OutputTarget>>(segmented);
-    expect(widget.onSelectionChanged, isNotNull);
-    final index = widget.segments.indexWhere(
-      (segment) => segment.value == target,
-    );
-    expect(index, isNonNegative);
-    final topLeft = tester.getTopLeft(segmented);
-    final size = tester.getSize(segmented);
-    await tester.tapAt(
-      topLeft +
-          Offset(
-            size.width * (index + 0.5) / widget.segments.length,
-            size.height / 2,
-          ),
-    );
+    final choice = find.byKey(ValueKey(target));
+    expect(tester.widget<ColorOsChip>(choice).onPressed, isNotNull);
+    await tester.tap(choice);
     await tester.pumpAndSettle();
     return;
   }
@@ -480,7 +469,7 @@ void main() {
       );
       await pumpDetails(tester, host, size: const Size(1200, 920));
 
-      final picker = find.byType(SegmentedButton<OutputTarget>);
+      final picker = find.byKey(const Key('photo-output-targets'));
       final badge = find.text('自定义');
       final reset = find.text('恢复默认');
       double opacity(Finder text) => tester

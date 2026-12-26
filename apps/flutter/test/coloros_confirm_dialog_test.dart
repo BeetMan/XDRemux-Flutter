@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_confirm_dialog.dart';
 import 'package:xdremux/ui/theme/coloros_theme.dart';
 
@@ -46,13 +47,20 @@ void main() {
       final results = <bool?>[];
       await openDialog(tester, results);
       final surface = tester.getRect(find.byType(SingleChildScrollView));
-      final cancel = find.widgetWithText(TextButton, 'Cancel');
+      final cancel = find.widgetWithText(ColorOsButton, 'Cancel');
       final button = tester.getRect(cancel);
       final shape =
           tester.widget<Dialog>(find.byType(Dialog)).shape
               as RoundedSuperellipseBorder;
       final inner =
-          tester.widget<TextButton>(cancel).style!.shape!.resolve({})!
+          tester
+                  .widget<Material>(
+                    find.descendant(
+                      of: cancel,
+                      matching: find.byType(Material),
+                    ),
+                  )
+                  .shape
               as RoundedSuperellipseBorder;
       final outerRadius = shape.borderRadius
           .resolve(TextDirection.ltr)
@@ -65,7 +73,7 @@ void main() {
       final confirm = tester.getRect(
         find.ancestor(
           of: find.text('Confirm clear'),
-          matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+          matching: find.byType(ColorOsButton),
         ),
       );
       expect(button.height, greaterThanOrEqualTo(48));

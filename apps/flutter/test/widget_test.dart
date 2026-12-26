@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
@@ -40,7 +41,7 @@ void main() {
     expect(find.textContaining('XDRemux'), findsOneWidget);
 
     // Empty state shows "添加文件" button
-    expect(find.widgetWithText(FilledButton, '添加文件'), findsOneWidget);
+    expect(find.widgetWithText(ColorOsButton, '添加文件'), findsOneWidget);
 
     expect(find.text('转换 HDR 照片'), findsOneWidget);
     expect(find.text('0/0'), findsNothing);
@@ -71,12 +72,14 @@ void main() {
       await library(true);
       expect(
         tester
-            .widget<FilledButton>(find.byKey(const Key('library-import')))
+            .widget<ColorOsButton>(find.byKey(const Key('library-import')))
             .onPressed,
         isNull,
       );
       expect(
-        tester.widget<OutlinedButton>(find.byType(OutlinedButton)).onPressed,
+        tester
+            .widget<ColorOsButton>(find.byKey(const Key('library-files')))
+            .onPressed,
         isNull,
       );
     },
@@ -289,9 +292,9 @@ void main() {
     await tester.pumpWidget(const XdRemuxApp());
 
     // The empty-state button
-    expect(find.widgetWithText(FilledButton, '添加文件'), findsOneWidget);
+    expect(find.widgetWithText(ColorOsButton, '添加文件'), findsOneWidget);
 
-    final add = tester.widget<FilledButton>(
+    final add = tester.widget<ColorOsButton>(
       find.byKey(const Key('library-import')),
     );
     expect(add.onPressed, isNotNull);

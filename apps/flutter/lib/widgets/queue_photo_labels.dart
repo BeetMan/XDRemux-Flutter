@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../ui/primitives/coloros_chip.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../services/photo_execution.dart';
@@ -68,21 +69,8 @@ class QueueSourceLabels extends StatelessWidget {
     final hasHdr =
         item.huaweiHdr || ![null, 'sdr', 'unknown'].contains(item.hdrKind);
 
-    Widget chip(String text, Color color) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: overlay ? Colors.black.withAlpha(185) : color.withAlpha(23),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: color,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
+    Widget chip(String text, Color color) =>
+        ColorOsChip(text, color: color, overlay: overlay);
 
     return Wrap(
       spacing: 5,

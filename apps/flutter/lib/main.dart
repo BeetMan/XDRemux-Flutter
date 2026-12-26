@@ -48,6 +48,8 @@ import 'platform_x.dart';
 import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
+import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_chip.dart';
 import 'ui/primitives/coloros_confirm_dialog.dart';
 import 'ui/primitives/coloros_group_card.dart';
 import 'ui/primitives/coloros_switch.dart';
@@ -6091,14 +6093,12 @@ class HomePageState extends State<HomePage>
               if (!compact && (_canStart || _isProcessing))
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: FilledButton.icon(
+                  child: ColorOsButton(
                     key: const Key('batch-primary'),
-                    icon: Icon(_isProcessing ? Icons.stop : Icons.play_arrow),
-                    label: Text(
-                      _isProcessing
-                          ? t('取消', 'Cancel')
-                          : t('开始转换', 'Start conversion'),
-                    ),
+                    icon: _isProcessing ? Icons.stop : Icons.play_arrow,
+                    label: _isProcessing
+                        ? t('取消', 'Cancel')
+                        : t('开始转换', 'Start conversion'),
                     onPressed: _isProcessing
                         ? _cancelConversion
                         : _startConversion,
@@ -8599,18 +8599,6 @@ class MobileQueueCard extends StatelessWidget {
     this.onAppleLiveModeChanged,
   });
 
-  Color _statusColor(ThemeData theme) {
-    return switch (item.status) {
-      QueueItemStatus.converted => ColorOsTokens.of(theme).success,
-      QueueItemStatus.failed => theme.colorScheme.error,
-      QueueItemStatus.running => theme.colorScheme.primary,
-      QueueItemStatus.skippedExisting ||
-      QueueItemStatus.skippedPolicy ||
-      QueueItemStatus.cancelled => theme.colorScheme.onSurfaceVariant,
-      QueueItemStatus.pending => theme.colorScheme.onSurfaceVariant,
-    };
-  }
-
   String get _supportingText {
     if (item.status == QueueItemStatus.running) {
       return item.progressLabel.isEmpty
@@ -8633,7 +8621,7 @@ class MobileQueueCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final statusColor = _statusColor(theme);
+    final statusColor = photoStatusColor(theme, item.status);
     final canRetry =
         item.status == QueueItemStatus.failed ||
         item.status == QueueItemStatus.cancelled;
@@ -8670,11 +8658,9 @@ class MobileQueueCard extends StatelessWidget {
           child: item.hasCustomPhotoSettings
               ? Padding(
                   padding: const EdgeInsets.only(left: 6),
-                  child: Text(
+                  child: ColorOsChip(
                     t('自定义', 'Custom'),
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.primary,
-                    ),
+                    color: theme.colorScheme.primary,
                   ),
                 )
               : null,

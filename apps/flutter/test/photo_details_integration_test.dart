@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
@@ -136,25 +138,13 @@ void main() {
   }
 
   Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
-    final segmented = find.byType(SegmentedButton<OutputTarget>);
-    expect(segmented, findsOneWidget);
-    await tester.ensureVisible(segmented);
+    final choices = find.byKey(const Key('photo-output-targets'));
+    expect(choices, findsOneWidget);
+    await tester.ensureVisible(choices);
     await tester.pumpAndSettle();
-    final widget = tester.widget<SegmentedButton<OutputTarget>>(segmented);
-    expect(widget.onSelectionChanged, isNotNull);
-    final index = widget.segments.indexWhere(
-      (segment) => segment.value == target,
-    );
-    expect(index, isNonNegative);
-    final topLeft = tester.getTopLeft(segmented);
-    final size = tester.getSize(segmented);
-    await tester.tapAt(
-      topLeft +
-          Offset(
-            size.width * (index + 0.5) / widget.segments.length,
-            size.height / 2,
-          ),
-    );
+    final choice = find.byKey(ValueKey(target));
+    expect(tester.widget<ColorOsChip>(choice).onPressed, isNotNull);
+    await tester.tap(choice);
     await tester.pumpAndSettle();
   }
 
@@ -277,7 +267,7 @@ void main() {
           c.appleLivePhotoModeOverride,
           AppleLivePhotoModeSelection.googleJpeg,
         );
-        expect(find.byType(SegmentedButton<OutputTarget>), findsNothing);
+        expect(find.byKey(const Key('photo-output-targets')), findsNothing);
         expect(find.textContaining('Google 动态照片 JPEG'), findsWidgets);
         await setQuality(tester, c, 90);
         expect(c.photoOptions?.jpegQuality, 90);
@@ -297,8 +287,8 @@ void main() {
         // inspecting the footer action.
         await tester.pump();
         expect(state.canEditQueue, isTrue);
-        final convertButton = tester.widget<FilledButton>(
-          find.widgetWithText(FilledButton, '转换这张'),
+        final convertButton = tester.widget<ColorOsButton>(
+          find.widgetWithText(ColorOsButton, '转换这张'),
         );
         expect(convertButton.onPressed, isNotNull);
         // Close and reopen while the round is running; the same item keeps

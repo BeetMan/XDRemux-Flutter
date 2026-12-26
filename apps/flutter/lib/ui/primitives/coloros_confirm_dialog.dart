@@ -2,6 +2,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'coloros_button.dart';
 import 'smooth_rounded_border.dart';
 
 /// A two-way decision presented with `showDialog<bool>`.
@@ -69,33 +70,18 @@ class ColorOsConfirmDialog extends StatelessWidget {
   }
 
   Widget _actions(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    const style = ButtonStyle(
-      shape: WidgetStatePropertyAll(SmoothRoundedBorder.action()),
-      minimumSize: WidgetStatePropertyAll(Size(0, 48)),
-      padding: WidgetStatePropertyAll(
-        EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      ),
-      visualDensity: VisualDensity.standard,
-    );
-    final cancel = TextButton(
-      style: style.copyWith(
-        foregroundColor: WidgetStatePropertyAll(colors.onSurface),
-        backgroundColor: WidgetStatePropertyAll(colors.surfaceContainerHighest),
-      ),
+    final cancel = ColorOsButton(
+      tone: ColorOsButtonTone.secondary,
       onPressed: () => Navigator.pop(context, false),
-      child: Text(cancelLabel, textAlign: TextAlign.center),
+      label: cancelLabel,
     );
-    final confirm = FilledButton.icon(
-      style: destructive
-          ? style.copyWith(
-              backgroundColor: WidgetStatePropertyAll(colors.error),
-              foregroundColor: WidgetStatePropertyAll(colors.onError),
-            )
-          : style,
+    final confirm = ColorOsButton(
+      tone: destructive
+          ? ColorOsButtonTone.destructive
+          : ColorOsButtonTone.primary,
       onPressed: () => Navigator.pop(context, true),
-      icon: confirmIcon == null ? null : Icon(confirmIcon, size: 18),
-      label: Text(confirmLabel, textAlign: TextAlign.center),
+      icon: confirmIcon,
+      label: confirmLabel,
     );
     return LayoutBuilder(
       builder: (context, constraints) {

@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../ui/primitives/coloros_button.dart';
+import '../ui/primitives/coloros_chip.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../models/xiaomi_private_details.dart';
@@ -16,6 +18,7 @@ import '../services/photo_execution.dart';
 import '../ui/primitives/coloros_group_card.dart';
 import '../ui/primitives/smooth_rounded_border.dart';
 import '../ui/theme/coloros_text.dart';
+import '../ui/theme/coloros_theme.dart';
 import 'photo_conversion_options.dart';
 import 'photo_details_route.dart';
 import 'photo_details_section.dart';
@@ -100,35 +103,12 @@ Widget photoDetailRow(
   );
 }
 
-Widget photoDetailChip(ThemeData theme, String label, {Color? color}) {
-  final effective = color ?? theme.colorScheme.onSurfaceVariant;
-  return Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-    decoration: BoxDecoration(
-      color: effective.withAlpha(24),
-      borderRadius: BorderRadius.circular(6),
-      border: Border.all(color: effective.withAlpha(48)),
-    ),
-    child: Text(
-      label,
-      style: TextStyle(
-        fontSize: 11,
-        fontWeight: FontWeight.w600,
-        color: effective,
-      ),
-    ),
-  );
-}
-
-Color photoStatusColor(QueueItemStatus status) {
+Color photoStatusColor(ThemeData theme, QueueItemStatus status) {
   return switch (status) {
-    QueueItemStatus.pending => Colors.grey,
-    QueueItemStatus.running => Colors.blue,
-    QueueItemStatus.converted => Colors.green,
-    QueueItemStatus.skippedExisting => Colors.teal,
-    QueueItemStatus.skippedPolicy => Colors.teal,
-    QueueItemStatus.failed => Colors.red,
-    QueueItemStatus.cancelled => Colors.orange,
+    QueueItemStatus.running => theme.colorScheme.primary,
+    QueueItemStatus.converted => ColorOsTokens.of(theme).success,
+    QueueItemStatus.failed => theme.colorScheme.error,
+    _ => theme.colorScheme.onSurfaceVariant,
   };
 }
 
@@ -400,28 +380,22 @@ class PhotoDetailsMetadataSections extends StatelessWidget {
           spacing: 6,
           runSpacing: 6,
           children: [
-            photoDetailChip(
-              theme,
-              ColorOsText.formatMixedText('$fileSizeMb MB'),
-            ),
+            ColorOsChip(ColorOsText.formatMixedText('$fileSizeMb MB')),
             if (details.hdrParseError != null || details.hdrKind != null)
-              photoDetailChip(
-                theme,
+              ColorOsChip(
                 details.hdrFormatLabel(),
                 color: details.hdrParseError != null
-                    ? Colors.red
-                    : Colors.orange,
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.primary,
               ),
             if (item.motionPhoto != null)
-              photoDetailChip(
-                theme,
+              ColorOsChip(
                 t('实况照片', 'Live Photo'),
-                color: Colors.blue,
+                color: theme.colorScheme.primary,
               ),
-            photoDetailChip(
-              theme,
+            ColorOsChip(
               item.status.displayName,
-              color: photoStatusColor(item.status),
+              color: photoStatusColor(theme, item.status),
             ),
           ],
         ),
@@ -819,8 +793,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                 padding: narrow
                     ? const EdgeInsets.only(bottom: 6)
                     : const EdgeInsets.only(right: 8),
-                child: photoDetailChip(
-                  theme,
+                child: ColorOsChip(
                   t('自定义', 'Custom'),
                   color: theme.colorScheme.primary,
                 ),
@@ -1413,20 +1386,20 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
     Widget primaryAction() {
       if (item.status == QueueItemStatus.running) {
         if (!widget.host.canCancelSingleItemRound(item.id)) {
-          return FilledButton.icon(
+          return ColorOsButton(
             onPressed: null,
-            icon: const Icon(Icons.sync),
-            label: Text(t('批量轮进行中', 'Batch round running')),
+            icon: Icons.sync,
+            label: t('批量轮进行中', 'Batch round running'),
           );
         }
-        return FilledButton.icon(
+        return ColorOsButton(
           onPressed: () => widget.host.cancelSingleItemRound(item.id),
-          icon: const Icon(Icons.stop),
-          label: Text(t('取消转换', 'Cancel conversion')),
+          icon: Icons.stop,
+          label: t('取消转换', 'Cancel conversion'),
         );
       }
       if (item.redoPending) {
-        return FilledButton.icon(
+        return ColorOsButton(
           onPressed:
               !widget.host.canEditQueue ||
                   _launchingConversion ||
@@ -1435,22 +1408,22 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                   plan.blockers.isNotEmpty
               ? null
               : () => _startConversion(true),
-          icon: const Icon(Icons.refresh),
-          label: Text(t('重新转换', 'Re-convert')),
+          icon: Icons.refresh,
+          label: t('重新转换', 'Re-convert'),
         );
       }
       if (isSuccessful) {
-        return FilledButton.icon(
+        return ColorOsButton(
           onPressed: !widget.host.canEditQueue || _launchingConversion
               ? null
               : () => _startConversion(true),
-          icon: const Icon(Icons.refresh),
-          label: Text(t('重新转换', 'Re-convert')),
+          icon: Icons.refresh,
+          label: t('重新转换', 'Re-convert'),
         );
       }
       if (item.status == QueueItemStatus.failed ||
           item.status == QueueItemStatus.cancelled) {
-        return FilledButton.icon(
+        return ColorOsButton(
           onPressed:
               !widget.host.canEditQueue ||
                   _launchingConversion ||
@@ -1459,11 +1432,11 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                   plan.blockers.isNotEmpty
               ? null
               : () => _startConversion(false),
-          icon: const Icon(Icons.refresh),
-          label: Text(t('重试', 'Retry')),
+          icon: Icons.refresh,
+          label: t('重试', 'Retry'),
         );
       }
-      return FilledButton.icon(
+      return ColorOsButton(
         onPressed:
             !widget.host.canEditQueue ||
                 _launchingConversion ||
@@ -1473,8 +1446,8 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
                 plan.blockers.isNotEmpty
             ? null
             : () => _startConversion(false),
-        icon: const Icon(Icons.play_arrow),
-        label: Text(t('转换这张', 'Convert this photo')),
+        icon: Icons.play_arrow,
+        label: t('转换这张', 'Convert this photo'),
       );
     }
 
@@ -1565,10 +1538,9 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession> {
               Expanded(child: title),
               if (!narrow && scaler.scale(16) <= 24) ...[
                 const SizedBox(width: 8),
-                photoDetailChip(
-                  theme,
+                ColorOsChip(
                   item.status.displayName,
-                  color: photoStatusColor(item.status),
+                  color: photoStatusColor(theme, item.status),
                 ),
               ],
               menu,

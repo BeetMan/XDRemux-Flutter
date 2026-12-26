@@ -2,6 +2,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../ui/primitives/coloros_button.dart';
 import '../l10n/l10n.dart';
 import '../ui/theme/coloros_text.dart';
 
@@ -106,28 +107,25 @@ class EmptyPhotoLibrary extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 28),
-              FilledButton.icon(
+              ColorOsButton(
                 key: const Key('library-import'),
                 onPressed: importing ? null : onPhotos ?? onFiles,
-                icon: Icon(
-                  importing
-                      ? Icons.downloading_rounded
-                      : Icons.add_photo_alternate_outlined,
-                ),
-                label: Text(
-                  importing
-                      ? t('正在导入…', 'Importing…')
-                      : onPhotos == null
-                      ? t('添加文件', 'Add files')
-                      : t('从相册选择', 'Choose from Photos'),
-                  textAlign: TextAlign.center,
-                ),
+                icon: importing
+                    ? Icons.downloading_rounded
+                    : Icons.add_photo_alternate_outlined,
+                label: importing
+                    ? t('正在导入…', 'Importing…')
+                    : onPhotos == null
+                    ? t('添加文件', 'Add files')
+                    : t('从相册选择', 'Choose from Photos'),
               ),
               if (onPhotos != null) ...[
                 const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.folder_open_outlined),
-                  label: Text(t('从文件选择', 'Choose from files')),
+                ColorOsButton(
+                  key: const Key('library-files'),
+                  tone: ColorOsButtonTone.secondary,
+                  icon: Icons.folder_open_outlined,
+                  label: t('从文件选择', 'Choose from files'),
                   onPressed: importing ? null : onFiles,
                 ),
               ],

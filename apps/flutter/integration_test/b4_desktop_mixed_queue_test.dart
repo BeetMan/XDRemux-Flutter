@@ -7,6 +7,8 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/l10n/l10n.dart';
@@ -135,25 +137,13 @@ void main() {
   }
 
   Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
-    final segmented = find.byType(SegmentedButton<OutputTarget>);
-    if (tester.any(segmented)) {
-      await tester.ensureVisible(segmented);
+    final choices = find.byKey(const Key('photo-output-targets'));
+    if (tester.any(choices)) {
+      await tester.ensureVisible(choices);
       await tester.pumpAndSettle();
-      final widget = tester.widget<SegmentedButton<OutputTarget>>(segmented);
-      expect(widget.onSelectionChanged, isNotNull);
-      final index = widget.segments.indexWhere(
-        (segment) => segment.value == target,
-      );
-      expect(index, isNonNegative);
-      final topLeft = tester.getTopLeft(segmented);
-      final size = tester.getSize(segmented);
-      await tester.tapAt(
-        topLeft +
-            Offset(
-              size.width * (index + 0.5) / widget.segments.length,
-              size.height / 2,
-            ),
-      );
+      final choice = find.byKey(ValueKey(target));
+      expect(tester.widget<ColorOsChip>(choice).onPressed, isNotNull);
+      await tester.tap(choice);
       await tester.pumpAndSettle();
       return;
     }
@@ -480,7 +470,7 @@ void main() {
 
       await waitUntilEditable(tester);
       final start = find.byKey(const Key('batch-primary'));
-      expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
+      expect(tester.widget<ColorOsButton>(start).onPressed, isNotNull);
       await tester.tap(start);
       await tester.pump();
       await waitForTerminal(

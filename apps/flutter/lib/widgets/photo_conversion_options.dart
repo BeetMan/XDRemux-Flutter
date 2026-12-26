@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../ui/primitives/coloros_chip.dart';
 import '../l10n/l10n.dart';
 import '../ui/primitives/coloros_switch.dart';
 import '../models/app_models.dart';
@@ -55,22 +56,24 @@ class PhotoOutputTargetField extends StatelessWidget {
           children: [
             Text(t('输出目标', 'Output target'), style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<OutputTarget>(
-                showSelectedIcon: false,
-                segments: [
-                  for (final target in OutputTarget.values)
-                    ButtonSegment<OutputTarget>(
-                      value: target,
-                      label: Text(target.appTitle, textAlign: TextAlign.center),
+            Row(
+              key: const Key('photo-output-targets'),
+              spacing: 8,
+              children: [
+                for (final target in OutputTarget.values)
+                  Expanded(
+                    child: ColorOsChip.choice(
+                      target.appTitle,
+                      key: ValueKey(target),
+                      selected: target == value,
+                      onPressed: enabled && onChanged != null
+                          ? () {
+                              if (target != value) onChanged!(target);
+                            }
+                          : null,
                     ),
-                ],
-                selected: {value},
-                onSelectionChanged: !enabled || onChanged == null
-                    ? null
-                    : (selection) => onChanged!(selection.first),
-              ),
+                  ),
+              ],
             ),
           ],
         );

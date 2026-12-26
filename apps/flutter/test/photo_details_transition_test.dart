@@ -1059,10 +1059,10 @@ void main() {
       await pumpReal(tester);
       final beforeCustom = item.hasCustomPhotoSettings;
       expect(beforeCustom, isFalse);
-      final segmented = find.byType(SegmentedButton<OutputTarget>);
+      final choices = find.byKey(const Key('photo-output-targets'));
       final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
-      expect(tester.any(segmented) || tester.any(dropdown), isTrue);
-      if (tester.any(segmented)) {
+      expect(tester.any(choices) || tester.any(dropdown), isTrue);
+      if (tester.any(choices)) {
         await tester.tap(find.text('ISO HDR JPEG').first);
         await tester.pump();
       } else {
