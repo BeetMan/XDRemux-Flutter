@@ -254,6 +254,8 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     // Sent only to the core for one call. Neither permission is a setting.
     public var allowLossy: Bool?
     public var allowMotionFallback: Bool?
+    /// The sandbox UUID must not affect the Styles 3 film grain.
+    public var grainSourceName: String?
     public var skipExisting: Bool = true
     public var maxConcurrentJobs: Int = 4
     public var fileNameSuffix: String = "_iso"
@@ -379,6 +381,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         var request = self
         request.allowLossy = nil
         request.allowMotionFallback = nil
+        request.grainSourceName = nil
         if motion == .android {
             request.androidMotion = androidMotion
             request.outputMode = .oppo

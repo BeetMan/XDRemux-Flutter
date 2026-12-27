@@ -96,6 +96,8 @@ pub struct PipelineConfig {
     pub oppo_camera_tail: u8,
     pub styles: bool,
     pub styles3: bool,
+    /// Original filename when the caller staged the photo under a different name.
+    pub grain_source_name: Option<String>,
     pub inference_backend: InferenceBackend,
     pub android_motion: Option<crate::motion_photo_export::android::Request>,
     pub portrait: bool,
@@ -118,6 +120,7 @@ impl Default for PipelineConfig {
             oppo_camera_tail: 255, // "automatic"
             styles: false,
             styles3: false,
+            grain_source_name: None,
             inference_backend: InferenceBackend::System(TextureInferenceMode::Auto),
             android_motion: None,
             portrait: false,
@@ -206,6 +209,9 @@ fn config_from_value(v: &Value) -> Result<PipelineConfig, String> {
     }
     cfg.styles = b("applePhotographicStyles", false);
     cfg.styles3 = b("applePhotographicStyles3", false);
+    cfg.grain_source_name = s("grainSourceName")
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
     cfg.inference_backend = InferenceBackend::parse(v)?;
     cfg.gain_map_444 = b("gainMap444", false);
     cfg.portrait = b("applePortrait", false);
@@ -637,7 +643,7 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
         "styles3InstanceKeys": null, "grainSeed": null
     });
     let final_bytes = if cfg.wants_styles3() {
-        let seed = grain_seed(file_name(input));
+        let seed = grain_seed(file_name(cfg.grain_source_name.as_deref().unwrap_or(input)));
         let step = (|| -> Result<Vec<u8>, String> {
             crate::progress::check_cancelled_for(handle)?;
             let (base, mode, seed) = if upgrade && cfg.portable().is_some() {

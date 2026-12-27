@@ -410,6 +410,8 @@ public struct ConversionJob: Sendable {
             if motion == .android {
                 request.allowLossy = confirmedMotion?.lossy
                 request.allowMotionFallback = confirmedMotion?.requiresFallbackConfirmation
+            } else if config.applePhotographicStyles3 && name != input.lastPathComponent {
+                request.grainSourceName = name
             }
             let result = try await pipeline.runPipeline(input: input.path, output: temp.path,
                                                         config: request, progress: progress)

@@ -239,6 +239,11 @@ extension EngineSmokeTests {
         let redoValid = try await engine.verifyStyles3Output(path: redo.outputURL.path)
         XCTAssertTrue(redoValid)
         let original = try Data(contentsOf: output.outputURL)
+        let staged = tempDir.appendingPathComponent("\(UUID().uuidString)-\(input.lastPathComponent)")
+        try FileManager.default.copyItem(at: input, to: staged)
+        let imported = try await job.run(input: staged, sourceName: input.lastPathComponent, config: defaults.applying(item))
+        XCTAssertNil(imported.config.grainSourceName)
+        XCTAssertEqual(try Data(contentsOf: imported.outputURL), original)
         item.modelsDir = tempDir.appendingPathComponent("missing").path
         do {
             _ = try await job.run(input: input, config: defaults.applying(item))
@@ -476,6 +481,30 @@ extension EngineSmokeTests {
         let input = tempDir.appendingPathComponent(name)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: dir).appendingPathComponent(name), to: input)
         return input
+    }
+
+    func testPerRunFieldsReachThePipelineButStayOutOfSettings() throws {
+        var config = ConversionConfig()
+        config.allowMotionFallback = true
+        config.allowLossy = true
+        let encoders = HEVCEncoders(available: ["system"], defaultName: "system")
+        let accepted = try XDRemuxEngine.configJSON(config, encoders: encoders)
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(accepted.utf8)) as? [String: Any])
+        XCTAssertEqual(wire["allowMotionFallback"] as? Bool, true)
+        XCTAssertEqual(wire["allowLossy"] as? Bool, true)
+        let saved = try JSONEncoder().encode(config)
+        XCTAssertEqual(try JSONDecoder().decode(ConversionConfig.self, from: saved), ConversionConfig())
+
+        config = config.conversionRequest(motion: nil)
+        config.outputTarget = .appleHeic
+        config.applePhotographicStyles3 = true
+        config.grainSourceName = "Original.HEIC"
+        let staged = try XDRemuxEngine.configJSON(config, encoders: encoders)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(staged.utf8)) as? [String: Any])
+        XCTAssertEqual(payload["grainSourceName"] as? String, "Original.HEIC")
+        XCTAssertNil(payload["allowMotionFallback"])
+        XCTAssertNil(payload["allowLossy"])
+        XCTAssertNil(try JSONDecoder().decode(ConversionConfig.self, from: JSONEncoder().encode(config)).grainSourceName)
     }
 
     func testEmbeddedAndroidMotionReceiptMatchesPlanIfSampleProvided() async throws {

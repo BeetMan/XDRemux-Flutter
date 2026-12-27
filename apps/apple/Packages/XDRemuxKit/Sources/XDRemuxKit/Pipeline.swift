@@ -135,13 +135,14 @@ extension XDRemuxEngine {
         // The core takes the encoder by name (`hevcEncoder`); the setting is
         // a Bool, so translate it here. No key means the core's default.
         let name = encoders.name(systemEncoder: config.hardwareEncode)
-        guard name != nil || config.allowLossy == true || config.allowMotionFallback == true,
+        guard name != nil || config.allowLossy == true || config.allowMotionFallback == true || config.grainSourceName != nil,
               var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return String(decoding: data, as: UTF8.self)
         }
         object["hevcEncoder"] = name
         if config.allowLossy == true { object["allowLossy"] = true }
         if config.allowMotionFallback == true { object["allowMotionFallback"] = true }
+        if let original = config.grainSourceName { object["grainSourceName"] = original }
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     }
 
