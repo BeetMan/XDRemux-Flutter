@@ -2134,6 +2134,18 @@ fn movie_has_track(mov: &[u8], key: &[u8]) -> bool {
     })
 }
 
+/// A still with a gain map cannot supply the per-frame exposure or the
+/// camera's Apple Log observations when either movie track is missing.
+pub(crate) fn require_hdr_look_tracks(mov: &[u8]) -> Result<(), String> {
+    if !movie_has_style_tracks(mov) {
+        return Err("Missing video LinearThumbnail track".into());
+    }
+    if !movie_has_track(mov, SMARTSTYLE_INFO_KEY) {
+        return Err("Missing video smartstyle-info track".into());
+    }
+    Ok(())
+}
+
 /// A companion track already present in the source MOV.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingCompanion {
