@@ -1094,13 +1094,7 @@ class XdRemuxFFI {
 
   /// Verify local contracts and exercise all model adapters on a worker isolate.
   static Map<String, dynamic> verifyStyles3Models(Styles3Options options) {
-    final dir =
-        (options.modelsDir.isNotEmpty
-                ? options.modelsDir
-                : Platform.environment['XDREMUX_MODELS_DIR'] ??
-                      Platform.environment['XDREMUX_PORTABLE_MODELS_DIR'] ??
-                      '')
-            .toNativeUtf8();
+    final dir = options.modelsDir.toNativeUtf8();
     final profile = options.modelProfile.toNativeUtf8();
     ffi.Pointer<Utf8> report = ffi.nullptr;
     try {

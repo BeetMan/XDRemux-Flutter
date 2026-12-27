@@ -3,19 +3,19 @@ use crate::portable_models::{read_manifest, verify_role, CORE_STYLES_ROLES};
 use crate::PortableRuntime;
 use crate::{portable_infer, portable_texture};
 use serde_json::{json, Value};
-use std::path::Path;
 
 pub(crate) fn report(
     directory: &str,
     profile: Option<&str>,
     allow_research: bool,
 ) -> Result<Value, String> {
-    if directory.is_empty() {
+    let directory = crate::portable_models::models_directory(directory);
+    if directory.as_os_str().is_empty() {
         return Err(
             "Set --models-dir or XDREMUX_MODELS_DIR to a folder containing models.json".into(),
         );
     }
-    let dir = Path::new(directory);
+    let dir = directory.as_path();
     let manifest = read_manifest(dir)?;
     let Some(name) = profile else {
         let mut profiles = Vec::new();
@@ -69,7 +69,7 @@ pub(crate) fn report(
         .iter()
         .filter(|role| !files.iter().any(|f| f.role == **role))
         .collect();
-    let runtime = PortableRuntime::new();
+    let runtime = PortableRuntime::for_models(dir);
     let status = runtime.report();
     if let Some(reason) = status.reason {
         return Err(reason);

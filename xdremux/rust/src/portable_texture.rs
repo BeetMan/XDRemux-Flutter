@@ -235,9 +235,14 @@ impl PortableOptions {
             .named_roles();
         let mut files = Vec::new();
         let mut record = |path: PathBuf| -> Result<(), String> {
-            let modified = path
+            let metadata = path
                 .metadata()
-                .and_then(|m| m.modified())
+                .map_err(|e| format!("Portable file {}: {e}", path.display()))?;
+            if !metadata.is_file() {
+                return Err(format!("Expected Portable file at {}", path.display()));
+            }
+            let modified = metadata
+                .modified()
                 .map_err(|e| format!("Portable file {}: {e}", path.display()))?;
             files.push((path, modified));
             Ok(())
@@ -257,7 +262,7 @@ impl PortableOptions {
                 record(resolve_safe_relative(&self.models, decoder)?)?;
             }
         }
-        record(PortableRuntime::new().library_path()?.to_owned())?;
+        record(PortableRuntime::for_models(&self.models).library_path()?)?;
         Ok(files)
     }
 
@@ -307,7 +312,7 @@ impl PortableTexture {
                 return Err(format!("missing Portable texture role {role}"));
             }
         }
-        let runtime = PortableRuntime::new();
+        let runtime = PortableRuntime::for_models(&models);
         let detect = runtime
             .load_session(&profile.files["face_detect"].absolute_path)
             .map_err(|e| format!("face_detect: {e}"))?;

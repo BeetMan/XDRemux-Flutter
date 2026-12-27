@@ -43,18 +43,12 @@ impl InferenceBackend {
             "apple" | "native" => Self::System(TextureInferenceMode::Native),
             "standard" => Self::System(TextureInferenceMode::Standard),
             "portable" => {
-                let models = value
-                    .get("modelsDir")
-                    .and_then(Value::as_str)
-                    .filter(|d| !d.is_empty())
-                    .map(std::path::PathBuf::from)
-                    .or_else(|| {
-                        std::env::var_os("XDREMUX_MODELS_DIR")
-                            .filter(|s| !s.is_empty())
-                            .map(Into::into)
-                    })
-                    .or_else(|| std::env::var_os("XDREMUX_PORTABLE_MODELS_DIR").map(Into::into))
-                    .unwrap_or_default();
+                let models = crate::portable_models::models_directory(
+                    value
+                        .get("modelsDir")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
                 let profile = value
                     .get("modelProfile")
                     .and_then(Value::as_str)

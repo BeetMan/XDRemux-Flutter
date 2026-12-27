@@ -15,6 +15,7 @@
 //! "load-dynamic", "api-17"] }`. No default download/link feature is enabled.
 
 use std::collections::BTreeMap;
+use std::env::consts::{ARCH, OS};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -22,12 +23,132 @@ use ort::environment::Environment;
 use ort::session::{RunOptions, Session};
 use ort::value::Tensor;
 
-/// Built-in candidate dylib locations on the research machine.
-const DYLIB_CANDIDATES: &[&str] = &[
-    "/opt/homebrew/lib/libonnxruntime.1.32.0.dylib",
-    "/opt/homebrew/lib/libonnxruntime.dylib",
-    "/usr/local/lib/libonnxruntime.dylib",
-];
+fn library_name(os: &str) -> Option<&'static str> {
+    match os {
+        "windows" => Some("onnxruntime.dll"),
+        "linux" => Some("libonnxruntime.so"),
+        "macos" => Some("libonnxruntime.dylib"),
+        _ => None,
+    }
+}
+
+/// A copied CPU distribution may only contain the versioned file, without
+/// its unversioned symlink. Ignore provider libraries and compare numerically.
+fn library_in(directory: &Path, os: &str) -> Option<PathBuf> {
+    let path = directory.join(library_name(os)?);
+    if path.is_file() {
+        return Some(path);
+    }
+    if os == "windows" {
+        return None;
+    }
+    std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let version = match os {
+                "linux" => name.strip_prefix("libonnxruntime.so.")?,
+                "macos" => name
+                    .strip_prefix("libonnxruntime.")?
+                    .strip_suffix(".dylib")?,
+                _ => return None,
+            };
+            let parts = version
+                .split('.')
+                .map(str::parse::<u32>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let path = entry.path();
+            path.is_file().then_some((parts, path))
+        })
+        .max()
+        .map(|(_, path)| path)
+}
+
+fn discover_library(
+    os: &str,
+    explicit: Option<PathBuf>,
+    models: Option<&Path>,
+    executable: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit.filter(|path| !path.as_os_str().is_empty()) {
+        return Some(path);
+    }
+    if let Some(path) = models.and_then(|dir| library_in(dir, os)) {
+        return Some(path);
+    }
+    if let Some(dir) = executable.and_then(Path::parent) {
+        let lib_dir = match os {
+            "windows" => dir.to_owned(),
+            "linux" => dir.join("lib"),
+            "macos" => dir.join("../Frameworks"),
+            _ => return None,
+        };
+        if let Some(path) = library_in(&lib_dir, os) {
+            return Some(path);
+        }
+    }
+    if os == "macos" {
+        let brew = if ARCH == "x86_64" {
+            ["/usr/local/lib", "/opt/homebrew/lib"]
+        } else {
+            ["/opt/homebrew/lib", "/usr/local/lib"]
+        };
+        return brew
+            .into_iter()
+            .find_map(|dir| library_in(Path::new(dir), os));
+    }
+    None
+}
+
+/// Planning cannot load a library. Read only the target machine from the
+/// PE/ELF header so a wrong-architecture runtime is rejected before execution.
+fn check_machine(path: &Path, os: &str, arch: &str) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !matches!(os, "windows" | "linux") || !matches!(arch, "x86_64" | "aarch64") {
+        return Ok(());
+    }
+    let invalid = || {
+        format!(
+            "Expected {os}/{arch} ONNX Runtime library at {} (set ORT_DYLIB_PATH)",
+            path.display()
+        )
+    };
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut header = [0u8; 64];
+    file.read_exact(&mut header).map_err(|_| invalid())?;
+    let actual = match os {
+        "windows" if &header[..2] == b"MZ" => {
+            let offset = u32::from_le_bytes(header[60..64].try_into().unwrap());
+            file.seek(SeekFrom::Start(offset.into()))
+                .map_err(|_| invalid())?;
+            file.read_exact(&mut header[..6]).map_err(|_| invalid())?;
+            if &header[..4] != b"PE\0\0" {
+                return Err(invalid());
+            }
+            match u16::from_le_bytes([header[4], header[5]]) {
+                0x8664 => "x86_64",
+                0xaa64 => "aarch64",
+                0x014c => "x86",
+                _ => return Err(invalid()),
+            }
+        }
+        "linux" if &header[..6] == b"\x7fELF\x02\x01" => {
+            match u16::from_le_bytes([header[18], header[19]]) {
+                62 => "x86_64",
+                183 => "aarch64",
+                _ => return Err(invalid()),
+            }
+        }
+        _ => return Err(invalid()),
+    };
+    if arch != actual {
+        return Err(format!("{} (found {actual})", invalid()));
+    }
+    Ok(())
+}
 
 /// Errors surfaced by the portable inference session, kept distinct from the
 /// manifest / weight verification errors in [`crate::portable_models`].
@@ -153,72 +274,88 @@ static ENV: Mutex<Option<LoadedRuntime>> = Mutex::new(None);
 /// Cached model sessions for one selected runtime.
 pub struct PortableRuntime {
     sessions: SessionMap,
-    dylib_path: Option<String>,
+    dylib_path: Option<PathBuf>,
 }
 
 impl PortableRuntime {
-    /// Explicit environment configuration takes precedence over discovery,
-    /// including when the configured file is missing.
     pub fn new() -> Self {
-        let dylib_path = std::env::var("ORT_DYLIB_PATH")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                DYLIB_CANDIDATES
-                    .iter()
-                    .find(|path| Path::new(path).is_file())
-                    .map(|s| s.to_string())
-            });
+        Self::discover(None)
+    }
+
+    pub(crate) fn for_models(models: &Path) -> Self {
+        Self::discover(Some(models))
+    }
+
+    fn discover(models: Option<&Path>) -> Self {
+        let os = if cfg!(target_env = "ohos") {
+            "ohos"
+        } else {
+            OS
+        };
+        let dylib_path = discover_library(
+            os,
+            std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from),
+            models,
+            std::env::current_exe().ok().as_deref(),
+        );
         Self {
             sessions: SessionMap::default(),
             dylib_path,
         }
     }
 
-    pub(crate) fn library_path(&self) -> Result<&Path, String> {
-        let path = self
-            .dylib_path
-            .as_deref()
-            .ok_or("ONNX Runtime not configured (set ORT_DYLIB_PATH)")?;
-        if !Path::new(path).is_file() {
-            return Err(format!(
-                "ONNX Runtime library missing: {path} (set ORT_DYLIB_PATH)"
-            ));
+    fn checked_path(&self, loaded: Option<&LoadedRuntime>) -> Result<PathBuf, String> {
+        let requested = self.dylib_path.as_deref().ok_or_else(|| {
+            let name = library_name(OS).unwrap_or("the runtime library");
+            format!("ONNX Runtime not configured for {OS}/{ARCH}. Place {name} next to models.json or set ORT_DYLIB_PATH")
+        })?;
+        let path = requested.canonicalize();
+        if let Some(loaded) = loaded {
+            if path.as_ref().ok() != Some(&loaded.path) {
+                return Err(format!(
+                    "requested {}, but this process already loaded {}. Restart to switch ONNX Runtime libraries",
+                    requested.display(),
+                    loaded.path.display()
+                ));
+            }
+            return Ok(loaded.path.clone());
         }
-        Ok(Path::new(path))
+        let path = path.ok().filter(|p| p.is_file()).ok_or_else(|| {
+            format!(
+                "ONNX Runtime library missing for {OS}/{ARCH}: {} (set ORT_DYLIB_PATH)",
+                requested.display()
+            )
+        })?;
+        check_machine(&path, OS, ARCH)?;
+        Ok(path)
+    }
+
+    pub(crate) fn library_path(&self) -> Result<PathBuf, String> {
+        let active = ENV.lock().map_err(|_| "runtime lock poisoned")?;
+        self.checked_path(active.as_ref())
     }
 
     /// Use only the selected library, without consulting environment or defaults.
     pub fn from_dylib_path(path: &str) -> Self {
         Self {
             sessions: SessionMap::default(),
-            dylib_path: Some(path.to_owned()),
+            dylib_path: Some(path.into()),
         }
     }
 
     fn environment(&self) -> Result<Environment, PortableInferError> {
-        let requested = self.dylib_path.as_deref().ok_or_else(|| {
-            PortableInferError::DylibUnavailable(
-                "ONNX Runtime not configured (set ORT_DYLIB_PATH)".into(),
-            )
-        })?;
-        let path = Path::new(requested).canonicalize();
         let mut active = ENV
             .lock()
             .map_err(|_| PortableInferError::EnvironmentInit("runtime lock poisoned".into()))?;
+        let path = self
+            .checked_path(active.as_ref())
+            .map_err(PortableInferError::DylibUnavailable)?;
         if let Some(loaded) = active.as_ref() {
-            if path.as_ref().ok() != Some(&loaded.path) {
-                return Err(PortableInferError::DylibUnavailable(format!(
-                    "requested {requested}, but this process already loaded {}",
-                    loaded.path.display()
-                )));
-            }
             return loaded.environment.clone();
         }
-        let path =
-            path.map_err(|e| PortableInferError::DylibUnavailable(format!("{requested}: {e}")))?;
-        let builder = ort::init_from(&path)
-            .map_err(|e| PortableInferError::DylibUnavailable(format!("{requested}: {e}")))?;
+        let builder = ort::init_from(&path).map_err(|e| {
+            PortableInferError::DylibUnavailable(format!("{OS}/{ARCH} {}: {e}", path.display()))
+        })?;
         let environment = builder
             .with_name("xdremux-portable")
             .with_telemetry(false)
@@ -241,7 +378,10 @@ impl PortableRuntime {
         let reason = self.environment().err().map(|e| e.to_string());
         SessionReport {
             session_available: reason.is_none(),
-            dylib_path: self.dylib_path.clone(),
+            dylib_path: self
+                .dylib_path
+                .as_deref()
+                .map(|p| p.to_string_lossy().into_owned()),
             reason,
         }
     }
@@ -385,12 +525,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn runtime_selection_prefers_explicit_then_models_then_installed_libraries() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("xdremux runtime {}", std::process::id()));
+        let models = root.join("本地 模型");
+        let app = root.join("安装目录");
+        let exe = app.join("xdremux");
+        let explicit = root.join("not-installed.dll");
+        fs::create_dir_all(&models).unwrap();
+        fs::create_dir_all(app.join("lib")).unwrap();
+        let installed = app.join("onnxruntime.dll");
+        fs::write(&installed, []).unwrap();
+        let select = |path| discover_library("windows", path, Some(&models), Some(&exe));
+        assert_eq!(select(None), Some(installed));
+        let selected = models.join("onnxruntime.dll");
+        fs::write(&selected, []).unwrap();
+        assert_eq!(select(Some(PathBuf::new())), Some(selected));
+        assert_eq!(select(Some(explicit.clone())), Some(explicit));
+        let linux = app.join("lib/libonnxruntime.so.1");
+        fs::write(&linux, []).unwrap();
+        assert_eq!(
+            discover_library("linux", None, Some(&models), Some(&exe)),
+            Some(linux)
+        );
+        assert_eq!(discover_library("linux", None, Some(&models), None), None);
+        let mac = app.join("Contents/MacOS/XDRemux");
+        let framework = app.join("Contents/Frameworks/libonnxruntime.dylib");
+        fs::create_dir_all(mac.parent().unwrap()).unwrap();
+        fs::create_dir_all(framework.parent().unwrap()).unwrap();
+        fs::write(&framework, []).unwrap();
+        let found = discover_library("macos", None, Some(&models), Some(&mac)).unwrap();
+        assert_eq!(
+            found.canonicalize().unwrap(),
+            framework.canonicalize().unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn versioned_cpu_library_names_exclude_providers_and_prefer_the_unversioned_file() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("xdremux-versioned-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "libonnxruntime_providers_shared.so",
+            "libonnxruntime.so.1.28.0.bak",
+            "libonnxruntime.so.1.23.2",
+            "libonnxruntime.so.1.9.0",
+            "libonnxruntime.1.23.2.dylib",
+        ] {
+            fs::write(dir.join(name), []).unwrap();
+        }
+        assert_eq!(
+            library_in(&dir, "linux"),
+            Some(dir.join("libonnxruntime.so.1.23.2"))
+        );
+        assert_eq!(
+            library_in(&dir, "macos"),
+            Some(dir.join("libonnxruntime.1.23.2.dylib"))
+        );
+        let plain = dir.join("libonnxruntime.so");
+        fs::write(&plain, []).unwrap();
+        assert_eq!(library_in(&dir, "linux"), Some(plain));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn runtime_machine_mismatch_is_reported_before_loading() {
+        let file = std::env::temp_dir().join(format!("xdremux-runtime-{}", std::process::id()));
+        let mut pe = [0u8; 70];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60] = 64;
+        pe[64..].copy_from_slice(b"PE\0\0\x64\x86");
+        std::fs::write(&file, pe).unwrap();
+        check_machine(&file, "windows", "x86_64").unwrap();
+        assert!(check_machine(&file, "linux", "x86_64").is_err());
+        assert!(check_machine(&file, "windows", "aarch64")
+            .unwrap_err()
+            .contains("found x86_64"));
+        let mut elf = [0u8; 64];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf[18] = 183;
+        std::fs::write(&file, elf).unwrap();
+        check_machine(&file, "linux", "aarch64").unwrap();
+        assert!(check_machine(&file, "linux", "x86_64")
+            .unwrap_err()
+            .contains("found aarch64"));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     fn runtime_construction_keeps_library_unloaded() {
         let active = ENV.lock().unwrap().is_some();
         let configured = PortableRuntime::new();
         let explicit = PortableRuntime::from_dylib_path("libonnxruntime");
         assert!(configured.sessions.lock().unwrap().is_empty());
-        assert_eq!(explicit.dylib_path.as_deref(), Some("libonnxruntime"));
+        assert_eq!(
+            explicit.dylib_path.as_deref(),
+            Some(Path::new("libonnxruntime"))
+        );
         assert_eq!(ENV.lock().unwrap().is_some(), active);
     }
 
@@ -438,6 +671,7 @@ mod tests {
         PortableRuntime::from_dylib_path(canonical.to_str().unwrap())
             .load_session(&model)
             .expect("same library via canonical path");
+        assert!(bad.library_path().unwrap_err().contains("Restart"));
         assert!(bad
             .report()
             .reason

@@ -12,6 +12,19 @@ use sha2::{Digest, Sha256};
 pub const MANIFEST_FILE_NAME: &str = "models.json";
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
+/// Verification, planning and conversion use the same local model directory.
+pub(crate) fn models_directory(explicit: &str) -> PathBuf {
+    if !explicit.is_empty() {
+        return PathBuf::from(explicit);
+    }
+    ["XDREMUX_MODELS_DIR", "XDREMUX_PORTABLE_MODELS_DIR"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
 /// Roles a Styles/Texture portable profile is expected to declare for the
 /// desktop Styles/Texture path. Other roles (depth, SAM, scene vision, hands)
 /// are optional and do not gate the Styles/Texture availability check.
