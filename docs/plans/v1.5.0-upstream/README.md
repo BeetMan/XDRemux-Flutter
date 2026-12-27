@@ -16,7 +16,7 @@
 
 ## 第十一批
 
-1. **实况 HDR Look** 已通过 [Mac 命令行和实拍回读](../../validation/v1.5.0-b11-live-hdr-look.md)。[macOS「照片」实测](../../validation/v1.5.0-b11-live-hdr-look.md#macos-照片实测)两组均能播放，换封面和调色可保存，编辑后视频和新封面变暗。iPhone 联合实测覆盖导入、播放、编辑和保存重开。
+1. **实况 HDR Look** 已通过 [Mac 命令行和实拍回读](../../validation/v1.5.0-b11-live-hdr-look.md)。[macOS「照片」三版对照](../../validation/v1.5.0-b11-live-hdr-look.md#hlg-三版对照)中，纯 HLG 和两版 Dolby Vision 8.4 经相同编辑后视频像素一致，高光均下降。只调色保留原封面亮度，换封面后静图也变暗。iPhone 联合实测覆盖导入、播放、编辑和保存重开。
 2. **Android 动态照片** 以[通用、OPPO、小米的 40 份成品](../../validation/v1.5.0-b10-motion-ui.md)为回归基线，补 vivo 与三星输出、华为与荣耀的回退说明。单列厂商相册播放和跨应用分享。
 3. **SwiftUI** 优先在逐张设置中接入现有三个 Android 目标及 macOS 的 Portable 标准档。核对重启后单张覆盖设置、成品位置和重新转换授权。
 
