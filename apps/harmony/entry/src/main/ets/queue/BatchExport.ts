@@ -40,9 +40,16 @@ export interface BatchExportRunOptions {
   errorMessage?: (error: Object) => string;
 }
 
-function safeToken(value: string, fallback: string): string {
-  const sanitized: string = value.replace(/[^A-Za-z0-9_-]/g, '_');
-  return sanitized.length === 0 ? fallback : sanitized;
+export function outputPhotoName(displayName: string, suffix: string, ordinal: number = 1): string {
+  let stem: string = displayName.replace(/^.*[\\/]/, '').replace(/(?:\.pvt\.zip|\.[^.]+)$/i, '')
+    .replace(/[\\:*?"<>|\x00-\x1f]/g, '_').trim();
+  if (suffix.startsWith('_MP.')) stem = stem.replace(/_mp$/i, '');
+  return (stem || 'XDRemux') + (ordinal > 1 ? ' (' + String(ordinal) + ')' : '') + suffix;
+}
+
+export function canBatchExport(item: QueueItem): boolean {
+  return item.status === 'succeeded' && item.result !== undefined && item.exportedUri.length === 0 &&
+    !item.externalBusy && !item.appleLivePairError && item.cleanupStatus === 'none';
 }
 
 function copyEntry(entry: BatchExportEntry): BatchExportEntry {
@@ -169,31 +176,27 @@ export function batchExportExtensionForPath(outputPath: string): string {
   return '.heic';
 }
 
-/**
- * Snapshot only currently usable successful outputs. A failed reconversion
- * may still expose its prior result, so status alone is deliberately not a
- * filter. The default action excludes already-exported results.
- */
-export function buildBatchExportPlan(items: Array<QueueItem>, batchToken: string): Array<BatchExportEntry> {
-  const token: string = safeToken(batchToken, '1');
+/** Prior versions remain available through the explicit single-photo action. */
+export function buildBatchExportPlan(items: Array<QueueItem>): Array<BatchExportEntry> {
   const plan: Array<BatchExportEntry> = [];
-  let ordinal: number = 0;
+  const names: Set<string> = new Set<string>();
   for (const item of items) {
-    if (item.result === undefined || item.exportedUri.length > 0 || item.status === 'running' ||
-      item.externalBusy || item.cleanupStatus !== 'none') {
-      continue;
-    }
-    ordinal += 1;
-    const modeKey: string = safeToken(item.result.modeKey, 'result');
-    const id: string = safeToken(item.id, 'job');
+    if (!canBatchExport(item) || item.result === undefined) continue;
     const extension: string = batchExportExtensionForPath(item.result.outputPath);
+    let ordinal: number = 1;
+    let fileName: string = outputPhotoName(item.displayName, extension);
+    while (names.has(fileName.toLowerCase())) {
+      ordinal += 1;
+      fileName = outputPhotoName(item.displayName, extension, ordinal);
+    }
+    names.add(fileName.toLowerCase());
     plan.push({
       id: item.id,
       displayName: item.displayName,
       sourceUri: item.sourceUri,
       outputPath: item.result.outputPath,
       ownedPaths: item.ownedPaths.slice(),
-      fileName: 'xdremux-batch-' + id + '-' + modeKey + '-' + token + '-' + String(ordinal) + extension,
+      fileName: fileName,
       targetUri: '',
       status: 'waiting',
       copySucceeded: false,
@@ -207,7 +210,8 @@ export function buildBatchExportPlan(items: Array<QueueItem>, batchToken: string
 /**
  * Validate and map one multi-file picker response before opening any target
  * FD. The platform documents an Array return but not its ordering, therefore
- * every URI must carry an exact requested filename in its final URI segment.
+ * multi-item responses require exact filename matches. A one-to-one picker
+ * response may carry the name the user entered in the save dialog.
  * protectedPaths may include every queue source/owned path, including items
  * excluded from this batch, to prevent a target from replacing another task's
  * input or sandbox artifact.
@@ -265,7 +269,8 @@ export function attachBatchExportTargets(
       }
     }
     const leaf: string = batchExportUriLeaf(candidate);
-    const entry: BatchExportEntry | undefined = byFileName.get(leaf);
+    const entry: BatchExportEntry | undefined = entries.length === 1 && leaf.length > 0
+      ? entries[0] : byFileName.get(leaf);
     if (entry === undefined) {
       throw new Error('系统返回 URI 无法与批量文件名可靠对应；未写入任何图片，请改用单项导出');
     }
@@ -285,6 +290,7 @@ export function attachBatchExportTargets(
     }
     const copy: BatchExportEntry = copyEntry(entry);
     copy.targetUri = targetUri;
+    copy.fileName = batchExportUriLeaf(targetUri);
     return copy;
   });
 }
@@ -310,6 +316,26 @@ export function summarizeBatchExport(entries: Array<BatchExportEntry>): BatchExp
     if (entry.exported) summary.exported += 1;
   }
   return summary;
+}
+
+export function batchExportNotice(entries: Array<BatchExportEntry>): string {
+  const summary: BatchExportSummary = summarizeBatchExport(entries);
+  if (summary.journalFailed > 0) return '文件已写入，请重试保存导出记录';
+  if (summary.failed === 0 && (summary.canceled === 0 || summary.exported === 0)) return '';
+  return '已写入 ' + String(summary.exported) + ' 张，' + String(summary.failed + summary.canceled) + ' 张未写入';
+}
+
+/** The queue retry commits the destination recorded immediately after the file copy. */
+export function reconcileBatchExport(entries: Array<BatchExportEntry>, items: Array<QueueItem>): Array<BatchExportEntry> {
+  return entries.map((entry: BatchExportEntry): BatchExportEntry => {
+    if (entry.status !== 'journal-failed' || !entry.exported) return entry;
+    const item: QueueItem | undefined = items.find((item: QueueItem): boolean => item.id === entry.id);
+    if (item?.result?.outputPath !== entry.outputPath || item.exportedUri !== entry.targetUri) return entry;
+    const saved: BatchExportEntry = copyEntry(entry);
+    saved.status = 'succeeded';
+    saved.errorMessage = '';
+    return saved;
+  });
 }
 
 /** Mark a batch that could not enter FD copy (picker cancel or URI mapping

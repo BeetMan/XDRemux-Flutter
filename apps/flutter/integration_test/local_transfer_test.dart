@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:xdremux/services/transfer/transfer_controller.dart';
 import 'package:xdremux/services/transfer/transfer_export.dart';
 import 'package:xdremux/transfer_page.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 
 Future<T> waitFor<T>(Future<T?> Function() action) async {
   final deadline = DateTime.now().add(const Duration(minutes: 8));
@@ -122,7 +123,7 @@ void main() {
           scrollable: _sendScroll,
         );
         tester
-            .widget<OutlinedButton>(find.byKey(const ValueKey('connect-peer')))
+            .widget<ColorOsButton>(find.byKey(const ValueKey('connect-peer')))
             .onPressed!();
         await waitFor<bool>(() async {
           await tester.pump();
@@ -133,7 +134,9 @@ void main() {
             );
           }
           return tester
-                      .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+                      .widget<ColorOsButton>(
+                        find.byKey(const ValueKey('send-files')),
+                      )
                       .onPressed !=
                   null
               ? true
@@ -142,7 +145,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
         await tester.ensureVisible(find.byKey(const ValueKey('send-files')));
         tester
-            .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+            .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
             .onPressed!();
         await stage('send-requested');
         await tester.pump();
@@ -183,8 +186,8 @@ void main() {
           expect(find.text('接收全部').hitTestable(), findsOneWidget);
           // Exercise the production confirmation callback. Desktop tests may run
           // occluded; native input delivery is covered separately by widget tests.
-          final accept = tester.widget<FilledButton>(
-            find.widgetWithText(FilledButton, '接收全部'),
+          final accept = tester.widget<ColorOsButton>(
+            find.widgetWithText(ColorOsButton, '接收全部'),
           );
           expect(accept.onPressed, isNotNull);
           accept.onPressed!();

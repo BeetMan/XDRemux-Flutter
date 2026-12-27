@@ -7,7 +7,8 @@ import {
   decodeOutputPlan,
   decodePipelineResult,
   detectSourceStylesLevel,
-  evaluatePlanAdmission
+  evaluatePlanAdmission,
+  outputOptionRefusal
 } from '../entry/src/main/ets/queue/PlanAdmission.ts';
 import { DEFAULT_SETTINGS, applyOutputTarget, settingsForLiveStill } from '../entry/src/main/ets/settings/SettingsModel.ts';
 
@@ -152,4 +153,22 @@ assert.equal(decodeAppleLivePairResult('{"paired":true}').paired, true);
 assert.equal(decodeGoogleMotionExportResult('{"success":true,"container":"google-jpeg"}').container, 'google-jpeg');
 assert.equal(decodeAppleLivePairExportResult('{"success":true,"bundlePath":"/a/x.pvt"}').bundlePath, '/a/x.pvt');
 
+const options = {
+  success: true, admissionOptions: {
+    apple: '已是标准 HEIC', oppo: null, styles2: null, styles3: '没有可升级的基础风格',
+    portrait: '没有深度图', jpeg: 'The 1×1 identity gain map contains no HDR detail'
+  }
+};
+assert.equal(outputOptionRefusal(options, DEFAULT_SETTINGS), '');
+assert.equal(outputOptionRefusal(options, { ...DEFAULT_SETTINGS, oppoCompat: 0 }), '已是标准 HEIC');
+assert.equal(outputOptionRefusal(options, apple), '已是标准 HEIC');
+assert.equal(outputOptionRefusal(options, apple, 'appleLivePhoto'), '', 'a pair can reuse the still without any edits');
+assert.equal(outputOptionRefusal(options, { ...apple, applePhotographicStyles: true }), '');
+assert.match(outputOptionRefusal(options, appleStyles, 'appleLivePhoto'), /基础风格/);
+assert.match(outputOptionRefusal(options, { ...apple, applePortrait: true }), /深度图/);
+assert.equal(outputOptionRefusal({ ...options, huawei: { portraitReady: true } }, { ...apple, applePortrait: true }), '');
+assert.match(outputOptionRefusal(options, googleSettings, 'googleJpeg'), /HDR 亮度/);
+assert.equal(outputOptionRefusal(options, DEFAULT_SETTINGS, 'googleHeic'), '');
+assert.equal(outputOptionRefusal({ ...options, refusalKind: 'unusable', convertError: '损坏' },
+  DEFAULT_SETTINGS, 'googleHeic'), '损坏');
 console.log('Harmony plan admission tests passed');

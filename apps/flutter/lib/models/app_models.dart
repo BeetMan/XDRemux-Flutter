@@ -4,8 +4,13 @@ library;
 import 'dart:io';
 
 import '../l10n/l10n.dart';
+import 'android_motion.dart';
 import 'oppo_tail_details.dart';
 import 'xiaomi_private_details.dart';
+import 'styles3_options.dart';
+
+export 'android_motion.dart';
+export 'styles3_options.dart';
 
 // ---------------------------------------------------------------------------
 // Enums (mirror Swift Family / OppoCompatibility / InputProcessingBranch)
@@ -805,6 +810,7 @@ class ConversionConfig {
   /// carries a Standard `texture_styles` item so Photos offers the
   /// texture/grain editing controls on it.
   bool applePhotographicStyles3;
+  Styles3Options styles3Options;
   bool skipExisting;
   int maxConcurrentJobs;
   String fileNameSuffix;
@@ -814,6 +820,7 @@ class ConversionConfig {
 
   /// Default per-card handling for Motion Photos (per-card choice overrides).
   MotionPhotoMode motionPhotoDefaultMode;
+  AndroidMotionOptions androidMotion;
 
   /// Default policy for Apple Live Photo pairs (HEIC + MOV).
   AppleLivePhotoDefaultPolicy appleLivePhotoDefaultPolicy;
@@ -882,6 +889,7 @@ class ConversionConfig {
     this.applePortrait = false,
     this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
+    this.styles3Options = const Styles3Options(),
     this.skipExisting = true,
     this.maxConcurrentJobs = 4,
     this.fileNameSuffix = '_iso',
@@ -889,6 +897,7 @@ class ConversionConfig {
     this.autoSaveToGallery = false,
     this.hardwareEncode = false,
     this.motionPhotoDefaultMode = MotionPhotoMode.livePhotoPair,
+    this.androidMotion = const AndroidMotionOptions(),
     this.appleLivePhotoDefaultPolicy = AppleLivePhotoDefaultPolicy.auto,
     this.livePhotoBundle = true,
   });
@@ -908,6 +917,7 @@ class ConversionConfig {
     'applePortrait': applePortrait,
     'gainMap444': gainMap444,
     'applePhotographicStyles3': applePhotographicStyles3,
+    ...styles3Options.toJson(),
     'skipExisting': skipExisting,
     'maxConcurrentJobs': maxConcurrentJobs,
     'fileNameSuffix': fileNameSuffix,
@@ -915,6 +925,7 @@ class ConversionConfig {
     'autoSaveToGallery': autoSaveToGallery,
     'hardwareEncode': hardwareEncode,
     'motionPhotoDefaultMode': motionPhotoDefaultMode.name,
+    ...androidMotion.toJson(),
     'appleLivePhotoDefaultPolicy': appleLivePhotoDefaultPolicy.name,
     'livePhotoBundle': livePhotoBundle,
   };
@@ -961,12 +972,14 @@ class ConversionConfig {
       gainMap444: json['gainMap444'] as bool? ?? false,
       applePhotographicStyles3:
           json['applePhotographicStyles3'] as bool? ?? false,
+      styles3Options: Styles3Options.fromJson(json),
       skipExisting: json['skipExisting'] as bool? ?? true,
       maxConcurrentJobs: json['maxConcurrentJobs'] as int? ?? 4,
       fileNameSuffix: json['fileNameSuffix'] as String? ?? '_iso',
       categorizeOutputByMode: json['categorizeOutputByMode'] as bool? ?? false,
       autoSaveToGallery: json['autoSaveToGallery'] as bool? ?? false,
       hardwareEncode: json['hardwareEncode'] as bool? ?? false,
+      androidMotion: AndroidMotionOptions.fromJson(json),
       motionPhotoDefaultMode: MotionPhotoMode.values.firstWhere(
         (e) => e.name == json['motionPhotoDefaultMode'],
         orElse: () => MotionPhotoMode.livePhotoPair,
@@ -994,6 +1007,7 @@ class ConversionConfig {
     applePortrait: applePortrait,
     gainMap444: gainMap444,
     applePhotographicStyles3: applePhotographicStyles3,
+    styles3Options: styles3Options,
     skipExisting: skipExisting,
     maxConcurrentJobs: maxConcurrentJobs,
     fileNameSuffix: fileNameSuffix,
@@ -1001,6 +1015,7 @@ class ConversionConfig {
     autoSaveToGallery: autoSaveToGallery,
     hardwareEncode: hardwareEncode,
     motionPhotoDefaultMode: motionPhotoDefaultMode,
+    androidMotion: androidMotion,
     appleLivePhotoDefaultPolicy: appleLivePhotoDefaultPolicy,
     livePhotoBundle: livePhotoBundle,
   );
@@ -1019,6 +1034,7 @@ class ConversionConfig {
     AppleLivePhotoMode? appleLivePhotoMode,
     bool hasAppleLiveMovie = false,
     bool managedTransferLivePhoto = false,
+    MotionFormat? androidMotionFormat,
   }) {
     final input = File(inputPath);
     final receiptId = transferReceiptIdForInput(inputPath);
@@ -1053,6 +1069,26 @@ class ConversionConfig {
       RegExp(r'\.(heic|heif|jpg|jpeg)$', caseSensitive: false),
       '',
     );
+    if (androidMotionFormat != null) {
+      final jpeg =
+          androidMotionFormat == MotionFormat.jpeg ||
+          (androidMotionFormat == MotionFormat.source &&
+              RegExp(r'\.jpe?g$', caseSensitive: false).hasMatch(inputPath));
+      final base = stem.endsWith('_MP')
+          ? stem.substring(0, stem.length - 3)
+          : stem;
+      final ext = jpeg ? 'jpg' : 'heic';
+      // The core only publishes a new *_MP file. Keep the suffix in its
+      // required position when the original or an earlier result occupies it.
+      for (var n = 1; ; n++) {
+        final suffix = n == 1 ? '' : ' ($n)';
+        final path = '$dir$sep$base${suffix}_MP.$ext';
+        if (FileSystemEntity.typeSync(path, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          return path;
+        }
+      }
+    }
     if (hasAppleLiveMovie &&
         (appleLivePhotoMode == AppleLivePhotoMode.googleHeic ||
             appleLivePhotoMode == AppleLivePhotoMode.googleJpeg)) {
@@ -1084,6 +1120,7 @@ class PhotoOptions {
   final int jpegQuality;
   final bool applePhotographicStyles;
   final bool applePhotographicStyles3;
+  final Styles3Options styles3Options;
   final bool applePortrait;
   final bool? gainMap444;
 
@@ -1092,6 +1129,7 @@ class PhotoOptions {
     this.jpegQuality = 95,
     this.applePhotographicStyles = false,
     this.applePhotographicStyles3 = false,
+    this.styles3Options = const Styles3Options(),
     this.applePortrait = false,
     this.gainMap444,
   });
@@ -1101,6 +1139,7 @@ class PhotoOptions {
     jpegQuality: config.jpegQuality.clamp(50, 100).toInt(),
     applePhotographicStyles: config.applePhotographicStyles,
     applePhotographicStyles3: config.applePhotographicStyles3,
+    styles3Options: config.styles3Options,
     applePortrait: config.applePortrait,
     gainMap444: config.gainMap444,
   );
@@ -1110,6 +1149,7 @@ class PhotoOptions {
     int? jpegQuality,
     bool? applePhotographicStyles,
     bool? applePhotographicStyles3,
+    Styles3Options? styles3Options,
     bool? applePortrait,
     bool? gainMap444,
   }) => PhotoOptions(
@@ -1119,6 +1159,7 @@ class PhotoOptions {
         applePhotographicStyles ?? this.applePhotographicStyles,
     applePhotographicStyles3:
         applePhotographicStyles3 ?? this.applePhotographicStyles3,
+    styles3Options: styles3Options ?? this.styles3Options,
     applePortrait: applePortrait ?? this.applePortrait,
     gainMap444: gainMap444 ?? this.gainMap444,
   );
@@ -1131,6 +1172,7 @@ class PhotoOptions {
     config.jpegQuality = jpegQuality.clamp(50, 100).toInt();
     config.applePhotographicStyles = applePhotographicStyles;
     config.applePhotographicStyles3 = applePhotographicStyles3;
+    config.styles3Options = styles3Options;
     config.applePortrait = applePortrait;
     final gainMap = gainMap444;
     if (gainMap != null) config.gainMap444 = gainMap;
@@ -1141,6 +1183,7 @@ class PhotoOptions {
     'jpegQuality': jpegQuality,
     'applePhotographicStyles': applePhotographicStyles,
     'applePhotographicStyles3': applePhotographicStyles3,
+    ...styles3Options.toJson(),
     'applePortrait': applePortrait,
     if (gainMap444 != null) 'gainMap444': gainMap444,
   };
@@ -1163,6 +1206,7 @@ class PhotoOptions {
           .toInt(),
       applePhotographicStyles: json['applePhotographicStyles'] == true,
       applePhotographicStyles3: json['applePhotographicStyles3'] == true,
+      styles3Options: Styles3Options.fromJson(json),
       applePortrait: json['applePortrait'] == true,
       gainMap444: json.containsKey('gainMap444')
           ? json['gainMap444'] == true
@@ -1177,6 +1221,7 @@ class PhotoOptions {
       other.jpegQuality == jpegQuality &&
       other.applePhotographicStyles == applePhotographicStyles &&
       other.applePhotographicStyles3 == applePhotographicStyles3 &&
+      other.styles3Options == styles3Options &&
       other.applePortrait == applePortrait &&
       other.gainMap444 == gainMap444;
 
@@ -1187,6 +1232,7 @@ class PhotoOptions {
     applePhotographicStyles,
     applePhotographicStyles3,
     applePortrait,
+    styles3Options,
     gainMap444,
   );
 }
@@ -1244,7 +1290,10 @@ enum MotionPhotoMode {
 
   /// Convert the still image and also export the video stream(s) next to
   /// the converted output.
-  stillAndVideo;
+  stillAndVideo,
+
+  /// Keep the main video embedded in a single Android Motion Photo.
+  android;
 
   String get displayName {
     switch (this) {
@@ -1252,6 +1301,8 @@ enum MotionPhotoMode {
         return t('Live Photo 合成', 'Live Photo');
       case MotionPhotoMode.still:
         return t('仅静帧', 'Still only');
+      case MotionPhotoMode.android:
+        return t('Android 动态照片', 'Android Motion Photo');
       case MotionPhotoMode.stillAndVideo:
         return t('拆分静帧 + 视频', 'Split still + video');
     }
@@ -1483,6 +1534,7 @@ class QueueItem {
   /// values describe what produced the published artifact.
   AppleLivePhotoMode? completedAppleLivePhotoMode;
   MotionPhotoMode? completedMotionPhotoMode;
+  AndroidMotionReceipt? completedAndroidMotion;
 
   /// Every path published by the last successful execution. Atomic pairs use
   /// their member files (and bundle directory where applicable); split Motion
@@ -1531,6 +1583,8 @@ class QueueItem {
   /// Explicit per-photo Motion Photo mode override. Null means the item
   /// inherits [ConversionConfig.motionPhotoDefaultMode].
   MotionPhotoMode? motionPhotoModeOverride;
+  AndroidMotionOptions? androidMotionOverride;
+  AndroidMotionReceipt? androidMotionPlan;
 
   /// Verified Apple Live Photo companion video (`.mov`/`.mp4`) discovered next
   /// to or picked alongside [inputPath], matched by ContentIdentifier.
@@ -1620,6 +1674,7 @@ class QueueItem {
     this.redoResultUsesInput = false,
     this.completedAppleLivePhotoMode,
     this.completedMotionPhotoMode,
+    this.completedAndroidMotion,
     List<String>? publishedOutputPaths,
     this.captureModeKey,
     this.captureModeFolderName,
@@ -1636,6 +1691,7 @@ class QueueItem {
     this.motionPhoto,
     this.motionPhotoMode = MotionPhotoMode.livePhotoPair,
     this.motionPhotoModeOverride,
+    this.androidMotionOverride,
     this.appleLiveMoviePath,
     this.appleLivePairError,
     this.appleLiveTimestampUs,
@@ -1687,7 +1743,8 @@ class QueueItem {
   void markTerminalForRedo() {
     if (!status.isTerminal) return;
     captureSuccessfulResultForRedo();
-    redoPending = true;
+    // Correcting a first import refusal must still respect skip-existing.
+    redoPending = redoPending || status.isSuccessful;
     status = QueueItemStatus.pending;
     errorMessage = null;
     startedAt = null;
@@ -1716,7 +1773,13 @@ class QueueItem {
   }
 
   /// Pin embedded Motion Photo handling to one concrete mode.
-  void overrideMotionPhotoMode(MotionPhotoMode mode) {
+  void overrideMotionPhotoMode(
+    MotionPhotoMode mode, {
+    AndroidMotionOptions? androidMotion,
+  }) {
+    androidMotionOverride = mode == MotionPhotoMode.android
+        ? androidMotion
+        : null;
     motionPhotoModeOverride = mode;
     motionPhotoMode = mode;
   }
@@ -1727,13 +1790,14 @@ class QueueItem {
 
   void clearMotionPhotoModeOverride() {
     motionPhotoModeOverride = null;
+    androidMotionOverride = null;
   }
 
   /// Restore inheritance for all three per-photo override slots in one step.
   void resetPhotoSettings() {
     photoOptions = null;
     appleLivePhotoModeOverride = null;
-    motionPhotoModeOverride = null;
+    clearMotionPhotoModeOverride();
   }
 
   /// Mirror the resolved edit-mode values into the legacy cache fields used
@@ -1805,6 +1869,7 @@ class PhotoSettingsResolution {
   final MotionPhotoMode effectiveMotionPhotoMode;
   final bool hasAppleLivePair;
   final bool hasMotionPhoto;
+  final AndroidMotionReceipt? androidMotionPlan;
 
   const PhotoSettingsResolution({
     required this.editConfig,
@@ -1815,9 +1880,19 @@ class PhotoSettingsResolution {
     required this.effectiveMotionPhotoMode,
     required this.hasAppleLivePair,
     required this.hasMotionPhoto,
+    this.androidMotionPlan,
   });
 
   OutputTarget get outputTarget => editConfig.outputTarget;
+
+  MotionFormat? get androidMotionFormat => exportsAndroidMotionPhoto
+      ? androidMotionPlan?.container ?? editConfig.androidMotion.format
+      : null;
+
+  bool get exportsAndroidMotionPhoto =>
+      !hasAppleLivePair &&
+      hasMotionPhoto &&
+      motionPhotoMode == MotionPhotoMode.android;
 
   bool get exportsGoogleMotionPhoto =>
       hasAppleLivePair &&
@@ -1844,6 +1919,8 @@ class PhotoSettingsResolver {
     PhotoOptions? photoOptions,
     AppleLivePhotoModeSelection? appleLivePhotoModeOverride,
     MotionPhotoMode? motionPhotoModeOverride,
+    AndroidMotionOptions? androidMotionOverride,
+    AndroidMotionReceipt? androidMotionPlan,
     bool hasAppleLivePair = false,
     bool hasMotionPhoto = false,
   }) {
@@ -1859,9 +1936,27 @@ class PhotoSettingsResolver {
     final motionMode =
         motionPhotoModeOverride ?? globalConfig.motionPhotoDefaultMode;
 
+    if (androidMotionOverride != null) {
+      editConfig.androidMotion = androidMotionOverride;
+    }
+    final android =
+        hasMotionPhoto &&
+        !hasAppleLivePair &&
+        motionMode == MotionPhotoMode.android;
+    final receipt =
+        android && androidMotionPlan?.matches(editConfig.androidMotion) == true
+        ? androidMotionPlan
+        : null;
     var effectiveOutputMode = editConfig.outputMode;
     var effectiveOutputContainer = editConfig.outputContainer;
-    if (hasAppleLivePair) {
+    if (android) {
+      effectiveOutputMode = OutputMode.oppo;
+      effectiveOutputContainer =
+          (receipt?.container ?? editConfig.androidMotion.format) ==
+              MotionFormat.jpeg
+          ? OutputContainer.jpeg
+          : OutputContainer.heic;
+    } else if (hasAppleLivePair) {
       switch (appleLiveMode) {
         case AppleLivePhotoMode.appleLivePhoto:
           effectiveOutputMode = OutputMode.apple;
@@ -1920,6 +2015,7 @@ class PhotoSettingsResolver {
       effectiveMotionPhotoMode: effectiveMotionMode,
       hasAppleLivePair: hasAppleLivePair,
       hasMotionPhoto: hasMotionPhoto,
+      androidMotionPlan: receipt,
     );
   }
 
@@ -1931,6 +2027,8 @@ class PhotoSettingsResolver {
     photoOptions: item.photoOptions,
     appleLivePhotoModeOverride: item.appleLivePhotoModeOverride,
     motionPhotoModeOverride: item.motionPhotoModeOverride,
+    androidMotionOverride: item.androidMotionOverride,
+    androidMotionPlan: item.androidMotionPlan,
     hasAppleLivePair: item.hasAppleLivePair,
     hasMotionPhoto: item.motionPhoto != null,
   );

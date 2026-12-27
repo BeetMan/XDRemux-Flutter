@@ -1,11 +1,8 @@
 # XDRemux for iOS / macOS (native SwiftUI)
 
-Native Apple front-end on the shared Rust core. Plan, stages and acceptance:
-[`docs/plans/apple-native.md`](../../docs/plans/apple-native.md). Status: **P1** — a working
-basic version: import (files, drag-drop, Photos picker on iOS), detail-first inspection, single
-or batch conversion with progress, verified publish, HDR preview, export (Photos / share /
-save panel / Finder), persistent settings with restart restore, Motion Photo → Live Photo pairs, the
-OPPO ↔ Apple round-trip workflow, plus a macOS command-line tool.
+This native Apple app and its share extension use the shared Rust core. [Version 1.5.0](../../tools/installer/RELEASE_NOTES_apple-v1.5.0.md) is in development. Each photo keeps its own export format, JPEG quality, Live Photo policy and last successful result. After converting one photo, resume the queue to process the remaining items.
+
+The app supports HDR previews, Photos import on iOS, file import, export and sharing, Motion Photo to Live Photo conversion and OPPO ↔ Apple round trips. The macOS command-line tool also supports [static HDR Look](../../docs/validation/v1.5.0-b10-hdr-look.md). See the [native app plan](../../docs/plans/apple-native.md).
 
 ```text
 apps/apple/

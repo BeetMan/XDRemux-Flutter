@@ -168,15 +168,10 @@ void main() {
     int expectedCount,
   ) async {
     picker.nextPaths = paths;
-    final add = find.byTooltip('添加 HEIC');
-    final addFiles = find.text('添加文件');
-    if (tester.any(add)) {
-      await tester.tap(add);
-    } else if (tester.any(addFiles)) {
-      await tester.tap(addFiles);
-    } else {
-      await tester.tap(find.byIcon(Icons.add_photo_alternate).first);
-    }
+    final key = homeState(tester).queueItems.isEmpty
+        ? 'library-import'
+        : 'library-add';
+    await tester.tap(find.byKey(Key(key)));
     await waitIntake(tester, expectedCount);
   }
 
@@ -184,10 +179,10 @@ void main() {
     final previous = state.lastCompletedRound;
     for (var i = 0; i < 900; i++) {
       await pumpReal(tester);
-      if (tester.any(find.byType(AlertDialog))) {
+      if (tester.any(find.byKey(const Key('preflight-dialog')))) {
         final confirm = find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.byType(FilledButton),
+          of: find.byKey(const Key('preflight-dialog')),
+          matching: find.byKey(const Key('preflight-confirm')),
         );
         if (tester.any(confirm)) {
           await tester.tap(confirm);

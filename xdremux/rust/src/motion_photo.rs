@@ -861,7 +861,7 @@ fn heif_ranges(
     }
     let b = mpvd[0];
     let payload_start = b.payload_offset();
-    if file_size - motion.length != payload_start {
+    if file_size.checked_sub(motion.length) != Some(payload_start) {
         return Err("HEIF Motion Photo directory does not point at mpvd payload".into());
     }
     if !is_ftyp_start(data, payload_start, b.end()) {
@@ -877,7 +877,7 @@ fn heif_ranges(
 // Standard Android parsing
 // ---------------------------------------------------------------------------
 
-fn parse_android_motion_photo(data: &[u8]) -> Result<Option<MotionPhotoAsset>, String> {
+pub(crate) fn parse_android_motion_photo(data: &[u8]) -> Result<Option<MotionPhotoAsset>, String> {
     if data.len() < 16 {
         return Err("Motion Photo input is too small".into());
     }
@@ -1873,6 +1873,10 @@ mod tests {
         assert_eq!(asset.source_kind, "androidHeifMotionPhotoV1");
         assert_eq!(asset.still_range.end, mpvd_offset);
         assert_eq!(asset.video_range.length(), video.len() as u64);
+
+        let mut oversized = asset.items;
+        oversized.last_mut().unwrap().length = data.len() as u64 + 1;
+        assert!(heif_ranges(&data, &oversized, data.len() as u64).is_err());
     }
 
     #[test]

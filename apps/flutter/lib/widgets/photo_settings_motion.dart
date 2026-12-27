@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 
-import 'queue_card_motion.dart';
+import '../ui/motion/reduce_motion.dart';
 
 /// Only the space changes size. Removed fields immediately lose focus,
 /// hit testing and semantics, even when the next edit interrupts the resize.
@@ -11,7 +11,7 @@ class PhotoSettingsSize extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (reduceQueueMotion(context)) return child;
+    if (reduceMotionOf(context)) return child;
     return SizedBox(
       width: double.infinity,
       child: AnimatedSize(
@@ -33,7 +33,7 @@ class PhotoSettingsFade extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (reduceQueueMotion(context)) return child ?? const SizedBox.shrink();
+    if (reduceMotionOf(context)) return child ?? const SizedBox.shrink();
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 130),
       switchInCurve: Curves.easeOut,

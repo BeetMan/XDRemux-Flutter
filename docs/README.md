@@ -62,7 +62,7 @@
 | [operations/releasing.md](operations/releasing.md) | 发版清单、资产命名、鸿蒙本地发布、历史踩坑 |
 | [operations/ci.md](operations/ci.md) | 九个 workflow 剖析（触发规则、runner 矩阵、修改纪律） |
 | [operations/installing.md](operations/installing.md) | 各平台侧载与 macOS 授权步骤 |
-| [operations/current-status.md](operations/current-status.md) | **当前开发状态快照**：发布版本、主线能力、开放 PR 与维护重点；超过约两周即重写，历史快照按日期归档为 `archive/current-status-YYYYMMDD.md`（上一版 [20261208](archive/current-status-20261208.md)） |
+| [operations/current-status.md](operations/current-status.md) | **当前开发状态快照**：发布版本、主线能力、开放 PR 与维护重点；超过约两周即重写，历史快照按日期归档为 `archive/current-status-YYYYMMDD.md`（上一版 [20261211](archive/current-status-20261211.md)） |
 | [screenshots/apple-native-0.1.0/README.md](screenshots/apple-native-0.1.0/README.md) | 原生 Apple 0.1.0 的 macOS、iPad / iPhone 真机与 Duo 模拟器截图证据 |
 | [testing/local-transfer-p30.md](testing/local-transfer-p30.md) 等 `testing/local-transfer-*.md` | 局域网互传各阶段真机记录（P1–P32，20 余篇）：Windows / Android / OHOS 与官方 LocalSend 互通、发现顺序、收件箱对账、崩溃与运行时边界 |
 
@@ -77,6 +77,7 @@
 | 文档 | 内容 |
 |---|---|
 | [research/README.md](research/README.md) | research 目录说明：研究/反向工程记录的边界与文档类型 |
+| [ColorOS 17 风格控件与 Flutter 落地路线](research/coloros17-flutter-ui-20261226.md) | 固件尺寸、六端原型与 1.5 界面重设计的分阶段依据 |
 | [local-transfer-poc.md](research/local-transfer-poc.md) | 内置传输 P0：固定 LocalSend Rust 核心、Windows/Android 双向保真及平台边界 |
 | [harmonyos-support.md](research/harmonyos-support.md) | 鸿蒙支持研究全记录（已落地为正式平台） |
 | [motion-photo-parser-differential.md](research/motion-photo-parser-differential.md) | Motion Photo 解析器 Swift/Python/Rust 三方差分（12/12） |
@@ -103,6 +104,14 @@
 | [upstream-20261212.md](research/upstream-20261212.md) | 上游 v1.5 发布准备与 #121 portable inference 复查（2026-12-12）：Draft Release 状态、#120/#121 范围分叉、当前 CI、GPL/release 工程、`cdsc`/`auxl` 与 portable inference 跟进建议 |
 
 ## 路线图
+
+- [XDRemux 1.5 · 全平台开发与发布计划](plans/v1.5.0-release.md)
+- [1.5 · 上游同步进度与 U1–U7 任务书](plans/v1.5.0-upstream/README.md)
+- [1.5 · 第九批静态摄影风格与 Android 动态照片](validation/v1.5.0-batch9.md)
+- [1.5 · 第十批跨平台联合验收](validation/v1.5.0-batch10.md)
+- [1.5 · ArkUI 与共享核心集成、三端版本验证](validation/v1.5.0-integration.md)
+- [1.5 · Flutter 照片库与单张详情布局](plans/v1.5.0-flutter-layout.md)
+- [1.5 · Flutter 界面重设计 P0 验证](validation/v1.5.0-f-coloros17.md)
 
 0.5.0 合并 HDR 无损重封装、静态和实况导出、摄影风格三部分工作。原 0.4.9 的 P0 纳入本轮，保留原计划文件名用于追溯验收记录。
 

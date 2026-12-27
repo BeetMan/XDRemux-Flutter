@@ -417,9 +417,7 @@ extension EngineSmokeTests {
         XCTAssertFalse(bogus)
     }
 
-    /// Opt-in: `XDREMUX_MOTION_SAMPLE_DIR` with OPPO Motion Photo JPEGs →
-    /// inspect, convert as a Live Photo pair, validate the pair.
-    func testLivePhotoPairEndToEndIfSampleProvided() async throws {
+    private func copyMotionPhotoSample() async throws -> URL {
         guard let dir = ProcessInfo.processInfo.environment["XDREMUX_MOTION_SAMPLE_DIR"] else {
             throw XCTSkip("set XDREMUX_MOTION_SAMPLE_DIR to a folder of OPPO Motion Photo .jpg files")
         }
@@ -433,7 +431,30 @@ extension EngineSmokeTests {
         let name = try XCTUnwrap(picked, "no Motion Photo in \(dir)")
         let input = tempDir.appendingPathComponent(name)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: dir).appendingPathComponent(name), to: input)
+        return input
+    }
 
+    func testEmbeddedAndroidMotionReceiptMatchesPlanIfSampleProvided() async throws {
+        let engine = XDRemuxEngine.shared
+        let input = try await copyMotionPhotoSample()
+        let source = try await engine.motionPhotoReport(path: input.path)
+        var config = ConversionConfig()
+        config.androidMotionTarget = "oppo"
+        config.motionFormat = "source"
+        let plan = try await engine.planOutput(path: input.path, config: config)
+        let output = tempDir.appendingPathComponent("out").appendingPathComponent(try XCTUnwrap(plan.output?.fileName))
+        let result = try await engine.convertPipeline(input: input.path, output: output.path, config: config)
+        XCTAssertTrue(result.success, result.errorMessage ?? "")
+        XCTAssertEqual(result.motion, plan.motion)
+        XCTAssertEqual(result.motion?.effectiveTarget, "oppo")
+        XCTAssertEqual(result.lossy, false)
+        let exported = try await engine.motionPhotoReport(path: output.path)
+        XCTAssertTrue(exported.isMotionPhoto)
+        XCTAssertEqual(exported.presentationTimestampUs, source.presentationTimestampUs)
+    }
+
+    func testLivePhotoPairEndToEndIfSampleProvided() async throws {
+        let input = try await copyMotionPhotoSample()
         var config = ConversionConfig()
         config.outputMode = .apple
         let job = ConversionJob(backend: XDRemuxEngine.shared,

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:xdremux/services/transfer/transfer_controller.dart';
 import 'package:xdremux/transfer_page.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'local_transfer_test.dart' show hash;
 
 void main() {
@@ -101,7 +102,7 @@ void main() {
         await until<bool>(() async {
           await tester.pump();
           return tester
-                      .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+                      .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
                       .onPressed !=
                   null
               ? true
@@ -115,7 +116,7 @@ void main() {
           scrollable: _sendScroll,
         );
         await stage('sending');
-        tester.widget<FilledButton>(send).onPressed!();
+        tester.widget<ColorOsButton>(send).onPressed!();
         await until<bool>(() async {
           await controller.refresh();
           final jobs = controller.transfers.values.where(
@@ -150,13 +151,13 @@ void main() {
           entries.map((e) => e['name']).toSet(),
         );
         await tester.pump();
-        final accept = find.widgetWithText(FilledButton, '接收全部');
+        final accept = find.widgetWithText(ColorOsButton, '接收全部');
         await tester.scrollUntilVisible(
           accept,
           250,
           scrollable: _sendScroll,
         );
-        tester.widget<FilledButton>(accept).onPressed!();
+        tester.widget<ColorOsButton>(accept).onPressed!();
         await until<bool>(() async {
           await controller.refresh();
           return controller.inbox.length == entries.length ? true : null;

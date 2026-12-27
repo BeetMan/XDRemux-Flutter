@@ -7,6 +7,11 @@ import 'ffi/xdremux_ffi.dart';
 import 'l10n/l10n.dart';
 import 'services/background_ffi.dart';
 import 'services/organize_scan.dart';
+import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_chip.dart';
+import 'ui/primitives/coloros_group_card.dart';
+import 'ui/primitives/coloros_page_bar.dart';
+import 'ui/theme/coloros_theme.dart';
 
 /// Standalone "organize photos by capture mode" page.
 ///
@@ -14,12 +19,12 @@ import 'services/organize_scan.dart';
 /// classify each by its OPPO UserComment capture-mode flags, preview the
 /// plan, then copy into per-mode Chinese folders.
 class OrganizePage extends StatefulWidget {
-  const OrganizePage({super.key});
+  const OrganizePage({
+    super.key,
+    this.pickDirectory = FilePicker.getDirectoryPath,
+  });
 
-  /// Widget tests choose the directory to scan without a platform picker.
-  /// Production leaves this null and uses [FilePicker.getDirectoryPath].
-  @visibleForTesting
-  static Future<String?> Function()? inputDirectoryPickerForTesting;
+  final Future<String?> Function({required String dialogTitle}) pickDirectory;
 
   @override
   State<OrganizePage> createState() => _OrganizePageState();
@@ -139,15 +144,9 @@ class _OrganizePageState extends State<OrganizePage> {
   static const _scanRefreshMs = 150;
 
   Future<void> _pickInputDir() async {
-    final pickForTesting = OrganizePage.inputDirectoryPickerForTesting;
-    final dir = pickForTesting != null
-        ? await pickForTesting()
-        : await FilePicker.getDirectoryPath(
-            dialogTitle: t(
-              '选择要整理的照片目录',
-              'Choose the photo directory to organize',
-            ),
-          );
+    final dir = await widget.pickDirectory(
+      dialogTitle: t('选择要整理的照片目录', 'Choose the photo directory to organize'),
+    );
     if (dir == null || !mounted) return;
     if (dir != _inputDir) _published.clear();
     _inputDir = dir;
@@ -156,7 +155,7 @@ class _OrganizePageState extends State<OrganizePage> {
   }
 
   Future<void> _pickOutputDir() async {
-    final dir = await FilePicker.getDirectoryPath(
+    final dir = await widget.pickDirectory(
       dialogTitle: t('选择分类输出目录', 'Choose the categorized output directory'),
     );
     if (!mounted || dir == null) return;
@@ -442,92 +441,156 @@ class _OrganizePageState extends State<OrganizePage> {
         return a.compareTo(b);
       });
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(t('按拍摄模式整理', 'Organize by capture mode')),
-        backgroundColor: theme.colorScheme.surfaceContainerHighest,
-      ),
-      body: Column(
-        children: [
-          Padding(
+    final busy = _scanning || _copying;
+    final pickSource = ColorOsButton(
+      icon: Icons.drive_folder_upload,
+      tone: ColorOsButtonTone.secondary,
+      label: t('选择照片目录', 'Choose photo directory'),
+      onPressed: busy ? null : _pickInputDir,
+    );
+    final pickOutput = ColorOsButton(
+      icon: Icons.output,
+      tone: ColorOsButtonTone.secondary,
+      label: t('选择输出目录', 'Choose output directory'),
+      onPressed: _inputDir == null || busy ? null : _pickOutputDir,
+    );
+    final start = ColorOsButton(
+      icon: Icons.copy_all,
+      label: t('开始整理', 'Start organizing'),
+      busy: _copying,
+      onPressed: _items.isEmpty || busy ? null : _executeCopy,
+    );
+    final status = Text(_statusText, style: theme.textTheme.bodySmall);
+    final preview = _items.isEmpty
+        ? Center(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_scanning)
+                    const CircularProgressIndicator()
+                  else
+                    Icon(
+                      Icons.folder_copy_outlined,
+                      size: 54,
+                      color: ColorOsTokens.of(theme).accent,
+                    ),
+                  const SizedBox(height: 12),
+                  Text(
+                    _scanning
+                        ? t('扫描中…', 'Scanning…')
+                        : t('尚未加载照片', 'No photos loaded yet'),
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ],
+              ),
+            ),
+          )
+        : ListView.builder(
+            key: const Key('organize-groups'),
             padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.drive_folder_upload),
-                    label: Text(t('选择照片目录', 'Choose photo directory')),
-                    onPressed: _scanning || _copying ? null : _pickInputDir,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.output),
-                    label: Text(
-                      _outputDir == null
-                          ? t('选择输出目录', 'Choose output directory')
-                          : t(
-                              '输出: ${_shorten(_outputDir!)}',
-                              'Output: ${_shorten(_outputDir!)}',
-                            ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onPressed: _inputDir == null || _scanning || _copying
-                        ? null
-                        : _pickOutputDir,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                FilledButton.icon(
-                  icon: const Icon(Icons.copy_all),
-                  label: Text(t('开始整理', 'Start organizing')),
-                  onPressed: _items.isEmpty || _scanning || _copying
-                      ? null
-                      : _executeCopy,
-                ),
-              ],
-            ),
+            itemCount: sortedKeys.length,
+            itemBuilder: (context, index) {
+              final key = sortedKeys[index];
+              return _ModeGroupCard(title: key, items: grouped[key]!);
+            },
+          );
+
+    Widget path(String label, String value) => Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 10),
+      child: Tooltip(
+        message: value,
+        child: Text(
+          '$label · $value',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(_statusText, style: theme.textTheme.bodySmall),
-            ),
-          ),
-          const SizedBox(height: 8),
-          const Divider(height: 1),
-          Expanded(
-            child: _items.isEmpty
-                ? Center(
-                    child: Text(
-                      _scanning
-                          ? t('扫描中…', 'Scanning…')
-                          : t('尚未加载照片', 'No photos loaded yet'),
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: sortedKeys.length,
-                    itemBuilder: (context, index) {
-                      final key = sortedKeys[index];
-                      final group = grouped[key]!;
-                      return _ModeGroupCard(title: key, items: group);
-                    },
-                  ),
-          ),
-        ],
+        ),
       ),
     );
-  }
-
-  String _shorten(String path) {
-    if (path.length <= 28) return path;
-    return '…${path.substring(path.length - 26)}';
+    final source = _inputDir == null
+        ? null
+        : path(t('来源', 'Source'), _inputDir!);
+    final output = _outputDir == null
+        ? null
+        : path(t('输出', 'Output'), _outputDir!);
+    return Scaffold(
+      appBar: colorOsPageBar(
+        context,
+        title: t('按拍摄模式整理', 'Organize by capture mode'),
+      ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide =
+                constraints.maxWidth >= 900 &&
+                constraints.maxHeight >= 440 &&
+                MediaQuery.textScalerOf(context).scale(16) <= 24;
+            if (wide) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    width: 348,
+                    child: SingleChildScrollView(
+                      primary: false,
+                      padding: const EdgeInsets.fromLTRB(16, 16, 0, 16),
+                      child: ColorOsGroupCard(
+                        key: const Key('organize-controls'),
+                        children: [
+                          Text(
+                            t('照片目录', 'Folders'),
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 16),
+                          pickSource,
+                          ?source,
+                          const SizedBox(height: 10),
+                          pickOutput,
+                          ?output,
+                          const Divider(height: 32),
+                          status,
+                          const SizedBox(height: 16),
+                          start,
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(child: preview),
+                ],
+              );
+            }
+            return Column(
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: constraints.maxHeight * .58,
+                  ),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ColorOsButtonGroup(
+                          children: [pickSource, pickOutput, start],
+                        ),
+                        const SizedBox(height: 12),
+                        ?output,
+                        status,
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(child: preview),
+              ],
+            );
+          },
+        ),
+      ),
+    );
   }
 }
 
@@ -549,19 +612,11 @@ class _ModeGroupCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Text(
-                  title,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
+                Expanded(
+                  child: Text(title, style: theme.textTheme.titleMedium),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  t('${items.length} 张', '${items.length} photos'),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
+                ColorOsChip(t('${items.length} 张', '${items.length} photos')),
               ],
             ),
             const SizedBox(height: 8),
@@ -582,10 +637,10 @@ class _ModeGroupCard extends StatelessWidget {
                               : Icons.circle_outlined,
                           size: 14,
                           color: item.copyState == 'copied'
-                              ? Colors.green
+                              ? ColorOsTokens.of(theme).success
                               : item.copyState == 'failed'
-                              ? Colors.red
-                              : Colors.grey,
+                              ? theme.colorScheme.error
+                              : theme.colorScheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 6),
                         Expanded(

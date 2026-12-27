@@ -1,7 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/ui/material/frosted_surface.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/file_action_service.dart';
 import 'package:xdremux/services/photo_execution.dart';
@@ -18,6 +24,8 @@ class FakePhotoDetailsHost implements PhotoDetailsHost {
   final ValueNotifier<int> queueRevision = ValueNotifier<int>(0);
 
   final QueueItem item;
+  @override
+  List<QueueItem> get queueItems => [item];
   final ConversionConfig config;
   final String fallbackDir;
   PhotoItemPlan? plan;
@@ -108,6 +116,21 @@ class FakePhotoDetailsHost implements PhotoDetailsHost {
   bool setMotionPhotoModeForItem(String itemId, MotionPhotoMode mode) {
     if (!editable || itemId != item.id) return false;
     item.overrideMotionPhotoMode(mode);
+    item.markTerminalForRedo();
+    notify();
+    return true;
+  }
+
+  @override
+  bool setAndroidMotionOptionsForItem(
+    String itemId,
+    AndroidMotionOptions options,
+  ) {
+    if (!editable || itemId != item.id) return false;
+    item.overrideMotionPhotoMode(
+      MotionPhotoMode.android,
+      androidMotion: options,
+    );
     item.markTerminalForRedo();
     notify();
     return true;
@@ -257,29 +280,17 @@ Future<void> chooseDropdownItem(
 }
 
 Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
-  final segmented = find.byType(SegmentedButton<OutputTarget>);
-  if (tester.any(segmented)) {
-    await tester.ensureVisible(segmented);
+  final choices = find.byKey(const Key('photo-output-targets'));
+  if (tester.any(choices)) {
+    await tester.ensureVisible(choices);
     await tester.pumpAndSettle();
-    final widget = tester.widget<SegmentedButton<OutputTarget>>(segmented);
-    expect(widget.onSelectionChanged, isNotNull);
-    final index = widget.segments.indexWhere(
-      (segment) => segment.value == target,
-    );
-    expect(index, isNonNegative);
-    final topLeft = tester.getTopLeft(segmented);
-    final size = tester.getSize(segmented);
-    await tester.tapAt(
-      topLeft +
-          Offset(
-            size.width * (index + 0.5) / widget.segments.length,
-            size.height / 2,
-          ),
-    );
+    final choice = find.byKey(ValueKey(target));
+    expect(tester.widget<ColorOsChip>(choice).onPressed, isNotNull);
+    await tester.tap(choice);
     await tester.pumpAndSettle();
     return;
   }
-  final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+  final dropdown = find.byType(ColorOsDropdown<OutputTarget>);
   final label = switch (target) {
     OutputTarget.oppoHeic => 'OPPO 兼容 HEIC',
     OutputTarget.appleHeic => 'Apple 标准 HEIC',
@@ -328,34 +339,183 @@ void main() {
     expect(restoredControls.dx, greaterThan(widePreview.dx + 180));
   });
 
-  testWidgets('narrow details expand to fullscreen and drag back down', (
+  testWidgets(
+    'landscape details give the photo full height beside the safe action',
+    (tester) async {
+      final host = FakePhotoDetailsHost(
+        detailsItem(temp),
+        detailsConfig(OutputTarget.oppoHeic),
+        fallbackDir: temp.path,
+      );
+      const size = Size(872, 393);
+      tester.view.padding = const FakeViewPadding(left: 49, top: 24, right: 48);
+      tester.view.viewPadding = tester.view.padding;
+      await pumpDetails(tester, host, size: size);
+      final photo = find.byKey(const Key('photo-preview-open'));
+      final action = find.text('转换这张');
+      final rect = tester.getRect(photo);
+      expect(rect.height, greaterThan(240));
+      expect(rect.left, greaterThanOrEqualTo(49));
+      expect(tester.getRect(action).left, greaterThan(rect.right));
+      expect(tester.getRect(action).right, lessThan(size.width - 48));
+      expect(tester.getBottomLeft(action).dy, lessThan(size.height));
+      expect(find.byType(BackButton).hitTestable(), findsOneWidget);
+      await pumpDetails(tester, host, size: size, textScale: 2);
+      expect(action.hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(action).dy,
+        greaterThan(tester.getTopLeft(photo).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'narrow details fill the screen and keep file info behind a disclosure',
+    (tester) async {
+      final item = detailsItem(temp);
+      final config = detailsConfig(OutputTarget.oppoHeic)
+        ..outputDirectory = '${temp.path}/out';
+      final host = FakePhotoDetailsHost(
+        item,
+        config,
+        fallbackDir: '${temp.path}/out',
+      );
+      tester.view.padding = const FakeViewPadding(top: 44, bottom: 34);
+      tester.view.viewPadding = tester.view.padding;
+      await pumpDetails(tester, host, size: const Size(390, 844));
+      final surface = find.byKey(const Key('photo-details-surface'));
+      expect(tester.getRect(surface), const Rect.fromLTWH(0, 0, 390, 844));
+      final back = find.byType(BackButton);
+      expect(back.hitTestable(), findsOneWidget);
+      expect(tester.getTopLeft(back).dy, greaterThanOrEqualTo(44));
+      expect(
+        tester.getCenter(find.text(item.fileName).first).dy,
+        closeTo(tester.getCenter(back).dy, 1),
+      );
+      final preview = find.byType(QueuePhotoThumbnail);
+      expect(tester.widget<QueuePhotoThumbnail>(preview).fit, BoxFit.contain);
+      expect(tester.getBottomLeft(find.text('转换选项')).dy, lessThan(844 - 100));
+      expect(find.text(item.inputPath), findsNothing);
+      final info = find.text('照片信息与路径');
+      final list = find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(info, 250, scrollable: list);
+      await tester.tap(info);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text(item.inputPath),
+        300,
+        scrollable: list,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(item.inputPath).hitTestable(), findsOneWidget);
+      final convert = find.text('转换这张');
+      expect(convert.hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(convert).dy, lessThan(844 - 34));
+      expect(back.hitTestable(), findsOneWidget);
+
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'] as String;
+          }
+          return null;
+        },
+      );
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FrostedSurface),
+          matching: find.text('复制全部信息'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(copied, contains(item.inputPath));
+      expect(copied, contains(item.outputPath));
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.byType(SnackBar)).dy,
+        lessThanOrEqualTo(tester.getTopLeft(convert).dy),
+      );
+      expect(convert.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('details explain a blocked request once, before conversion', (
     tester,
   ) async {
-    final item = detailsItem(temp);
-    final config = detailsConfig(OutputTarget.oppoHeic)
-      ..outputDirectory = '${temp.path}/out';
+    const reason = '当前模型目录没有「high-quality」档位。';
+    final item = detailsItem(temp)
+      ..status = QueueItemStatus.failed
+      ..admissionIssue = const PhotoAdmissionIssue(
+        PhotoAdmissionIssueKind.requestUnsupported,
+        reason,
+      )
+      ..errorMessage = reason;
     final host = FakePhotoDetailsHost(
       item,
-      config,
-      fallbackDir: '${temp.path}/out',
+      detailsConfig(OutputTarget.appleHeic),
+      fallbackDir: temp.path,
     );
     await pumpDetails(tester, host, size: const Size(390, 844));
-    final surface = find.byKey(const Key('photo-details-surface'));
-    final handle = find.byKey(const Key('photo-details-drag-handle'));
-    expect(surface, findsOneWidget);
-    expect(handle, findsOneWidget);
-    expect(tester.getSize(surface).height, closeTo(844 * 0.92, 1));
+    expect(find.text('无法转换这张照片'), findsOneWidget);
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text('上次转换失败'), findsNothing);
+  });
 
-    await tester.tap(handle);
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.tap(handle);
+  testWidgets('narrow details put errors and result actions before settings', (
+    tester,
+  ) async {
+    final item = detailsItem(temp)
+      ..status = QueueItemStatus.failed
+      ..errorMessage = 'unavailable';
+    final host = FakePhotoDetailsHost(
+      item,
+      detailsConfig(OutputTarget.oppoHeic),
+      fallbackDir: temp.path,
+    );
+    await pumpDetails(tester, host, size: const Size(390, 844));
+    expect(
+      tester.getTopLeft(find.text('上次转换失败')).dy,
+      lessThan(tester.getTopLeft(find.text('转换选项')).dy),
+    );
+    expect(find.text('重试').hitTestable(), findsOneWidget);
+    File(item.outputPath)
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync([1, 2]);
+    item.status = QueueItemStatus.converted;
+    item.publishedOutputPaths.add(item.outputPath);
+    host.notify();
     await tester.pumpAndSettle();
-    expect(tester.getSize(surface).height, closeTo(844, 1));
-
-    await tester.drag(handle, const Offset(0, 100));
+    expect(find.text('上次转换失败'), findsNothing);
+    final save = find.widgetWithText(ColorOsButton, '保存');
+    expect(save.hitTestable(), findsOneWidget);
+    await tester.tap(save);
     await tester.pumpAndSettle();
-    expect(tester.getSize(surface).height, lessThan(844));
-    expect(tester.getSize(surface).height, greaterThan(844 * 0.68));
+    expect(host.savedIds, [item.id]);
+    final more = find.widgetWithText(ColorOsButton, '更多');
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(host.outputActionIds, [item.id]);
+    expect(
+      tester.getTopLeft(find.text('成品')).dy,
+      lessThan(tester.getTopLeft(find.text('实际结果')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('实际结果')).dy,
+      lessThan(tester.getTopLeft(find.text('转换选项')).dy),
+    );
   });
 
   testWidgets('200 percent text keeps the wide window vertically scrollable', (
@@ -371,7 +531,16 @@ void main() {
     );
     await pumpDetails(tester, host, size: const Size(1024, 900), textScale: 2);
     final preview = tester.getTopLeft(find.byType(QueuePhotoThumbnail));
-    await tester.scrollUntilVisible(find.text('本次输出'), 160);
+    await tester.scrollUntilVisible(
+      find.text('本次输出'),
+      160,
+      scrollable: find
+          .ancestor(
+            of: find.byType(QueuePhotoThumbnail),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     final controls = tester.getTopLeft(find.text('本次输出'));
     expect(controls.dx, lessThan(preview.dx + 80));
     expect(controls.dy, greaterThan(preview.dy));
@@ -388,7 +557,7 @@ void main() {
       );
       await pumpDetails(tester, host, size: const Size(1200, 920));
 
-      final picker = find.byType(SegmentedButton<OutputTarget>);
+      final picker = find.byKey(const Key('photo-output-targets'));
       final badge = find.text('自定义');
       final reset = find.text('恢复默认');
       double opacity(Finder text) => tester
@@ -399,11 +568,14 @@ void main() {
           )
           .opacity
           .value;
+      // The x265 gain-map control can push the summary just outside the
+      // viewport. Its cached transition must still track edits and resets.
       double summaryOpacity() => opacity(
         find
             .descendant(
-              of: find.byType(PhotoOutputSummary),
-              matching: find.byType(Text),
+              of: find.byType(PhotoOutputSummary, skipOffstage: false),
+              matching: find.byType(Text, skipOffstage: false),
+              skipOffstage: false,
             )
             .first,
       );
@@ -463,20 +635,20 @@ void main() {
       await tapOutputTarget(tester, OutputTarget.hdrJpeg);
       expect(item.photoOptions?.outputTarget, OutputTarget.hdrJpeg);
       expect(find.text('自定义'), findsOneWidget);
-      expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 3'), findsNothing);
 
       await tapOutputTarget(tester, OutputTarget.appleHeic);
-      final styles3 = find.widgetWithText(SwitchListTile, '摄影风格 3');
+      final styles3 = find.widgetWithText(ColorOsSwitchRow, '摄影风格 3');
       await tester.ensureVisible(styles3);
       await tester.tap(styles3);
       await tester.pumpAndSettle();
       expect(item.photoOptions?.applePhotographicStyles3, isTrue);
-      final styles2 = tester.widget<SwitchListTile>(
-        find.widgetWithText(SwitchListTile, '摄影风格 2'),
+      final styles2 = tester.widget<ColorOsSwitchRow>(
+        find.widgetWithText(ColorOsSwitchRow, '摄影风格 2'),
       );
       expect(styles2.onChanged, isNull);
 
-      final liveDropdown = find.byType(DropdownButtonFormField<String>);
+      final liveDropdown = find.byType(ColorOsDropdown<String>);
       await chooseDropdownItem(tester, liveDropdown.first, '跟随输出目标');
       expect(
         item.appleLivePhotoModeOverride,
@@ -496,6 +668,55 @@ void main() {
   );
 
   testWidgets(
+    'Android motion fields edit the embedded policy and restore inheritance',
+    (tester) async {
+      final item = detailsItem(temp, embeddedMotion: true);
+      final config = detailsConfig(OutputTarget.appleHeic)
+        ..applePhotographicStyles3 = true
+        ..androidMotion = const AndroidMotionOptions(
+          target: AndroidMotionTarget.oppo,
+        );
+      final host = FakePhotoDetailsHost(item, config, fallbackDir: temp.path);
+      await pumpDetails(tester, host, size: const Size(390, 844));
+      await chooseDropdownItem(
+        tester,
+        find.byType(ColorOsDropdown<String>).first,
+        'Android 动态照片',
+      );
+      expect(host.plan!.resolution.exportsAndroidMotionPhoto, isTrue);
+      expect(find.text('摄影风格 3'), findsNothing);
+      expect(find.byKey(const Key('photo-output-targets')), findsNothing);
+      expect(item.photoOptions, isNull);
+      await chooseDropdownItem(
+        tester,
+        find.byType(ColorOsDropdown<AndroidMotionTarget>),
+        '小米',
+      );
+      await chooseDropdownItem(
+        tester,
+        find.byType(ColorOsDropdown<MotionFormat>),
+        'JPEG',
+      );
+      expect(find.textContaining('HEIC 转为 SDR JPEG'), findsOneWidget);
+      expect(find.textContaining('仅支持 HEIC 原片'), findsNothing);
+      expect(item.androidMotionOverride?.target, AndroidMotionTarget.xiaomi);
+      expect(item.androidMotionOverride?.format, MotionFormat.jpeg);
+      expect(config.androidMotion.target, AndroidMotionTarget.oppo);
+      expect(config.androidMotion.format, MotionFormat.source);
+      await chooseDropdownItem(
+        tester,
+        find.byType(ColorOsDropdown<String>).first,
+        '使用默认（Live Photo 合成）',
+      );
+      expect(item.hasCustomPhotoSettings, isFalse);
+      expect(item.androidMotionOverride, isNull);
+      expect(find.byType(ColorOsDropdown<MotionFormat>), findsNothing);
+      expect(find.text('摄影风格 3'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'split Motion Photo mode is preserved across JPEG degradation and restored on HEIC',
     (tester) async {
       final item = detailsItem(temp, embeddedMotion: true);
@@ -508,7 +729,7 @@ void main() {
       );
       await pumpDetails(tester, host);
 
-      final motionDropdown = find.byType(DropdownButtonFormField<String>);
+      final motionDropdown = find.byType(ColorOsDropdown<String>);
       await chooseDropdownItem(tester, motionDropdown.first, '合成 Apple 实况');
       expect(item.motionPhotoModeOverride, MotionPhotoMode.livePhotoPair);
 
@@ -599,6 +820,11 @@ void main() {
       final shareMatcher = FileActionService.canShareFiles
           ? findsOneWidget
           : findsNothing;
+      final controls = find
+          .ancestor(of: find.text('转换选项'), matching: find.byType(ListView))
+          .first;
+      await tester.drag(controls, const Offset(0, 1000));
+      await tester.pumpAndSettle();
       expect(find.text('待重做'), findsOneWidget);
       expect(find.text('上次成品'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);

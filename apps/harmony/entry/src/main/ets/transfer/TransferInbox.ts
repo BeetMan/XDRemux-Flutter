@@ -78,6 +78,17 @@ export function groupTransferInbox(receipts: Array<TransferReceipt>): Array<Tran
   return entries;
 }
 
+export function isLiveEntry(entry: TransferInboxEntry): boolean {
+  return entry.kind === 'live' || entry.kind === 'live-zip';
+}
+
+export function separateAssetSummary(entries: Array<TransferInboxEntry>): string {
+  const photos: number = entries.filter((entry: TransferInboxEntry): boolean => entry.kind !== 'file').length;
+  const videos: number = entries.filter((entry: TransferInboxEntry): boolean => isLiveEntry(entry)).length;
+  return String(photos) + ' 张照片' + (videos > 0 ? '和 ' + String(videos) + ' 段视频，共 ' +
+    String(photos + videos) + ' 个文件' : '');
+}
+
 export interface LivePhotoBundleParts {
   directory: string;
   still: string;

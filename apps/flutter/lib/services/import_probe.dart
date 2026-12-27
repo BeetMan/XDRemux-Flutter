@@ -10,6 +10,7 @@ import 'xdremux_service.dart';
 String requestedLayersFingerprint(RequestedLayers layers) => [
   layers.styles,
   layers.styles3,
+  if (layers.styles3) ...layers.styles3Options.request.values,
   layers.portrait,
   layers.outputMode,
   layers.outputContainer.name,
@@ -36,13 +37,15 @@ RequestedLayers degradeRequestedLayersForSource(
       hdrKind != 'iso') {
     return layers;
   }
-  final stylesCovered = sourceStyles >= (layers.styles3 ? 3 : 2);
+  final stylesCovered =
+      !layers.portableRedo && sourceStyles >= (layers.styles3 ? 3 : 2);
   final stylesRedundant = layers.styles && stylesCovered;
   final portraitRedundant = layers.portrait && sourcePortrait;
   if (!stylesRedundant && !portraitRedundant) return layers;
   return RequestedLayers(
     styles: layers.styles && !stylesCovered,
     styles3: layers.styles3 && !stylesCovered,
+    styles3Options: layers.styles3Options,
     portrait: layers.portrait && !sourcePortrait,
     outputMode: layers.outputMode,
     outputContainer: layers.outputContainer,
@@ -56,6 +59,7 @@ class RequestedLayers {
   const RequestedLayers({
     this.styles = false,
     this.styles3 = false,
+    this.styles3Options = const Styles3Options(),
     this.portrait = false,
     this.outputMode = 'apple',
     this.outputContainer = OutputContainer.heic,
@@ -71,6 +75,7 @@ class RequestedLayers {
                 config.applePhotographicStyles3),
         styles3: config.outputContainer == OutputContainer.heic &&
             config.applePhotographicStyles3,
+        styles3Options: config.styles3Options,
         portrait: config.outputContainer == OutputContainer.heic &&
             config.applePortrait,
         outputMode: config.outputMode == OutputMode.apple ? 'apple' : 'oppo',
@@ -86,6 +91,8 @@ class RequestedLayers {
 
   /// Photographic Styles 3: the texture styles item and semantic mattes.
   final bool styles3;
+  final Styles3Options styles3Options;
+  bool get portableRedo => styles3 && styles3Options.portable;
 
   /// Apple Portrait.
   final bool portrait;
@@ -114,6 +121,7 @@ class RequestedLayers {
         ),
         applePhotographicStyles: styles,
         applePhotographicStyles3: styles3,
+        styles3Options: styles3Options,
         applePortrait: portrait,
       );
     } catch (_) {
@@ -140,9 +148,10 @@ class ImportProbeResult {
       appleLiveDiscovery?['found'] == true &&
       (appleLiveDiscovery?['moviePath'] as String?)?.isNotEmpty == true;
 
-  // A verified pair can still be exported as a Motion Photo even when the
-  // still already contains every requested editing layer.
-  bool get isExistingStill => isIsoOutput && !hasAppleLivePair;
+  // A pair or embedded video can still be exported even if the still
+  // already contains every requested editing layer.
+  bool get isExistingStill =>
+      isIsoOutput && !hasAppleLivePair && motionPhoto == null;
 
   /// The input is a complete ISO gain-map file, so it reads as one of this
   /// app's outputs. An iPhone original is one as well.

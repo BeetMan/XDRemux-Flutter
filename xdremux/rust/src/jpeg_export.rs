@@ -531,7 +531,7 @@ pub fn parse_mp_index(tiff: &[u8]) -> Result<MpIndex, String> {
     })
 }
 
-fn mp_index_payload_len(entry_count: usize) -> Result<usize, String> {
+pub(crate) fn mp_index_payload_len(entry_count: usize) -> Result<usize, String> {
     let entry_bytes = entry_count
         .checked_mul(MP_ENTRY_BYTES)
         .ok_or_else(|| invalid("MPEntry length overflows"))?;
@@ -542,7 +542,7 @@ fn mp_index_payload_len(entry_count: usize) -> Result<usize, String> {
         .ok_or_else(|| invalid("MPF payload length overflows"))
 }
 
-fn make_mp_index_payload(entries: &[MpEntry]) -> Result<Vec<u8>, String> {
+pub(crate) fn make_mp_index_payload(entries: &[MpEntry]) -> Result<Vec<u8>, String> {
     if entries.is_empty() {
         return Err(invalid("MPF requires at least one image entry"));
     }
@@ -622,7 +622,7 @@ pub struct DualLayerJpegIndex {
     pub gain_map_has_icc: bool,
 }
 
-fn app_segment_bytes(segment: &AppSegment<'_>) -> Result<Vec<u8>, String> {
+pub(crate) fn app_segment_bytes(segment: &AppSegment<'_>) -> Result<Vec<u8>, String> {
     if !(0xe0..=0xef).contains(&segment.marker) {
         return Err(invalid(format!(
             "segment marker 0x{:02x} is not an APP marker",

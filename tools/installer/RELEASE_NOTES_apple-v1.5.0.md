@@ -1,0 +1,26 @@
+# XDRemux SwiftUI 1.5.0
+
+在 iPhone、iPad 或 Mac 上打开一张照片的详情，单独选择输出格式、JPEG 质量和实况处理方式。可以先转换这一张，再继续处理队列里其他照片。
+
+## 主要变化
+
+- 每张照片分别保存转换选项。详情中可查看当前设置和成品，恢复队列后可继续处理尚未完成的照片。
+- 符合条件的 HDR HEIC 可导出双层 ISO HDR JPEG，也能转换为适合 OPPO 图库的兼容 HEIC。
+- Apple 实况可以保留配对，或转换为 Google 动态照片 HEIC / JPEG。选择 Google JPEG 后，静帧和视频保存在同一个文件中。
+- 已有摄影风格的实况升级到摄影风格 3 时，补齐配对 MOV 的风格轨，并保留画面、声音与配对标识。
+- 从分享扩展接收照片后，在主应用里选择转换方式。导出前请确认选中的是所需的静帧、实况配对或单文件动态照片。
+
+## Mac 命令行
+
+`xdremux hdr-look` 可从带有相机风格数据的静态照片导出 HDR HEIC。逆色调映射需要 Apple Silicon、macOS 27 或更高版本和纹理适配器。[适用范围与样片对照](https://github.com/BeetMan/XDRemux-Flutter/blob/main/docs/validation/v1.5.0-b10-hdr-look.md)
+
+## 安装与升级
+
+- **Apple Silicon Mac，macOS 14 及以上**。打开 `XDRemux-Apple-macOS-1.5.0.dmg`，将 `XDRemux.app` 拖到「应用程序」。
+- **iPhone 和 iPad，iOS / iPadOS 17 及以上**。`XDRemux-Apple-iOS-1.5.0-unsigned.ipa` 需自行签名。使用 [TestFlight](https://testflight.apple.com/join/hPrW1UWn) 时，以邀请页显示的可用构建为准。
+
+原生版沿用 `io.github.beetman.xdremux.swiftui`，可与 [Flutter 版](https://github.com/BeetMan/XDRemux-Flutter/blob/main/tools/installer/RELEASE_NOTES_v1.5.0.md) 共存。鸿蒙设备请参阅 [ArkUI 版](https://github.com/BeetMan/XDRemux-Flutter/blob/main/apps/harmony/RELEASE_NOTES_v1.5.0.md)。
+
+## 已知限制
+
+ISO HDR JPEG 需要有效的 HDR 增益映射，主图会重新编码。需要在「照片」中继续调整摄影风格或人像时，请选择 Apple 标准 HEIC 并保留原片。实况的编辑与播放还取决于设备、系统和导入方式。

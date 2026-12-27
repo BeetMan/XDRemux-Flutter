@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/services/plan_admission.dart';
 
 Map<String, dynamic> plan({
@@ -17,6 +18,28 @@ Map<String, dynamic> plan({
     };
 
 void main() {
+  test(
+    'missing Portable profiles give the same next step in verification and planning',
+    () {
+      final previous = uiLanguage;
+      addTearDown(() => setUiLanguage(previous));
+      const error = "Profile 'high-quality' not found in models.json";
+      final denied = plan(convertible: false, error: error, kind: 'request');
+      setUiLanguage(AppLanguage.chinese);
+      final refusal = planRefusal(denied)!;
+      expect(refusal.kind, PlanRefusalKind.request);
+      expect(refusal.reason, portableModelError(error));
+      expect(refusal.message, contains('high-quality'));
+      expect(refusal.message, contains('切换模型档位'));
+      setUiLanguage(AppLanguage.english);
+      expect(planRefusal(denied)!.reason, contains('Choose another profile'));
+      expect(
+        portableModelError('Portable file /models/person.onnx: not found'),
+        contains('person.onnx'),
+      );
+    },
+  );
+
   test('a photo the settings cannot serve carries the core reason', () {
     final refusal = planRefusal(
       plan(

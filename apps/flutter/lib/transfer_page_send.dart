@@ -13,6 +13,9 @@ extension _SendTab on _TransferPageState {
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 640),
+      shape: const SmoothRoundedBorder.sheet(),
+      clipBehavior: Clip.antiAlias,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) {
           bool usable(int i) => !converted || sources[i].converted.isNotEmpty;
@@ -34,28 +37,34 @@ extension _SendTab on _TransferPageState {
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: SegmentedButton<bool>(
-                    segments: [
-                      ButtonSegment(
-                        value: true,
-                        label: Text(t('转换结果', 'Converted')),
-                        enabled: sources.any((s) => s.converted.isNotEmpty),
-                      ),
-                      ButtonSegment(
-                        value: false,
-                        label: Text(t('原文件', 'Originals')),
-                      ),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final result in [true, false])
+                        ColorOsChip.choice(
+                          result
+                              ? t('转换结果', 'Converted')
+                              : t('原文件', 'Originals'),
+                          selected: converted == result,
+                          onPressed:
+                              result &&
+                                  !sources.any((s) => s.converted.isNotEmpty)
+                              ? null
+                              : () {
+                                  if (converted == result) return;
+                                  update(() {
+                                    converted = result;
+                                    chosen
+                                      ..clear()
+                                      ..addAll([
+                                        for (var i = 0; i < sources.length; i++)
+                                          if (usable(i)) i,
+                                      ]);
+                                  });
+                                },
+                        ),
                     ],
-                    selected: {converted},
-                    onSelectionChanged: (v) => update(() {
-                      converted = v.first;
-                      chosen
-                        ..clear()
-                        ..addAll([
-                          for (var i = 0; i < sources.length; i++)
-                            if (usable(i)) i,
-                        ]);
-                    }),
                   ),
                 ),
                 Flexible(
@@ -86,7 +95,7 @@ extension _SendTab on _TransferPageState {
                 ),
                 Padding(
                   padding: const EdgeInsets.all(16),
-                  child: FilledButton(
+                  child: ColorOsButton(
                     key: const ValueKey('add-queue-sources'),
                     onPressed: picked.isEmpty
                         ? null
@@ -97,9 +106,7 @@ extension _SendTab on _TransferPageState {
                               else
                                 ...sources[i].originals,
                           ]),
-                    child: Text(
-                      t('添加 ${picked.length} 项', 'Add ${picked.length}'),
-                    ),
+                    label: t('添加 ${picked.length} 项', 'Add ${picked.length}'),
                   ),
                 ),
               ],
@@ -118,9 +125,7 @@ extension _SendTab on _TransferPageState {
       context,
       icon: Icons.photo_library_outlined,
       title: t('要发送的文件', 'Files to send'),
-      subtitle: _paths.isEmpty
-          ? widget.sourceLabel
-          : null,
+      subtitle: _paths.isEmpty ? widget.sourceLabel : null,
       trailing: _paths.isEmpty
           ? null
           : TextButton(
@@ -191,22 +196,25 @@ extension _SendTab on _TransferPageState {
           runSpacing: 8,
           children: [
             if (widget.sources.isNotEmpty)
-              FilledButton.tonalIcon(
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
                 key: const ValueKey('add-from-queue'),
-                icon: const Icon(Icons.playlist_add_check),
+                icon: Icons.playlist_add_check,
                 onPressed: disabled ? null : _pickFromQueue,
-                label: Text(t('从转换列表添加', 'From conversion list')),
+                label: t('从转换列表添加', 'From conversion list'),
               ),
-            OutlinedButton.icon(
+            ColorOsButton(
+              tone: ColorOsButtonTone.secondary,
               key: const ValueKey('pick-photos'),
-              icon: const Icon(Icons.photo_library_outlined),
+              icon: Icons.photo_library_outlined,
               onPressed: disabled ? null : () => _run(() => _pick(media: true)),
-              label: Text(t('选择照片', 'Choose photos')),
+              label: t('选择照片', 'Choose photos'),
             ),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.attach_file),
+            ColorOsButton(
+              tone: ColorOsButtonTone.secondary,
+              icon: Icons.attach_file,
               onPressed: disabled ? null : () => _run(_pick),
-              label: Text(t('选择文件', 'Choose files')),
+              label: t('选择文件', 'Choose files'),
             ),
           ],
         ),
@@ -218,8 +226,7 @@ extension _SendTab on _TransferPageState {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final confirmedPeer = _peer != null && transfer.isPeerConfirmed(_peer!);
-    final manual =
-        _manual || transfer.peers.isEmpty || _host.text.isNotEmpty;
+    final manual = _manual || transfer.peers.isEmpty || _host.text.isNotEmpty;
     return _section(
       context,
       icon: Icons.devices,
@@ -249,11 +256,12 @@ extension _SendTab on _TransferPageState {
         if (!transfer.receiving)
           Align(
             alignment: Alignment.centerLeft,
-            child: FilledButton.tonalIcon(
+            child: ColorOsButton(
+              tone: ColorOsButtonTone.secondary,
               key: const ValueKey('start-discovery'),
-              icon: const Icon(Icons.radar),
+              icon: Icons.radar,
               onPressed: disabled ? null : () => _run(_enableReceiving),
-              label: Text(t('搜索附近设备', 'Find nearby devices')),
+              label: t('搜索附近设备', 'Find nearby devices'),
             ),
           ),
         if (transfer.discoveryError != null)
@@ -336,10 +344,11 @@ extension _SendTab on _TransferPageState {
                 ),
               ),
               const SizedBox(width: 8),
-              OutlinedButton(
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
                 key: const ValueKey('connect-peer'),
                 onPressed: disabled ? null : () => _run(_connect),
-                child: Text(t('连接', 'Connect')),
+                label: t('连接', 'Connect'),
               ),
             ],
           ),
@@ -398,20 +407,16 @@ extension _SendTab on _TransferPageState {
           enabled: !disabled,
           obscureText: true,
           maxLength: 128,
-          decoration: InputDecoration(
-            labelText: t('对方接收 PIN', 'Receiver PIN'),
-          ),
+          decoration: InputDecoration(labelText: t('对方接收 PIN', 'Receiver PIN')),
         ),
-      SizedBox(
-        height: 52,
-        child: FilledButton.icon(
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 52),
+        child: ColorOsButton(
           key: const ValueKey('send-files'),
-          icon: const Icon(Icons.send),
-          label: Text(
-            _paths.isEmpty
-                ? t('发送', 'Send')
-                : t('发送 ${_paths.length} 个文件', 'Send ${_paths.length} files'),
-          ),
+          icon: Icons.send,
+          label: _paths.isEmpty
+              ? t('发送', 'Send')
+              : t('发送 ${_paths.length} 个文件', 'Send ${_paths.length} files'),
           onPressed: disabled || blocked != null
               ? null
               : () => _run(() async {

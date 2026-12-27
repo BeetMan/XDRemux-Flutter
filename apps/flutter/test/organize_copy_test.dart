@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,23 +7,9 @@ import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/organize_page.dart';
 import 'package:xdremux/services/background_ffi.dart';
 
-class _OutputPicker extends FilePickerPlatform {
-  _OutputPicker(this.output);
-  final String output;
-
-  @override
-  Future<String?> getDirectoryPath({
-    String? dialogTitle,
-    String? initialDirectory,
-    AndroidOptions androidOptions = const AndroidOptions(),
-    WindowsOptions windowsOptions = const WindowsOptions(),
-    LinuxOptions linuxOptions = const LinuxOptions(),
-    WebOptions webOptions = const WebOptions(),
-  }) async => output;
-}
-
 void main() {
   late Directory dir;
+  late String selected;
   File file(String name) => File('${dir.path}/$name');
   File write(String name, String data) {
     final f = file(name)..createSync(recursive: true);
@@ -34,10 +19,9 @@ void main() {
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('xdremux-organize-');
-    OrganizePage.inputDirectoryPickerForTesting = () async => dir.path;
+    selected = dir.path;
   });
   tearDown(() {
-    OrganizePage.inputDirectoryPickerForTesting = null;
     BackgroundFfi.resetForTesting();
     dir.deleteSync(recursive: true);
   });
@@ -56,7 +40,13 @@ void main() {
     tester.view.physicalSize = const Size(1280, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(const MaterialApp(home: OrganizePage()));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OrganizePage(
+          pickDirectory: ({required dialogTitle}) async => selected,
+        ),
+      ),
+    );
     await tester.tap(find.text('选择照片目录'));
     await waitFor(tester, '$live 组实况照片');
     expect(find.textContaining('共 $photos 张照片'), findsOneWidget);
@@ -100,11 +90,7 @@ void main() {
     write('input.jpg', 'input');
     write('out/old.jpg', 'KEEP');
     await scan(tester, 2, 0);
-    final picker = FilePickerPlatform.instance;
-    addTearDown(() => FilePickerPlatform.instance = picker);
-    FilePickerPlatform.instance = _OutputPicker(
-      file('out').path + Platform.pathSeparator,
-    );
+    selected = file('out').path + Platform.pathSeparator;
     await tester.tap(find.byIcon(Icons.output));
     await waitFor(tester, '共 1 张照片');
     await copy(tester, 1, 0, 0);
@@ -117,13 +103,9 @@ void main() {
     tester,
   ) async {
     final src = write('静态照片/A.jpg', 'original');
-    OrganizePage.inputDirectoryPickerForTesting = () async => src.parent.path;
+    selected = src.parent.path;
     await scan(tester, 1, 0);
-    final picker = FilePickerPlatform.instance;
-    addTearDown(() => FilePickerPlatform.instance = picker);
-    FilePickerPlatform.instance = _OutputPicker(
-      dir.path + Platform.pathSeparator,
-    );
+    selected = dir.path + Platform.pathSeparator;
     await tester.tap(find.byIcon(Icons.output));
     await tester.pump();
     await waitFor(tester, '共 1 张照片');
@@ -141,9 +123,7 @@ void main() {
       await copy(tester, 2, 0, 0);
 
       final export = Directory(file('export').path)..createSync();
-      final picker = FilePickerPlatform.instance;
-      addTearDown(() => FilePickerPlatform.instance = picker);
-      FilePickerPlatform.instance = _OutputPicker(export.path);
+      selected = export.path;
       await tester.tap(find.byIcon(Icons.output));
       await tester.pump();
       await waitFor(tester, '共 2 张照片');
@@ -151,6 +131,7 @@ void main() {
       expect(Directory(file('export/静态照片').path).listSync(), hasLength(2));
 
       write('c.jpg', 'c');
+      selected = dir.path;
       await tester.tap(find.text('选择照片目录'));
       await tester.pump();
       await waitFor(tester, '共 3 张照片');

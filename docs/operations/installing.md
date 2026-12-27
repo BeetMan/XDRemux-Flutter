@@ -1,5 +1,7 @@
 # 安装与侧载
 
+本页列出当前已公开的安装包。1.5.0 仍在开发，构建号见[开发状态](current-status.md)。升级请选原客户端并沿用相同签名，保留源照片、配对视频和已有成品。
+
 安装包分别见 [Flutter 0.4.8](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/v0.4.8)、[SwiftUI 0.1.2](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/apple-v0.1.2) 和[鸿蒙原生 0.5.5](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5)。
 
 ### macOS（Apple Silicon）

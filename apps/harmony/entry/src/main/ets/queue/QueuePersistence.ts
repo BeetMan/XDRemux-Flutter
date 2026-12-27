@@ -58,6 +58,7 @@ export interface PersistedResult {
   modeKey: string;
   modeLabel: string;
   sourceInputPath?: string;
+  savedAsMovingPhoto?: boolean;
   applePhotographicStyles?: boolean;
   applePhotographicStyles3?: boolean;
   outputContainer?: SettingsOutputContainer;
@@ -89,6 +90,7 @@ export interface PersistedQueueItem {
   /** Optional photo-specific settings; absent for older queue records. */
   modeOverride?: QueueModeSnapshot;
   exportedUri: string;
+  originalSavedAsMovingPhoto?: boolean;
   errorMessage: string;
   lastAttemptModeKey: string;
   lastAttemptModeLabel: string;
@@ -271,6 +273,7 @@ function cloneDetails(details: NativePhotoDetails): NativePhotoDetails {
   if (details.edrScale !== undefined) copy.edrScale = details.edrScale;
   if (details.gainMapMax !== undefined) copy.gainMapMax = details.gainMapMax;
   if (details.applePhotographicStyles !== undefined) copy.applePhotographicStyles = details.applePhotographicStyles;
+  if (details.appleGainMap !== undefined) copy.appleGainMap = details.appleGainMap;
   if (details.applePortrait !== undefined) copy.applePortrait = details.applePortrait;
   if (details.huaweiHdr !== undefined) copy.huaweiHdr = details.huaweiHdr;
   if (details.huaweiPortrait !== undefined) copy.huaweiPortrait = details.huaweiPortrait;
@@ -302,7 +305,7 @@ function decodeDetails(value: Object | undefined): NativePhotoDetails {
     exposureTime?: Object; fNumber?: Object; iso?: Object; focalLength?: Object; focalLength35mm?: Object;
     exposureBias?: Object; width?: Object; height?: Object; hdrKind?: Object; hdrParseError?: Object;
     edrScale?: Object; gainMapMax?: Object;
-    applePhotographicStyles?: Object; applePortrait?: Object; huaweiHdr?: Object;
+    applePhotographicStyles?: Object; applePortrait?: Object; appleGainMap?: Object; huaweiHdr?: Object;
     huaweiPortrait?: Object; huaweiPortraitReady?: Object; motionPhoto?: Object; apple?: Object };
   const details: NativePhotoDetails = { success: requiredBoolean(raw.success, 'details.success') };
   if (raw.errorMessage !== undefined) details.errorMessage = requiredString(raw.errorMessage, 'details.errorMessage', true);
@@ -322,6 +325,7 @@ function decodeDetails(value: Object | undefined): NativePhotoDetails {
   if (raw.edrScale !== undefined) details.edrScale = requiredNumber(raw.edrScale, 'details.edrScale');
   if (raw.gainMapMax !== undefined) details.gainMapMax = requiredNumber(raw.gainMapMax, 'details.gainMapMax');
   if (raw.applePhotographicStyles !== undefined) details.applePhotographicStyles = requiredBoolean(raw.applePhotographicStyles, 'details.applePhotographicStyles');
+  if (raw.appleGainMap !== undefined) details.appleGainMap = requiredBoolean(raw.appleGainMap, 'details.appleGainMap');
   if (raw.applePortrait !== undefined) details.applePortrait = requiredBoolean(raw.applePortrait, 'details.applePortrait');
   if (raw.huaweiHdr !== undefined) details.huaweiHdr = requiredBoolean(raw.huaweiHdr, 'details.huaweiHdr');
   if (raw.huaweiPortrait !== undefined) details.huaweiPortrait = requiredBoolean(raw.huaweiPortrait, 'details.huaweiPortrait');
@@ -489,6 +493,7 @@ function encodeResult(result: QueueResult): PersistedResult {
   if (result.outputContainer !== undefined) {
     encoded.outputContainer = result.outputContainer;
   }
+  if (result.savedAsMovingPhoto) encoded.savedAsMovingPhoto = true;
   if (result.appleLivePhotoMode !== undefined) {
     encoded.appleLivePhotoMode = result.appleLivePhotoMode;
   }
@@ -505,7 +510,7 @@ function decodeResult(value: Object | undefined): QueueResult {
   if (!isRecord(value)) throw new Error('result 必须是对象');
   const raw = value as { outputPath?: Object; modeKey?: Object; modeLabel?: Object; sourceInputPath?: Object;
     applePhotographicStyles?: Object; applePhotographicStyles3?: Object;
-    outputContainer?: Object; appleLivePhotoMode?: Object;
+    outputContainer?: Object; appleLivePhotoMode?: Object; savedAsMovingPhoto?: Object;
     conversion?: Object };
   const outputPath: string = requiredString(raw.outputPath, 'result.outputPath');
   const modeKey: string = requiredString(raw.modeKey, 'result.modeKey');
@@ -521,6 +526,7 @@ function decodeResult(value: Object | undefined): QueueResult {
     modeLabel: requiredString(raw.modeLabel, 'result.modeLabel', true),
     conversion: decodeConversion(raw.conversion)
   };
+  if (raw.savedAsMovingPhoto === true) decoded.savedAsMovingPhoto = true;
   if (raw.sourceInputPath !== undefined) {
     decoded.sourceInputPath = requiredString(raw.sourceInputPath, 'result.sourceInputPath');
   }
@@ -618,6 +624,7 @@ function encodeItem(item: QueueItem): PersistedQueueItem {
     }
     encoded.sourceToken = item.sourceToken;
   }
+  if (item.originalSavedAsMovingPhoto) encoded.originalSavedAsMovingPhoto = true;
   if (item.details !== undefined) encoded.details = cloneDetails(item.details);
   if (item.classification !== undefined) encoded.classification = encodeClassification(item.classification);
   if (item.sourceStyles !== undefined) encoded.sourceStyles = item.sourceStyles;
@@ -645,7 +652,7 @@ function decodeItem(value: Object | undefined, index: number): QueueItem {
     appleLiveMoviePath?: Object; appleLivePairError?: Object;
     appleLiveTimestampUs?: Object; appleLiveTimestampSource?: Object; appleLivePhotoMode?: Object;
     progress?: Object;
-    result?: Object; modeOverride?: Object; exportedUri?: Object; errorMessage?: Object; lastAttemptModeKey?: Object;
+    result?: Object; modeOverride?: Object; originalSavedAsMovingPhoto?: Object; exportedUri?: Object; errorMessage?: Object; lastAttemptModeKey?: Object;
     lastAttemptModeLabel?: Object; cleanupStatus?: Object; cleanupErrorMessage?: Object; ownedPaths?: Object };
   const id: string = requiredString(raw.id, 'items[' + String(index) + '].id');
   if (!/^job-[1-9][0-9]*$/.test(id)) throw new Error('任务 ID 无效');
@@ -705,6 +712,7 @@ function decodeItem(value: Object | undefined, index: number): QueueItem {
     },
     result: result,
     exportedUri: requiredString(raw.exportedUri, 'exportedUri', true),
+    originalSavedAsMovingPhoto: raw.originalSavedAsMovingPhoto === true ? true : undefined,
     errorMessage: requiredString(raw.errorMessage, 'errorMessage', true),
     lastAttemptModeKey: requiredString(raw.lastAttemptModeKey, 'lastAttemptModeKey', true),
     lastAttemptModeLabel: requiredString(raw.lastAttemptModeLabel, 'lastAttemptModeLabel', true),
@@ -817,6 +825,7 @@ function restoreItem(item: QueueItem, probe: QueuePathProbe, warnings: Array<str
       modeKey: item.result.modeKey,
       modeLabel: item.result.modeLabel,
       sourceInputPath: item.result.sourceInputPath,
+      savedAsMovingPhoto: item.result.savedAsMovingPhoto,
       applePhotographicStyles: item.result.applePhotographicStyles,
       applePhotographicStyles3: item.result.applePhotographicStyles3,
       outputContainer: item.result.outputContainer,
@@ -856,6 +865,7 @@ function restoreItem(item: QueueItem, probe: QueuePathProbe, warnings: Array<str
     const inputState: QueuePathStatus = probe.status(restored.inputPath);
     if (inputState === 'missing' || inputState === 'empty') {
       restored.inputPath = '';
+      restored.originalSavedAsMovingPhoto = undefined;
       if (restored.status === 'pending' || restored.attemptStatus === 'pending') {
         restored.status = 'failed';
         restored.attemptStatus = 'failed';
@@ -863,10 +873,21 @@ function restoreItem(item: QueueItem, probe: QueuePathProbe, warnings: Array<str
       appendRecoveryMessage(restored, '沙盒输入缺失或为空，重试时将重新导入');
     }
   }
+  if (restored.appleLiveMoviePath) {
+    const video: QueuePathStatus = probe.status(restored.appleLiveMoviePath);
+    if (video === 'missing' || video === 'empty') {
+      restored.appleLiveMoviePath = undefined;
+      restored.appleLiveTimestampUs = undefined;
+      restored.appleLiveTimestampSource = undefined;
+      restored.originalSavedAsMovingPhoto = undefined;
+      restored.appleLivePairError = '已配对的视频缺失，请重新配对或仅用静帧';
+    }
+  }
   if (restored.result !== undefined) {
     const resultState: QueuePathStatus = probe.status(restored.result.outputPath);
     if (resultState === 'missing' || resultState === 'empty') {
       restored.result = undefined;
+      restored.exportedUri = '';
       restored.status = 'failed';
       restored.attemptStatus = 'failed';
       appendRecoveryMessage(restored, '转换结果缺失或为空，无法显示或导出，请重试转换');

@@ -91,10 +91,7 @@ void main() {
       () => state.canEditQueue && state.queueItems.isNotEmpty,
       'intake',
     );
-    tester
-        .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-        .singleWhere((b) => b.heroTag == 'duo-primary-action')
-        .onPressed!();
+    await tester.tap(find.byKey(const Key('batch-primary')));
     if (mixed) {
       final confirm = find.text('只转换可处理的 1 张');
       await waitFor(
@@ -110,7 +107,8 @@ void main() {
       () => state.canEditQueue && state.lastCompletedRound != null,
       'conversion',
     );
-    expect(find.text('✓ 1'), findsOneWidget);
+    expect(state.lastCompletedRound!.stats.converted, 1);
+    expect(find.text(QueueItemStatus.converted.displayName), findsOneWidget);
   }
 
   void expectHdrOnly(QueueItem item) {
@@ -141,7 +139,7 @@ void main() {
       final message = tester
           .widget<Text>(
             find.descendant(
-              of: find.byType(AlertDialog),
+              of: find.byKey(const Key('import-issues')),
               matching: find.textContaining('OPPO 相册编辑版'),
             ),
           )
@@ -167,7 +165,7 @@ void main() {
       final bytes = output.readAsBytesSync();
       expect(keptTarget.readAsBytesSync(), keptBytes);
 
-      // The success counter may precede the last checkpoint write.
+      // Round completion may precede the last checkpoint write.
       await flushCheckpoint(tester);
       final saved = await tester.runAsync(CheckpointService.load);
       expect(saved?.completedCount, 1);

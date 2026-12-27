@@ -514,11 +514,13 @@ const testV050JpegAndLivePhotoPersistenceRoundTrip = () => {
     details: {
       success: true,
       hdrKind: 'iso',
+      appleGainMap: true,
       apple: { version: 15, hdrHeadroom: 2.1, contentIdentifier: 'cid-1' }
     },
     sourceStyles: 3,
     sourcePortrait: true,
     appleLiveMoviePath: '/sandbox/inputs/job-1.mov',
+    originalSavedAsMovingPhoto: true,
     appleLiveTimestampUs: 1500000,
     appleLiveTimestampSource: 'QuickTime still-image-time',
     appleLivePhotoMode: 'googleJpeg',
@@ -532,6 +534,7 @@ const testV050JpegAndLivePhotoPersistenceRoundTrip = () => {
     },
     result: {
       outputPath: '/sandbox/outputs/job-1.jpg',
+      savedAsMovingPhoto: true,
       modeKey: 'jpeg',
       modeLabel: 'ISO HDR JPEG · 质量 90%',
       outputContainer: 'jpeg',
@@ -549,6 +552,10 @@ const testV050JpegAndLivePhotoPersistenceRoundTrip = () => {
     '/sandbox/outputs/job-1.jpg': 'file'
   })).snapshot.items[0];
   assert.equal(restored.result.appleLivePhotoMode, 'googleJpeg');
+  assert.equal(restored.originalSavedAsMovingPhoto, true);
+  assert.equal(restored.result.savedAsMovingPhoto, true);
+  assert.equal(restored.details.appleGainMap, true);
+  assert.equal(restored.exportedUri, '');
   assert.equal(restored.sourceStyles, 3);
   assert.equal(restored.sourcePortrait, true);
   assert.equal(restored.appleLiveMoviePath, '/sandbox/inputs/job-1.mov');
@@ -558,6 +565,14 @@ const testV050JpegAndLivePhotoPersistenceRoundTrip = () => {
   assert.equal(restored.result.outputContainer, 'jpeg');
   assert.equal(restored.details.apple.version, 15);
   assert.equal(restored.details.apple.contentIdentifier, 'cid-1');
+  const lostMovie = restoreQueueSnapshot(decoded.snapshot, probeFor({
+    [jpegItem.inputPath]: 'file', [jpegItem.result.outputPath]: 'file'
+  })).snapshot.items[0];
+  assert.equal(lostMovie.appleLiveMoviePath, undefined);
+  assert.equal(lostMovie.appleLiveTimestampUs, undefined);
+  assert.equal(lostMovie.originalSavedAsMovingPhoto, undefined);
+  assert.match(lostMovie.appleLivePairError, /重新配对/);
+  assert.equal(lostMovie.result.savedAsMovingPhoto, true, 'the independent product is intact');
 };
 
 await testQuarantineKeepsEvidenceOnPartialFailure();

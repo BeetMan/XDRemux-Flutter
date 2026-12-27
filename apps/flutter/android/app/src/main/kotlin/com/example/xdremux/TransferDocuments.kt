@@ -1,6 +1,7 @@
 package com.example.xdremux
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -12,14 +13,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One-shot SAF export of a leased private inbox file. Payload never enters Dart. */
-class TransferDocuments(private val activity: Activity) {
+class TransferDocuments(private val app: Context) {
     private val requestCode = 0x5844
     private var picker: MethodChannel.Result? = null
     private var selected: Uri? = null
     private val writing = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor()
 
-    fun configure(channel: MethodChannel) {
+    fun configure(activity: Activity, channel: MethodChannel) {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "createDocument" -> {
@@ -64,7 +65,7 @@ class TransferDocuments(private val activity: Activity) {
                         executor.execute {
                             val ok = try {
                                 val file = File(path).canonicalFile
-                                val inbox = File(activity.filesDir, "transfer/received").canonicalFile
+                                val inbox = File(app.filesDir, "transfer/received").canonicalFile
                                 require(file.path.startsWith(inbox.path + File.separator) && file.name == "data" &&
                                     Regex("file-[0-9a-f-]{36}").matches(file.parentFile!!.name) && file.length() == size)
                                 val digest = MessageDigest.getInstance("SHA-256")
@@ -83,7 +84,7 @@ class TransferDocuments(private val activity: Activity) {
                                 require(written == size && hex(digest.digest()).equals(expected, true))
                                 // Verify what the document provider returns, separately from the input read.
                                 val verify = MessageDigest.getInstance("SHA-256"); var read = 0L
-                                activity.contentResolver.openInputStream(target)!!.use { input ->
+                                app.contentResolver.openInputStream(target)!!.use { input ->
                                     val buffer = ByteArray(64 * 1024)
                                     while (true) {
                                         val n = input.read(buffer); if (n < 0) break
@@ -116,12 +117,12 @@ class TransferDocuments(private val activity: Activity) {
     // "wt" is not supported by every provider (e.g. some cloud drives); the
     // document was just created empty, so plain "w" is equivalent there.
     private fun openForWrite(target: Uri) = try {
-        activity.contentResolver.openOutputStream(target, "wt")!!
+        app.contentResolver.openOutputStream(target, "wt")!!
     } catch (_: Exception) {
-        activity.contentResolver.openOutputStream(target, "w")!!
+        app.contentResolver.openOutputStream(target, "w")!!
     }
     private fun discard(target: Uri) {
-        try { DocumentsContract.deleteDocument(activity.contentResolver, target) } catch (_: Exception) {}
+        try { DocumentsContract.deleteDocument(app.contentResolver, target) } catch (_: Exception) {}
     }
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
     fun onActivityResult(code: Int, result: Int, data: Intent?): Boolean {

@@ -4,8 +4,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/ui/primitives/coloros_sidebar_item.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
+import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
+import 'package:xdremux/apple_oppo_workflow_page.dart';
 import 'package:xdremux/models/app_models.dart';
+import 'package:xdremux/widgets/photo_library.dart';
 
 void main() {
   setUpAll(() {
@@ -37,11 +45,49 @@ void main() {
     expect(find.textContaining('XDRemux'), findsOneWidget);
 
     // Empty state shows "添加文件" button
-    expect(find.widgetWithText(FilledButton, '添加文件'), findsOneWidget);
+    expect(find.widgetWithText(ColorOsButton, '添加文件'), findsOneWidget);
 
-    // Progress bar shows "就绪"
-    expect(find.text('就绪'), findsOneWidget);
+    expect(find.text('转换 HDR 照片'), findsOneWidget);
+    expect(find.text('0/0'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
   });
+
+  testWidgets(
+    'library sources open the intended picker and pause during intake',
+    (tester) async {
+      final calls = <String>[];
+      Future<void> library(bool importing) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EmptyPhotoLibrary(
+              onFiles: () => calls.add('files'),
+              onPhotos: () => calls.add('photos'),
+              importing: importing,
+              desktop: false,
+              message: '',
+            ),
+          ),
+        ),
+      );
+      await library(false);
+      await tester.tap(find.text('从相册选择'));
+      await tester.tap(find.text('从文件选择'));
+      expect(calls, ['photos', 'files']);
+      await library(true);
+      expect(
+        tester
+            .widget<ColorOsButton>(find.byKey(const Key('library-import')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<ColorOsButton>(find.byKey(const Key('library-files')))
+            .onPressed,
+        isNull,
+      );
+    },
+  );
 
   testWidgets('AppBar no longer shows OPPO compat toggle', (
     WidgetTester tester,
@@ -87,6 +133,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('输入照片类型'), findsOneWidget);
     expect(find.text('OPPO 兼容模式'), findsOneWidget);
+    final x7 = find.byKey(const ValueKey(Family.x7));
+    await tester.ensureVisible(x7);
+    await tester.pumpAndSettle();
+    await tester.tap(x7);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ColorOsChip>(x7).selected, isTrue);
+    expect(
+      tester
+          .widget<ColorOsChip>(find.byKey(const ValueKey(Family.auto)))
+          .selected,
+      isFalse,
+    );
   });
 
   testWidgets(
@@ -102,8 +160,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(section);
       await tester.pumpAndSettle();
-      final control = tester.widget<SwitchListTile>(
-        find.widgetWithText(SwitchListTile, '按 OPPO 原始照片恢复可见原机水印'),
+      final control = tester.widget<ColorOsSwitchRow>(
+        find.widgetWithText(ColorOsSwitchRow, '按 OPPO 原始照片恢复可见原机水印'),
       );
       expect(control.value, isFalse);
       expect(control.onChanged, isNull);
@@ -124,7 +182,7 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> selectOutputTarget(String label) async {
-      final field = find.byType(DropdownButtonFormField<OutputTarget>);
+      final field = find.byType(ColorOsDropdown<OutputTarget>);
       expect(field, findsOneWidget);
       await tester.ensureVisible(field);
       await tester.pumpAndSettle();
@@ -135,22 +193,22 @@ void main() {
     }
 
     Future<void> toggle(String label) async {
-      final tile = find.widgetWithText(SwitchListTile, label);
+      final tile = find.widgetWithText(ColorOsSwitchRow, label);
       await tester.ensureVisible(tile);
       await tester.pumpAndSettle();
       await tester.tap(tile);
       await tester.pumpAndSettle();
     }
 
-    SwitchListTile tile(String label) => tester.widget<SwitchListTile>(
-      find.widgetWithText(SwitchListTile, label),
+    ColorOsSwitchRow tile(String label) => tester.widget<ColorOsSwitchRow>(
+      find.widgetWithText(ColorOsSwitchRow, label),
     );
 
     // Apple-only editing controls are hidden while the inherited default is
     // an OPPO-compatible or JPEG output.
-    expect(find.widgetWithText(SwitchListTile, '摄影风格 2'), findsNothing);
-    expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
-    expect(find.widgetWithText(SwitchListTile, '人像模式'), findsNothing);
+    expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 2'), findsNothing);
+    expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 3'), findsNothing);
+    expect(find.widgetWithText(ColorOsSwitchRow, '人像模式'), findsNothing);
 
     await selectOutputTarget('Apple 标准 HEIC');
     expect(find.textContaining('调整背景虚化强度'), findsOneWidget);
@@ -162,15 +220,233 @@ void main() {
 
     for (final target in ['OPPO 兼容 HEIC', 'ISO HDR JPEG']) {
       await selectOutputTarget(target);
-      expect(find.widgetWithText(SwitchListTile, '摄影风格 2'), findsNothing);
-      expect(find.widgetWithText(SwitchListTile, '摄影风格 3'), findsNothing);
-      expect(find.widgetWithText(SwitchListTile, '人像模式'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 2'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '摄影风格 3'), findsNothing);
+      expect(find.widgetWithText(ColorOsSwitchRow, '人像模式'), findsNothing);
       await selectOutputTarget('Apple 标准 HEIC');
       expect(tile('摄影风格 2').value, isTrue);
       expect(tile('摄影风格 3').value, isTrue);
       expect(tile('人像模式').value, isTrue);
     }
   });
+
+  testWidgets(
+    'round trip places export and return side by side on a wide display',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(const MaterialApp(home: AppleOppoWorkflowPage()));
+      await tester.pumpAndSettle();
+      Rect step(int n) => tester.getRect(find.byKey(ValueKey('round-trip-$n')));
+      expect(step(1).left, step(2).left);
+      expect(step(1).right, lessThan(step(3).left));
+      expect(step(1).top, step(3).top);
+      expect(step(3).left, step(4).left);
+      expect(
+        tester
+            .widget<ColorOsButton>(find.widgetWithText(ColorOsButton, '生成最终输出'))
+            .onPressed,
+        isNull,
+      );
+      tester.view.physicalSize = const Size(480, 1100);
+      await tester.pumpAndSettle();
+      expect(step(1).left, step(3).left);
+      expect(step(3).top, greaterThan(step(2).bottom));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'wide settings retain changes across sections and a compact resize',
+    (tester) async {
+      const size = Size(1200, 820);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(() => setUiLanguage(AppLanguage.chinese));
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.tap(find.byIcon(Icons.tune));
+      await tester.pumpAndSettle();
+      final dialog = find.byKey(const Key('settings-window'));
+      final sidebar = find.byKey(const Key('settings-sidebar'));
+      final language = find.byType(ColorOsDropdown<AppLanguage>);
+      expect(dialog, findsOneWidget);
+      expect(
+        tester.getRect(sidebar).right,
+        lessThan(tester.getRect(language).left),
+      );
+      expect(find.text('跳过已有有效输出'), findsNothing);
+      Future<void> choose(String name) async {
+        final row = find.byKey(Key('settings-$name'));
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ColorOsSidebarItem>(row).selected, isTrue);
+      }
+
+      await tester.tap(language);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('English').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Default conversion settings'), findsOneWidget);
+      await choose('output');
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '_edited');
+      await tester.pumpAndSettle();
+      await choose('motion');
+      expect(find.byType(ColorOsDropdown<MotionPhotoMode>), findsOneWidget);
+      await choose('performance');
+      expect(find.text('Max concurrency'), findsOneWidget);
+      if (Platform.isMacOS) {
+        await choose('roundTrip');
+        expect(find.text('OPPO original photo'), findsOneWidget);
+      }
+      await choose('diagnostics');
+      expect(find.text('Open source licenses'), findsOneWidget);
+      await choose('output');
+      expect(find.text('_edited'), findsOneWidget);
+      tester.view.physicalSize = const Size(480, 760);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      expect(language, findsOneWidget);
+      expect(find.text('_edited'), findsOneWidget);
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ColorOsSidebarItem>(
+              find.byKey(const Key('settings-output')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(find.text('_edited'), findsOneWidget);
+      await choose('general');
+      await tester.tap(language);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('中文').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}),
+  );
+
+  testWidgets(
+    'desktop settings retain Portable and Android defaults after reopening',
+    (tester) async {
+      tester.view.physicalSize = const Size(1320, 880);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(const XdRemuxApp());
+
+      Future<void> press(Finder target) async {
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> choose(Finder picker, String label) async {
+        await press(picker);
+        await press(
+          find.descendant(
+            of: find.byKey(const Key('coloros-options')),
+            matching: find.text(label),
+          ),
+        );
+      }
+
+      await press(find.byIcon(Icons.tune));
+      final target = find.byType(ColorOsDropdown<OutputTarget>);
+      if (tester.any(target)) {
+        await choose(target, 'Apple 标准 HEIC');
+      } else {
+        await press(find.byKey(const ValueKey(OutputTarget.appleHeic)));
+      }
+      await press(find.widgetWithText(ColorOsSwitchRow, '摄影风格 3'));
+      await choose(find.byKey(const Key('styles3-backend')), 'Portable');
+      await choose(find.byKey(const Key('styles3-profile')), 'high-quality');
+      final section = find.byKey(const Key('settings-motion'));
+      await press(section);
+      await choose(
+        find.byType(ColorOsDropdown<MotionPhotoMode>),
+        'Android 动态照片',
+      );
+      await choose(find.byType(ColorOsDropdown<AndroidMotionTarget>), '小米');
+      await choose(find.byType(ColorOsDropdown<MotionFormat>), 'JPEG');
+      expect(find.byType(Slider), findsOneWidget);
+      await press(find.byTooltip('关闭'));
+      await press(find.byIcon(Icons.tune));
+      expect(find.text('high-quality'), findsOneWidget);
+      await press(section);
+      expect(find.text('小米'), findsOneWidget);
+      expect(
+        tester
+            .widget<ColorOsDropdown<MotionFormat>>(
+              find.byType(ColorOsDropdown<MotionFormat>),
+            )
+            .value,
+        MotionFormat.jpeg,
+      );
+      expect(find.byType(Slider), findsOneWidget);
+      await press(find.byTooltip('关闭'));
+    },
+  );
+
+  testWidgets(
+    'narrow settings keep both photo policies usable at large text sizes',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 812);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(() => setUiLanguage(AppLanguage.chinese));
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.tap(find.byIcon(Icons.tune));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final language = find.byType(ColorOsDropdown<AppLanguage>);
+      await tester.tap(language);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('English').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Default conversion settings'), findsOneWidget);
+
+      Future<void> select<T extends Enum>(T value, String label) async {
+        final picker = find.byType(ColorOsDropdown<T>);
+        await tester.ensureVisible(picker);
+        await tester.pumpAndSettle();
+        expect(picker.hitTestable(), findsOneWidget);
+        await tester.tap(picker);
+        await tester.pumpAndSettle();
+        final choice = find.text(label).last;
+        await tester.ensureVisible(choice);
+        await tester.pumpAndSettle();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ColorOsDropdown<T>>(picker).value, value);
+        expect(tester.takeException(), isNull);
+      }
+
+      await select(MotionPhotoMode.android, 'Android Motion Photo');
+      await select(AndroidMotionTarget.xiaomi, 'Xiaomi');
+      await select(MotionFormat.jpeg, 'JPEG');
+      final config = tester
+          .state<HomePageState>(find.byType(HomePage))
+          .conversionConfig;
+      expect(config.androidMotion.target, AndroidMotionTarget.xiaomi);
+      expect(config.androidMotion.format, MotionFormat.jpeg);
+      await select(MotionPhotoMode.stillAndVideo, 'Split still + video');
+      expect(find.byType(ColorOsDropdown<MotionFormat>), findsNothing);
+      const policy = AppleLivePhotoDefaultPolicy.googleHeic;
+      await select(policy, policy.displayName);
+    },
+  );
 
   testWidgets('HDR JPEG target exposes adjustable primary quality', (
     tester,
@@ -207,10 +483,13 @@ void main() {
     await tester.pumpWidget(const XdRemuxApp());
 
     // The empty-state button
-    expect(find.widgetWithText(FilledButton, '添加文件'), findsOneWidget);
+    expect(find.widgetWithText(ColorOsButton, '添加文件'), findsOneWidget);
 
-    // The AppBar add button
-    expect(find.byIcon(Icons.add_photo_alternate), findsOneWidget);
+    final add = tester.widget<ColorOsButton>(
+      find.byKey(const Key('library-import')),
+    );
+    expect(add.onPressed, isNotNull);
+    expect(find.byKey(const Key('library-add')), findsNothing);
   });
 
   testWidgets('Apple/OPPO workflow has a desktop/Apple entry', (
@@ -237,21 +516,32 @@ void main() {
     expect(find.byIcon(Icons.camera_alt_outlined), findsNothing);
   });
 
-  testWidgets('Mobile layout keeps primary actions in the bottom action bar', (
-    WidgetTester tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'empty mobile library offers import and puts secondary tools in More',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpWidget(const XdRemuxApp());
 
-    expect(find.text('开始转换'), findsOneWidget);
-    expect(find.byIcon(Icons.add_photo_alternate), findsNothing);
-    expect(find.byIcon(Icons.add_photo_alternate_outlined), findsWidgets);
-    expect(find.byType(GridView), findsNothing);
-  });
+      expect(find.text('开始转换'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(
+        find.byKey(const Key('library-import')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.auto_awesome_motion_outlined), findsNothing);
+      expect(find.byType(GridView), findsNothing);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      if (Platform.isMacOS || Platform.isWindows) {
+        expect(find.text('一帧影像，动用两台手机'), findsOneWidget);
+      }
+      expect(find.text('清空队列'), findsNothing);
+    },
+  );
 
   test(
     'Motion Photo policy defaults to livePhotoPair and persists in config',

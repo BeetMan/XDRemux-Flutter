@@ -5,6 +5,7 @@ export const GALLERY_LIBRARY_MANIFEST: string = 'library.json';
 export interface GalleryLibraryItem {
   id: string;
   displayName: string;
+  stillOnly?: boolean;
   extension: string;
   mimeType: string;
   size: number;
@@ -93,6 +94,7 @@ export function recoverGalleryItems(
     recovered.push({
       id: item.id,
       displayName: item.displayName,
+      ...(item.stillOnly === true ? { stillOnly: true } : {}),
       extension: item.extension,
       mimeType: item.mimeType,
       size: file.size,
@@ -162,6 +164,7 @@ function validateGalleryItems(items: Array<GalleryLibraryItem>): Array<GalleryLi
     validated.push({
       id: item.id,
       displayName: item.displayName,
+      ...(item.stillOnly === true ? { stillOnly: true } : {}),
       extension: item.extension,
       mimeType: item.mimeType,
       size: item.size,

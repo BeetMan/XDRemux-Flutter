@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildBatchExportPlan } from '../entry/src/main/ets/queue/BatchExport.ts';
 import { QueueController } from '../entry/src/main/ets/queue/QueueController.ts';
 
 const mode = (modeKey) => ({
@@ -291,6 +292,41 @@ async function testModeSnapshotAtEachStart() {
   assert.equal(second.result.modeKey, 'apple');
 }
 
+async function testExportFollowsPublishedResult() {
+  let attempt = 0;
+  const controller = makeController(async (job, snapshot) => {
+    if (++attempt === 2) throw new Error('reconvert failed');
+    return successfulResult(job, snapshot);
+  });
+  const photo = controller.add(item('exported-photo'));
+  const exportCurrent = (uri) => {
+    controller.beginExternal(photo.id);
+    controller.markExported(photo.id, uri);
+    controller.endExternal(photo.id);
+  };
+  const candidates = () => buildBatchExportPlan(controller.items()).map(entry => entry.outputPath);
+
+  await controller.startSingle(photo.id);
+  controller.markMovingPhotoSaved(photo.id, false);
+  assert.deepEqual(candidates(), [photo.result.outputPath]);
+  exportCurrent('file:///exports/original.heic');
+  controller.setModeOverride(photo.id, mode('apple'));
+  controller.reconvert(photo.id);
+  assert.deepEqual(candidates(), []);
+  await controller.startSingle(photo.id);
+  assert.equal(photo.status, 'failed');
+  assert.equal(photo.result.modeKey, 'oppo');
+  assert.equal(photo.exportedUri, 'file:///exports/original.heic');
+  assert.equal(photo.result.savedAsMovingPhoto, true);
+  exportCurrent('file:///exports/second-copy.heic');
+  controller.retry(photo.id);
+  await controller.startSingle(photo.id);
+  assert.equal(photo.result.modeKey, 'apple');
+  assert.equal(photo.exportedUri, '');
+  assert.equal(photo.result.savedAsMovingPhoto, undefined);
+  assert.deepEqual(candidates(), [photo.result.outputPath]);
+}
+
 async function testRetryReconvertAndRemoveBoundaries() {
   const attempts = new Map();
   const cleaned = [];
@@ -344,6 +380,25 @@ async function testRetryReconvertAndRemoveBoundaries() {
   await assert.rejects(controller.remove(active.id), /active item/);
   controller.endExternal(active.id);
   await controller.remove(active.id);
+}
+
+{
+  const calls = [];
+  const controller = makeController(async (photo, captured) => {
+    calls.push(captured.modeKey);
+    return successfulResult(photo, captured);
+  });
+  const a = controller.add(item('pending'));
+  const b = controller.add(item('retry'));
+  controller.setModeOverride(b.id, mode('apple'));
+  controller.setAppleLivePhotoMode(b.id, 'googleJpeg');
+  controller.setModeOverride(b.id, undefined);
+  controller.setAppleLivePhotoMode(b.id, undefined);
+  await controller.start([b.id]);
+  assert.deepEqual(calls, ['oppo']);
+  assert.equal(a.status, 'pending');
+  assert.equal(controller.get(b.id).appleLivePhotoMode, undefined);
+  assert.equal(controller.get(b.id).modeOverride, undefined);
 }
 
 await testEmptyStartAddStart();
@@ -403,6 +458,7 @@ async function testCancelActiveAndAppleLiveMetadata() {
 }
 
 await testRetryReconvertAndRemoveBoundaries();
+await testExportFollowsPublishedResult();
 await testCancelActiveAndAppleLiveMetadata();
 
 for (const phase of ['prepare', 'package']) {

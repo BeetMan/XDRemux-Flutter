@@ -13,5 +13,6 @@ check_encoder() {
   '
 }
 
-nm --no-llvm-bc -j "$lib" | check_encoder
+# Rust crate disambiguators can contain "x265" even in unrelated symbols.
+nm --no-llvm-bc --demangle -j "$lib" | check_encoder
 otool -X -v -s __TEXT __cstring "$lib" | check_encoder

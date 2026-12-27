@@ -3,10 +3,25 @@
 > 触发：推送与 `apps/flutter/pubspec.yaml` 包版本匹配的 `vX.Y.Z`、`vX.Y.Z-pre.N` 或 `vX.Y.Z-rc.N` tag 到 GitHub -> `release.yml` 先统一解析版本，再构建五个平台产物并创建 Release 草稿（`draft: true`）；Flutter 鸿蒙另行本地构建并补传附件，全部核对后由维护者在 GitHub 手动点击 Publish 正式公开。
 > **tag 与 Release 文案由维护者掌控**：CI 只负责构建和创建草稿，不覆盖手写文案，也不直接公开更新 `/releases/latest`。`workflow_dispatch` 即使手动选择某个 tag，也只做构建预检，绝不创建 Release。
 
-## 1. 发版清单
+## 1. 三个客户端的发布顺序
 
-1. `apps/flutter/pubspec.yaml` 版本号更新。CI 统一从 pubspec 读取包内版本和构建号：名称必须是三段数字，构建号必须是正整数（当前为 `0.4.8+42`；提版时一次性修改，不在预检 PR 中提前改）
-2. Rust `Cargo.toml` 版本同步（应用报告的核心版本从 Cargo 读取）
+1. 冻结同一个已验收的 main 提交。Flutter、SwiftUI 和 ArkUI 的版本号统一为 1.5.0，各应用的构建号独立递增。发布前核对已分发包和 TestFlight 最高构建号。包名、应用标识和发布证书沿用各自上一版。
+2. 在该提交上执行第 3.1 节的手动全平台预检。各端实测覆盖升级与恢复，核对实际包内版本、扩展版本、内核版本和附件名称。
+3. 经维护者确认后，分别准备下表中的三个发行页。Flutter 标签触发五端构建，七项云端附件全部通过清单检查后再补传 Flutter HAP。Apple 和 ArkUI 附件分别在本机制作。三个标签都指向冻结提交。
+4. 核对签名、发行页说明与附件。公开原生版时保留 Flutter 的 Latest 标记。等三个下载页的附件都可用，再上线官网链接。
+
+| 标签 | 构建号 | 安装包来源 | 更新说明 |
+| --- | --- | --- | --- |
+| `v1.5.0` | 43 | 五端 Release 工作流及第 3.5 节的 Flutter HAP | [Flutter](../../tools/installer/RELEASE_NOTES_v1.5.0.md) |
+| `apple-v1.5.0` | 16 | [SwiftUI 打包指南](../../apps/apple/README.md#release)，核对主应用和分享扩展 | [SwiftUI](../../tools/installer/RELEASE_NOTES_apple-v1.5.0.md) |
+| `harmony-v1.5.0` | 1050000 | [ArkUI 构建与检查](../../apps/harmony/BUILDING.md)，附件名为 `XDRemux-HarmonyOS-Native-1.5.0-unsigned.hap` | [ArkUI](../../apps/harmony/RELEASE_NOTES_v1.5.0.md) |
+
+Android 正式包沿用 `io.github.beetman.xdremux` 和已登记的 Release 证书。日常发版使用 Release 工作流中的签名配置。
+
+### Flutter 标签
+
+1. `apps/flutter/pubspec.yaml` 版本号更新。CI 统一从 pubspec 读取包内版本和构建号：名称必须是三段数字，构建号必须是正整数。主包与 `pubspec.ohos.yaml` 均为 `1.5.0+43`。
+2. 同步 `xdremux/rust/Cargo.toml` 中的核心版本、工作区根目录的 `Cargo.lock` 和 Windows 安装器默认版本。
 3. `tools/installer/RELEASE_NOTES_v<版本>.md` 手写发布说明
 4. 检查发版检查单：**本轮改动涉及的 docs/ 页面是否更新**
 5. 提交 -> 打 tag -> 推送 tag：
@@ -114,5 +129,5 @@ gh workflow run windows-arm64.yml -R BeetMan/XDRemux-Flutter --ref main
 
 1. 下载每个资产：能安装/打开
 2. Android 装真机跑一次完整工作流（含水印恢复）
-3. 更新检查机制（`/releases/latest`）确认新版本被发现（pre-release 应被跳过）
+3. 确认 `/releases/latest` 指向 `v1.5.0`，Flutter 0.4.8 提示更新，1.5.0 不重复提示。
 4. 在 GitHub Release 页面把预写的说明文案校对一遍

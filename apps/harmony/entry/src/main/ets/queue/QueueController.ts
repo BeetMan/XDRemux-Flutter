@@ -39,6 +39,7 @@ export interface QueueResult {
   conversion: NativeConversionResult;
   /** Exact imported input used by this successful conversion; older records may omit it. */
   sourceInputPath?: string;
+  savedAsMovingPhoto?: boolean;
   applePhotographicStyles?: boolean;
   applePhotographicStyles3?: boolean;
   outputContainer?: SettingsOutputContainer;
@@ -65,31 +66,35 @@ export interface QueueItemInput {
   modeOverride?: QueueModeSnapshot;
 }
 
-export interface QueueItem {
+export interface PhotoPlanInput {
   id: string;
-  /** Monotonic view revision used as a ForEach key for ArkUI row refresh. */
-  revision: number;
   displayName: string;
-  sourceUri: string;
-  sourceKind?: 'share';
-  sourceToken?: string;
   inputPath: string;
-  status: QueueItemStatus;
-  attemptStatus: QueueAttemptStatus;
-  externalBusy: boolean;
   details?: NativePhotoDetails;
   classification?: NativeClassificationResult;
   sourceStyles?: number;
   sourcePortrait?: boolean;
   appleLiveMoviePath?: string;
+  appleLivePhotoMode?: AppleLivePhotoMode;
+  result?: QueueResult;
+  modeOverride?: QueueModeSnapshot;
+}
+
+export interface QueueItem extends PhotoPlanInput {
+  /** Monotonic view revision used as a ForEach key for ArkUI row refresh. */
+  revision: number;
+  sourceUri: string;
+  sourceKind?: 'share';
+  sourceToken?: string;
+  status: QueueItemStatus;
+  attemptStatus: QueueAttemptStatus;
+  externalBusy: boolean;
   appleLivePairError?: string;
   appleLiveTimestampUs?: number;
   appleLiveTimestampSource?: string;
-  appleLivePhotoMode?: AppleLivePhotoMode;
   progress: NativeProgress;
-  result?: QueueResult;
-  modeOverride?: QueueModeSnapshot;
   exportedUri: string;
+  originalSavedAsMovingPhoto?: boolean;
   errorMessage: string;
   lastAttemptModeKey: string;
   lastAttemptModeLabel: string;
@@ -206,7 +211,7 @@ export class QueueController {
 
   public get hasPendingItems(): boolean {
     return this.itemList.some((item: QueueItem): boolean => item.status === 'pending' &&
-      !item.externalBusy && item.cleanupStatus !== 'failed');
+      !item.externalBusy && !item.appleLivePairError && item.cleanupStatus === 'none');
   }
 
   public items(): Array<QueueItem> {
@@ -399,6 +404,7 @@ export class QueueController {
       throw new Error('item is not locked for preparation');
     }
     this.assertCleanupUsable(item);
+    if (inputPath !== item.inputPath) item.originalSavedAsMovingPhoto = undefined;
     item.inputPath = inputPath;
     if (item.sourceKind === 'share') {
       // Once a shared image is copied into the app sandbox, do not retain its
@@ -414,21 +420,22 @@ export class QueueController {
     this.notify(item, true);
   }
 
-  /** Capture photo-specific conversion settings before a queued attempt starts. */
-  public setModeOverride(id: string, mode: QueueModeSnapshot): void {
+  public setPhotoOptions(id: string, mode: QueueModeSnapshot | undefined,
+    live: AppleLivePhotoMode | undefined): void {
     const item = this.require(id);
     this.assertEditable(item);
     this.assertCleanupUsable(item);
-    item.modeOverride = this.copyMode(mode);
+    item.modeOverride = mode === undefined ? undefined : this.copyMode(mode);
+    item.appleLivePhotoMode = live;
     this.notify(item, true);
   }
 
+  public setModeOverride(id: string, mode: QueueModeSnapshot | undefined): void {
+    this.setPhotoOptions(id, mode, this.require(id).appleLivePhotoMode);
+  }
+
   public setAppleLivePhotoMode(id: string, mode: AppleLivePhotoMode | undefined): void {
-    const item = this.require(id);
-    this.assertEditable(item);
-    this.assertCleanupUsable(item);
-    item.appleLivePhotoMode = mode;
-    this.notify(item, true);
+    this.setPhotoOptions(id, this.require(id).modeOverride, mode);
   }
 
   public setAppleLivePair(id: string, pair: AppleLivePairUpdate): void {
@@ -439,6 +446,7 @@ export class QueueController {
       throw new Error('active item cannot be changed');
     }
     this.assertCleanupUsable(item);
+    if (item.appleLiveMoviePath !== pair.moviePath) item.originalSavedAsMovingPhoto = undefined;
     item.appleLiveMoviePath = pair.moviePath;
     item.appleLivePairError = pair.pairError;
     item.appleLiveTimestampUs = pair.timestampUs;
@@ -480,6 +488,13 @@ export class QueueController {
       throw new Error('该分享项目不需要重新选择，或新的图片 URI 无效');
     }
     item.sourceUri = sourceUri;
+    if (item.appleLiveMoviePath) {
+      item.appleLiveMoviePath = undefined;
+      item.appleLiveTimestampUs = undefined;
+      item.appleLiveTimestampSource = undefined;
+      item.appleLivePairError = '已重新选择照片，请重新配对视频或仅用静帧';
+      item.originalSavedAsMovingPhoto = undefined;
+    }
     item.status = 'pending';
     item.attemptStatus = 'pending';
     item.errorMessage = '';
@@ -511,13 +526,18 @@ export class QueueController {
     if (item.status !== 'succeeded') {
       throw new Error('only succeeded items can be reconverted');
     }
-    // Keep item.result visible while the new attempt is pending/running. A
-    // failed reconversion therefore retains the prior successful output.
+    // The current result and its export destination stay together until replacement.
     item.status = 'pending';
     item.attemptStatus = 'pending';
     item.errorMessage = '';
-    item.exportedUri = '';
     item.progress = { stage: 0, current: 0, total: 0 };
+    this.notify(item, true);
+  }
+
+  public markMovingPhotoSaved(id: string, original: boolean): void {
+    const item = this.require(id);
+    if (original) item.originalSavedAsMovingPhoto = true;
+    else if (item.result !== undefined) item.result.savedAsMovingPhoto = true;
     this.notify(item, true);
   }
 
@@ -655,7 +675,7 @@ export class QueueController {
     if (this.cancelCurrentRequested && this.activeId === id) throw new Error('已取消转换');
   }
 
-  public start(): Promise<void> {
+  public start(ids?: Array<string>): Promise<void> {
     if (!this.attached) {
       return Promise.reject(new Error('queue requires a foreground attachment'));
     }
@@ -666,7 +686,7 @@ export class QueueController {
       return this.runnerTask;
     }
 
-    return this.startRunner();
+    return this.startRunner(ids);
   }
 
   /** Run only the requested item, leaving every other pending task untouched. */
@@ -678,20 +698,21 @@ export class QueueController {
       return Promise.reject(new Error('queue is already running'));
     }
     const item: QueueItem | undefined = this.get(id);
-    if (item === undefined || item.status !== 'pending' || item.externalBusy ||
-      item.cleanupStatus === 'failed') {
+    if (item === undefined || item.status !== 'pending' || item.externalBusy || item.appleLivePairError ||
+      item.cleanupStatus !== 'none') {
       return Promise.reject(new Error('该项目当前不能单独开始转换'));
     }
-    return this.startRunner(id);
+    return this.startRunner([id]);
   }
 
-  private startRunner(onlyItemId?: string): Promise<void> {
+  private startRunner(ids?: Array<string>): Promise<void> {
+    const selection: Set<string> | undefined = ids === undefined ? undefined : new Set<string>(ids);
     this.stopRequested = false;
     // Install the runner guard before scheduling the loop. This closes the
     // empty-start/add/start and same-tick double-click races.
     const task: Promise<void> = Promise.resolve().then(async (): Promise<void> => {
       await this.persist();
-      await this.runLoop(onlyItemId);
+      await this.runLoop(selection);
     });
     this.runnerTask = task;
     // Register cleanup before returning task so an empty start cannot leave a
@@ -703,12 +724,12 @@ export class QueueController {
     return task;
   }
 
-  private async runLoop(onlyItemId?: string): Promise<void> {
+  private async runLoop(selection?: Set<string>): Promise<void> {
     while (!this.stopRequested && this.attached) {
       const item: QueueItem | undefined = this.itemList.find(
         (candidate: QueueItem): boolean => candidate.status === 'pending' &&
-          !candidate.externalBusy && candidate.cleanupStatus !== 'failed' &&
-          (onlyItemId === undefined || candidate.id === onlyItemId)
+          !candidate.externalBusy && !candidate.appleLivePairError && candidate.cleanupStatus === 'none' &&
+          (selection === undefined || selection.has(candidate.id))
       );
       if (item === undefined) {
         return;
@@ -728,12 +749,14 @@ export class QueueController {
           }
           const prepared: QueuePrepared = await this.prepare(item);
           item.inputPath = prepared.inputPath;
+          item.originalSavedAsMovingPhoto = undefined;
           this.addOwnedPath(item, prepared.inputPath);
           item.details = prepared.details;
           item.classification = prepared.classification;
           this.notify(item, true);
           await this.persist();
         }
+        if (item.appleLivePairError) throw new Error(item.appleLivePairError);
         // Capture immediately before the actual native conversion start.
         // Preparation can be asynchronous, and the copy prevents later global
         // UI mutations from changing this run's config object.
@@ -754,6 +777,7 @@ export class QueueController {
         const result: QueueResult = { ...executedResult, sourceInputPath: conversionInputPath };
         this.addOwnedPath(item, result.outputPath);
         item.result = result;
+        item.exportedUri = '';
         item.status = 'succeeded';
         item.attemptStatus = 'succeeded';
         item.errorMessage = '';
@@ -877,6 +901,7 @@ export class QueueController {
         modeKey: item.result.modeKey,
         modeLabel: item.result.modeLabel,
         sourceInputPath: item.result.sourceInputPath,
+        savedAsMovingPhoto: item.result.savedAsMovingPhoto,
         applePhotographicStyles: item.result.applePhotographicStyles,
         applePhotographicStyles3: item.result.applePhotographicStyles3,
         outputContainer: item.result.outputContainer,
@@ -891,6 +916,7 @@ export class QueueController {
         }
       },
       exportedUri: item.exportedUri,
+      originalSavedAsMovingPhoto: item.originalSavedAsMovingPhoto,
       errorMessage: item.errorMessage,
       lastAttemptModeKey: item.lastAttemptModeKey,
       lastAttemptModeLabel: item.lastAttemptModeLabel,
@@ -985,14 +1011,13 @@ export class QueueController {
           (waiter: JournalWaiter): boolean => waiter.ticket <= covers);
         this.journalWaiters = this.journalWaiters.filter((waiter: JournalWaiter): boolean => waiter.ticket > covers);
         for (const waiter of settled) waiter.resolve();
-        // Queue UI controls also depend on the busy state. This notification
-        // is deliberately non-durable so it cannot request another write.
-        this.notify();
       }
     } finally {
       // Cleared synchronously at loop exit: a request made after this point
       // starts a new writer instead of waiting on a finished one.
       this.journalWriting = false;
+      // Observers must see the idle writer before enabling the next operation.
+      this.notify();
     }
   }
 

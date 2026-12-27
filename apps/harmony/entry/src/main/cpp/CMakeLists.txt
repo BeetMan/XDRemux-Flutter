@@ -31,7 +31,9 @@ set_target_properties(xdremux_transfer PROPERTIES
     IMPORTED_NO_SONAME TRUE
 )
 
-add_library(entry SHARED napi_bridge.cpp transfer_bridge.cpp)
+add_library(entry SHARED napi_bridge.cpp transfer_bridge.cpp moving_photo_remux.cpp)
 target_compile_features(entry PRIVATE cxx_std_17)
 target_compile_options(entry PRIVATE -Wall -Wextra)
-target_link_libraries(entry PUBLIC xdremux_core xdremux_transfer libace_napi.z.so)
+target_link_libraries(entry PUBLIC xdremux_core xdremux_transfer libace_napi.z.so
+    libnative_media_core.so libnative_media_codecbase.so libnative_media_avsource.so
+    libnative_media_avdemuxer.so libnative_media_avmuxer.so libnative_media_acodec.so)

@@ -779,15 +779,68 @@ pub struct StyleStateOverride {
     pub stats: Option<Vec<(&'static str, [f64; 9])>>,
 }
 
-/// Native semantics measured from iPhone Air samples (2026-09-02):
-/// no-person scenes write {hint: 0.0, ratios: 0} with empty-fallback stats
-/// ({blackPoint: 0, highKey: 1.0, rest: 0}); person-present scenes write
-/// hint -1.0 with real ratios.
-#[derive(Debug, Clone, Copy)]
+/// Key 7 of styleMetadata. An unmeasured placeholder stays at zero.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SemanticFlags {
     pub people_ratio: f64,
     pub skin_ratio: f64,
     pub person_masks_valid_hint: f64,
+}
+
+impl SemanticFlags {
+    /// Use the soft L8 masks before HEVC compression, including profiles where
+    /// a silhouette was found without an identifiable face.
+    pub(crate) fn measure(&mut self, role: &str, pixels: &[u8]) {
+        if pixels.is_empty() {
+            return;
+        }
+        let mean = || {
+            let sum: u64 = pixels.iter().map(|&p| u64::from(p)).sum();
+            sum as f64 / (255.0 * pixels.len() as f64)
+        };
+        match role {
+            "semanticpersonmatte" => {
+                self.people_ratio = mean();
+                let credible = pixels.iter().filter(|&&p| p >= 128).take(16).count() == 16;
+                self.person_masks_valid_hint = if credible { 1.0 } else { -1.0 };
+            }
+            "semanticskinmattev2" => self.skin_ratio = mean(),
+            _ => {}
+        }
+    }
+
+    /// The two local Styles writers use one extent in idat or mdat. Never
+    /// rewrite a camera's own metadata when adding or replacing texture.
+    pub(crate) fn write_new_style(&self, data: &mut [u8]) -> Result<(), String> {
+        if self.person_masks_valid_hint == 0.0 {
+            return Ok(());
+        }
+        let meta = isobmff::parse_source_meta(data)?;
+        let id = crate::photographic_styles_item(&meta)
+            .ok_or("missing new styleMetadata")?
+            .item_id;
+        let loc = meta
+            .iloc_entries
+            .iter()
+            .find(|e| e.item_id == id)
+            .ok_or("missing styleMetadata location")?;
+        let [(offset, len)] = loc.extents.as_slice() else {
+            return Err("expected a single generated styleMetadata extent".into());
+        };
+        let storage = match loc.construction_method {
+            0 => data,
+            1 => {
+                let idat = isobmff::find_idat_box(data).ok_or("missing styleMetadata idat")?;
+                &mut data[idat.data_start..idat.data_end]
+            }
+            _ => return Err("unsupported styleMetadata storage".into()),
+        };
+        let payload = storage
+            .get_mut(*offset as usize..)
+            .and_then(|s| s.get_mut(..*len as usize))
+            .ok_or("invalid generated styleMetadata extent")?;
+        crate::styles_bplist::set_generated_semantics(payload, self)
+    }
 }
 
 impl StyleStateOverride {
@@ -805,11 +858,7 @@ impl StyleStateOverride {
             range_min: 0.0,
             range_max: 0.0762939453125,
             gain: 7.353515625,
-            key7: Some(SemanticFlags {
-                people_ratio: 0.0,
-                skin_ratio: 0.0,
-                person_masks_valid_hint: 0.0,
-            }),
+            key7: Some(SemanticFlags::default()),
             stats: None,
         }
     }
@@ -1090,6 +1139,42 @@ pub fn debug_build(state: &StyleStateOverride) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_ratios_use_soft_masks_and_require_credible_foreground() {
+        let mut flags = SemanticFlags::default();
+        flags.measure("semanticpersonmatte", &[]);
+        assert_eq!(flags.person_masks_valid_hint, 0.0);
+        flags.measure("semanticpersonmatte", &[0; 20]);
+        assert_eq!(
+            (flags.people_ratio, flags.person_masks_valid_hint),
+            (0.0, -1.0)
+        );
+        flags.measure("semanticpersonmatte", &[128; 15]);
+        assert_eq!(flags.person_masks_valid_hint, -1.0);
+        flags.measure("semanticpersonmatte", &[128; 16]);
+        flags.measure("semanticskinmattev2", &[0, 0, 128, 255]);
+        assert_eq!(flags.person_masks_valid_hint, 1.0);
+        assert_eq!(flags.people_ratio, 128.0 / 255.0);
+        assert_eq!(flags.skin_ratio, 383.0 / 1020.0);
+        flags.measure("semanticpersonmatte", &vec![255; 4096 * 3072]);
+        assert_eq!(flags.people_ratio, 1.0);
+    }
+
+    #[test]
+    fn semantic_update_preserves_all_other_generated_style_bytes() {
+        let mut state = StyleStateOverride::identity();
+        state.gtc[1] ^= 1;
+        let mut plist = build_style_metadata_with(&state);
+        let flags = SemanticFlags {
+            people_ratio: 0.27,
+            skin_ratio: 0.08,
+            person_masks_valid_hint: 1.0,
+        };
+        crate::styles_bplist::set_generated_semantics(&mut plist, &flags).unwrap();
+        state.key7 = Some(flags);
+        assert_eq!(plist, build_style_metadata_with(&state));
+    }
 
     #[test]
     fn delta_map_layout_keeps_legacy_size_near_iphone_scale() {

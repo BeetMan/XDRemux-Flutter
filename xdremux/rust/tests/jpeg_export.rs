@@ -922,7 +922,7 @@ fn assert_iso_wire_bytes_preserved(
     );
 }
 
-fn assert_exif_preserved_except_orientation(
+fn assert_rendered_exif_preserved(
     source: &[u8],
     output: &xdremux_core::jpeg_export::HeifStaticHdrJpegExport,
 ) {
@@ -931,13 +931,15 @@ fn assert_exif_preserved_except_orientation(
     };
     let output_exif =
         xdremux_core::uhdr_jpeg::extract_exif_tiff(&output.bytes).expect("output primary Exif");
-    if xdremux_core::exif::normalize_tiff_orientation(&mut source_exif) {
-        // The exporter legitimately rewrites only this value after baking the
-        // orientation into pixels. Every other TIFF byte must survive exactly.
-    }
+    xdremux_core::exif::normalize_tiff_orientation(&mut source_exif);
+    xdremux_core::exif::update_tiff_dimensions(
+        &mut source_exif,
+        output.primary_width,
+        output.primary_height,
+    );
     assert_eq!(
         output_exif, source_exif,
-        "output Exif must be source-exact after orientation normalization"
+        "only the rendered image dimensions and orientation may differ"
     );
 }
 
@@ -1293,7 +1295,7 @@ fn iso_heif_exports_rotated_dual_layer_jpeg_with_capture_metadata() {
         .unwrap()
         .expect("base ICC");
     assert_eq!(icc.len(), 536);
-    assert_exif_preserved_except_orientation(&_source, &output);
+    assert_rendered_exif_preserved(&_source, &output);
     assert_iso_wire_bytes_preserved(&_source, &output);
     assert_iso_gain_matches_source(&_source, &output);
 }
@@ -1320,7 +1322,7 @@ fn mirrored_iso_heif_exports_aligned_dual_layer_jpeg() {
         "output Exif carries an orientation tag"
     );
     assert_eq!(normalized, exif, "orientation must already be normal");
-    assert_exif_preserved_except_orientation(&_source, &output);
+    assert_rendered_exif_preserved(&_source, &output);
     assert_iso_wire_bytes_preserved(&_source, &output);
     assert_iso_gain_matches_source(&_source, &output);
 }
@@ -1334,7 +1336,7 @@ fn oppo_lhdr_heic_exports_dual_layer_jpeg() {
     assert_eq!((output.primary_width, output.primary_height), (4096, 3072));
     assert_primary_matches_imageio(&std::env::var("XDREMUX_LHDR_HEIF_SAMPLE").unwrap(), &output);
     assert_icc_preserved(&_source, &output);
-    assert_exif_preserved_except_orientation(&_source, &output);
+    assert_rendered_exif_preserved(&_source, &output);
     assert!(output
         .bytes
         .windows(19)
@@ -1353,7 +1355,7 @@ fn oppo_uhdr_heic_exports_dual_layer_jpeg() {
     assert_eq!((output.primary_width, output.primary_height), (3244, 5444));
     assert_primary_matches_imageio(&std::env::var("XDREMUX_UHDR_HEIF_SAMPLE").unwrap(), &output);
     assert_icc_preserved(&_source, &output);
-    assert_exif_preserved_except_orientation(&_source, &output);
+    assert_rendered_exif_preserved(&_source, &output);
     assert!(output
         .bytes
         .windows(19)

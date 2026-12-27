@@ -14,6 +14,7 @@ pub mod edr;
 pub mod exif;
 mod ffi_guard;
 pub mod gainmap;
+mod hdr_look;
 #[cfg(any(feature = "libheif-decoder", test))]
 mod heif_decode;
 mod heif_item_decode;
@@ -268,6 +269,37 @@ pub extern "C" fn xdremux_set_hevc_encoder(name: *const c_char) -> bool {
             }
             None => false,
         }
+    })
+}
+
+/// Plan or publish one static HDR Look HEIC. Returns a JSON report. Existing
+/// files are never replaced. A dry run does not write files or call the adapter.
+#[no_mangle]
+pub extern "C" fn xdremux_hdr_look(
+    input: *const c_char,
+    output: *const c_char,
+    de_ltm: bool,
+    hdr_upconvert: bool,
+    dry_run: bool,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let result = match (
+            ffi_guard::borrow_cstr(input),
+            ffi_guard::borrow_cstr(output),
+        ) {
+            (Some(src), Some(dst)) => hdr_look::process(
+                std::path::Path::new(src),
+                std::path::Path::new(dst),
+                de_ltm,
+                hdr_upconvert,
+                dry_run,
+            ),
+            _ => Err("HDR Look requires UTF-8 input and output paths".into()),
+        };
+        let report = result.unwrap_or_else(|message| {
+            serde_json::json!({"success": false, "status": "failed", "errorMessage": message})
+        });
+        ffi_string(Some(&report.to_string()))
     })
 }
 
@@ -2245,7 +2277,6 @@ fn xdremux_convert_impl(
         iso_source::IsoSource::Unusable(reason) => return conversion_failure(reason),
         iso_source::IsoSource::Hdr(ref meta) => {
             return match iso_source::action(
-                &source,
                 meta,
                 apple_photographic_styles,
                 wants_styles3,
@@ -2959,7 +2990,7 @@ fn add_styles_to_iso_source(
     output: &str,
     wants_styles3: bool,
 ) -> ConversionResult {
-    if let Some(reason) = iso_source::styles_refusal(source, meta, wants_styles3) {
+    if let Some(reason) = iso_source::styles_refusal(meta, wants_styles3) {
         return conversion_failure(reason.into());
     }
     if isobmff::primary_tone_map(meta).is_none() {
@@ -3489,7 +3520,7 @@ fn xdremux_verify_styles3_output_impl(path: *const c_char) -> bool {
     verify_iso_gain_map(&data)
         && verify_photographic_styles(&data)
         && has_texture_styles(&meta)
-        && has_semantic_mattes(&data)
+        && texture_styles::has_active_semantic_mattes(&meta)
 }
 
 /// Portrait graph written by the Huawei remux. Photos already accepts this
@@ -3761,18 +3792,49 @@ fn verify_iso_gain_map(data: &[u8]) -> bool {
 
 /// Result of thumbnail extraction. Dart must call `xdremux_free_thumbnail`.
 #[repr(C)]
+#[derive(Default)]
 pub struct ThumbnailResult {
     pub data: *mut u8,
     pub len: usize,
     pub success: bool,
 }
 
+/// Oriented RGBA8 gain pixels and linear display parameters for an existing
+/// SDR primary. Free `rgba` once with `xdremux_free_thumbnail`.
+#[repr(C)]
+#[derive(Default)]
+pub struct PreviewGainMap {
+    pub rgba: ThumbnailResult,
+    pub width: u32,
+    pub height: u32,
+    pub ratio_min: [f32; 3],
+    pub ratio_max: [f32; 3],
+    pub gamma: [f32; 3],
+    pub epsilon_sdr: [f32; 3],
+    pub epsilon_hdr: [f32; 3],
+    pub display_sdr: f32,
+    pub display_hdr: f32,
+    /// 0 uses the primary's gamut. Otherwise the tmap's H.273 colour primaries.
+    pub alternate_primaries: u16,
+}
+
+/// Decode only the gain plane of a HEIF file. The supplied dimensions refer
+/// to the already oriented native preview, including any decoder downscaling.
+#[no_mangle]
+pub extern "C" fn xdremux_preview_gain_map(
+    path: *const c_char,
+    width: u32,
+    height: u32,
+) -> PreviewGainMap {
+    ffi_guard::catch_or_else(PreviewGainMap::default, || {
+        ffi_guard::borrow_cstr(path)
+            .and_then(|path| preview::gain_map(path, width, height).ok())
+            .unwrap_or_default()
+    })
+}
+
 fn thumbnail_fail() -> ThumbnailResult {
-    ThumbnailResult {
-        data: ptr::null_mut(),
-        len: 0,
-        success: false,
-    }
+    ThumbnailResult::default()
 }
 
 /// Extract an embedded JPEG thumbnail from a HEIC file.

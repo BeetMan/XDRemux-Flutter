@@ -124,6 +124,7 @@ class CheckpointItem {
 
   /// Explicit embedded Motion Photo mode override; null means inheritance.
   final MotionPhotoMode? motionPhotoModeOverride;
+  final AndroidMotionOptions? androidMotionOverride;
 
   /// Admission assessment persisted separately from execution errors so a
   /// settings edit can clear exactly the stale refusal it caused.
@@ -143,6 +144,7 @@ class CheckpointItem {
   /// execution facts, not edits, so inherited items remain inherited.
   String? completedAppleLivePhotoMode;
   String? completedMotionPhotoMode;
+  AndroidMotionReceipt? completedAndroidMotion;
   PhotoOptions? completedPhotoOptions;
   final List<String> publishedOutputPaths;
   List<String> legacyOutputPaths;
@@ -175,12 +177,14 @@ class CheckpointItem {
     this.photoOptions,
     this.appleLivePhotoModeOverride,
     this.motionPhotoModeOverride,
+    this.androidMotionOverride,
     this.admissionIssue,
     this.redoPending = false,
     this.redoResultPath,
     this.redoResultUsesInput = false,
     this.completedAppleLivePhotoMode,
     this.completedMotionPhotoMode,
+    this.completedAndroidMotion,
     this.completedPhotoOptions,
     List<String>? publishedOutputPaths,
     this.legacyOutputPaths = const [],
@@ -218,6 +222,10 @@ class CheckpointItem {
     // "inherit" instead of "old record without per-photo settings".
     'photoOptions': photoOptions?.toJson(),
     'motionPhotoModeOverride': motionPhotoModeOverride?.name,
+    if (androidMotionOverride != null)
+      'androidMotionOverride': androidMotionOverride!.toJson(),
+    if (completedAndroidMotion != null)
+      'completedAndroidMotion': completedAndroidMotion!.toJson(),
     'appleLivePhotoModeOverride': appleLivePhotoModeOverride?.name,
     'admissionIssue': admissionIssue?.toJson(),
     'redoPending': redoPending,
@@ -328,6 +336,16 @@ class CheckpointItem {
       photoOptions: photoOptions,
       appleLivePhotoModeOverride: appleLiveOverride,
       motionPhotoModeOverride: motionOverride,
+      androidMotionOverride: json['androidMotionOverride'] is Map
+          ? AndroidMotionOptions.fromJson(
+              Map<String, dynamic>.from(json['androidMotionOverride']),
+            )
+          : null,
+      completedAndroidMotion: json['completedAndroidMotion'] is Map
+          ? AndroidMotionReceipt.fromJson(
+              Map<String, dynamic>.from(json['completedAndroidMotion']),
+            )
+          : null,
       admissionIssue: json['admissionIssue'] is Map
           ? PhotoAdmissionIssue.fromJson(
               Map<String, dynamic>.from(json['admissionIssue'] as Map),

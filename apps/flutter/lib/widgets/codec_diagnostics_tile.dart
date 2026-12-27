@@ -3,6 +3,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/codec_diagnostics.dart';
+import '../ui/primitives/coloros_button.dart';
+import '../ui/primitives/coloros_confirm_dialog.dart';
 
 class CodecDiagnosticsTile extends StatefulWidget {
   final bool english;
@@ -20,70 +22,76 @@ class _CodecDiagnosticsTileState extends State<CodecDiagnosticsTile> {
     final report = CodecDiagnostics.report(facts);
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t('Codec 诊断', 'Codec diagnostics')),
-        content: SizedBox(
-          width: 560,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  t(
-                    '不含照片、文件路径、EXIF 或 GPS；错误分类仅作排查提示。',
-                    'No photos, paths, EXIF or GPS. Error categories are diagnostic hints.',
-                  ),
+      useSafeArea: false,
+      builder: (ctx) => ColorOsDialog.report(
+        title: t('Codec 诊断', 'Codec diagnostics'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                t(
+                  '不含照片、文件路径、EXIF 或 GPS；错误分类仅作排查提示。',
+                  'No photos, paths, EXIF or GPS. Error categories are diagnostic hints.',
                 ),
-                const SizedBox(height: 12),
-                SelectableText(report),
-              ],
-            ),
+              ),
+              const SizedBox(height: 12),
+              SelectableText(report),
+            ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: report));
-              if (ctx.mounted) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  SnackBar(content: Text(t('已复制诊断', 'Diagnostics copied'))),
-                );
-              }
-            },
-            child: Text(t('复制', 'Copy')),
-          ),
-          TextButton(
-            onPressed: () async {
-              try {
-                final path = await FilePicker.saveFile(
-                  dialogTitle: t('导出 Codec 诊断', 'Export codec diagnostics'),
-                  fileName: 'xdremux-codec-diagnostics.json',
-                  type: FileType.custom,
-                  allowedExtensions: ['json'],
-                  bytes: Uint8List.fromList(utf8.encode(report)),
-                );
-                if (path != null && ctx.mounted) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    SnackBar(content: Text(t('诊断已导出', 'Diagnostics exported'))),
-                  );
-                }
-              } catch (_) {
+        actions: ColorOsButtonGroup(
+          children: [
+            ColorOsButton(
+              tone: ColorOsButtonTone.secondary,
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: report));
                 if (ctx.mounted) {
                   ScaffoldMessenger.of(ctx).showSnackBar(
-                    SnackBar(
-                      content: Text(t('导出失败，请使用复制', 'Export failed; use Copy')),
-                    ),
+                    SnackBar(content: Text(t('已复制诊断', 'Diagnostics copied'))),
                   );
                 }
-              }
-            },
-            child: Text(t('导出 JSON', 'Export JSON')),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(t('关闭', 'Close')),
-          ),
-        ],
+              },
+              label: t('复制', 'Copy'),
+            ),
+            ColorOsButton(
+              tone: ColorOsButtonTone.secondary,
+              onPressed: () async {
+                try {
+                  final path = await FilePicker.saveFile(
+                    dialogTitle: t('导出 Codec 诊断', 'Export codec diagnostics'),
+                    fileName: 'xdremux-codec-diagnostics.json',
+                    type: FileType.custom,
+                    allowedExtensions: ['json'],
+                    bytes: Uint8List.fromList(utf8.encode(report)),
+                  );
+                  if (path != null && ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(
+                        content: Text(t('诊断已导出', 'Diagnostics exported')),
+                      ),
+                    );
+                  }
+                } catch (_) {
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          t('导出失败，请使用复制', 'Export failed; use Copy'),
+                        ),
+                      ),
+                    );
+                  }
+                }
+              },
+              label: t('导出 JSON', 'Export JSON'),
+            ),
+            ColorOsButton(
+              onPressed: () => Navigator.pop(ctx),
+              label: t('关闭', 'Close'),
+            ),
+          ],
+        ),
       ),
     );
   }

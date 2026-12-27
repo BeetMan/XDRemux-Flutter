@@ -12,6 +12,8 @@ XDRemux 是一款跨平台照片格式转换与管理工具，可将 OPPO、一�
 > 当前已发布版本：Flutter 跨平台版 **[v0.4.8（0.4.8+42）](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/v0.4.8)**（[更新记录](tools/installer/RELEASE_NOTES_v0.4.8.md)）、鸿蒙 ArkUI 原生版 **[0.5.5](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5)**、苹果 SwiftUI 原生版 **[0.1.2（预发布）](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/apple-v0.1.2)**（[发布说明](tools/installer/RELEASE_NOTES_apple-v0.1.2.md)）。
 > Apple 摄影风格、人像及 Live Photo 等编辑能力包含实验性实现，实际效果取决于原始照片结构、系统版本与目标设备。请务必保留原图，先用少量照片验证自己的工作流。
 
+**1.5 开发版** 已接入 ColorOS 17 风格的 Flutter 照片库、逐张转换和鸿蒙原生三页导航。参见[开发进度与验收](docs/operations/current-status.md)。
+
 ## 支持的任务
 
 | 任务 | 说明或产物 |

@@ -42,7 +42,11 @@ Future<void> _runScan(WidgetTester tester, bool Function() done) async {
 /// File names shown on each mode group card, keyed by the card title.
 Map<String, List<String>> _renderedGroups() {
   final groups = <String, List<String>>{};
-  for (final card in find.byType(Card).evaluate()) {
+  final cards = find.descendant(
+    of: find.byKey(const Key('organize-groups')),
+    matching: find.byType(Card),
+  );
+  for (final card in cards.evaluate()) {
     final texts = find
         .descendant(of: find.byWidget(card.widget), matching: find.byType(Text))
         .evaluate()
@@ -100,12 +104,12 @@ void main() {
 
   group('OrganizePage scan', () {
     late Directory temp;
+    Future<String?> pickDirectory({required String dialogTitle}) async =>
+        temp.path;
     setUp(() {
       temp = Directory.systemTemp.createTempSync('organize_page_scan');
-      OrganizePage.inputDirectoryPickerForTesting = () async => temp.path;
     });
     tearDown(() {
-      OrganizePage.inputDirectoryPickerForTesting = null;
       temp.deleteSync(recursive: true);
     });
 
@@ -146,12 +150,19 @@ void main() {
       }
       expect(expected.keys, containsAll(['夜景', '人像', '普通拍照', '（未分类）']));
 
-      await tester.pumpWidget(const MaterialApp(home: OrganizePage()));
+      await tester.pumpWidget(
+        MaterialApp(home: OrganizePage(pickDirectory: pickDirectory)),
+      );
       await tester.tap(find.text('选择照片目录'));
       final summary = find.text('共 12 张照片，10 张可分类，0 组实况照片');
       await _runScan(tester, () => summary.evaluate().isNotEmpty);
 
       expect(summary, findsOneWidget);
+      final controls = tester.getRect(
+        find.byKey(const Key('organize-controls')),
+      );
+      final results = tester.getRect(find.byKey(const Key('organize-groups')));
+      expect(controls.right, lessThanOrEqualTo(results.left));
       expect(_renderedGroups(), expected);
       expect(BackgroundFfi.rootIsolateOnly, isFalse);
     });
@@ -167,7 +178,9 @@ void main() {
         MaterialApp(navigatorKey: navigator, home: const SizedBox()),
       );
       navigator.currentState!.push(
-        MaterialPageRoute<void>(builder: (_) => const OrganizePage()),
+        MaterialPageRoute<void>(
+          builder: (_) => OrganizePage(pickDirectory: pickDirectory),
+        ),
       );
       await tester.pumpAndSettle();
 

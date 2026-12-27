@@ -27,6 +27,7 @@ export interface NativePhotoDetails {
   width?: number;
   height?: number;
   applePhotographicStyles?: boolean;
+  appleGainMap?: boolean;
   applePortrait?: boolean;
   huaweiHdr?: boolean;
   huaweiPortrait?: boolean;
@@ -131,8 +132,19 @@ export interface NativePlanOutput {
   outputModeFolder?: string | null;
 }
 
+/** A null entry means the core accepts this output for the source. */
+export interface NativeAdmissionOptions {
+  oppo: string | null;
+  apple: string | null;
+  styles2: string | null;
+  styles3: string | null;
+  portrait: string | null;
+  jpeg: string | null;
+}
+
 export interface NativeOutputPlan {
   success: boolean;
+  admissionOptions?: NativeAdmissionOptions;
   errorMessage?: string;
   inputName?: string;
   convertible?: boolean;
@@ -177,6 +189,7 @@ export interface NativeAppleLiveDiscoverResult {
 
 export interface NativeAppleLivePairResult {
   paired: boolean;
+  code?: string;
   presentationTimestampUs?: number | null;
   presentationTimestampSource?: string;
   errorMessage?: string;

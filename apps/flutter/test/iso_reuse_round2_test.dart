@@ -96,9 +96,9 @@ void main() {
   Future<bool> waitForDialog(WidgetTester tester) async {
     for (var i = 0; i < 200; i++) {
       await pumpReal(tester);
-      if (tester.any(find.byType(AlertDialog))) return true;
+      if (tester.any(find.byKey(const Key('preflight-dialog')))) return true;
     }
-    return tester.any(find.byType(AlertDialog));
+    return tester.any(find.byKey(const Key('preflight-dialog')));
   }
 
   Future<void> cancelDialog(WidgetTester tester) async {
@@ -108,8 +108,8 @@ void main() {
 
   Future<void> confirmDialog(WidgetTester tester) async {
     final confirm = find.descendant(
-      of: find.byType(AlertDialog),
-      matching: find.byType(FilledButton),
+      of: find.byKey(const Key('preflight-dialog')),
+      matching: find.byKey(const Key('preflight-confirm')),
     );
     await tester.tap(confirm);
     await tester.pump();
@@ -123,7 +123,7 @@ void main() {
     final previous = state.lastCompletedRound;
     for (var i = 0; i < 900; i++) {
       await pumpReal(tester);
-      if (tester.any(find.byType(AlertDialog))) {
+      if (tester.any(find.byKey(const Key('preflight-dialog')))) {
         if (!confirmDialogs) {
           fail('unexpected overwrite confirmation during reuse');
         }
@@ -221,6 +221,8 @@ void main() {
       }
     },
     skip: liveSkip,
+    // A fresh checkout also compiles the Rust fixture writer in debug mode.
+    timeout: const Timeout(Duration(minutes: 3)),
   );
 
   testWidgets(

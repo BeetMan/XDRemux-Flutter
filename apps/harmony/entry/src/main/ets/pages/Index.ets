@@ -1,6 +1,17 @@
+import { VERSION_NAME, VERSION_CODE } from 'BuildProfile';
+import { MovingPhotoJob, MovingFiles, clearInterruptedPreviews } from '../media/HarmonyMovingPhotoWriter';
+import { MovingPhotoSheet } from '../media/MovingPhotoSheet';
+import { AfterFrames, PhotoDataSource } from './PhotoViews';
+import { media } from '@kit.MediaKit';
+import { canRetryPhoto, canRunPhoto, deliveryLocation, fileStem, groupPickedFiles, hasLivePair, ImportSelection,
+  itemSettings, itemStatus, matchesFilter, needsSource, hasMovingSource, unsavedMovingPhotos, PhotoFilter, PhotoOutput, photoOutput, photoSettings, photoSource,
+  previewEmbedded, previewPath, resultName, resultTitle, settingsFromSnapshot, targetTitle } from '../queue/PhotoWorkflow';
+import { PhotoInfo } from './PhotoInfo';
+import { PhotoOptions } from './PhotoOptions';
+import { PhotoViewer, PhotoPreview, previewBadge } from './PhotoViewer';
 import { Available } from '@kit.BasicServicesKit';
 import {
-  ChipGroup, ChipSize, ColorMetrics, FrameCallback, LengthMetrics, SymbolGlyphModifier, UIContext, uiMaterial, window
+  ColorMetrics, LengthMetrics, promptAction, UIContext, uiMaterial, window
 } from '@kit.ArkUI';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
@@ -9,12 +20,8 @@ import {
   BlurStrategy,
   HdsNavigation,
   HdsNavigationTitleMode,
-  HdsAnimationMode,
-  HdsBarStyle,
   HdsTabs,
-  HdsTabsController,
   bleedIconStyle,
-  ScrollEffectType,
   hdsMaterial
 } from '@kit.UIDesignKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -24,37 +31,20 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { systemShare } from '@kit.ShareKit';
 import xdremuxNative from 'libentry.so';
 import {
-  APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS,
-  APPLE_LIVE_PHOTO_MODE_OPTIONS,
-  AppleLivePhotoDefaultPolicy,
   AppleLivePhotoMode,
-  DEFAULT_JPEG_QUALITY,
   DEFAULT_SETTINGS,
-  MAX_JPEG_QUALITY,
-  MIN_JPEG_QUALITY,
   NativeSettings,
-  OPPO_CAMERA_TAIL_OPTIONS,
-  OPPO_COMPAT_OPTIONS,
-  SettingsOption,
   SettingsOutputContainer,
-  SettingsOutputMode,
   SettingsOutputTarget,
-  SettingsStringOption,
   appleLivePhotoDefaultPolicyLabel,
   appleLivePhotoModeLabel,
-  applyOutputTarget,
-  cameraTailLabel,
   cloneSettings,
-  compatLabel,
-  effectiveAppleLivePhotoMode,
   modeKeyForSettings,
   modeLabel,
   normalizeSettings,
   outputTargetOf,
   settingsEqual,
-  settingsForLiveStill,
-  settingsToPipelineConfigJson,
-  usesJpegQuality
+  settingsToPipelineConfigJson
 } from '../settings/SettingsModel';
 import { SettingsLoadResult, SettingsStore } from '../settings/SettingsStore';
 import {
@@ -63,7 +53,6 @@ import {
   NativeAppleLivePairResult,
   NativeClassificationResult,
   NativeConversionResult,
-  NativeConvertConfig,
   NativeGoogleMotionExportResult,
   NativeOutputPlan,
   NativePhotoDetails,
@@ -93,6 +82,7 @@ import {
 import {
   AppleLivePairUpdate,
   QueueController,
+  PhotoPlanInput,
   QueueItem,
   QueueItemInput,
   QueueModeSnapshot,
@@ -109,6 +99,10 @@ import type { ShareInboxItem } from '../queue/ShareImportModel';
 import { QueuePersistenceError, QueueStateStore, emptyQueueSnapshot, restoreQueueSnapshot } from '../queue/QueuePersistence';
 import {
   BatchExportEntry,
+  batchExportNotice,
+  reconcileBatchExport,
+  canBatchExport,
+  outputPhotoName,
   batchExportExtensionForPath,
   queueOutputNames,
   attachBatchExportTargets,
@@ -194,35 +188,6 @@ interface GalleryPhotoTile {
   path: string;
 }
 
-class GalleryPhotoDataSource implements IDataSource {
-  private items: Array<GalleryPhotoTile> = [];
-  private listeners: Array<DataChangeListener> = [];
-
-  totalCount(): number {
-    return this.items.length;
-  }
-
-  getData(index: number): GalleryPhotoTile {
-    return this.items[index];
-  }
-
-  registerDataChangeListener(listener: DataChangeListener): void {
-    if (this.listeners.indexOf(listener) < 0) this.listeners.push(listener);
-  }
-
-  unregisterDataChangeListener(listener: DataChangeListener): void {
-    const index: number = this.listeners.indexOf(listener);
-    if (index >= 0) this.listeners.splice(index, 1);
-  }
-
-  replaceAll(items: Array<GalleryPhotoTile>): void {
-    this.items = items.slice();
-    this.listeners.forEach((listener: DataChangeListener): void => {
-      listener.onDataReloaded();
-    });
-  }
-}
-
 interface GalleryPhotoInspection {
   details: NativePhotoDetails;
   classification: NativeClassificationResult;
@@ -268,31 +233,31 @@ class OriginalPhotoSelectOptions extends photoAccessHelper.PhotoSelectOptions {
   assetCompatibleCapability: QueueHeicCompatibleCapability = new QueueHeicCompatibleCapability();
 }
 
-/** Runs an action at the start of a later frame, once the frames before it have been drawn. */
-class GalleryAfterFrames extends FrameCallback {
-  private remaining: number;
-  private readonly uiContext: UIContext;
-  private readonly action: () => void;
-
-  constructor(uiContext: UIContext, frames: number, action: () => void) {
-    super();
-    this.uiContext = uiContext;
-    this.remaining = frames;
-    this.action = action;
-  }
-
-  onFrame(frameTimeInNano: number): void {
-    this.remaining -= 1;
-    if (this.remaining > 0) {
-      this.uiContext.postFrameCallback(this);
-      return;
-    }
-    this.action();
-  }
+enum MainTab {
+  Convert,
+  Gallery,
+  Transfer
 }
 
-const TRANSFER_TAB_INDEX: number = 2;
-const SETTINGS_TAB_INDEX: number = 3;
+type WorkspacePanel = 'options' | 'galleryOptions' | 'storage' | 'about' | 'info' | 'motion' | 'settings' | 'moving';
+
+interface QueueAction {
+  title: string;
+  primary: boolean;
+  action: () => void;
+}
+
+interface QueueNotice {
+  text: string;
+  action: string;
+  callback: () => void;
+}
+
+interface SettingLine {
+  title: string;
+  detail: string;
+  action: () => void;
+}
 
 @Entry
 @Component
@@ -305,23 +270,33 @@ struct Index {
   @State private settingsWarning: string = '';
   @State private settingsError: string = '';
   @State private committedSettingsView: NativeSettings = cloneSettings(DEFAULT_SETTINGS);
-  @State private draftOutputMode: SettingsOutputMode = 'oppo';
-  @State private draftOppoCompat: number = DEFAULT_SETTINGS.oppoCompat;
-  @State private draftOppoCameraTail: number = DEFAULT_SETTINGS.oppoCameraTail;
-  @State private draftApplePhotographicStyles: boolean = DEFAULT_SETTINGS.applePhotographicStyles;
-  @State private draftApplePhotographicStyles3: boolean = DEFAULT_SETTINGS.applePhotographicStyles3;
-  @State private draftApplePortrait: boolean = DEFAULT_SETTINGS.applePortrait;
-  @State private draftOutputContainer: SettingsOutputContainer = DEFAULT_SETTINGS.outputContainer;
-  @State private draftJpegQuality: number = DEFAULT_SETTINGS.jpegQuality;
-  @State private draftAppleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy = DEFAULT_SETTINGS.appleLivePhotoDefaultPolicy;
   @State private queueItems: Array<QueueItem> = [];
   @State private selectedItemId: string = '';
-  @State private queueFilter: 'all' | 'pending' | 'succeeded' | 'failed' = 'all';
-  @State private queueDetailsExpanded: boolean = false;
-  @State private queueToolsExpanded: boolean = false;
-  @State private queueSettingsEditingItemId: string = '';
-  @State private queuePhotoSettingsView: NativeSettings = cloneSettings(DEFAULT_SETTINGS);
+  @State private visibleQueue: Array<QueueItem> = [];
+  @State private activeStage: number = 0;
+  @State @Watch('refreshVisibleQueue') private queueFilter: PhotoFilter = 'all';
+  @State private photoOpen: boolean = false;
+  @State private viewerOpen: boolean = false;
+  @State private previewOriginal: boolean = false;
+  @State private panel: WorkspacePanel = 'settings';
+  @State private panelVisible: boolean = false;
+  private movingJobs: Array<MovingPhotoJob> = [];
+  private writingMovingPhotos: boolean = false;
+  private editLiveFirst: boolean = false;
+  @State private editorItem: PhotoPlanInput | undefined = undefined;
+  @State private workspaceWidth: number = 0;
+  @State private workspaceHeight: number = 0;
+  @State private runIds: Array<string> = [];
+  @State private importProgress: string = '';
+  @State private importReport: string = '';
+  @State private exportReport: string = '';
+  @State private videoDuration: number = 0;
+  @State private videoAudio: boolean | undefined = undefined;
+  private inspectedMovie: string = '';
+  private viewerItems: Array<QueueItem> = [];
+  private readonly detailScroll: Scroller = new Scroller();
   @State private queueRunning: boolean = false;
+  @State private queueWriting: boolean = false;
   @State private stopRequested: boolean = false;
   @State private activeItemId: string = '';
   @State private pageBusy: boolean = false;
@@ -356,7 +331,9 @@ struct Index {
   @State private transferTab: number = 1;
   @State private transferAppVisible: boolean = true;
   private readonly transferScrollController: Scroller = new Scroller();
-  @State private mainTabIndex: number = 1;
+  @State private mainTab: MainTab = MainTab.Convert;
+  private readonly mainPager: SwiperController = new SwiperController();
+  private headerDragX: number = 0;
   @State private galleryDetailVisible: boolean = false;
   /** Brand ids whose private-info panel is open. Empty means every block is collapsed. */
   @State private expandedVendorBrands: string[] = [];
@@ -368,7 +345,23 @@ struct Index {
   @State private galleryHeroTransitionActive: boolean = false;
   @State private galleryHeroOpening: boolean = false;
   @State private galleryHeroBackdropOpacity: number = 0;
-  @State private galleryPhotoTitleTopPosition: number = 47;
+  @State private topInset: number = 42;
+  @State private bottomInset: number = 20;
+  @State private leftInset: number = 0;
+  @State private rightInset: number = 0;
+  private workspaceWindow?: window.Window;
+  private readonly updateInsets = (): void => {
+    const win: window.Window | undefined = this.workspaceWindow;
+    if (!win) return;
+    const system: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+    const indicator: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+    const cutout: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+    const ui: UIContext = this.getUIContext();
+    this.topInset = ui.px2vp(Math.max(system.topRect.height, cutout.topRect.height));
+    this.bottomInset = ui.px2vp(Math.max(system.bottomRect.height, indicator.bottomRect.height, cutout.bottomRect.height));
+    this.leftInset = ui.px2vp(Math.max(system.leftRect.width, cutout.leftRect.width));
+    this.rightInset = ui.px2vp(Math.max(system.rightRect.width, cutout.rightRect.width));
+  };
   @State private galleryPhotoHeaderModel: string = '';
   @State private galleryPhotoHeaderMode: string = '';
   @State private galleryDisplayImageWidth: number = 0;
@@ -382,8 +375,6 @@ struct Index {
   @State private galleryInfoPanelVisible: boolean = false;
   @State private galleryChromeVisible: boolean = true;
   @State private galleryPanelHeight: number = GALLERY_DETAIL_PANEL_COLLAPSED_HEIGHT;
-  @State private galleryPanelMode: 'info' | 'settings' = 'info';
-  @State private galleryPhotoSettingsId: string = '';
   @State private galleryPhotoSettingsView: NativeSettings = cloneSettings(DEFAULT_SETTINGS);
   @State private galleryPlan?: NativeOutputPlan = undefined;
   private activeProgressHandle: number = 0;
@@ -406,7 +397,6 @@ struct Index {
   @State private galleryLibraryReady: boolean = false;
   @State private galleryLoadError: string = '';
   @State private galleryImporting: boolean = false;
-  @State private importMiniBarExpanded: boolean = false;
   @State private supportsHdsImmersiveMaterial: boolean = false;
   @State private galleryQueuePreparing: boolean = false;
   @State private galleryQueueItemId: string = '';
@@ -432,9 +422,7 @@ struct Index {
   private readonly settingsStore: SettingsStore = new SettingsStore();
   private readonly galleryScrollController: Scroller = new Scroller();
   private readonly queueScrollController: Scroller = new Scroller();
-  private readonly settingsScrollController: Scroller = new Scroller();
   private galleryLibrary: HarmonyGalleryLibrary | undefined = undefined;
-  private tabsController: HdsTabsController | undefined = undefined;
   private committedSettings: NativeSettings = cloneSettings(DEFAULT_SETTINGS);
   private readonly galleryPhotoSettings: Map<string, NativeSettings> = new Map<string, NativeSettings>();
   private readonly galleryInspectionCache: Map<string, GalleryPhotoInspection> =
@@ -456,14 +444,13 @@ struct Index {
   private readonly galleryHeroPreviewDecodeFailedIds: Set<string> = new Set<string>();
   private readonly galleryDetailDecodedImageIds: Set<string> = new Set<string>();
   private readonly galleryThumbnailDecodeInFlight: Set<string> = new Set<string>();
-  private readonly gallerySwiperDataSource: GalleryPhotoDataSource = new GalleryPhotoDataSource();
+  private readonly gallerySwiperDataSource: PhotoDataSource<GalleryPhotoTile> = new PhotoDataSource<GalleryPhotoTile>();
   private readonly galleryDetailSwiperController: SwiperController = new SwiperController();
   private readonly galleryThumbnailScroller: Scroller = new Scroller();
   private inputSerial: number = 0;
   private outputSerial: number = 0;
   private motionSplitSerial: number = 0;
   private livePhotoPairSerial: number = 0;
-  private batchExportSerial: number = 0;
   private galleryPinchStartScale: number = 1;
   private galleryPinchStartPanX: number = 0;
   private galleryPinchStartPanY: number = 0;
@@ -511,10 +498,10 @@ struct Index {
 
   aboutToAppear(): void {
     this.pageVisible = true;
-    void this.updateGalleryPhotoTitlePosition();
-    if (this.shouldUseImmersiveMainChrome()) {
-      this.updateHdsImmersiveMaterialSupport();
-    }
+    const context = this.getUIContext().getHostContext();
+    if (context) void clearInterruptedPreviews(context.cacheDir);
+    void this.observeWindowInsets();
+    this.updateHdsImmersiveMaterialSupport();
     this.queuePhotoPickerOptions.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
     this.queuePhotoPickerOptions.maxSelectNumber = 500;
     this.galleryPhotoPickerOptions.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
@@ -538,12 +525,16 @@ struct Index {
       });
       return true;
     }
+    if (this.viewerOpen) {
+      this.closeViewer();
+      return true;
+    }
+    if (this.compactDetail()) {
+      this.leavePhoto();
+      return true;
+    }
     if (!this.galleryDetailVisible) {
       return this.galleryDetailMounted;
-    }
-    if (this.galleryPanelMode === 'settings') {
-      this.galleryPanelMode = 'info';
-      return true;
     }
     this.closeGalleryDetail();
     return true;
@@ -581,6 +572,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.workspaceWindow?.off('avoidAreaChange', this.updateInsets);
     this.pageVisible = false;
     this.clearGalleryPhotoHeaderRefreshTimer();
     this.ensureGalleryStatusBarVisible();
@@ -609,7 +601,6 @@ struct Index {
       const loaded: SettingsLoadResult = await this.settingsStore.load(context);
       this.committedSettings = cloneSettings(loaded.values);
       this.committedSettingsView = cloneSettings(loaded.values);
-      this.applyDraft(this.committedSettings);
       this.settingsWarning = loaded.warning;
       this.settingsLoaded = true;
       this.operationStatus = loaded.warning.length > 0
@@ -623,209 +614,63 @@ struct Index {
     }
   }
 
-  private applyDraft(values: NativeSettings): void {
-    const snapshot: NativeSettings = cloneSettings(values);
-    this.draftOutputMode = snapshot.outputMode;
-    this.draftOppoCompat = snapshot.oppoCompat;
-    this.draftOppoCameraTail = snapshot.oppoCameraTail;
-    this.draftApplePhotographicStyles = snapshot.applePhotographicStyles;
-    this.draftApplePhotographicStyles3 = snapshot.applePhotographicStyles3;
-    this.draftApplePortrait = snapshot.applePortrait;
-    this.draftOutputContainer = snapshot.outputContainer;
-    this.draftJpegQuality = snapshot.jpegQuality;
-    this.draftAppleLivePhotoDefaultPolicy = snapshot.appleLivePhotoDefaultPolicy;
+  private openPanel(panel: WorkspacePanel): void {
+    this.panel = panel;
+    this.panelVisible = true;
   }
 
-  private draftSettings(): NativeSettings {
-    return {
-      outputMode: this.draftOutputMode,
-      oppoCompat: this.draftOppoCompat,
-      oppoCameraTail: this.draftOppoCameraTail,
-      applePhotographicStyles: this.draftApplePhotographicStyles,
-      applePhotographicStyles3: this.draftApplePhotographicStyles3,
-      applePortrait: this.draftApplePortrait,
-      outputContainer: this.draftOutputContainer,
-      jpegQuality: this.draftJpegQuality,
-      appleLivePhotoDefaultPolicy: this.draftAppleLivePhotoDefaultPolicy
-    };
+  private showOptions(item?: QueueItem, liveFirst: boolean = false): void {
+    if (!this.settingsLoaded || this.settingsSaving) return;
+    this.editLiveFirst = liveFirst;
+    this.editorItem = item;
+    this.openPanel('options');
   }
 
-  private settingsDirty(): boolean {
-    try {
-      return !settingsEqual(normalizeSettings(this.draftSettings()), this.committedSettings);
-    } catch (error) {
-      return true;
-    }
-  }
-
-  private async saveSettings(): Promise<void> {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    let snapshot: NativeSettings;
-    try {
-      snapshot = normalizeSettings(this.draftSettings());
-    } catch (error) {
-      this.settingsError = '设置无效：' + this.errorMessage(error);
-      return;
-    }
+  private async applyOptions(settings: NativeSettings, live: AppleLivePhotoMode | undefined,
+    follow: boolean): Promise<void> {
+    if (this.settingsSaving) return;
+    const item: PhotoPlanInput | undefined = this.editorItem;
     this.settingsSaving = true;
-    this.settingsError = '';
     try {
-      await this.settingsStore.save(snapshot);
-      this.committedSettings = cloneSettings(snapshot);
-      this.committedSettingsView = cloneSettings(snapshot);
-      this.applyDraft(snapshot);
-      this.settingsWarning = '';
-      this.operationStatus = '设置已保存；后续项目将使用新设置，运行中项目不变';
-    } catch (error) {
-      // Keep the draft visible and retryable. The store rolls its process
-      // cache back to the previous durable record when flush fails.
-      this.settingsError = '设置保存失败：' + this.errorMessage(error);
-      this.operationStatus = this.settingsError + '；草稿仍保留，可重试保存';
+      const snapshot: NativeSettings = normalizeSettings(settings);
+      if (item === undefined) {
+        await this.settingsStore.save(snapshot);
+        this.committedSettings = cloneSettings(snapshot);
+        this.committedSettingsView = cloneSettings(snapshot);
+        this.settingsError = '';
+        this.settingsWarning = '';
+        this.panelVisible = false;
+        this.toast('已更新默认输出');
+      } else if (this.panel === 'galleryOptions') {
+        if (this.galleryCurrentItem?.id !== item.id) throw new Error('请重新打开当前照片');
+        if (follow) this.galleryPhotoSettings.delete(item.id);
+        else this.galleryPhotoSettings.set(item.id, cloneSettings(snapshot));
+        this.galleryPhotoSettingsView = photoSettings(item, follow ? this.committedSettings : snapshot);
+        this.panelVisible = false;
+        this.toast(follow ? '已恢复跟随默认' : '已应用到这张照片');
+        void this.refreshGalleryPlan();
+      } else {
+        const controller: QueueController = this.getController();
+        if (this.queueRunning || !this.queueReady || this.pageBusy || this.cleanupRunning) {
+          throw new Error('当前有任务运行中，请稍后再试');
+        }
+        controller.setPhotoOptions(item.id, follow ? undefined : this.modeSnapshotForSettings(snapshot), live);
+        await controller.persist();
+        this.panelVisible = false;
+        if (item.result !== undefined) {
+          this.previewOriginal = false;
+          void this.runPhotos([item.id], true);
+        } else {
+          this.toast(follow && !live ? '已恢复跟随默认' : '已应用到这张照片');
+        }
+      }
     } finally {
       this.settingsSaving = false;
     }
   }
 
-  private cancelSettings(): void {
-    if (this.settingsSaving) {
-      return;
-    }
-    this.applyDraft(this.committedSettings);
-    this.settingsError = '';
-    this.operationStatus = '已取消未保存设置';
-  }
-
-  private restoreDefaultSettings(): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    this.applyDraft(DEFAULT_SETTINGS);
-    this.settingsError = '';
-    this.operationStatus = '已恢复默认设置草稿；点击保存后才会生效';
-  }
-
-  private onMainTabChange(index: number): void {
-    if (index !== this.mainTabIndex && this.importMiniBarExpanded) {
-      this.setImportMiniBarExpanded(false);
-    }
-    this.mainTabIndex = index;
-    if (index === SETTINGS_TAB_INDEX && this.settingsLoaded && !this.settingsSaving) {
-      this.settingsError = '';
-    }
-  }
-
-  private setDraftOutputTarget(target: SettingsOutputTarget): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    try {
-      this.applyDraft(applyOutputTarget(this.draftSettings(), target));
-    } catch (error) {
-      this.settingsError = '切换输出目标失败：' + this.errorMessage(error);
-      return;
-    }
-    this.settingsError = '';
-  }
-
-  private setDraftOutputMode(mode: SettingsOutputMode): void {
-    this.setDraftOutputTarget(mode === 'apple' ? 'appleHeic' : 'oppoHeic');
-  }
-
-  private setDraftJpegQuality(quality: number): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    const clamped: number = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(quality)));
-    this.draftJpegQuality = clamped;
-    this.settingsError = '';
-  }
-
-  private setDraftAppleLivePolicy(policy: AppleLivePhotoDefaultPolicy): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    this.draftAppleLivePhotoDefaultPolicy = policy;
-    this.settingsError = '';
-  }
-
-  private setDraftCompat(value: number): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    this.draftOppoCompat = value;
-    this.draftOutputContainer = 'heic';
-    this.draftOutputMode = 'oppo';
-    if (value !== 0) {
-      this.draftApplePhotographicStyles = false;
-      this.draftApplePhotographicStyles3 = false;
-      this.draftApplePortrait = false;
-    } else if (this.draftApplePhotographicStyles || this.draftApplePhotographicStyles3 ||
-      this.draftApplePortrait) {
-      this.draftOutputMode = 'apple';
-      this.draftOppoCameraTail = 0;
-    }
-    this.settingsError = '';
-  }
-
-  private setDraftCameraTail(value: number): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    this.draftOppoCameraTail = value;
-    this.draftOutputContainer = 'heic';
-    this.draftOutputMode = 'oppo';
-    this.draftApplePhotographicStyles = false;
-    this.draftApplePhotographicStyles3 = false;
-    this.draftApplePortrait = false;
-    this.settingsError = '';
-  }
-
-  private setDraftAppleStyles(enabled: boolean): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    this.draftApplePhotographicStyles = enabled;
-    if (!enabled && this.draftApplePhotographicStyles3) {
-      this.draftApplePhotographicStyles = true;
-    }
-    if (enabled) {
-      this.draftOutputContainer = 'heic';
-      this.draftOutputMode = 'apple';
-      this.draftOppoCompat = 0;
-      this.draftOppoCameraTail = 0;
-    }
-    this.settingsError = '';
-  }
-
-  private setDraftAppleStyles3(enabled: boolean): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    this.draftApplePhotographicStyles3 = enabled;
-    if (enabled) {
-      this.draftOutputContainer = 'heic';
-      this.draftOutputMode = 'apple';
-      this.draftOppoCompat = 0;
-      this.draftOppoCameraTail = 0;
-      this.draftApplePhotographicStyles = true;
-    }
-    this.settingsError = '';
-  }
-
-  private setDraftApplePortrait(enabled: boolean): void {
-    if (!this.settingsLoaded || this.settingsSaving) {
-      return;
-    }
-    this.draftApplePortrait = enabled;
-    if (enabled) {
-      this.draftOutputContainer = 'heic';
-      this.draftOutputMode = 'apple';
-      this.draftOppoCompat = 0;
-      this.draftOppoCameraTail = 0;
-    }
-    this.settingsError = '';
+  private toast(message: string): void {
+    this.getUIContext().getPromptAction().showToast({ message: message, duration: 2500 });
   }
 
   private async restoreQueueSession(): Promise<void> {
@@ -974,6 +819,10 @@ struct Index {
     this.pageBusy = true;
     try {
       await controller.retryPersistence();
+      if (this.batchExportEntries.some((entry: BatchExportEntry): boolean => entry.status === 'journal-failed')) {
+        this.batchExportEntries = reconcileBatchExport(this.batchExportEntries, controller.items());
+        this.exportReport = batchExportNotice(this.batchExportEntries);
+      }
       this.queueReady = true;
       this.queueError = '';
       this.operationStatus = '队列记录已保存；可以继续前台操作';
@@ -1232,8 +1081,11 @@ struct Index {
     }
     this.queueItems = controller.items();
     this.queueRunning = controller.isRunning;
+    this.queueWriting = controller.isPersistenceBusy;
     this.stopRequested = controller.isStopRequested;
     this.activeItemId = controller.activeItemId;
+    this.activeStage = controller.get(this.activeItemId)?.progress.stage ?? 0;
+    this.refreshVisibleQueue();
     if (controller.hasPersistenceError) {
       this.queueReady = false;
       if (this.queueError.length === 0) {
@@ -1242,7 +1094,8 @@ struct Index {
     }
     if (this.selectedItemId.length === 0 ||
       this.queueItems.find((item: QueueItem): boolean => item.id === this.selectedItemId) === undefined) {
-      this.selectedItemId = this.queueItems.length === 0 ? '' : this.queueItems[0].id;
+      this.selectedItemId = this.visibleQueue[0]?.id ?? '';
+      this.previewOriginal = false;
     }
     const validMotionKeys: Set<string> = new Set<string>();
     for (const item of this.queueItems) {
@@ -1269,6 +1122,7 @@ struct Index {
       if (!validPairKeys.has(key)) this.livePhotoPairCache.delete(key);
     }
     this.syncMotionSelection();
+    if (this.photoOpen || this.splitLayout()) this.refreshVideoDetails();
     void this.refreshSelectedPhotoCapabilities();
     this.scheduleShareInboxDrain();
   }
@@ -1343,10 +1197,14 @@ struct Index {
 
   private selectQueueItem(id: string): void {
     if (this.selectedItemId !== id) {
-      this.queueDetailsExpanded = false;
+      this.previewOriginal = false;
     }
     this.selectedItemId = id;
+    if ((this.photoOpen || this.splitLayout()) && !this.viewerOpen && this.selectedItem()) {
+      this.detailScroll.scrollEdge(Edge.Top);
+    }
     this.syncMotionSelection();
+    if (this.photoOpen || this.splitLayout()) this.refreshVideoDetails();
     void this.refreshSelectedPhotoCapabilities();
   }
 
@@ -1447,9 +1305,33 @@ struct Index {
     }
   }
 
+  private async chooseMatchingMovie(name: string, movies: Array<string>): Promise<string | undefined> {
+    if (movies.length <= 1) return movies[0];
+    for (let offset: number = 0; offset < movies.length; offset += 5) {
+      const page: Array<string> = movies.slice(offset, offset + 5);
+      const buttons: Array<promptAction.Button> = page.map((uri: string, i: number): promptAction.Button => {
+        const parent: string = this.parentDirectory(uri);
+        return { text: String(offset + i + 1) + ' · ' + this.displayNameFromUri(parent, i) + '/' +
+          this.displayNameFromUri(uri, i), color: $r('sys.color.font_primary') };
+      });
+      if (offset + 5 < movies.length) buttons.push({ text: '更多视频', color: $r('sys.color.font_emphasize') });
+      try {
+        const menu: promptAction.ActionMenuOptions = {
+          title: '为 ' + name + ' 选择同名视频', buttons: [buttons[0]]
+        };
+        for (const button of buttons.slice(1)) menu.buttons.push(button);
+        const chosen = await this.getUIContext().getPromptAction().showActionMenu(menu);
+        if (chosen.index < page.length) return page[chosen.index];
+      } catch (_error) {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
   private async chooseAndImport(
     usePhotoLibraryPicker: boolean = true,
-    allowReselectSelectedShare: boolean = true
+    allowReselectSelectedShare: boolean = false
   ): Promise<void> {
     if (!this.queueLoaded || !this.queueReady || this.queueLoading || this.queueRecoveryRequired) {
       this.operationStatus = this.queueRecoveryRequired
@@ -1487,7 +1369,8 @@ struct Index {
       let selected: Array<string> = [];
       if (reselectingShare || !usePhotoLibraryPicker) {
         const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
-        options.fileSuffixFilters = ['Images & Live Photos|.heic,.heif,.jpg,.jpeg,.png,.mov,.mp4,.zip'];
+        options.fileSuffixFilters = reselectingShare ? ['照片|.heic,.heif,.jpg,.jpeg,.png'] :
+          ['照片、实况视频与压缩包|.heic,.heif,.jpg,.jpeg,.png,.mov,.mp4,.zip'];
         options.maxSelectNumber = reselectingShare ? 1 : 500;
         const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
         selected = await documentPicker.select(options);
@@ -1509,43 +1392,45 @@ struct Index {
         return;
       }
 
-      const movByStem: Map<string, string> = new Map<string, string>();
-      const importUris: Array<string> = [];
-      for (let i: number = 0; i < selected.length; i += 1) {
-        const uri: string = selected[i];
-        const nameLower: string = this.displayNameFromUri(uri, i).toLowerCase();
-        if (nameLower.endsWith('.mov') || nameLower.endsWith('.mp4')) {
-          const stem: string = this.fileStemLower(nameLower);
-          if (stem.length > 0 && !movByStem.has(stem)) {
-            movByStem.set(stem, uri);
-          }
-        } else {
-          importUris.push(uri);
-        }
-      }
-
+      const selection: ImportSelection = groupPickedFiles(selected);
+      const importUris: Array<string> = selection.photos;
+      let paired: number = 0;
+      let matched: number = 0;
+      let zipErrorMessage: string = '';
+      this.importReport = '';
+      this.exportReport = '';
+      this.queueFilter = 'all';
       let imported: number = 0;
+      let failedPairs: number = 0;
       let failed: number = 0;
       const controller: QueueController = this.getController();
       for (let index: number = 0; index < importUris.length; index += 1) {
+        this.importProgress = '正在读取 ' + String(index + 1) + ' / ' + String(importUris.length);
         const sourceUri: string = importUris[index];
         const displayName: string = this.displayNameFromUri(sourceUri, index);
         if (isLivePhotoZipName(displayName)) {
           this.operationStatus = '正在解包实况 .pvt.zip（' + String(index + 1) + ' / ' +
             String(importUris.length) + '）…';
           try {
-            await this.importPvtZipUriToQueue(sourceUri, displayName, controller);
-            imported += 1;
+            const added: QueueItem = await this.importPvtZipUriToQueue(sourceUri, displayName, controller);
+            if (added.status === 'failed') {
+              failed += 1;
+            } else {
+              if (hasLivePair(added)) paired += 1;
+              else if (added.appleLivePairError) failedPairs += 1;
+              imported += 1;
+            }
           } catch (zipError) {
             if (controller.hasPersistenceError || zipError instanceof QueuePersistenceError) {
               throw new Error('队列记录保存失败：' + this.errorMessage(zipError));
             }
             failed += 1;
-            this.operationStatus = '.pvt.zip 导入失败：' + this.errorMessage(zipError);
+            zipErrorMessage = this.errorMessage(zipError);
           }
           continue;
         }
-        const pairedMovUri: string | undefined = movByStem.get(this.fileStemLower(displayName));
+        const candidates: Array<string> = selection.movies.get(fileStem(displayName)) ?? [];
+        const pairedMovUri: string | undefined = await this.chooseMatchingMovie(displayName, candidates);
         const input: QueueItemInput = {
           displayName: displayName,
           sourceUri: sourceUri
@@ -1566,6 +1451,13 @@ struct Index {
           controller.updateSourceTraits(added.id, stylesLevel, prepared.details.applePortrait === true);
           if (pairedMovUri !== undefined) {
             await this.attachMovieSourceToQueueItem(controller, added.id, prepared.inputPath, pairedMovUri);
+            if (controller.get(added.id)?.appleLiveMoviePath) {
+              candidates.splice(candidates.indexOf(pairedMovUri), 1);
+              paired += 1;
+              matched += 1;
+            }
+          } else if (candidates.length > 1) {
+            controller.setAppleLivePair(added.id, { pairError: '同名视频未选择，请重新配对或选择仅用静帧' });
           }
           await controller.persist();
           imported += 1;
@@ -1583,15 +1475,23 @@ struct Index {
           controller.endExternal(added.id);
         }
       }
-      if (importUris.length === 0 && movByStem.size > 0) {
-        this.operationStatus = '仅选择了视频文件；请同时选择同名 .heic/.jpg 照片，或到队列项目内配对 .mov';
-      } else {
-        this.operationStatus = '已导入 ' + String(imported) + ' 个文件；失败 ' + String(failed) +
-          ' 个，失败项目可单独重试';
+      const unmatched: number = selection.movieCount - matched;
+      this.importReport = '已导入 ' + String(imported) + ' 张' +
+        (paired > 0 ? '，含 ' + String(paired) + ' 组实况' : '') +
+        (unmatched > 0 ? '，另有 ' + String(unmatched) + ' 段视频未配对' : '') +
+        (failedPairs > 0 ? '，' + String(failedPairs) + ' 组压缩包需要重新配对' : '') +
+        (failed > 0 ? '，' + String(failed) + ' 张读取失败' : '') +
+        (zipErrorMessage.length > 0 ? ' · ' + zipErrorMessage : '');
+      this.operationStatus = this.importReport;
+      if (unmatched === 0 && failedPairs === 0 && failed === 0) {
+        this.toast(this.importReport);
+        this.importReport = '';
       }
     } catch (error) {
       this.operationStatus = '导入失败：' + this.errorMessage(error);
+      this.importReport = this.operationStatus;
     } finally {
+      this.importProgress = '';
       this.pageBusy = false;
       this.syncQueue();
     }
@@ -1611,6 +1511,8 @@ struct Index {
       if (updated === undefined) throw new Error('重新选择的队列项目已不存在');
       const prepared: QueuePrepared = await this.prepareQueueItem(updated, true);
       controller.setPrepared(itemId, prepared.inputPath, prepared.details, prepared.classification);
+      const styles: number = await this.detectInputStylesLevel(prepared.inputPath, prepared.details);
+      controller.updateSourceTraits(itemId, styles, prepared.details.applePortrait === true);
       await controller.persist();
       this.operationStatus = '已重新选择并准备图片；原队列项目已恢复，可开始处理';
     } catch (error) {
@@ -1692,163 +1594,104 @@ struct Index {
     }
   }
 
-  private async retrySelected(): Promise<void> {
-    if (this.pageBusy || this.batchExportRunning) {
-      this.operationStatus = '当前有文件操作正在进行，暂不能重试项目';
+  private refreshVisibleQueue(): void {
+    if (this.queueFilter === 'all') {
+      this.visibleQueue = this.queueItems;
       return;
     }
-    if (!this.queueLoaded || !this.queueReady || this.queueRecoveryRequired) {
-      this.operationStatus = '队列记录尚未恢复';
-      return;
-    }
-    const item: QueueItem | undefined = this.selectedItem();
-    if (item === undefined) {
-      this.operationStatus = '请先选择队列项目';
-      return;
-    }
-    if (item.sourceKind === 'share' && item.inputPath.length === 0) {
-      this.operationStatus = '分享授权可能已过期，不能重试旧 URI。请点“重新选择失效分享图片”恢复当前队列项目';
-      return;
-    }
-    try {
-      const controller: QueueController = this.getController();
-      controller.retry(item.id);
-      await controller.persist();
-      this.operationStatus = '已将失败项目加入待处理队列，请点击开始/继续';
-      this.syncQueue();
-    } catch (error) {
-      this.operationStatus = '重试失败：' + this.errorMessage(error);
-    }
+    const retry: boolean = this.queueFilter === 'failed' && this.runIds.length > 0;
+    this.visibleQueue = this.queueItems.filter((item: QueueItem): boolean => matchesFilter(item, this.queueFilter) ||
+      (retry && (item.status === 'running' || item.status === 'pending') && this.runIds.includes(item.id)));
   }
 
-  private async reconvertSelected(): Promise<void> {
-    if (this.pageBusy || this.batchExportRunning) {
-      this.operationStatus = '当前有文件操作正在进行，暂不能重新转换项目';
-      return;
-    }
-    if (!this.queueLoaded || !this.queueReady || this.queueRecoveryRequired) {
-      this.operationStatus = '队列记录尚未恢复';
-      return;
-    }
-    const item: QueueItem | undefined = this.selectedItem();
-    if (item === undefined) {
-      this.operationStatus = '请先选择队列项目';
-      return;
-    }
-    try {
-      const controller: QueueController = this.getController();
-      controller.reconvert(item.id);
-      await controller.persist();
-      this.operationStatus = '已将项目加入重新转换队列；上次成功结果仍保留';
-      this.syncQueue();
-    } catch (error) {
-      this.operationStatus = '重新转换失败：' + this.errorMessage(error);
-    }
+  private actionPhotos(retry: boolean): Array<QueueItem> {
+    return this.visibleQueue.filter((item: QueueItem): boolean => retry ? canRetryPhoto(item) : canRunPhoto(item));
   }
 
-  private async removeSelected(): Promise<void> {
-    if (this.pageBusy || this.batchExportRunning) {
-      this.operationStatus = '当前有文件操作正在进行，暂不能删除项目';
-      return;
-    }
-    if (!this.queueLoaded || !this.queueReady || this.queueRecoveryRequired) {
-      this.operationStatus = '队列记录尚未恢复';
-      return;
-    }
-    const item: QueueItem | undefined = this.selectedItem();
-    if (item === undefined) {
-      this.operationStatus = '请先选择队列项目';
-      return;
-    }
+  private exportCount(): number {
+    return this.visibleQueue.filter((item: QueueItem): boolean => canBatchExport(item)).length;
+  }
+
+  private async startBatch(retry: boolean): Promise<void> {
+    const ids: Array<string> = this.actionPhotos(retry).map((item: QueueItem): string => item.id);
+    await this.runPhotos(ids, false);
+  }
+
+  private async runPhotos(ids: Array<string>, single: boolean): Promise<void> {
+    if (!this.canEditQueue() || ids.length === 0) return;
+    const controller: QueueController = this.getController();
+    this.runIds = ids;
+    this.importReport = '';
+    this.exportReport = '';
     this.pageBusy = true;
     try {
-      await this.getController().remove(item.id);
-      this.operationStatus = '已删除项目及其沙盒文件';
+      for (const id of ids) {
+        const item: QueueItem | undefined = controller.get(id);
+        if (item === undefined) throw new Error('照片已被移除');
+        if (canRetryPhoto(item)) {
+          controller.retry(id);
+        } else if (single && item.status === 'succeeded' && !item.appleLivePairError) {
+          controller.reconvert(id);
+        } else if (!canRunPhoto(item)) {
+          throw new Error('请先处理照片来源或实况配对问题');
+        }
+      }
+      await controller.persist();
+      if (!this.pageVisible) return;
+      this.operationStatus = single ? '正在转换这张照片' : '正在转换 ' + String(ids.length) + ' 张照片';
+      if (single) {
+        await controller.startSingle(ids[0]);
+      } else {
+        await controller.start(ids);
+      }
+      const errors: number = ids.filter((id: string): boolean => controller.get(id)?.status === 'failed').length;
+      if (controller.isStopRequested) {
+        this.operationStatus = '转换已停止，尚未开始的照片保留在队列中';
+      } else if (errors > 0) {
+        this.operationStatus = String(errors) + ' 张未完成，可点开照片查看原因';
+      } else {
+        this.operationStatus = '已生成 ' + String(ids.length) + ' 张';
+      }
+      if (this.pageVisible && (!single || errors > 0)) this.toast(this.operationStatus);
     } catch (error) {
-      this.operationStatus = '删除失败：' + this.errorMessage(error);
+      this.operationStatus = '转换失败：' + this.errorMessage(error);
+      this.toast(this.operationStatus);
+    } finally {
+      this.pageBusy = false;
+      this.runIds = [];
+      this.syncQueue();
+    }
+  }
+
+  private confirmRemove(item: QueueItem): void {
+    const unsaved: boolean = item.result !== undefined && item.exportedUri.length === 0;
+    this.getUIContext().showAlertDialog({
+      title: '移除 ' + item.displayName + '？',
+      message: (unsaved ? '成品还没有导出，移除后将无法找回。' : '') +
+        '将删除转换列表中的照片副本、配对视频及成品。原片、应用图库和已导出的文件保留。',
+      primaryButton: { value: '取消', action: (): void => {} },
+      secondaryButton: { value: '移除', fontColor: $r('sys.color.ohos_id_color_alert'),
+        action: (): void => { void this.removePhoto(item.id); } }
+    });
+  }
+
+  private async removePhoto(id: string): Promise<void> {
+    if (!this.canEditQueue()) return;
+    this.pageBusy = true;
+    try {
+      await this.getController().remove(id);
+      this.photoOpen = false;
+      this.chooseVisiblePhoto();
+      this.toast('已从转换列表移除');
+    } catch (error) {
+      this.operationStatus = '移除失败：' + this.errorMessage(error);
+      this.toast(this.operationStatus);
     } finally {
       this.pageBusy = false;
       this.syncQueue();
     }
   }
 
-  private async startQueue(): Promise<void> {
-    if (!this.queueLoaded || !this.queueReady || this.queueLoading || this.queueRecoveryRequired) {
-      this.operationStatus = this.queueRecoveryRequired
-        ? '队列记录需要安全恢复，暂不能开始'
-        : '队列记录加载中，暂不能开始';
-      return;
-    }
-    if (!this.settingsLoaded || this.pageBusy) {
-      if (!this.settingsLoaded) {
-        this.operationStatus = '设置尚未加载完成，暂不能开始队列';
-      }
-      return;
-    }
-    const controller: QueueController = this.getController();
-    if (controller.hasPersistenceError) {
-      this.operationStatus = '队列记录保存失败，请先重试保存';
-      return;
-    }
-    if (!controller.hasPendingItems) {
-      this.operationStatus = '没有可运行的待处理项目';
-      return;
-    }
-    this.operationStatus = '正在批量处理全部待处理照片；失败项目不会阻塞后续项目';
-    try {
-      await controller.start();
-      if (controller.isStopRequested) {
-        this.operationStatus = '队列已停止，可重试取消的项目或继续处理其余照片';
-      } else {
-        this.operationStatus = '队列处理完成';
-      }
-    } catch (error) {
-      this.operationStatus = '队列运行失败：' + this.errorMessage(error);
-    } finally {
-      this.syncQueue();
-    }
-  }
-
-  private queueItemNeedsReselection(item: QueueItem): boolean {
-    return item.sourceKind === 'share' && item.status === 'failed' && item.inputPath.length === 0;
-  }
-
-  private async retryAllFailedQueueItems(): Promise<void> {
-    if (!this.queueLoaded || !this.queueReady || this.queueLoading || this.queueRecoveryRequired ||
-      this.pageBusy || this.queueRunning || this.cleanupRunning || this.batchExportRunning) {
-      this.operationStatus = '队列当前不可编辑，暂不能重试失败项目';
-      return;
-    }
-    const controller: QueueController = this.getController();
-    if (controller.hasPersistenceError) {
-      this.operationStatus = '队列记录保存失败，请先重试保存';
-      return;
-    }
-    let retried: number = 0;
-    let needsReselection: number = 0;
-    for (const item of this.queueItems) {
-      if (item.status !== 'failed' || item.externalBusy) continue;
-      if (this.queueItemNeedsReselection(item)) {
-        needsReselection += 1;
-        continue;
-      }
-      try {
-        controller.retry(item.id);
-        retried += 1;
-      } catch (error) {
-        // Keep other retryable queue entries available for the batch.
-      }
-    }
-    try {
-      await controller.persist();
-      this.operationStatus = '已将 ' + String(retried) + ' 个失败项目加入批次' +
-        (needsReselection > 0 ? '；另有 ' + String(needsReselection) + ' 个失效分享项目需要重新选择照片' : '');
-    } catch (error) {
-      this.operationStatus = '更新失败项目状态失败：' + this.errorMessage(error);
-    } finally {
-      this.syncQueue();
-    }
-  }
 
   private cancelActiveConversion(): void {
     if (this.activeProgressHandle !== 0) {
@@ -1897,7 +1740,7 @@ struct Index {
       locked = true;
       await controller.persist();
       this.operationStatus = '正在打开系统保存位置选择器…';
-       const destination: string | undefined = await this.exportItem(item, controller);
+      const destination: string | undefined = await this.exportItem(item, controller);
       if (destination === undefined) {
         this.operationStatus = '未选择导出位置；沙盒结果仍保留';
       } else {
@@ -1925,6 +1768,8 @@ struct Index {
       }
       this.pageBusy = false;
       this.syncQueue();
+      this.toast(copied ? (controller.hasPersistenceError ? '文件已写入，请重试保存记录' :
+        '已导出到所选位置') : this.operationStatus);
     }
   }
 
@@ -1938,7 +1783,7 @@ struct Index {
     }
     const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
     const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
-    const outName: string = this.exportFileName(item);
+    const outName: string = resultName(item);
     options.newFileNames = [outName];
     options.fileSuffixChoices = [this.fileSuffixChoiceForName(outName)];
     const saved: Array<string> = await documentPicker.save(options);
@@ -2064,7 +1909,7 @@ struct Index {
     if (entry.status === 'canceled') {
       return '已停止，未写入';
     }
-    return '导出失败；后续项目继续';
+    return '未写入';
   }
 
   private batchExportSummaryText(): string {
@@ -2715,7 +2560,7 @@ struct Index {
     // One object, so the panel sees id, files and label together.
     this.transferSendRequest = { id: this.transferSendRequest.id + 1, sources: sources, label: label };
     if (sources.length > 0) this.transferTab = 0;
-    this.onMainTabChange(TRANSFER_TAB_INDEX);
+    this.mainTab = MainTab.Transfer;
   }
 
   private openTransferForSelected(): void {
@@ -2734,17 +2579,17 @@ struct Index {
       this.openTransfer([
         { source: pair.stillPath, name: stem + '.heic' },
         { source: pair.movPath, name: stem + '.mov' }
-      ], stem + '（Live Photo）');
+      ], '成品 · ' + stem + '（照片 + 视频）');
     } else {
-      this.openTransfer([{ source: output, name: stem + extension }], stem + extension);
+      this.openTransfer([{ source: output, name: resultName(item) }], '成品 · ' + resultName(item));
     }
   }
 
   /** Received photos join the local gallery like an import, ready to convert. */
-  private async importTransferPhoto(path: string, name: string): Promise<GalleryPhotoTile> {
+  private async importTransferPhoto(path: string, name: string, stillOnly: boolean): Promise<GalleryPhotoTile> {
     const library: HarmonyGalleryLibrary | undefined = this.galleryLibrary;
     if (library === undefined || !this.galleryLibraryReady) throw new Error('本地图库尚未加载');
-    const item: GalleryLibraryItem = await library.importPhoto(path, name);
+    const item: GalleryLibraryItem = await library.importPhoto(path, name, stillOnly);
     const tile: GalleryPhotoTile = { item: item, path: library.pathFor(item) };
     this.galleryPhotos = [tile, ...this.galleryPhotos];
     this.gallerySwiperDataSource.replaceAll(this.galleryPhotos);
@@ -2769,7 +2614,11 @@ struct Index {
     }
     const queue: QueueController = this.getController();
     if (queue.hasPersistenceError || queue.isPersistenceBusy) throw new Error('队列仍在保存，请稍后再加入');
-    await this.enqueueLocalPhoto(queue, path, name, moviePath);
+    const added: QueueItem = await this.enqueueLocalPhoto(queue, path, name, moviePath);
+    this.queueFilter = 'all';
+    this.selectQueueItem(added.id);
+    if (added.status === 'failed') throw new Error(added.errorMessage);
+    if (added.appleLivePairError) throw new Error('照片已加入转换，视频配对失败，请在单张详情中重新配对');
   }
 
   private async enqueueLocalPhoto(
@@ -2777,8 +2626,8 @@ struct Index {
     path: string,
     name: string,
     moviePath?: string
-  ): Promise<void> {
-    const tile: GalleryPhotoTile = await this.importTransferPhoto(path, name);
+  ): Promise<QueueItem> {
+    const tile: GalleryPhotoTile = await this.importTransferPhoto(path, name, !!moviePath);
     const item: QueueItem = queue.add({ displayName: tile.item.displayName, sourceUri: tile.path });
     queue.beginExternal(item.id);
     try {
@@ -2800,6 +2649,7 @@ struct Index {
       queue.endExternal(item.id);
       this.syncQueue();
     }
+    return queue.get(item.id) ?? item;
   }
 
   @Builder
@@ -2811,19 +2661,18 @@ struct Index {
   private transferPage() {
     TransferPanel({
       tab: $transferTab,
-      chipsInTitleBar: this.shouldUseImmersiveMainChrome(),
+      showMoving: (jobs: Array<MovingPhotoJob>): void => this.openMovingSheet(jobs),
       sendRequest: this.transferSendRequest,
       appVisible: this.transferAppVisible,
-      tabVisible: this.mainTabIndex === TRANSFER_TAB_INDEX,
-      // Same offsets as the queue page with its filter chips in the title bar.
-      topInset: this.shouldUseImmersiveMainChrome() ? 136 : 28,
-      bottomInset: 108,
+      tabVisible: this.mainTab === MainTab.Transfer,
+      topInset: 8,
+      bottomInset: 20,
       scroller: this.transferScrollController,
       onPendingOffers: (count: number): void => {
         this.transferPendingOffers = count;
       },
-      importToGallery: async (path: string, name: string): Promise<void> => {
-        await this.importTransferPhoto(path, name);
+      importToGallery: async (path: string, name: string, stillOnly: boolean): Promise<void> => {
+        await this.importTransferPhoto(path, name, stillOnly);
       },
       addToQueue: async (path: string, name: string, moviePath?: string, movieName?: string): Promise<void> => {
         await this.addTransferPhotoToQueue(path, name, moviePath, movieName);
@@ -2848,11 +2697,7 @@ struct Index {
       return;
     }
 
-    const plan: Array<BatchExportEntry> = buildBatchExportPlan(
-      controller.items(),
-      String(Date.now()) + '-' + String(this.batchExportSerial + 1)
-    );
-    this.batchExportSerial += 1;
+    const plan: Array<BatchExportEntry> = buildBatchExportPlan(this.visibleQueue);
     if (plan.length === 0) {
       this.operationStatus = '没有可批量导出的未导出结果';
       this.batchExportEntries = [];
@@ -2944,6 +2789,10 @@ struct Index {
         await this.releaseBatchExportLocks(controller, ids);
       }
       this.batchExportRunning = false;
+      const summary = summarizeBatchExport(this.batchExportEntries);
+      this.exportReport = batchExportNotice(this.batchExportEntries);
+      if (!this.exportReport) this.toast(summary.exported > 0 ?
+        '已导出 ' + String(summary.exported) + ' 张' : '未导出文件');
       this.batchExportStopRequested = false;
       this.pageBusy = false;
       this.syncQueue();
@@ -3098,14 +2947,6 @@ struct Index {
     };
   }
 
-  private fileStemLower(nameOrPath: string): string {
-    const slash: number = Math.max(nameOrPath.lastIndexOf('/'), nameOrPath.lastIndexOf('\\'));
-    const base: string = slash < 0 ? nameOrPath : nameOrPath.substring(slash + 1);
-    const dot: number = base.lastIndexOf('.');
-    const stem: string = dot > 0 ? base.substring(0, dot) : base;
-    return stem.toLowerCase();
-  }
-
   private safePvtStem(displayName: string, fallback: string): string {
     const base: string = livePhotoExportStem(displayName, fallback);
     let cleaned: string = '';
@@ -3196,28 +3037,34 @@ struct Index {
   ): Promise<void> {
     const lower: string = movieSourceUriOrPath.split('?')[0].split('#')[0].toLowerCase();
     const movieExt: string = lower.endsWith('.mp4') ? '.mp4' : '.mov';
-    const sandboxMoviePath: string = await this.materializeSandboxFile(movieSourceUriOrPath, itemId, movieExt);
+    let sandboxMoviePath: string = '';
     let pairResult: NativeAppleLivePairResult;
     try {
+      sandboxMoviePath = await this.materializeSandboxFile(movieSourceUriOrPath, itemId, movieExt);
       pairResult = decodeAppleLivePairResult(
         await xdremuxNative.verifyAppleLivePair(stillInputPath, sandboxMoviePath)
       );
     } catch (error) {
-      if (this.queueSandbox !== undefined) {
+      if (sandboxMoviePath && this.queueSandbox !== undefined) {
         try { await this.queueSandbox.cleanupOwned([sandboxMoviePath]); } catch (cleanupError) {}
       }
-      throw new Error(this.errorMessage(error));
+      if (controller.hasPersistenceError || controller.get(itemId)?.appleLiveMoviePath) {
+        throw new Error(this.errorMessage(error));
+      }
+      controller.setAppleLivePair(itemId, { pairError: '视频读取失败，请重新配对或仅用静帧。' + this.errorMessage(error) });
+      return;
     }
     if (!pairResult.paired) {
       if (this.queueSandbox !== undefined) {
         try { await this.queueSandbox.cleanupOwned([sandboxMoviePath]); } catch (cleanupError) {}
       }
       if (controller.get(itemId)?.appleLiveMoviePath) {
-        throw new Error(pairResult.errorMessage ?? '实况视频与静帧不匹配，已保留原配对');
+        throw new Error('新视频和照片未通过配对验证，已保留原配对');
       }
       const pairUpdate: AppleLivePairUpdate = {
         moviePath: undefined,
-        pairError: pairResult.errorMessage ?? '实况静态图与视频 ContentIdentifier 不匹配',
+        pairError: pairResult.code === 'live_photo_pair_mismatch' ? '照片和视频的实况标识不匹配，请选择同一组素材' :
+          '无法验证这组实况，请重新选择配对视频或仅用静帧',
         timestampUs: undefined,
         timestampSource: undefined
       };
@@ -3238,7 +3085,7 @@ struct Index {
     sourceUri: string,
     zipDisplayName: string,
     controller: QueueController
-  ): Promise<void> {
+  ): Promise<QueueItem> {
     const context = this.getUIContext().getHostContext();
     if (context === undefined) {
       throw new Error('应用上下文不可用');
@@ -3258,7 +3105,7 @@ struct Index {
       const bundleName: string = parts.directory;
       const stillPath: string = extractDir + '/' + bundleName + '/' + parts.still;
       const moviePath: string = extractDir + '/' + bundleName + '/' + parts.movie;
-      await this.enqueueLocalPhoto(controller, stillPath, parts.still, moviePath);
+      return await this.enqueueLocalPhoto(controller, stillPath, parts.still, moviePath);
     } finally {
       if (sourceFd >= 0) {
         try { await fileIo.close(sourceFd); } catch (closeError) {}
@@ -3304,13 +3151,6 @@ struct Index {
         controller.endExternal(item.id);
       }
       const refreshed: QueueItem | undefined = controller.get(item.id);
-      if (refreshed?.appleLiveMoviePath !== undefined) {
-        if (item.status === 'succeeded') {
-          controller.reconvert(item.id);
-        } else if (item.status === 'failed' && !this.queueItemNeedsReselection(item)) {
-          controller.retry(item.id);
-        }
-      }
       await controller.persist();
       this.operationStatus = refreshed?.appleLiveMoviePath !== undefined
         ? '已配对 Apple 实况视频，可开始转换'
@@ -3318,6 +3158,7 @@ struct Index {
     } catch (error) {
       this.operationStatus = '配对实况视频失败：' + this.errorMessage(error);
     } finally {
+      if (!this.panelVisible) this.toast(this.operationStatus);
       this.pageBusy = false;
       this.syncQueue();
     }
@@ -3393,9 +3234,7 @@ struct Index {
       item.sourceStyles = sourceStyles;
       item.sourcePortrait = sourcePortrait;
 
-      const photoSettings: NativeSettings = this.queuePhotoSettingsForItem(
-        item, this.settingsFromModeSnapshot(mode)
-      );
+      const output: PhotoOutput = photoOutput(item, this.settingsFromModeSnapshot(mode), item.appleLivePhotoMode);
       const moviePath: string = item.appleLiveMoviePath ?? '';
       let hasLivePair: boolean = false;
       if (moviePath.length > 0) {
@@ -3404,10 +3243,8 @@ struct Index {
         }
         hasLivePair = true;
       }
-      const effectiveLiveMode: AppleLivePhotoMode | undefined = hasLivePair
-        ? effectiveAppleLivePhotoMode(photoSettings, item.appleLivePhotoMode)
-        : undefined;
-      const effectiveSettings: NativeSettings = settingsForLiveStill(photoSettings, effectiveLiveMode);
+      const effectiveLiveMode: AppleLivePhotoMode | undefined = output.liveMode;
+      const effectiveSettings: NativeSettings = output.settings;
       mode = this.modeSnapshotForSettings(effectiveSettings);
       controller.checkCancellation(item.id);
       const plan: NativeOutputPlan = decodeOutputPlan(
@@ -3607,39 +3444,7 @@ struct Index {
   }
 
   private settingsFromModeSnapshot(snapshot: QueueModeSnapshot): NativeSettings {
-    const inferredContainer: SettingsOutputContainer = snapshot.outputContainer !== undefined
-      ? snapshot.outputContainer
-      : (snapshot.modeKey === 'jpeg' ? 'jpeg' : 'heic');
-    const rawOutputMode: SettingsOutputMode = snapshot.modeKey === 'apple' ? 'apple' : 'oppo';
-    return normalizeSettings({
-      outputMode: rawOutputMode,
-      oppoCompat: snapshot.config.oppoCompat,
-      oppoCameraTail: snapshot.config.oppoCameraTail,
-      applePhotographicStyles: snapshot.config.applePhotographicStyles === 1,
-      applePhotographicStyles3: snapshot.applePhotographicStyles3 === true,
-      applePortrait: snapshot.config.applePortrait === 1,
-      outputContainer: inferredContainer,
-      jpegQuality: snapshot.jpegQuality ?? DEFAULT_JPEG_QUALITY,
-      appleLivePhotoDefaultPolicy: this.settingsLoaded
-        ? this.committedSettings.appleLivePhotoDefaultPolicy
-        : DEFAULT_SETTINGS.appleLivePhotoDefaultPolicy
-    });
-  }
-
-  private galleryPhotoIsHeif(): boolean {
-    const mimeType: string = this.galleryMimeType.toLowerCase();
-    const extension: string = (this.galleryCurrentItem?.extension ?? '').toLowerCase();
-    return mimeType === 'image/heic' || mimeType === 'image/heif' ||
-      extension === 'heic' || extension === 'heif' || extension === '.heic' || extension === '.heif';
-  }
-
-  private galleryPhotoSupportsAppleStyles(): boolean {
-    const mimeType: string = this.galleryMimeType.toLowerCase();
-    const extension: string = (this.galleryCurrentItem?.extension ?? '').toLowerCase();
-    return mimeType === 'image/heic' || mimeType === 'image/heif' ||
-      mimeType === 'image/jpeg' || mimeType === 'image/jpg' || mimeType === 'image/png' ||
-      extension === '.heic' || extension === '.heif' || extension === '.jpg' ||
-      extension === '.jpeg' || extension === '.png';
+    return settingsFromSnapshot(snapshot, this.committedSettings);
   }
 
   private async inspectGallerySystemHdr(tile: GalleryPhotoTile, selectionSerial: number): Promise<void> {
@@ -3668,16 +3473,6 @@ struct Index {
       this.gallerySystemImageIsHdr = isHdr;
       if (isHdr) this.scheduleGallerySdrPrepare(tile.item.id);
     }
-  }
-
-  private gallerySupportsNativeConversion(): boolean {
-    if (this.galleryPlan !== undefined) {
-      return this.galleryPlan.convertible === true;
-    }
-    const classification: NativeClassificationResult | undefined = this.galleryClassification;
-    const details: NativePhotoDetails | undefined = this.galleryDetails;
-    const hdrKind: string = (classification?.hdrKind ?? details?.hdrKind ?? '').toLowerCase();
-    return hdrKind === 'lhdr' || hdrKind === 'uhdr' || hdrKind === 'apple';
   }
 
   /**
@@ -3793,7 +3588,7 @@ struct Index {
    */
   private activateGallerySdrCompareAfterDraw(itemId: string): void {
     const uiContext: UIContext = this.getUIContext();
-    uiContext.postFrameCallback(new GalleryAfterFrames(uiContext, 2, (): void => {
+    uiContext.postFrameCallback(new AfterFrames(uiContext, 2, (): void => {
       if (this.wantsGallerySdrCompare() && this.gallerySdrPixelMapItemId === itemId &&
         this.galleryCurrentItem?.id === itemId) {
         this.gallerySdrCompareActive = true;
@@ -3844,46 +3639,19 @@ struct Index {
     }
   }
 
-  private gallerySupportedOutputTargets(): Array<SettingsOutputTarget> {
-    if (this.galleryDetails?.huaweiPortraitReady === true) {
-      return ['appleHeic'];
-    }
-    return ['oppoHeic', 'appleHeic', 'hdrJpeg'];
-  }
-
-  private gallerySupportedOutputModes(): Array<SettingsOutputMode> {
-    if (this.galleryDetails?.huaweiPortraitReady === true) return ['apple'];
-    return ['oppo', 'apple'];
-  }
-
-  private gallerySupportsApplePhotoData(): boolean {
-    return this.galleryPhotoSupportsAppleStyles();
-  }
-
-  private gallerySupportsPortraitData(): boolean {
-    if (this.galleryDetails?.huaweiPortraitReady === true) return true;
-    const hdrKind: string = (this.galleryClassification?.hdrKind ?? this.galleryDetails?.hdrKind ?? '').toLowerCase();
-    return this.galleryPhotoIsHeif() && (this.galleryClassification?.modeKey === 'portrait' || hdrKind === 'apple');
+  private galleryPlanInput(): PhotoPlanInput {
+    return {
+      id: this.galleryCurrentItem?.id ?? '',
+      inputPath: this.gallerySandboxPath,
+      displayName: this.galleryCurrentItem?.displayName ?? '',
+      details: this.galleryDetails,
+      classification: this.galleryClassification,
+      sourcePortrait: this.galleryDetails?.applePortrait === true
+    };
   }
 
   private galleryEffectiveSettings(): NativeSettings {
-    let settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    if (this.galleryDetails?.huaweiPortraitReady === true) {
-      settings = normalizeSettings(applyOutputTarget(settings, 'appleHeic'));
-      settings.applePortrait = true;
-      return settings;
-    }
-    if (settings.outputContainer === 'jpeg') {
-      return normalizeSettings(applyOutputTarget(settings, 'hdrJpeg'));
-    }
-    if (!this.gallerySupportsApplePhotoData()) {
-      settings.applePhotographicStyles = false;
-      settings.applePhotographicStyles3 = false;
-      settings.applePortrait = false;
-    } else if (!this.gallerySupportsPortraitData()) {
-      settings.applePortrait = false;
-    }
-    return normalizeSettings(settings);
+    return photoSettings(this.galleryPlanInput(), this.galleryPhotoSettingsView);
   }
 
   private async refreshGalleryPlan(): Promise<void> {
@@ -3937,127 +3705,6 @@ struct Index {
   private galleryPhotoSettingsSummary(): string {
     try {
       return modeLabel(this.galleryEffectiveSettings());
-    } catch (error) {
-      return '设置无效';
-    }
-  }
-
-  private updateGalleryPhotoSettings(values: NativeSettings): void {
-    if (this.galleryPhotoSettingsId.length === 0) return;
-    try {
-      const normalized: NativeSettings = normalizeSettings(values);
-      const snapshot: NativeSettings = cloneSettings(normalized);
-      this.galleryPhotoSettings.set(this.galleryPhotoSettingsId, snapshot);
-      this.galleryPhotoSettingsView = cloneSettings(snapshot);
-      this.galleryStatus = '转换设置仅保存到当前照片';
-      void this.refreshGalleryPlan();
-    } catch (error) {
-      this.galleryStatus = '照片设置无效：' + this.errorMessage(error);
-    }
-  }
-
-  private setGalleryPhotoOutputTarget(target: SettingsOutputTarget): void {
-    if (!this.gallerySupportedOutputTargets().includes(target)) return;
-    this.updateGalleryPhotoSettings(applyOutputTarget(this.galleryPhotoSettingsView, target));
-  }
-
-  private setGalleryPhotoOutputMode(mode: SettingsOutputMode): void {
-    this.setGalleryPhotoOutputTarget(mode === 'apple' ? 'appleHeic' : 'oppoHeic');
-  }
-
-  private setGalleryPhotoJpegQuality(quality: number): void {
-    const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    settings.jpegQuality = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(quality)));
-    this.updateGalleryPhotoSettings(settings);
-  }
-
-  private setGalleryPhotoCompat(value: number): void {
-    const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    settings.outputContainer = 'heic';
-    settings.outputMode = 'oppo';
-    settings.oppoCompat = value;
-    settings.applePhotographicStyles = false;
-    settings.applePhotographicStyles3 = false;
-    settings.applePortrait = false;
-    this.updateGalleryPhotoSettings(settings);
-  }
-
-  private setGalleryPhotoCameraTail(value: number): void {
-    const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    settings.outputContainer = 'heic';
-    settings.outputMode = 'oppo';
-    settings.oppoCameraTail = value;
-    settings.applePhotographicStyles = false;
-    settings.applePhotographicStyles3 = false;
-    settings.applePortrait = false;
-    this.updateGalleryPhotoSettings(settings);
-  }
-
-  private setGalleryPhotoStyles(enabled: boolean): void {
-    if (!this.gallerySupportsApplePhotoData()) return;
-    const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    settings.applePhotographicStyles = enabled || settings.applePhotographicStyles3;
-    if (enabled) {
-      settings.outputContainer = 'heic';
-      settings.outputMode = 'apple';
-      settings.oppoCompat = 0;
-      settings.oppoCameraTail = 0;
-    }
-    this.updateGalleryPhotoSettings(settings);
-  }
-
-  private setGalleryPhotoStyles3(enabled: boolean): void {
-    if (!this.gallerySupportsApplePhotoData()) return;
-    const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    settings.applePhotographicStyles3 = enabled;
-    if (enabled) {
-      settings.outputContainer = 'heic';
-      settings.applePhotographicStyles = true;
-      settings.outputMode = 'apple';
-      settings.oppoCompat = 0;
-      settings.oppoCameraTail = 0;
-    }
-    this.updateGalleryPhotoSettings(settings);
-  }
-
-  private setGalleryPhotoPortrait(enabled: boolean): void {
-    if (!this.gallerySupportsPortraitData()) return;
-    const settings: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-    settings.applePortrait = enabled;
-    if (enabled) {
-      settings.outputContainer = 'heic';
-      settings.outputMode = 'apple';
-      settings.oppoCompat = 0;
-      settings.oppoCameraTail = 0;
-    }
-    this.updateGalleryPhotoSettings(settings);
-  }
-
-  private savedSettingsSummary(): string {
-    try {
-      return modeLabel(this.committedSettingsView);
-    } catch (error) {
-      return '设置无效';
-    }
-  }
-
-  private compatIndex(value: number): number {
-    const index: number = OPPO_COMPAT_OPTIONS.findIndex(
-      (option: SettingsOption): boolean => option.value === value
-    );
-    return index < 0 ? 0 : index;
-  }
-
-  private cameraTailIndex(value: number): number {
-    const index: number = OPPO_CAMERA_TAIL_OPTIONS.findIndex(
-      (option: SettingsOption): boolean => option.value === value
-    );
-    return index < 0 ? 0 : index;
-  }
-
-  private draftSettingsLabel(): string {
-    try {
-      return modeLabel(normalizeSettings(this.draftSettings()));
     } catch (error) {
       return '设置无效';
     }
@@ -4291,12 +3938,13 @@ struct Index {
 
   @Available({ minApiVersion: '26.0.0' })
   private async enqueueAllGalleryPhotos(): Promise<void> {
-    if (!this.canImportQueueMiniBarAction() || !this.galleryLibraryReady || this.galleryPhotos.length === 0) {
+    if (!this.canEditQueue() || !this.galleryLibraryReady || this.galleryPhotos.length === 0) {
       this.galleryStatus = this.galleryPhotos.length === 0
         ? '本地图库没有可加入队列的照片'
         : '队列或本地图库尚未就绪，请稍后重试';
-      this.mainTabIndex = 1;
-      this.setImportMiniBarExpanded(false);
+      this.queueFilter = 'all';
+      this.photoOpen = false;
+      this.mainTab = MainTab.Convert;
       return;
     }
 
@@ -4305,7 +3953,6 @@ struct Index {
     let added: number = 0;
     let skipped: number = 0;
     let failed: number = 0;
-    this.setImportMiniBarExpanded(false);
     this.galleryQueuePreparing = true;
     this.pageBusy = true;
     this.galleryStatus = '正在检查本地图库并加入可转换照片…';
@@ -4339,20 +3986,14 @@ struct Index {
           }
 
           const savedSettings: NativeSettings | undefined = this.galleryPhotoSettings.get(tile.item.id);
-          let settings: NativeSettings = normalizeSettings(cloneSettings(
-            savedSettings ?? this.committedSettings
-          ));
-          if (inspection.details.huaweiPortraitReady === true) {
-            settings = normalizeSettings(applyOutputTarget(settings, 'appleHeic'));
-            settings.applePortrait = true;
-          } else if (settings.outputContainer !== 'jpeg') {
-            const extension: string = tile.item.extension.toLowerCase();
-            const isHeif: boolean = extension === '.heic' || extension === '.heif';
-            const hdrKind: string = (inspection.classification.hdrKind ?? inspection.details.hdrKind ?? '').toLowerCase();
-            if (!isHeif || (inspection.classification.modeKey !== 'portrait' && hdrKind !== 'apple')) {
-              settings.applePortrait = false;
-            }
-          }
+          const settings: NativeSettings = photoSettings({
+            id: tile.item.id,
+            displayName: tile.item.displayName,
+            inputPath: tile.path,
+            details: inspection.details,
+            classification: inspection.classification,
+            sourcePortrait: inspection.details.applePortrait === true
+          }, savedSettings ?? this.committedSettings);
           const plan: NativeOutputPlan = decodeOutputPlan(
             await xdremuxNative.planOutput(tile.path, settingsToPipelineConfigJson(settings))
           );
@@ -4369,7 +4010,7 @@ struct Index {
             sourceUri: tile.path,
             sourceStyles: stylesLevel,
             sourcePortrait: inspection.details.applePortrait === true,
-            modeOverride: this.modeSnapshotForSettings(settings)
+            modeOverride: savedSettings === undefined ? undefined : this.modeSnapshotForSettings(settings)
           });
           queue.beginExternal(item.id);
           locked = true;
@@ -4402,13 +4043,17 @@ struct Index {
     } finally {
       this.galleryQueuePreparing = false;
       this.pageBusy = false;
-      this.mainTabIndex = 1;
+      this.queueFilter = 'all';
+      this.photoOpen = false;
+      this.mainTab = MainTab.Convert;
       this.syncQueue();
     }
 
     this.operationStatus = '本地图库加入队列：新增 ' + String(added) + ' 张，已存在或当前设置不可转换 ' +
       String(skipped) + ' 张' + (failed > 0 ? '，失败 ' + String(failed) + ' 张' : '');
     this.galleryStatus = this.operationStatus;
+    if (failed > 0 || skipped > 0) this.importReport = this.operationStatus;
+    else this.toast(this.operationStatus);
   }
 
   private async inspectGallerySelection(
@@ -4461,20 +4106,12 @@ struct Index {
     const cachedDimensions: Array<number> | undefined = this.galleryDecodedDimensionsCache.get(tile.item.id);
     this.galleryDisplayImageWidth = cachedDimensions?.[0] ?? 0;
     this.galleryDisplayImageHeight = cachedDimensions?.[1] ?? 0;
-    this.galleryPanelMode = 'info';
     const existingQueueItem: QueueItem | undefined = this.queueItems.find(
-      (item: QueueItem): boolean => item.sourceUri === tile.path
+      (item: QueueItem): boolean => item.sourceUri === tile.path && !hasLivePair(item) && !item.appleLivePairError
     );
     this.galleryQueueItemId = existingQueueItem?.id ?? '';
-    this.galleryPhotoSettingsId = tile.item.id;
-    const savedPhotoSettings: NativeSettings | undefined = this.galleryPhotoSettings.get(tile.item.id);
-    const initialPhotoSettings: NativeSettings = savedPhotoSettings !== undefined
-      ? cloneSettings(savedPhotoSettings)
-      : existingQueueItem?.modeOverride !== undefined
-        ? this.settingsFromModeSnapshot(existingQueueItem.modeOverride)
-        : cloneSettings(this.settingsLoaded ? this.committedSettings : DEFAULT_SETTINGS);
-    this.galleryPhotoSettings.set(tile.item.id, cloneSettings(initialPhotoSettings));
-    this.galleryPhotoSettingsView = cloneSettings(initialPhotoSettings);
+    const stored: NativeSettings | undefined = this.galleryPhotoSettings.get(tile.item.id);
+    this.galleryPhotoSettingsView = cloneSettings(stored ?? this.committedSettingsView);
     this.galleryImporting = cachedInspection === undefined;
     this.galleryDetails = cachedInspection?.details;
     this.galleryClassification = cachedInspection?.classification;
@@ -5352,7 +4989,7 @@ struct Index {
   private galleryDetailForegroundColor(): string {
     // The chrome-free photo view has a black backing strip under the status
     // indicators; keep those indicators readable until the title chrome returns.
-    if (this.galleryDetailVisible && !this.galleryChromeVisible) return '#FFFFFFFF';
+    if (this.viewerOpen || (this.galleryDetailVisible && !this.galleryChromeVisible)) return '#FFFFFFFF';
     return this.isSystemDarkMode() ? '#FFFFFFFF' : '#FF000000';
   }
 
@@ -5384,13 +5021,14 @@ struct Index {
     return this.isSystemDarkMode() ? '#D9F9FAFC' : '#CC30343A';
   }
 
-  private async updateGalleryPhotoTitlePosition(): Promise<void> {
+  private async observeWindowInsets(): Promise<void> {
     const context = this.getUIContext().getHostContext();
     if (context === undefined) return;
     try {
       const mainWindow: window.Window = await window.getLastWindow(context);
-      const avoidArea: window.AvoidArea = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-      this.galleryPhotoTitleTopPosition = this.getUIContext().px2vp(avoidArea.topRect.height) + 5;
+      this.workspaceWindow = mainWindow;
+      this.updateInsets();
+      mainWindow.on('avoidAreaChange', this.updateInsets);
     } catch (error) {
       // Keep the phone-sized fallback if the system inset is unavailable.
     }
@@ -5452,7 +5090,8 @@ struct Index {
       this.galleryStatus = '队列仍有未完成的保存或文件操作，请完成后再转换';
       return;
     }
-    const mode: QueueModeSnapshot = this.galleryPhotoModeSnapshot();
+    const mode: QueueModeSnapshot | undefined = this.galleryPhotoSettings.has(this.galleryCurrentItem?.id ?? '')
+      ? this.galleryPhotoModeSnapshot() : undefined;
     const existing: QueueItem | undefined = this.galleryQueueItemId.length > 0
       ? queue.get(this.galleryQueueItemId)
       : undefined;
@@ -5462,20 +5101,19 @@ struct Index {
         return;
       }
       try {
-        queue.setModeOverride(existing.id, mode);
-        if (existing.status === 'succeeded') {
-          queue.reconvert(existing.id);
-        } else if (existing.status === 'failed') {
-          queue.retry(existing.id);
+        if (runImmediately || existing.status === 'pending') {
+          queue.setModeOverride(existing.id, mode);
+          if (existing.status === 'succeeded') queue.reconvert(existing.id);
+          else if (existing.status === 'failed') queue.retry(existing.id);
+          await queue.persist();
         }
-        await queue.persist();
         this.galleryStatus = runImmediately
           ? '已更新这张照片的设置，准备单张转换…'
           : '已更新队列中这张照片的设置';
         if (runImmediately) {
           await this.startGalleryQueueItemSingle(existing.id, queue);
         } else {
-          this.showGalleryQueueAddedToast();
+          this.openGalleryQueuePhoto(existing.id);
         }
       } catch (error) {
         this.galleryStatus = '更新队列项目失败：' + this.errorMessage(error);
@@ -5515,6 +5153,9 @@ struct Index {
         throw new Error('持久化队列副本与已检查的图库照片大小不一致');
       }
       queue.setPrepared(item.id, preparedInput.inputPath, preparedInput.details, preparedInput.classification);
+      const styles: number = this.galleryInspectionCache.get(this.galleryCurrentItem?.id ?? '')?.sourceStyles ??
+        await this.detectInputStylesLevel(preparedInput.inputPath, preparedInput.details);
+      queue.updateSourceTraits(item.id, styles, preparedInput.details.applePortrait === true);
       await queue.persist();
       prepared = true;
       this.galleryStatus = '照片已复制到持久化队列；原图保持不变';
@@ -5550,23 +5191,20 @@ struct Index {
     }
     this.galleryStatus = '照片已加入转换队列；此设置只应用于这张照片';
     this.operationStatus = '照片已加入队列；可继续浏览，或在队列页开始处理';
-    this.showGalleryQueueAddedToast();
+    this.openGalleryQueuePhoto(item.id);
   }
 
-  private showGalleryQueueAddedToast(): void {
-    this.showGallerySuccessToast('已加入队列');
+  private openGalleryQueuePhoto(id: string): void {
+    this.queueFilter = 'all';
+    this.closeGalleryDetail();
+    this.mainTab = MainTab.Convert;
+    this.openPhoto(id);
+    this.revealSelection();
   }
 
   private showGallerySuccessToast(message: string): void {
     try {
-      if (this.shouldUseImmersiveMainChrome()) {
-        this.showImmersiveGallerySuccessToast(message);
-      } else {
-        this.getUIContext().getPromptAction().showToast({
-          message: message,
-          duration: 2000
-        });
-      }
+      this.showImmersiveGallerySuccessToast(message);
     } catch (error) {
       // Queue persistence already succeeded; a toast failure must not change that result.
     }
@@ -5719,9 +5357,8 @@ struct Index {
       this.galleryStatus = '队列正在运行，请等待当前项目完成后再单独转换';
       return;
     }
-    this.selectQueueItem(itemId);
-    this.closeGalleryDetail();
-    this.mainTabIndex = 1;
+    this.openGalleryQueuePhoto(itemId);
+    this.runIds = [itemId];
     this.operationStatus = '正在转换所选照片；队列中的其他项目保持待处理';
     try {
       await queue.startSingle(itemId);
@@ -5732,6 +5369,7 @@ struct Index {
     } catch (error) {
       this.operationStatus = '单张转换失败：' + this.errorMessage(error);
     } finally {
+      this.runIds = [];
       this.syncQueue();
     }
   }
@@ -5846,7 +5484,7 @@ struct Index {
       // Keep the model static and scroll the mode only within the space left
       // between the back control and the delete/share actions.
       .padding({ left: 68, right: 128 })
-      .position({ x: 0, y: this.galleryPhotoTitleTopPosition })
+      .position({ x: 0, y: this.topInset + 5 })
       .hitTestBehavior(HitTestMode.None)
       .zIndex(25);
     }
@@ -6028,14 +5666,6 @@ struct Index {
     }
   }
 
-  /**
-   * Always true since the app requires API 26 (compatibleSdkVersion 26.0.0).
-   * The non-immersive branches behind it are now unreachable and can go.
-   */
-  private shouldUseImmersiveMainChrome(): boolean {
-    return true;
-  }
-
   @Available({ minApiVersion: '26.0.0' })
   private updateHdsImmersiveMaterialSupport(): void {
     const supportedTypes: Array<hdsMaterial.MaterialType> = hdsMaterial.getSystemMaterialTypes();
@@ -6077,32 +5707,11 @@ struct Index {
   @Builder
   private ownGalleryPage() {
     Column() {
-      if (!this.shouldUseImmersiveMainChrome()) {
-        Row() {
-          Column() {
-            Text('图库')
-              .fontSize(30)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('sys.color.font_primary'));
-            Text(String(this.galleryMediaCount) + ' 张 · 仅保存在本机')
-              .fontSize(13)
-              .fontColor($r('sys.color.font_secondary'))
-              .margin({ top: 3 });
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1);
-        }
+      Text(String(this.galleryMediaCount) + ' 张 · XDRemux 保存在本机的副本')
+        .fontSize(13)
+        .fontColor($r('sys.color.font_secondary'))
         .width('100%')
-        .padding({ left: 18, right: 18, top: 14, bottom: 12 });
-      }
-
-      if (this.galleryPhotos.length === 0 && this.shouldUseImmersiveMainChrome()) {
-        Text(String(this.galleryMediaCount) + ' 张 · 仅保存在本机')
-          .fontSize(13)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .padding({ left: 20, right: 20, top: 98, bottom: 12 });
-      }
+        .padding({ left: 20, right: 16, top: 10, bottom: 12 });
 
       if (this.galleryLoading && this.galleryPhotos.length === 0) {
         Column() {
@@ -6125,7 +5734,7 @@ struct Index {
             .textAlign(TextAlign.Center);
           Text(this.galleryLoadError.length > 0
             ? this.galleryLoadError
-            : '点底部“＋”从系统图库添加照片。导入后原图保存在应用沙箱，可随时查看信息和转换。')
+            : '从系统图库导入照片，可随时查看原片、另存或加入转换。')
             .fontSize(14)
             .fontColor(this.galleryLoadError.length > 0
               ? $r('sys.color.ohos_id_color_alert')
@@ -6149,22 +5758,7 @@ struct Index {
         .alignItems(HorizontalAlign.Center)
         .padding({ left: 32, right: 32, bottom: 40 });
       } else {
-        // The Grid is the scroller itself: inside a Scroll it took its full
-        // content height, so LazyForEach built every tile and decoded every
-        // original at once. The count line is a full-row irregular item.
-        Grid(this.galleryScrollController, {
-          regularSize: [1, 1],
-          irregularIndexes: this.shouldUseImmersiveMainChrome() ? [0] : []
-        }) {
-          if (this.shouldUseImmersiveMainChrome()) {
-            GridItem() {
-              Text(String(this.galleryMediaCount) + ' 张 · 仅保存在本机')
-                .fontSize(13)
-                .fontColor($r('sys.color.font_secondary'))
-                .width('100%')
-                .padding({ left: 16, right: 16, top: 98, bottom: 8 });
-            }
-          }
+        Grid(this.galleryScrollController) {
             LazyForEach(this.gallerySwiperDataSource, (tile: GalleryPhotoTile) => {
               GridItem() {
                 Stack() {
@@ -6212,6 +5806,11 @@ struct Index {
                         });
                     }
                   }
+                  if (tile.item.stillOnly) {
+                    Text('静帧').fontSize(11).fontColor(Color.White)
+                      .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                      .backgroundColor('#99000000').borderRadius(10).position({ left: 6, bottom: 6 });
+                  }
                 }
                 .width('100%')
                 .aspectRatio(1)
@@ -6235,21 +5834,17 @@ struct Index {
               .zIndex(tile.item.id === this.galleryCurrentItem?.id && this.galleryHeroTransitionActive ? 30 : 0)
             }, (tile: GalleryPhotoTile) => tile.item.id);
         }
-        .columnsTemplate('1fr 1fr 1fr')
+        .columnsTemplate(this.splitLayout() ? '1fr 1fr 1fr 1fr 1fr' : '1fr 1fr 1fr')
         .columnsGap(4)
         .rowsGap(4)
         // Rows built ahead of the viewport (above and below). Thumbnail
         // tiles are cheap, so build enough that a normal fling lands on
         // tiles that are already decoded.
         .cachedCount(4)
-        .padding({ left: 4, right: 4, bottom: 96 })
+        .padding({ left: 12, right: 12, bottom: 6 })
         .layoutWeight(1)
         .width('100%')
-        .clipContent(ContentClipMode.BOUNDARY)
-        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
-        .onScrollStart((): void => {
-          this.expandGalleryImportMiniBarOnScroll();
-        });
+        .clipContent(ContentClipMode.BOUNDARY);
 
         if (this.galleryLoadError.length > 0) {
           Text(this.galleryLoadError)
@@ -6259,17 +5854,22 @@ struct Index {
             .padding({ left: 18, right: 18, top: 5, bottom: 5 });
         }
       }
+      Row({ space: 10 }) {
+        if (this.galleryPhotos.length > 0) {
+          Button('全部加入转换').layoutWeight(1).height(48)
+            .backgroundColor($r('sys.color.background_primary'))
+            .fontColor($r('sys.color.font_emphasize'))
+            .enabled(this.canEditQueue() && !this.galleryImporting && !this.galleryQueuePreparing)
+            .onClick((): void => { void this.enqueueAllGalleryPhotos(); });
+        }
+        Button(this.galleryImporting ? '正在导入…' : '从系统图库导入').layoutWeight(1).height(48)
+          .enabled(!this.galleryImporting && !this.galleryLoading && this.galleryLibraryReady && !this.galleryQueuePreparing)
+          .onClick((): void => { void this.importGalleryPhotos(); });
+      }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 12 });
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ColorMetrics.rgba(0, 0, 0, this.galleryHeroBackdropOpacity).color)
-    .onAreaChange((_oldArea: Area, newArea: Area): void => {
-      this.galleryViewportWidth = Number(newArea.width);
-      this.galleryViewportHeight = Number(newArea.height);
-      if (this.galleryHeroPreloadPending) {
-        this.tryStartGalleryHeroTransition(this.galleryHeroPreloadItemId);
-      }
-    });
+    .backgroundColor(ColorMetrics.rgba(0, 0, 0, this.galleryHeroBackdropOpacity).color);
   }
 
   @Builder
@@ -6288,8 +5888,8 @@ struct Index {
         .fontColor([this.canConvertGalleryPhotoDirectly()
           ? $r('sys.color.font_primary')
           : $r('sys.color.font_secondary')]);
-      Text('转换单张')
-        .fontSize(10)
+      Text(this.gallerySingleConvertNeedsQueue() ? '加入并转换' : '另存到应用图库')
+        .minFontSize(8).maxFontSize(10).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor(this.canConvertGalleryPhotoDirectly()
           ? $r('sys.color.font_primary')
           : $r('sys.color.font_secondary'));
@@ -6325,7 +5925,7 @@ struct Index {
               .fontSize(22)
               .fontColor([$r('sys.color.ohos_id_color_primary_contrary')])
               .hitTestBehavior(HitTestMode.None);
-            Text('加入队列')
+            Text(this.galleryQueueItemId ? '查看转换' : '加入转换')
               .fontSize(8)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('sys.color.ohos_id_color_primary_contrary'))
@@ -6348,8 +5948,12 @@ struct Index {
           lightEffect: { color: this.systemAccentColorWithAlpha(0.58) }
         }))
         .hitTestBehavior(HitTestMode.Default)
-        .accessibilityText('加入转换队列')
+        .accessibilityText(this.galleryQueueItemId ? '查看转换详情' : '加入转换')
         .onClick((): void => {
+          if (this.galleryQueueItemId && this.queueController?.get(this.galleryQueueItemId)) {
+            this.openGalleryQueuePhoto(this.galleryQueueItemId);
+            return;
+          }
           if (!this.galleryCanConvertInSelectedMode()) {
             const message: string = this.galleryConversionUnavailableMessage();
             this.galleryStatus = message;
@@ -6397,15 +6001,13 @@ struct Index {
   }
 
   private openGalleryPhotoSettings(): void {
-    this.galleryPanelMode = 'settings';
-    const requestedHeight: number = this.clampGalleryPanelHeight(Math.max(
-      this.galleryPanelHeight,
-      this.galleryViewportHeight * 0.68
-    ));
-    const targetHeight: number = this.galleryPanelSnapTarget(requestedHeight);
-    this.getUIContext().animateTo({ duration: 260, curve: Curve.Friction }, () => {
-      this.galleryPanelHeight = targetHeight;
-    });
+    if (!this.galleryCurrentItem || this.galleryImporting) return;
+    const input: PhotoPlanInput = this.galleryPlanInput();
+    const saved: NativeSettings | undefined = this.galleryPhotoSettings.get(input.id);
+    if (saved) input.modeOverride = this.modeSnapshotForSettings(saved);
+    this.editorItem = input;
+    this.editLiveFirst = false;
+    this.openPanel('galleryOptions');
   }
 
   private galleryThumbnailStripVisible(): boolean {
@@ -6699,9 +6301,6 @@ struct Index {
       );
       Scroll() {
       Column() {
-        if (this.galleryPanelMode === 'settings') {
-          this.galleryPhotoConversionSettingsPanel();
-        } else {
         Row() {
           Column() {
             Text(this.galleryFormatLabel())
@@ -6768,6 +6367,10 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.galleryInfoPanelPrimaryTextColor())
           .width('100%');
+        if (this.galleryCurrentItem?.stillOnly) {
+          Text('应用图库仅保留这组实况的静帧').fontSize(13).fontColor(this.galleryInfoPanelSecondaryTextColor())
+            .width('100%').margin({ top: 6 });
+        }
         Text('此照片设置：' + (this.settingsLoaded ? this.galleryPhotoSettingsSummary() : '设置加载中…'))
           .fontSize(14)
           .fontColor(this.galleryInfoPanelPrimaryTextColor())
@@ -6885,7 +6488,6 @@ struct Index {
             .alignItems(HorizontalAlign.Start)
           }, (block: VendorPrivateBlock) => block.brand);
         }
-        }
       }
       .alignItems(HorizontalAlign.Start)
       .width('100%')
@@ -6939,273 +6541,6 @@ struct Index {
   .height(this.galleryPanelHeight)
     .position({ x: 16, y: this.galleryPanelTop() })
     .zIndex(8);
-  }
-
-  @Builder
-  private galleryPhotoConversionSettingsPanel() {
-    Column() {
-      Row() {
-        Button('‹ 返回照片信息')
-          .fontSize(13)
-          .height(38)
-          .onClick((): void => {
-            this.galleryPanelMode = 'info';
-          });
-        Blank();
-        Text('仅此照片')
-          .fontSize(12)
-          .fontColor($r('sys.color.ohos_id_color_activated'))
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-          .backgroundColor($r('sys.color.background_tertiary'))
-          .borderRadius(16);
-      }
-      .width('100%');
-
-      Text('转换设置')
-        .fontSize(25)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.galleryInfoPanelPrimaryTextColor())
-        .width('100%')
-        .margin({ top: 8 });
-      Text(this.galleryCurrentItem?.displayName ?? '本地照片')
-        .fontSize(13)
-        .fontColor(this.galleryInfoPanelSecondaryTextColor())
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-        .margin({ top: 4 });
-      Text('设置只随这张照片的转换任务保存，不会改动全局设置。')
-        .fontSize(12)
-        .fontColor(this.galleryInfoPanelSecondaryTextColor())
-        .width('100%')
-        .margin({ top: 5, bottom: 12 });
-
-      Divider().color($r('sys.color.ohos_id_color_list_separator')).margin({ bottom: 12 });
-      Text('此照片可用的输出格式')
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.galleryInfoPanelPrimaryTextColor())
-        .width('100%');
-
-      if (this.gallerySupportedOutputTargets().length === 0) {
-        Text('此格式暂不支持转换。Apple 摄影风格目前支持 HEIC/HEIF、JPEG 和 PNG。')
-          .fontSize(14)
-          .fontColor(this.galleryInfoPanelSecondaryTextColor())
-          .lineHeight(21)
-          .width('100%')
-          .margin({ top: 8 });
-      } else {
-        if (this.gallerySupportedOutputTargets().includes('oppoHeic')) {
-          Row() {
-            Radio({ value: 'oppoHeic', group: 'xdremux-gallery-output-mode' })
-              .checked(outputTargetOf(this.galleryPhotoSettingsView) === 'oppoHeic')
-              .onChange((checked: boolean): void => {
-                if (checked) this.setGalleryPhotoOutputTarget('oppoHeic');
-              });
-            Text('OPPO 兼容 HEIC')
-              .fontSize(14)
-              .fontColor(this.galleryInfoPanelPrimaryTextColor())
-              .margin({ left: 9 });
-          }
-          .width('100%')
-          .height(44)
-          .onClick((): void => {
-            this.setGalleryPhotoOutputTarget('oppoHeic');
-          });
-        }
-        if (this.gallerySupportedOutputTargets().includes('appleHeic')) {
-          Row() {
-            Radio({ value: 'appleHeic', group: 'xdremux-gallery-output-mode' })
-              .checked(outputTargetOf(this.galleryPhotoSettingsView) === 'appleHeic')
-              .onChange((checked: boolean): void => {
-                if (checked) this.setGalleryPhotoOutputTarget('appleHeic');
-              });
-            Text('Apple 标准 HEIC')
-              .fontSize(14)
-              .fontColor(this.galleryInfoPanelPrimaryTextColor())
-              .margin({ left: 9 });
-          }
-          .width('100%')
-          .height(44)
-          .onClick((): void => {
-            this.setGalleryPhotoOutputTarget('appleHeic');
-          });
-        }
-        if (this.gallerySupportedOutputTargets().includes('hdrJpeg')) {
-          Row() {
-            Radio({ value: 'hdrJpeg', group: 'xdremux-gallery-output-mode' })
-              .checked(outputTargetOf(this.galleryPhotoSettingsView) === 'hdrJpeg')
-              .onChange((checked: boolean): void => {
-                if (checked) this.setGalleryPhotoOutputTarget('hdrJpeg');
-              });
-            Text('ISO HDR JPEG')
-              .fontSize(14)
-              .fontColor(this.galleryInfoPanelPrimaryTextColor())
-              .margin({ left: 9 });
-          }
-          .width('100%')
-          .height(44)
-          .onClick((): void => {
-            this.setGalleryPhotoOutputTarget('hdrJpeg');
-          });
-        }
-
-        if (outputTargetOf(this.galleryPhotoSettingsView) === 'hdrJpeg') {
-          Text('双层 ISO HDR Gain Map JPEG（静态导出，不支持 Apple 摄影风格/人像）')
-            .fontSize(12)
-            .fontColor(this.galleryInfoPanelSecondaryTextColor())
-            .lineHeight(18)
-            .width('100%')
-            .margin({ top: 6 });
-          Row() {
-            Text('JPEG 主图质量')
-              .fontSize(14)
-              .fontColor(this.galleryInfoPanelPrimaryTextColor())
-              .layoutWeight(1);
-            Text(String(this.galleryPhotoSettingsView.jpegQuality) + '%')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.galleryInfoPanelPrimaryTextColor());
-          }
-          .width('100%')
-          .margin({ top: 8 });
-          Slider({
-            value: this.galleryPhotoSettingsView.jpegQuality,
-            min: MIN_JPEG_QUALITY,
-            max: MAX_JPEG_QUALITY,
-            step: 1,
-            style: SliderStyle.OutSet
-          })
-            .blockColor($r('sys.color.ohos_id_color_activated'))
-            .trackThickness(4)
-            .width('100%')
-            .onChange((value: number, mode: SliderChangeMode): void => {
-              const q: number = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(value)));
-              if (mode === SliderChangeMode.Moving) {
-                const updated: NativeSettings = cloneSettings(this.galleryPhotoSettingsView);
-                updated.jpegQuality = q;
-                this.galleryPhotoSettingsView = updated;
-              } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                this.setGalleryPhotoJpegQuality(q);
-              }
-            });
-        } else if (outputTargetOf(this.galleryPhotoSettingsView) === 'oppoHeic' &&
-          this.gallerySupportedOutputTargets().includes('oppoHeic')) {
-          Text('OPPO 兼容模式')
-            .fontSize(14)
-            .fontColor(this.galleryInfoPanelPrimaryTextColor())
-            .width('100%')
-            .margin({ top: 8 });
-          Select(OPPO_COMPAT_OPTIONS.map((option: SettingsOption): SelectOption => {
-            return { value: option.label };
-          }))
-            .selected(this.compatIndex(this.galleryPhotoSettingsView.oppoCompat))
-            .value(compatLabel(this.galleryPhotoSettingsView.oppoCompat))
-            .fontColor(this.galleryInfoPanelPrimaryTextColor())
-            .optionFont({ size: 14, weight: FontWeight.Regular })
-            .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-            .width('100%')
-            .margin({ top: 5 })
-            .onSelect((index: number, text?: string): void => {
-              if (index >= 0 && index < OPPO_COMPAT_OPTIONS.length) {
-                this.setGalleryPhotoCompat(OPPO_COMPAT_OPTIONS[index].value);
-              }
-            });
-          Text('保留相机附加信息')
-            .fontSize(14)
-            .fontColor(this.galleryInfoPanelPrimaryTextColor())
-            .width('100%')
-            .margin({ top: 10 });
-          Select(OPPO_CAMERA_TAIL_OPTIONS.map((option: SettingsOption): SelectOption => {
-            return { value: option.label };
-          }))
-            .selected(this.cameraTailIndex(this.galleryPhotoSettingsView.oppoCameraTail))
-            .value(cameraTailLabel(this.galleryPhotoSettingsView.oppoCameraTail))
-            .fontColor(this.galleryInfoPanelPrimaryTextColor())
-            .optionFont({ size: 14, weight: FontWeight.Regular })
-            .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-            .width('100%')
-            .margin({ top: 5 })
-            .onSelect((index: number, text?: string): void => {
-              if (index >= 0 && index < OPPO_CAMERA_TAIL_OPTIONS.length) {
-                this.setGalleryPhotoCameraTail(OPPO_CAMERA_TAIL_OPTIONS[index].value);
-              }
-            });
-        } else {
-          Text(this.galleryDetails?.huaweiPortraitReady === true
-            ? '华为人像 → Apple 人像；可在同一张照片上附加摄影风格。'
-            : this.galleryDetails?.huaweiHdr === true
-            ? '华为 HDR 可直接在 Apple 照片中显示，可提取动态照片静帧或附加摄影风格。'
-            : this.gallerySupportsApplePhotoData()
-            ? (this.gallerySupportsNativeConversion()
-              ? '本图可使用 Apple 标准 HEIC 输出及摄影数据选项。'
-              : '开启摄影风格可将支持的静帧生成 Apple 标准 HEIC。')
-            : '本图只显示 Apple 标准 HEIC 输出。')
-            .fontSize(12)
-            .fontColor(this.galleryInfoPanelSecondaryTextColor())
-            .lineHeight(19)
-            .width('100%')
-            .margin({ top: 6, bottom: 4 });
-          if (this.gallerySupportsApplePhotoData()) {
-            Row() {
-              Text('摄影风格 2')
-                .fontSize(14)
-                .fontColor(this.galleryInfoPanelPrimaryTextColor())
-                .layoutWeight(1);
-              Toggle({ type: ToggleType.Switch, isOn: this.galleryPhotoSettingsView.applePhotographicStyles })
-                .enabled(!this.galleryPhotoSettingsView.applePhotographicStyles3)
-                .onChange((isOn: boolean): void => {
-                  this.setGalleryPhotoStyles(isOn);
-                });
-            }
-            .width('100%')
-            .height(46);
-            Row() {
-              Text('摄影风格 3')
-                .fontSize(14)
-                .fontColor(this.galleryInfoPanelPrimaryTextColor())
-                .layoutWeight(1);
-              Toggle({ type: ToggleType.Switch, isOn: this.galleryPhotoSettingsView.applePhotographicStyles3 })
-                .onChange((isOn: boolean): void => {
-                  this.setGalleryPhotoStyles3(isOn);
-                });
-            }
-            .width('100%')
-            .height(46);
-          }
-          if (this.gallerySupportsPortraitData() && this.galleryDetails?.huaweiPortraitReady !== true) {
-            Row() {
-              Text('Apple 人像数据')
-                .fontSize(14)
-                .fontColor(this.galleryInfoPanelPrimaryTextColor())
-                .layoutWeight(1);
-              Toggle({ type: ToggleType.Switch, isOn: this.galleryPhotoSettingsView.applePortrait })
-                .onChange((isOn: boolean): void => {
-                  this.setGalleryPhotoPortrait(isOn);
-                });
-            }
-            .width('100%')
-            .height(46);
-          }
-        }
-      }
-
-      Text('当前转换：' + this.galleryPhotoSettingsSummary())
-        .fontSize(13)
-        .fontColor(this.galleryInfoPanelSecondaryTextColor())
-        .width('100%')
-        .margin({ top: 12 });
-      Button('完成')
-        .width('100%')
-        .height(44)
-        .margin({ top: 12 })
-        .onClick((): void => {
-          this.galleryPanelMode = 'info';
-        });
-    }
-    .alignItems(HorizontalAlign.Start)
-    .width('100%')
-    .padding({ left: 18, right: 18, top: 12, bottom: 28 });
   }
 
   @Builder
@@ -7612,670 +6947,15 @@ struct Index {
     return slash < 0 ? path : path.substring(0, slash);
   }
 
-  private exportFileName(item: QueueItem): string {
-    if (item.result === undefined) {
-      return 'xdremux-export.heic';
-    }
-    const path: string = item.result.outputPath;
-    if (path.toLowerCase().endsWith('.pvt.zip')) {
-      return this.safePvtStem(item.displayName, 'live') + '.pvt.zip';
-    }
-    const slash: number = path.lastIndexOf('/');
-    const baseName: string = slash < 0 ? path : path.substring(slash + 1);
-    const ext: string = batchExportExtensionForPath(path);
-    const stem: string = baseName.substring(0, baseName.length - ext.length);
-    return stem + '-' + item.result.modeKey + ext;
-  }
-
   private displayNameFromUri(uri: string, index: number): string {
-    const slash: number = uri.lastIndexOf('/');
-    const name: string = slash < 0 ? uri : uri.substring(slash + 1);
-    return name.length === 0 ? '照片 ' + String(index + 1) : name;
-  }
-
-  private statusLabel(item: QueueItem): string {
-    if (item.status === 'pending') {
-      return item.result === undefined ? '待处理' : '待重新转换';
-    }
-    if (item.status === 'running') {
-      return '处理中';
-    }
-    if (item.status === 'succeeded') {
-      return '已完成';
-    }
-    return '失败';
-  }
-
-  private queueCount(status: string): number {
-    let count: number = 0;
-    for (const item of this.queueItems) {
-      if (item.status === status) {
-        count += 1;
-      }
-    }
-    return count;
-  }
-
-  private queuePendingCount(): number {
-    return this.queueCount('pending') + this.queueCount('running');
-  }
-
-  private queueExportableCount(): number {
-    let count: number = 0;
-    for (const item of this.queueItems) {
-      if (item.result !== undefined && item.exportedUri.length === 0 && item.status !== 'running' &&
-        !item.externalBusy && item.cleanupStatus === 'none') {
-        count += 1;
-      }
-    }
-    return count;
-  }
-
-  private queueVisibleItems(): Array<QueueItem> {
-    if (this.queueFilter === 'pending') {
-      return this.queueItems.filter((item: QueueItem): boolean =>
-        item.status === 'pending' || item.status === 'running');
-    }
-    if (this.queueFilter === 'succeeded' || this.queueFilter === 'failed') {
-      return this.queueItems.filter((item: QueueItem): boolean => item.status === this.queueFilter);
-    }
-    return this.queueItems;
-  }
-
-  /** Send / Receive chips in the title bar, styled exactly like the queue filter. */
-  @Builder
-  private transferTitleBarChips(): void {
-    Row() {
-      ChipGroup({
-          items: [
-            { label: { text: '发送' } },
-            { label: { text: this.transferPendingOffers > 0 ? '接收 ' + String(this.transferPendingOffers) : '接收' } }
-          ],
-          itemStyle: {
-            size: ChipSize.SMALL,
-            backgroundColor: Color.Transparent,
-            selectedBackgroundColor: Color.Transparent,
-            fontColor: $r('sys.color.font_secondary'),
-            selectedFontColor: $r('sys.color.font_primary')
-          },
-          selectedIndexes: [this.transferTab],
-          multiple: false,
-          chipGroupSpace: { itemSpace: 4, startSpace: 0, endSpace: 0 },
-          chipGroupPadding: { top: 0, bottom: 0 },
-          backgroundSystemMaterial: new uiMaterial.ImmersiveMaterial({
-            style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
-            colorInvert: true,
-            interactive: true
-          }),
-          selectedBackgroundSystemMaterial: new uiMaterial.ImmersiveMaterial({
-            style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
-            materialColor: this.queueFilterMaterialColor(),
-            colorInvert: true,
-            interactive: true
-          }),
-          onChange: (activeIndexes: Array<number>): void => {
-            if (activeIndexes.length > 0) this.transferTab = activeIndexes[0];
-          }
-      })
-      .margin({ top: -14 });
-    }
-    .width('100%')
-    .height(56)
-    .padding({ left: 20, right: 20 })
-    .alignItems(VerticalAlign.Top);
-  }
-
-  private queueFilterTitleBarEnabled(): boolean {
-    return this.shouldUseImmersiveMainChrome() && ((this.mainTabIndex === 1 && this.queueItems.length > 0) ||
-      this.mainTabIndex === TRANSFER_TAB_INDEX);
-  }
-
-  private queueFilterIndex(): number {
-    if (this.queueFilter === 'pending') return 1;
-    if (this.queueFilter === 'succeeded') return 2;
-    if (this.queueFilter === 'failed') return 3;
-    return 0;
-  }
-
-  private queueFilterMaterialColor(): ResourceColor {
-    let resource: Resource = $r('sys.color.ohos_id_color_emphasize');
-    if (this.queueFilter === 'pending') {
-      resource = $r('sys.color.ohos_id_color_alert');
-    } else if (this.queueFilter === 'succeeded') {
-      resource = $r('sys.color.ohos_id_color_connected');
-    } else if (this.queueFilter === 'failed') {
-      resource = $r('sys.color.ohos_id_color_warning');
-    }
+    const path: string = uri.split('?')[0].split('#')[0];
+    const name: string = path.substring(path.lastIndexOf('/') + 1);
+    if (name.length === 0) return '照片 ' + String(index + 1);
     try {
-      const color: ColorMetrics = ColorMetrics.resourceColor(resource);
-      // Tint the glass without covering its material filter with an opaque fill.
-      return ColorMetrics.rgba(color.red, color.green, color.blue, 0.45).color;
+      return decodeURIComponent(name);
     } catch (_error) {
-      return Color.Transparent;
+      return name;
     }
-  }
-
-  private setQueueFilterByIndex(index: number): void {
-    if (index === 1) {
-      this.queueFilter = 'pending';
-    } else if (index === 2) {
-      this.queueFilter = 'succeeded';
-    } else if (index === 3) {
-      this.queueFilter = 'failed';
-    } else {
-      this.queueFilter = 'all';
-    }
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  @Builder
-  private queueFilterTitleBarChips(): void {
-    Row() {
-      ChipGroup({
-          items: [
-            { label: { text: '全部 ' + String(this.queueItems.length) } },
-            { label: { text: '待处理 ' + String(this.queuePendingCount()) } },
-            { label: { text: '已完成 ' + String(this.queueCount('succeeded')) } },
-            { label: { text: '失败 ' + String(this.queueCount('failed')) } }
-          ],
-          itemStyle: {
-            size: ChipSize.SMALL,
-            backgroundColor: Color.Transparent,
-            selectedBackgroundColor: Color.Transparent,
-            fontColor: $r('sys.color.font_secondary'),
-            selectedFontColor: $r('sys.color.font_primary')
-          },
-          selectedIndexes: [this.queueFilterIndex()],
-          multiple: false,
-          chipGroupSpace: { itemSpace: 4, startSpace: 0, endSpace: 0 },
-          chipGroupPadding: { top: 0, bottom: 0 },
-          backgroundSystemMaterial: new uiMaterial.ImmersiveMaterial({
-            style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
-            colorInvert: true,
-            interactive: true
-          }),
-          selectedBackgroundSystemMaterial: new uiMaterial.ImmersiveMaterial({
-            style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
-            materialColor: this.queueFilterMaterialColor(),
-            colorInvert: true,
-            interactive: true
-          }),
-          onChange: (activeIndexes: Array<number>): void => {
-            if (activeIndexes.length > 0) {
-              this.setQueueFilterByIndex(activeIndexes[0]);
-            }
-          }
-      })
-      .margin({ top: -14 });
-    }
-    .width('100%')
-    .height(56)
-    .padding({ left: 20, right: 20 })
-    .alignItems(VerticalAlign.Top);
-  }
-
-  private queueItemExtension(item: QueueItem): string {
-    const displayName: string = item.displayName;
-    const displaySlash: number = Math.max(displayName.lastIndexOf('/'), displayName.lastIndexOf('\\'));
-    const displayDot: number = displayName.lastIndexOf('.');
-    if (displayDot > displaySlash) return displayName.substring(displayDot).toLowerCase();
-    const source: string = item.inputPath;
-    const slash: number = Math.max(source.lastIndexOf('/'), source.lastIndexOf('\\'));
-    const dot: number = source.lastIndexOf('.');
-    return dot > slash ? source.substring(dot).toLowerCase() : '';
-  }
-
-  private queueItemSupportsNativeConversion(item: QueueItem): boolean {
-    const hdrKind: string = (item.classification?.hdrKind ?? item.details?.hdrKind ?? '').toLowerCase();
-    return hdrKind === 'lhdr' || hdrKind === 'uhdr' || hdrKind === 'apple';
-  }
-
-  private queueItemSupportsApplePhotoData(item: QueueItem): boolean {
-    const extension: string = this.queueItemExtension(item);
-    return extension === '.heic' || extension === '.heif' || extension === '.jpg' ||
-      extension === '.jpeg' || extension === '.png' || extension === '.photo';
-  }
-
-  private queueItemSupportsPortraitData(item: QueueItem): boolean {
-    if (item.details?.huaweiPortraitReady === true) return true;
-    const extension: string = this.queueItemExtension(item);
-    const hdrKind: string = (item.classification?.hdrKind ?? item.details?.hdrKind ?? '').toLowerCase();
-    return (extension === '.heic' || extension === '.heif' || extension === '.photo') &&
-      (item.classification?.modeKey === 'portrait' || hdrKind === 'apple');
-  }
-
-  private queueItemSupportedOutputTargets(item: QueueItem): Array<SettingsOutputTarget> {
-    if (item.details?.huaweiPortraitReady === true) return ['appleHeic'];
-    return ['oppoHeic', 'appleHeic', 'hdrJpeg'];
-  }
-
-  private queueItemSupportedOutputModes(item: QueueItem): Array<SettingsOutputMode> {
-    if (item.details?.huaweiPortraitReady === true) return ['apple'];
-    return ['oppo', 'apple'];
-  }
-
-  private queuePhotoSettingsForItem(item: QueueItem, values: NativeSettings): NativeSettings {
-    let settings: NativeSettings = normalizeSettings(cloneSettings(values));
-    if (item.details?.huaweiPortraitReady === true) {
-      settings = normalizeSettings(applyOutputTarget(settings, 'appleHeic'));
-      settings.applePortrait = true;
-      return settings;
-    }
-    if (settings.outputContainer === 'jpeg') {
-      return normalizeSettings(applyOutputTarget(settings, 'hdrJpeg'));
-    }
-    if (!this.queueItemSupportsApplePhotoData(item)) {
-      settings.applePhotographicStyles = false;
-      settings.applePhotographicStyles3 = false;
-      settings.applePortrait = false;
-    }
-    if (!this.queueItemSupportsPortraitData(item)) settings.applePortrait = false;
-    return normalizeSettings(settings);
-  }
-
-  private setQueueItemOutputTarget(item: QueueItem, target: SettingsOutputTarget): void {
-    if (!this.queueItemSupportedOutputTargets(item).includes(target)) return;
-    void this.saveQueueItemSettings(item, applyOutputTarget(this.queuePhotoSettingsView, target));
-  }
-
-  private setQueueItemJpegQuality(item: QueueItem, quality: number): void {
-    const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-    settings.jpegQuality = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(quality)));
-    void this.saveQueueItemSettings(item, settings);
-  }
-
-  private setQueueItemAppleLivePhotoMode(item: QueueItem, liveMode: AppleLivePhotoMode | undefined): void {
-    if (this.queueRunning || this.pageBusy || this.cleanupRunning || item.status === 'running' || item.externalBusy) {
-      this.operationStatus = '当前项目正在处理，暂不能修改实况策略';
-      return;
-    }
-    const controller: QueueController = this.getController();
-    void (async (): Promise<void> => {
-      try {
-        controller.setAppleLivePhotoMode(item.id, liveMode);
-        if (item.status === 'succeeded') {
-          controller.reconvert(item.id);
-        } else if (item.status === 'failed' && !this.queueItemNeedsReselection(item)) {
-          controller.retry(item.id);
-        }
-        await controller.persist();
-        this.operationStatus = liveMode === undefined
-          ? '已恢复此项目的实况输出为“跟随默认策略”'
-          : '已设置实况输出模式：' + appleLivePhotoModeLabel(liveMode);
-      } catch (error) {
-        this.operationStatus = '更新实况输出模式失败：' + this.errorMessage(error);
-      } finally {
-        this.syncQueue();
-      }
-    })();
-  }
-
-  private queueAppleLiveOptionIndex(item: QueueItem): number {
-    if (item.appleLivePhotoMode === undefined) return 0;
-    const idx: number = APPLE_LIVE_PHOTO_MODE_OPTIONS.findIndex(
-      (opt: SettingsStringOption): boolean => opt.value === item.appleLivePhotoMode
-    );
-    return idx < 0 ? 0 : idx + 1;
-  }
-
-  private queueAppleLiveOptionLabel(item: QueueItem): string {
-    if (item.appleLivePhotoMode === undefined) {
-      const effective: AppleLivePhotoMode = effectiveAppleLivePhotoMode(this.queuePhotoSettingsView, undefined);
-      return '跟随输出目标（当前：' + appleLivePhotoModeLabel(effective) + '）';
-    }
-    return appleLivePhotoModeLabel(item.appleLivePhotoMode);
-  }
-
-  private appleLiveDefaultPolicyIndex(policy: AppleLivePhotoDefaultPolicy): number {
-    const idx: number = APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS.findIndex(
-      (opt: SettingsStringOption): boolean => opt.value === policy
-    );
-    return idx < 0 ? 0 : idx;
-  }
-
-  private toggleQueueItemSettings(item: QueueItem): void {
-    if (this.queueSettingsEditingItemId === item.id) {
-      this.queueSettingsEditingItemId = '';
-      return;
-    }
-    if (this.queueRunning || this.pageBusy || this.cleanupRunning || item.status === 'running' || item.externalBusy) {
-      this.operationStatus = '当前项目正在处理，暂不能修改转换设置';
-      return;
-    }
-    const base: NativeSettings = item.modeOverride === undefined
-      ? cloneSettings(this.committedSettings)
-      : this.settingsFromModeSnapshot(item.modeOverride);
-    this.queuePhotoSettingsView = this.queuePhotoSettingsForItem(item, base);
-    this.queueSettingsEditingItemId = item.id;
-  }
-
-  private async saveQueueItemSettings(item: QueueItem, values: NativeSettings): Promise<void> {
-    if (this.queueRunning || this.pageBusy || this.cleanupRunning || item.status === 'running' || item.externalBusy) {
-      this.operationStatus = '当前项目正在处理，暂不能修改转换设置';
-      return;
-    }
-    const settings: NativeSettings = this.queuePhotoSettingsForItem(item, values);
-    const controller: QueueController = this.getController();
-    this.queuePhotoSettingsView = cloneSettings(settings);
-    try {
-      controller.setModeOverride(item.id, this.modeSnapshotForSettings(settings));
-      if (item.status === 'succeeded') {
-        controller.reconvert(item.id);
-      } else if (item.status === 'failed' && !this.queueItemNeedsReselection(item)) {
-        controller.retry(item.id);
-      }
-      await controller.persist();
-      this.queuePhotoSettingsView = cloneSettings(settings);
-      this.operationStatus = item.status === 'succeeded' ||
-        (item.status === 'failed' && !this.queueItemNeedsReselection(item))
-        ? '已保存此照片设置，并加入批量待处理项目'
-        : '已保存此照片的专属转换设置';
-    } catch (error) {
-      this.operationStatus = '保存照片转换设置失败：' + this.errorMessage(error);
-    } finally {
-      this.syncQueue();
-    }
-  }
-
-  private setQueueItemOutputMode(item: QueueItem, mode: SettingsOutputMode): void {
-    if (!this.queueItemSupportedOutputModes(item).includes(mode)) return;
-    const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-    settings.outputMode = mode;
-    if (mode === 'apple') {
-      settings.oppoCompat = 0;
-      settings.oppoCameraTail = 0;
-    } else {
-      settings.applePhotographicStyles = false;
-      settings.applePhotographicStyles3 = false;
-      settings.applePortrait = false;
-      if (settings.oppoCompat === 0) settings.oppoCompat = DEFAULT_SETTINGS.oppoCompat;
-      if (settings.oppoCameraTail === 0) settings.oppoCameraTail = DEFAULT_SETTINGS.oppoCameraTail;
-    }
-    void this.saveQueueItemSettings(item, settings);
-  }
-
-  @Builder
-  private queueItemSettingsPanel(item: QueueItem): void {
-    Column() {
-      if (this.queueItemSupportedOutputTargets(item).length === 0) {
-        Text('暂不支持此照片格式的转换设置。')
-          .fontSize(13)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%');
-      } else {
-        if (this.queueItemSupportedOutputTargets(item).includes('oppoHeic')) {
-          Row() {
-            Radio({ value: 'oppoHeic', group: 'xdremux-queue-output-' + item.id })
-              .checked(outputTargetOf(this.queuePhotoSettingsView) === 'oppoHeic')
-              .enabled(!this.queueRunning && !this.settingsSaving)
-              .onChange((checked: boolean): void => {
-                if (checked) this.setQueueItemOutputTarget(item, 'oppoHeic');
-              });
-            Text('OPPO 兼容 HEIC')
-              .fontSize(14)
-              .fontColor($r('sys.color.font_primary'))
-              .margin({ left: 8 });
-          }
-          .width('100%')
-          .height(40)
-          .onClick((): void => this.setQueueItemOutputTarget(item, 'oppoHeic'));
-        }
-        if (this.queueItemSupportedOutputTargets(item).includes('appleHeic')) {
-          Row() {
-            Radio({ value: 'appleHeic', group: 'xdremux-queue-output-' + item.id })
-              .checked(outputTargetOf(this.queuePhotoSettingsView) === 'appleHeic')
-              .enabled(!this.queueRunning && !this.settingsSaving &&
-                this.queueItemSupportedOutputTargets(item).length > 1)
-              .onChange((checked: boolean): void => {
-                if (checked) this.setQueueItemOutputTarget(item, 'appleHeic');
-              });
-            Text('Apple 标准 HEIC')
-              .fontSize(14)
-              .fontColor($r('sys.color.font_primary'))
-              .margin({ left: 8 });
-          }
-          .width('100%')
-          .height(40)
-          .onClick((): void => this.setQueueItemOutputTarget(item, 'appleHeic'));
-        }
-        if (this.queueItemSupportedOutputTargets(item).includes('hdrJpeg')) {
-          Row() {
-            Radio({ value: 'hdrJpeg', group: 'xdremux-queue-output-' + item.id })
-              .checked(outputTargetOf(this.queuePhotoSettingsView) === 'hdrJpeg')
-              .enabled(!this.queueRunning && !this.settingsSaving)
-              .onChange((checked: boolean): void => {
-                if (checked) this.setQueueItemOutputTarget(item, 'hdrJpeg');
-              });
-            Text('ISO HDR JPEG')
-              .fontSize(14)
-              .fontColor($r('sys.color.font_primary'))
-              .margin({ left: 8 });
-          }
-          .width('100%')
-          .height(40)
-          .onClick((): void => this.setQueueItemOutputTarget(item, 'hdrJpeg'));
-        }
-
-        if (outputTargetOf(this.queuePhotoSettingsView) === 'oppoHeic' &&
-          this.queueItemSupportedOutputTargets(item).includes('oppoHeic')) {
-          Text('OPPO 兼容模式')
-            .fontSize(13)
-            .fontColor($r('sys.color.font_primary'))
-            .width('100%')
-            .margin({ top: 6 });
-          Select(OPPO_COMPAT_OPTIONS.map((option: SettingsOption): SelectOption => {
-            return { value: option.label };
-          }))
-            .selected(this.compatIndex(this.queuePhotoSettingsView.oppoCompat))
-            .value(compatLabel(this.queuePhotoSettingsView.oppoCompat))
-            .fontColor($r('sys.color.font_primary'))
-            .optionFont({ size: 14, weight: FontWeight.Regular })
-            .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-            .width('100%')
-            .margin({ top: 4 })
-            .onSelect((index: number, text?: string): void => {
-              if (index >= 0 && index < OPPO_COMPAT_OPTIONS.length) {
-                const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-                settings.outputContainer = 'heic';
-                settings.outputMode = 'oppo';
-                settings.oppoCompat = OPPO_COMPAT_OPTIONS[index].value;
-                void this.saveQueueItemSettings(item, settings);
-              }
-            });
-          Text('保留相机附加信息')
-            .fontSize(13)
-            .fontColor($r('sys.color.font_primary'))
-            .width('100%')
-            .margin({ top: 8 });
-          Select(OPPO_CAMERA_TAIL_OPTIONS.map((option: SettingsOption): SelectOption => {
-            return { value: option.label };
-          }))
-            .selected(this.cameraTailIndex(this.queuePhotoSettingsView.oppoCameraTail))
-            .value(cameraTailLabel(this.queuePhotoSettingsView.oppoCameraTail))
-            .fontColor($r('sys.color.font_primary'))
-            .optionFont({ size: 14, weight: FontWeight.Regular })
-            .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-            .width('100%')
-            .margin({ top: 4 })
-            .onSelect((index: number, text?: string): void => {
-              if (index >= 0 && index < OPPO_CAMERA_TAIL_OPTIONS.length) {
-                const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-                settings.outputContainer = 'heic';
-                settings.outputMode = 'oppo';
-                settings.oppoCameraTail = OPPO_CAMERA_TAIL_OPTIONS[index].value;
-                void this.saveQueueItemSettings(item, settings);
-              }
-            });
-        } else if (outputTargetOf(this.queuePhotoSettingsView) === 'appleHeic' &&
-          this.queueItemSupportsApplePhotoData(item)) {
-          Text(item.details?.huaweiPortraitReady === true ? '华为人像 → Apple 人像' : 'Apple 摄影数据')
-            .fontSize(13)
-            .fontColor($r('sys.color.font_primary'))
-            .width('100%')
-            .margin({ top: 6 });
-          Row() {
-            Text('摄影风格 2')
-              .fontSize(14)
-              .fontColor($r('sys.color.font_primary'))
-              .layoutWeight(1);
-            Toggle({ type: ToggleType.Switch, isOn: this.queuePhotoSettingsView.applePhotographicStyles })
-              .enabled(!this.queuePhotoSettingsView.applePhotographicStyles3 && !this.queueRunning)
-              .onChange((isOn: boolean): void => {
-                const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-                settings.applePhotographicStyles = isOn || settings.applePhotographicStyles3;
-                if (isOn) {
-                  settings.outputContainer = 'heic';
-                  settings.outputMode = 'apple';
-                  settings.oppoCompat = 0;
-                  settings.oppoCameraTail = 0;
-                }
-                void this.saveQueueItemSettings(item, settings);
-              });
-          }
-          .width('100%')
-          .height(42);
-          Row() {
-            Text('摄影风格 3')
-              .fontSize(14)
-              .fontColor($r('sys.color.font_primary'))
-              .layoutWeight(1);
-            Toggle({ type: ToggleType.Switch, isOn: this.queuePhotoSettingsView.applePhotographicStyles3 })
-              .enabled(!this.queueRunning)
-              .onChange((isOn: boolean): void => {
-                const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-                settings.applePhotographicStyles3 = isOn;
-                if (isOn) {
-                  settings.outputContainer = 'heic';
-                  settings.applePhotographicStyles = true;
-                  settings.outputMode = 'apple';
-                  settings.oppoCompat = 0;
-                  settings.oppoCameraTail = 0;
-                }
-                void this.saveQueueItemSettings(item, settings);
-              });
-          }
-          .width('100%')
-          .height(42);
-          if (this.queueItemSupportsPortraitData(item) && item.details?.huaweiPortraitReady !== true) {
-            Row() {
-              Text('Apple 人像数据')
-                .fontSize(14)
-                .fontColor($r('sys.color.font_primary'))
-                .layoutWeight(1);
-              Toggle({ type: ToggleType.Switch, isOn: this.queuePhotoSettingsView.applePortrait })
-                .enabled(!this.queueRunning)
-                .onChange((isOn: boolean): void => {
-                  const settings: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-                  settings.applePortrait = isOn;
-                  if (isOn) {
-                    settings.outputContainer = 'heic';
-                    settings.outputMode = 'apple';
-                    settings.oppoCompat = 0;
-                    settings.oppoCameraTail = 0;
-                  }
-                  void this.saveQueueItemSettings(item, settings);
-                });
-            }
-            .width('100%')
-            .height(42);
-          }
-        }
-
-        if (item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0) {
-          Text('Apple 实况输出策略')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'))
-            .width('100%')
-            .margin({ top: 10 });
-          Select([
-            { value: '跟随输出目标' },
-            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[0].label },
-            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[1].label },
-            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[2].label },
-            { value: APPLE_LIVE_PHOTO_MODE_OPTIONS[3].label }
-          ])
-            .selected(this.queueAppleLiveOptionIndex(item))
-            .value(this.queueAppleLiveOptionLabel(item))
-            .fontColor($r('sys.color.font_primary'))
-            .optionFont({ size: 14, weight: FontWeight.Regular })
-            .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-            .width('100%')
-            .margin({ top: 4 })
-            .enabled(!this.queueRunning && !this.settingsSaving)
-            .onSelect((index: number): void => {
-              if (index === 0) {
-                this.setQueueItemAppleLivePhotoMode(item, undefined);
-              } else if (index >= 1 && index <= APPLE_LIVE_PHOTO_MODE_OPTIONS.length) {
-                this.setQueueItemAppleLivePhotoMode(
-                  item,
-                  APPLE_LIVE_PHOTO_MODE_OPTIONS[index - 1].value as AppleLivePhotoMode
-                );
-              }
-            });
-        }
-
-        if (usesJpegQuality(
-          this.queuePhotoSettingsView,
-          item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0
-            ? item.appleLivePhotoMode
-            : undefined
-        )) {
-          Row() {
-            Text('JPEG 主图质量')
-              .fontSize(13)
-              .fontColor($r('sys.color.font_primary'))
-              .layoutWeight(1);
-            Text(String(this.queuePhotoSettingsView.jpegQuality) + '%')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'));
-          }
-          .width('100%')
-          .margin({ top: 10 });
-          Slider({
-            value: this.queuePhotoSettingsView.jpegQuality,
-            min: MIN_JPEG_QUALITY,
-            max: MAX_JPEG_QUALITY,
-            step: 1,
-            style: SliderStyle.OutSet
-          })
-            .blockColor($r('sys.color.ohos_id_color_activated'))
-            .trackThickness(4)
-            .enabled(!this.queueRunning && !this.settingsSaving)
-            .width('100%')
-            .onChange((value: number, mode: SliderChangeMode): void => {
-              const q: number = Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(value)));
-              if (mode === SliderChangeMode.Moving) {
-                const draft: NativeSettings = cloneSettings(this.queuePhotoSettingsView);
-                draft.jpegQuality = q;
-                this.queuePhotoSettingsView = draft;
-              } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                this.setQueueItemJpegQuality(item, q);
-              }
-            });
-        }
-
-        Text('当前转换：' + this.queuePhotoModeLabel(this.queuePhotoSettingsView))
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 8 });
-      }
-    }
-    .alignItems(HorizontalAlign.Start)
-    .width('100%')
-    .padding(14)
-    .backgroundColor($r('sys.color.background_tertiary'))
-    .border({ width: 1, color: $r('sys.color.ohos_id_color_list_separator') })
-    .borderRadius(20)
-    .margin({ bottom: 12 });
-  }
-
-  private selectedShareRequiresReselection(): boolean {
-    const selected: QueueItem | undefined = this.selectedItem();
-    return selected !== undefined && selected.sourceKind === 'share' && selected.status === 'failed' &&
-      selected.inputPath.length === 0;
   }
 
   private progressStageLabel(stage: number): string {
@@ -8324,10 +7004,6 @@ struct Index {
     return value === undefined ? '—' : String(value);
   }
 
-  private displayBigInt(value: bigint | undefined): string {
-    return value === undefined ? '—' : String(value);
-  }
-
   private motionAudioLabel(value: boolean | undefined): string {
     if (value === undefined) {
       return '未知/未提供';
@@ -8353,7 +7029,7 @@ struct Index {
   @Builder
   private motionPhotoPanel(): void {
     Column() {
-      Text('Apple 实况照片配对（Task B / HEIC + MOV / .pvt.zip）')
+      Text('Apple 实况配对')
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('sys.color.font_primary'))
@@ -8361,9 +7037,10 @@ struct Index {
         .margin({ bottom: 6 });
       if (this.selectedItem()?.appleLiveMoviePath !== undefined &&
         (this.selectedItem()?.appleLiveMoviePath?.length ?? 0) > 0) {
-        Text('已配对视频：' + this.display(this.selectedItem()?.appleLiveMoviePath))
+        Text('已配对视频 · ' + outputPhotoName(this.selectedItemRequired().displayName,
+          this.selectedItemRequired().appleLiveMoviePath?.toLowerCase().endsWith('.mp4') ? '.mp4' : '.mov'))
           .fontSize(12)
-          .fontColor($r('sys.color.ohos_id_color_connected'))
+          .fontColor(this.successColor())
           .width('100%');
         if (this.selectedItem()?.appleLiveTimestampUs !== undefined) {
           Text('封面时间戳：' + String(this.selectedItem()?.appleLiveTimestampUs) + ' us (' +
@@ -8374,7 +7051,7 @@ struct Index {
             .margin({ top: 3 });
         }
         Row({ space: 8 }) {
-          Button('更换实况 .mov')
+          Button('更换配对视频')
             .layoutWeight(1)
             .height(40)
             .enabled(!this.pageBusy && !this.queueRunning && !this.cleanupRunning)
@@ -8410,7 +7087,7 @@ struct Index {
             const sel: QueueItem | undefined = this.selectedItem();
             if (sel !== undefined) void this.pickAndAttachLiveMovieForItem(sel);
           });
-        Text('可从文件或 LocalSend 接收同名 HEIC + MOV / .pvt.zip；配对后按队列策略导出 Apple .pvt.zip 或 Google 动态照片。')
+        Text('可从文件或互传导入同名 HEIC 与 MOV，或选择 .pvt.zip。配对后可选择实况输出格式。')
           .fontSize(12)
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
@@ -8460,7 +7137,7 @@ struct Index {
         .fontSize(12)
         .fontColor($r('sys.color.font_secondary'))
         .width('100%');
-      Text('当前输入：' + this.display(this.motionInspection.inputPath))
+      Text('原片 · ' + this.selectedItemRequired().displayName)
         .fontSize(12)
         .fontColor($r('sys.color.font_secondary'))
         .width('100%')
@@ -8684,1773 +7361,1065 @@ struct Index {
     .margin({ top: 10 });
   }
 
-  @Builder
-  private settingsPanel(): void {
-    Column() {
-      Row() {
-        Text('转换设置')
-          .fontSize(18)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary'))
-          .layoutWeight(1);
-        Button('放弃更改')
-          .fontSize(13)
-          .enabled(!this.settingsSaving)
-          .onClick(() => {
-            this.cancelSettings();
-          });
+  private canEditQueue(): boolean {
+    const controller: QueueController | undefined = this.queueController;
+    return this.queueLoaded && this.queueReady && !this.queueLoading && !this.queueRecoveryRequired &&
+      this.settingsLoaded && !this.pageBusy && !this.queueRunning && !this.cleanupRunning &&
+      !this.queueWriting && !this.queuePersistenceFailed() && controller !== undefined &&
+      !this.queueItems.some((item: QueueItem): boolean => item.externalBusy);
+  }
+
+  private successColor(): string {
+    return this.isSystemDarkMode() ? '#78D9AD' : '#147054';
+  }
+
+  private fontScale(): number {
+    return Math.max(1, (this.getUIContext().getHostContext() as common.UIAbilityContext)?.config.fontSizeScale ?? 1);
+  }
+
+  private splitLayout(): boolean {
+    return this.workspaceWidth - this.leftInset - this.rightInset >= 664 * this.fontScale();
+  }
+
+  private listWidth(): number {
+    const available: number = this.workspaceWidth - this.leftInset - this.rightInset;
+    if (!this.splitLayout() || this.queueItems.length === 0) return available;
+    return Math.max(288, Math.min(402, available * 0.41));
+  }
+
+  private defaultTitle(): string {
+    const target: SettingsOutputTarget = outputTargetOf(this.committedSettingsView);
+    if (this.listWidth() / this.fontScale() >= 345) return '默认 · ' + targetTitle(target);
+    const title: string = target === 'appleHeic' ? 'Apple HEIC' : target === 'hdrJpeg' ? 'HDR JPEG' : 'OPPO HEIC';
+    return this.listWidth() / this.fontScale() < 275 ? title : '默认 · ' + title;
+  }
+
+  private compactDetail(): boolean {
+    return this.mainTab === MainTab.Convert && !this.splitLayout() && this.photoOpen && this.selectedItem() !== undefined;
+  }
+
+  private openPhoto(id: string): void {
+    this.selectQueueItem(id);
+    this.photoOpen = true;
+    this.refreshVideoDetails();
+  }
+
+  private leavePhoto(): void {
+    this.photoOpen = false;
+    this.previewOriginal = false;
+    if (!matchesFilter(this.selectedItemRequired(), this.queueFilter)) this.queueFilter = 'all';
+    this.revealSelection();
+  }
+
+  private revealSelection(): void {
+    this.getUIContext().postFrameCallback(new AfterFrames(this.getUIContext(), 2, (): void => {
+      const index: number = this.visibleQueue.findIndex((item: QueueItem): boolean => item.id === this.selectedItemId);
+      if (index >= 0 && !this.compactDetail() && this.mainTab === MainTab.Convert) {
+        this.queueScrollController.scrollToIndex(index, false, ScrollAlign.AUTO);
       }
-      .width('100%');
-      Text('先编辑草稿，再点击保存；保存失败时草稿会保留。运行中的项目继续使用开始时的完整快照。')
-        .fontSize(13)
-        .fontColor($r('sys.color.font_secondary'))
-        .width('100%')
-        .margin({ top: 6, bottom: 12 });
+    }));
+  }
 
-      Text('输出目标')
-        .fontSize(15)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('sys.color.font_primary'))
-        .width('100%');
-      Column() {
-        Row() {
-          Radio({ value: 'oppoHeic', group: 'xdremux-output-mode' })
-            .checked(this.draftOutputContainer === 'heic' && this.draftOutputMode === 'oppo')
-            .enabled(!this.settingsSaving)
-            .onChange((checked: boolean): void => {
-              if (checked) this.setDraftOutputTarget('oppoHeic');
-            });
-          Text('OPPO 兼容 HEIC')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_primary'))
-            .margin({ left: 8 });
-        }
-        .width('100%')
-        .height(42)
-        .onClick((): void => this.setDraftOutputTarget('oppoHeic'));
-
-        Row() {
-          Radio({ value: 'appleHeic', group: 'xdremux-output-mode' })
-            .checked(this.draftOutputContainer === 'heic' && this.draftOutputMode === 'apple')
-            .enabled(!this.settingsSaving)
-            .onChange((checked: boolean): void => {
-              if (checked) this.setDraftOutputTarget('appleHeic');
-            });
-          Text('Apple 标准 HEIC')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_primary'))
-            .margin({ left: 8 });
-        }
-        .width('100%')
-        .height(42)
-        .onClick((): void => this.setDraftOutputTarget('appleHeic'));
-
-        Row() {
-          Radio({ value: 'hdrJpeg', group: 'xdremux-output-mode' })
-            .checked(this.draftOutputContainer === 'jpeg')
-            .enabled(!this.settingsSaving)
-            .onChange((checked: boolean): void => {
-              if (checked) this.setDraftOutputTarget('hdrJpeg');
-            });
-          Text('ISO HDR JPEG')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_primary'))
-            .margin({ left: 8 });
-        }
-        .width('100%')
-        .height(42)
-        .onClick((): void => this.setDraftOutputTarget('hdrJpeg'));
-      }
-      .width('100%')
-      .margin({ top: 6, bottom: 10 });
-
-      if (this.draftOutputContainer === 'jpeg') {
-        Text('双层 ISO 21496-1 Gain Map HDR JPEG（不支持 OPPO 私有尾数据或 Apple 摄影风格/人像）。')
-          .fontSize(13)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 4, bottom: 8 });
-      } else if (this.draftOutputMode === 'oppo') {
-        Text('OPPO 兼容模式')
-          .fontSize(15)
-          .fontColor($r('sys.color.font_primary'))
-          .width('100%')
-          .margin({ top: 4 });
-        Select(OPPO_COMPAT_OPTIONS.map((option: SettingsOption): SelectOption => {
-          return { value: option.label };
-        }))
-          .selected(this.compatIndex(this.draftOppoCompat))
-          .value(compatLabel(this.draftOppoCompat))
-          .fontColor($r('sys.color.font_primary'))
-          .optionFont({ size: 14, weight: FontWeight.Regular })
-          .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-          .width('100%')
-          .margin({ top: 6 })
-          .enabled(!this.settingsSaving)
-          .onSelect((index: number, text?: string): void => {
-            if (index >= 0 && index < OPPO_COMPAT_OPTIONS.length) {
-              this.setDraftCompat(OPPO_COMPAT_OPTIONS[index].value);
-            }
-          });
-        Text('说明：' + (OPPO_COMPAT_OPTIONS[this.compatIndex(this.draftOppoCompat)]?.help ?? ''))
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 4 });
-
-        Text('保留 OPPO 相机附加信息')
-          .fontSize(15)
-          .fontColor($r('sys.color.font_primary'))
-          .width('100%')
-          .margin({ top: 12 });
-        Select(OPPO_CAMERA_TAIL_OPTIONS.map((option: SettingsOption): SelectOption => {
-          return { value: option.label };
-        }))
-          .selected(this.cameraTailIndex(this.draftOppoCameraTail))
-          .value(cameraTailLabel(this.draftOppoCameraTail))
-          .fontColor($r('sys.color.font_primary'))
-          .optionFont({ size: 14, weight: FontWeight.Regular })
-          .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-          .width('100%')
-          .margin({ top: 6 })
-          .enabled(!this.settingsSaving)
-          .onSelect((index: number, text?: string): void => {
-            if (index >= 0 && index < OPPO_CAMERA_TAIL_OPTIONS.length) {
-              this.setDraftCameraTail(OPPO_CAMERA_TAIL_OPTIONS[index].value);
-            }
-          });
-        Text('说明：' + (OPPO_CAMERA_TAIL_OPTIONS[this.cameraTailIndex(this.draftOppoCameraTail)]?.help ?? ''))
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 4 });
-      } else {
-        Text('Apple 标准 HEIC 会关闭 OPPO 路由和相机附加信息；下面的 Apple 选项写入可继续编辑的数据。')
-          .fontSize(13)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 4, bottom: 4 });
-
-        Text('Apple 照片功能（实验性）')
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary'))
-          .width('100%')
-          .margin({ top: 14 });
-        Text('这里写入可继续调节的数据，不会把风格直接烘焙进照片。人像选项需要源照片具备可用景深信息。')
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 4, bottom: 4 });
-        Row() {
-          Text('摄影风格 2')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1);
-          Toggle({ type: ToggleType.Switch, isOn: this.draftApplePhotographicStyles })
-            .enabled(!this.settingsSaving && !this.draftApplePhotographicStyles3)
-            .onChange((isOn: boolean): void => {
-              this.setDraftAppleStyles(isOn);
-            });
-        }
-        .width('100%')
-        .margin({ top: 4 });
-        Row() {
-          Text('摄影风格 3')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1);
-          Toggle({ type: ToggleType.Switch, isOn: this.draftApplePhotographicStyles3 })
-            .enabled(!this.settingsSaving)
-            .onChange((isOn: boolean): void => {
-              this.setDraftAppleStyles3(isOn);
-            });
-        }
-        .width('100%')
-        .margin({ top: 4 });
-        Text('摄影风格 2 可在 Apple“照片”中调整色调、颜色和强度；摄影风格 3 在此基础上还可调整质感与颗粒（iOS 27+）。')
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 3 });
-        Row() {
-          Text('人像数据')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1);
-          Toggle({ type: ToggleType.Switch, isOn: this.draftApplePortrait })
-            .enabled(!this.settingsSaving)
-            .onChange((isOn: boolean): void => {
-              this.setDraftApplePortrait(isOn);
-            });
-        }
-        .width('100%')
-        .margin({ top: 4 });
-      }
-
-      Text('Apple 实况默认导出策略')
-        .fontSize(15)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('sys.color.font_primary'))
-        .width('100%')
-        .margin({ top: 14 });
-      Select(APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS.map((option: SettingsStringOption): SelectOption => {
-        return { value: option.label };
-      }))
-        .selected(this.appleLiveDefaultPolicyIndex(this.draftAppleLivePhotoDefaultPolicy))
-        .value(appleLivePhotoDefaultPolicyLabel(this.draftAppleLivePhotoDefaultPolicy))
-        .fontColor($r('sys.color.font_primary'))
-        .optionFont({ size: 14, weight: FontWeight.Regular })
-        .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
-        .width('100%')
-        .margin({ top: 6 })
-        .enabled(!this.settingsSaving)
-        .onSelect((index: number): void => {
-          if (index >= 0 && index < APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS.length) {
-            this.setDraftAppleLivePolicy(
-              APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS[index].value as AppleLivePhotoDefaultPolicy
-            );
-          }
-        });
-      Text('说明：' + (APPLE_LIVE_PHOTO_DEFAULT_POLICY_OPTIONS[
-        this.appleLiveDefaultPolicyIndex(this.draftAppleLivePhotoDefaultPolicy)]?.help ?? ''))
-        .fontSize(12)
-        .fontColor($r('sys.color.font_secondary'))
-        .width('100%')
-        .margin({ top: 4 });
-
-      if (usesJpegQuality(this.draftSettings())) {
-        Row() {
-          Text('JPEG 主图质量')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1);
-          Text(String(this.draftJpegQuality) + '%')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'));
-        }
-        .width('100%')
-        .margin({ top: 14 });
-        Slider({
-          value: this.draftJpegQuality,
-          min: MIN_JPEG_QUALITY,
-          max: MAX_JPEG_QUALITY,
-          step: 1,
-          style: SliderStyle.OutSet
-        })
-          .blockColor($r('sys.color.ohos_id_color_activated'))
-          .trackThickness(4)
-          .enabled(!this.settingsSaving)
-          .width('100%')
-          .onChange((value: number, mode: SliderChangeMode): void => {
-            if (mode === SliderChangeMode.Moving || mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-              this.setDraftJpegQuality(value);
-            }
-          });
-        Text('增益映射层在 Rust 内部始终以高质量编码，此处调节主图压缩比（50–100，默认 95）。')
-          .fontSize(12)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
-          .margin({ top: 4 });
-      }
-
-      Text('草稿摘要：' + this.draftSettingsLabel())
-        .fontSize(13)
-        .fontColor($r('sys.color.font_primary'))
-        .width('100%')
-        .margin({ top: 12 });
-      if (this.settingsError.length > 0) {
-        Text(this.settingsError)
-          .fontSize(13)
-          .fontColor($r('sys.color.ohos_id_color_alert'))
-          .width('100%')
-          .margin({ top: 6 });
-      }
-      Row() {
-        Button('恢复默认')
-          .fontSize(13)
-          .layoutWeight(1)
-          .height(44)
-          .enabled(!this.settingsSaving)
-          .onClick(() => {
-            this.restoreDefaultSettings();
-          });
-        Button(this.settingsSaving ? '保存中…' : '保存设置')
-          .fontSize(14)
-          .layoutWeight(1)
-          .height(44)
-          .margin({ left: 8 })
-          .enabled(!this.settingsSaving && (this.settingsDirty() || this.settingsWarning.length > 0))
-          .onClick(() => {
-            this.saveSettings();
-          });
-      }
-      .width('100%')
-      .margin({ top: 14 });
+  private chooseVisiblePhoto(): void {
+    const items: Array<QueueItem> = this.visibleQueue;
+    if (!items.some((item: QueueItem): boolean => item.id === this.selectedItemId)) {
+      this.selectQueueItem(items[0]?.id ?? '');
+      this.photoOpen = false;
     }
-    .alignItems(HorizontalAlign.Start)
-    .width('100%')
-    .padding(14)
-    .backgroundColor($r('sys.color.background_secondary'))
-    .borderRadius(12)
-    .margin({ top: 8, bottom: 14 });
+    this.refreshVideoDetails();
+  }
+
+  private setFilter(filter: PhotoFilter): void {
+    this.queueFilter = filter;
+    this.chooseVisiblePhoto();
+    this.revealSelection();
+  }
+
+  private openViewer(): void {
+    if (!previewPath(this.selectedItemRequired(), this.previewOriginal)) return;
+    this.viewerItems = this.visibleQueue;
+    if (!this.viewerItems.some((item: QueueItem): boolean => item.id === this.selectedItemId)) {
+      this.viewerItems = [this.selectedItemRequired()];
+    }
+    this.viewerOpen = true;
+    this.ensureGalleryStatusBarVisible();
+  }
+
+  private closeViewer(): void {
+    this.viewerOpen = false;
+    this.ensureGalleryStatusBarVisible();
+    this.viewerItems = [];
+    this.detailScroll.scrollEdge(Edge.Top);
+    if (this.splitLayout()) this.revealSelection();
+  }
+
+  private refreshVideoDetails(): void {
+    const path: string = this.selectedItem()?.appleLiveMoviePath ?? '';
+    if (path === this.inspectedMovie) return;
+    this.inspectedMovie = path;
+    this.videoDuration = 0;
+    this.videoAudio = undefined;
+    if (path) void this.inspectVideo(path);
+  }
+
+  private async inspectVideo(path: string): Promise<void> {
+    let extractor: media.AVMetadataExtractor | undefined = undefined;
+    let fd: number = -1;
+    try {
+      fd = (await fileIo.open(path, fileIo.OpenMode.READ_ONLY)).fd;
+      extractor = await media.createAVMetadataExtractor();
+      extractor.fdSrc = { fd: fd };
+      const details: media.AVMetadata = await extractor.fetchMetadata();
+      if (this.inspectedMovie !== path) return;
+      this.videoDuration = Number(details.duration ?? 0);
+      if (details.hasAudio) this.videoAudio = ['yes', 'true', '1'].includes(details.hasAudio.toLowerCase());
+    } catch (error) {
+      console.warn('无法读取实况时长 ' + this.errorMessage(error));
+    } finally {
+      if (extractor) {
+        try { await extractor.release(); } catch (_error) {}
+      }
+      if (fd >= 0) await fileIo.close(fd);
+    }
+  }
+
+  private photoCaption(item: QueueItem): string {
+    if (this.productPreview()) return previewEmbedded(item) ? '照片和视频已合为一个文件' : resultTitle(item);
+    if (hasLivePair(item)) {
+      const ext: string = item.displayName.substring(item.displayName.lastIndexOf('.') + 1).toUpperCase();
+      return ext + (item.appleLiveMoviePath?.toLowerCase().endsWith('.mp4') ? ' + MP4' : ' + MOV') +
+        (this.videoDuration > 0 ? ' · ' + (this.videoDuration / 1000).toFixed(2) + ' 秒' : '') +
+        (this.videoAudio === undefined ? '' : this.videoAudio ? ' · 含音轨' : ' · 无音轨');
+    }
+    const width: number = item.details?.width ?? 0;
+    const height: number = item.details?.height ?? 0;
+    return photoSource(item) + (width > 0 && height > 0 ? ' · ' + String(width) + ' × ' + String(height) : '') +
+      (item.details?.model ? ' · ' + item.details.model : '');
+  }
+
+  private outputFor(item: QueueItem): PhotoOutput {
+    return photoOutput(item, itemSettings(item, this.committedSettingsView), item.appleLivePhotoMode);
+  }
+
+  private runLabel(): string {
+    const index: number = Math.max(1, this.runIds.indexOf(this.activeItemId) + 1);
+    return this.stopRequested ? '正在停止…' : '正在转换 ' + String(index) + ' / ' + String(this.runIds.length);
+  }
+
+  private filterTitle(filter: PhotoFilter): string {
+    if (filter === 'pending') return '待转换';
+    if (filter === 'succeeded') return '已生成';
+    if (filter === 'failed') return '需处理';
+    return '全部';
+  }
+
+  private filterMenu(): Array<MenuElement> {
+    const values: Array<PhotoFilter> = ['all', 'pending', 'succeeded', 'failed'];
+    return values.map((value: PhotoFilter): MenuElement => {
+      const count: number = this.queueItems.filter((item: QueueItem): boolean => matchesFilter(item, value)).length;
+      return {
+        value: this.filterTitle(value) + ' · ' + String(count),
+        action: (): void => this.setFilter(value)
+      };
+    });
+  }
+
+  private openMovingSheet(jobs: Array<MovingPhotoJob>): void {
+    if (jobs.length === 0) return;
+    this.movingJobs = jobs;
+    this.openPanel('moving');
+  }
+
+  private queueMovingPhotos(items: Array<QueueItem>, original: boolean): void {
+    if (!this.canEditQueue()) return;
+    const jobs: Array<MovingPhotoJob> = items.map((item: QueueItem): MovingPhotoJob => {
+      const name: string = original ? item.displayName : resultName(item);
+      const path: string = original ? item.inputPath : item.result?.outputPath ?? '';
+      const movie: string = original ? item.appleLiveMoviePath ?? '' : '';
+      return {
+        id: item.id, name: name, origin: original ? '原片' : '成品',
+        files: async (_directory: string): Promise<MovingFiles> => {
+          if (movie) return { kind: 'apple', path: path, video: movie };
+          if (isLivePhotoZipName(name)) return { kind: 'bundle', path: path };
+          return { kind: 'embedded', path: path };
+        },
+        onSaved: (): void => this.getController().markMovingPhotoSaved(item.id, original)
+      };
+    });
+    this.openMovingSheet(jobs);
+  }
+
+  private addMovingChoices(menu: Array<MenuElement>, original: boolean): void {
+    const items: Array<QueueItem> = unsavedMovingPhotos(this.visibleQueue, original);
+    if (items.length === 0) return;
+    menu.push({
+      value: (original ? '原片' : '成品') + '存为动态照片 · ' + String(items.length) + ' 张',
+      action: (): void => this.queueMovingPhotos(items, original)
+    });
+  }
+
+  private moreMenu(): Array<MenuElement> {
+    const options: Array<MenuElement> = [];
+    if (this.mainTab === MainTab.Convert && this.canEditQueue()) {
+      this.addMovingChoices(options, true);
+      this.addMovingChoices(options, false);
+    }
+    options.push(
+      { value: '设置', action: (): void => this.openPanel('settings') },
+      { value: '任务与存储', action: (): void => {
+        this.openPanel('storage');
+        void this.refreshCacheUsage();
+      } },
+      { value: '使用帮助与关于', action: (): void => this.openPanel('about') }
+    );
+    return options;
+  }
+
+  private importMenu(): Array<MenuElement> {
+    return [
+      { value: '从系统图库选择', action: (): void => { void this.chooseAndImport(true); } },
+      { value: '从文件选择 · 照片、视频或 .pvt.zip', action: (): void => { void this.chooseAndImport(false); } },
+      { value: '从应用图库加入', action: (): void => { this.mainTab = MainTab.Gallery; } }
+    ];
+  }
+
+  private sendOriginal(item: QueueItem): void {
+    const files: Array<TransferSendSource> = [{ source: item.inputPath, name: item.displayName }];
+    if (item.appleLiveMoviePath) {
+      const suffix: string = item.appleLiveMoviePath.toLowerCase().endsWith('.mp4') ? '.mp4' : '.mov';
+      files.push({ source: item.appleLiveMoviePath, name: outputPhotoName(item.displayName, suffix) });
+    }
+    this.openTransfer(files, hasLivePair(item) ? '原片 · 照片 + 视频' : '原片 · ' + item.displayName);
+  }
+
+  private detailMenu(): Array<MenuElement> {
+    const item: QueueItem = this.selectedItemRequired();
+    const menu: Array<MenuElement> = [
+      { value: '照片与文件信息', action: (): void => this.openPanel('info') }
+    ];
+    if (item.inputPath) {
+      if (this.canEditQueue() && hasMovingSource(item, true)) {
+        menu.push({ value: '原片存为系统动态照片', action: (): void => this.queueMovingPhotos([item], true) });
+      }
+      if (this.canEditQueue() && hasMovingSource(item, false)) {
+        menu.push({ value: '成品存为系统动态照片', action: (): void => this.queueMovingPhotos([item], false) });
+      }
+      menu.push({
+        value: hasLivePair(item) ? '发送原片 · 照片 + 视频' : '发送原片',
+        action: (): void => this.sendOriginal(item)
+      });
+      if (item.result) {
+        menu.push({ value: item.status === 'succeeded' ? '发送成品' : '发送上次成品',
+          action: (): void => this.openTransferForSelected() });
+      }
+      menu.push({ value: '实况配对与拆分工具', action: (): void => this.openPanel('motion') });
+    }
+    if (this.canEditQueue()) {
+      menu.push({ value: '从转换列表移除', action: (): void => this.confirmRemove(item) });
+    }
+    return menu;
   }
 
   @Builder
-  private selectedDetailsContent(): void {
-
-            Column() {
-              Text('项目 ID：' + this.selectedItemRequired().id + ' · 文件：' + this.selectedItemRequired().displayName)
-                .fontSize(14)
-                .fontColor($r('sys.color.font_primary'))
-                .width('100%');
-              Text('源 URI：' + this.display(this.selectedItemRequired().sourceUri))
-                .fontSize(12)
-                .fontColor($r('sys.color.font_secondary'))
-                .width('100%')
-                .margin({ top: 4 });
-              Text('沙盒输入：' + this.display(this.selectedItemRequired().inputPath))
-                .fontSize(12)
-                .fontColor($r('sys.color.font_primary'))
-                .width('100%')
-                .margin({ top: 4, bottom: 10 });
-
-              if (this.selectedItemRequired().details !== undefined) {
-                Text('照片详情')
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%')
-                  .margin({ bottom: 6 });
-                Text('厂商：' + this.display(this.selectedItemRequired().details?.make) + ' · 型号：' +
-                  this.display(this.selectedItemRequired().details?.model))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('时间：' + this.display(this.selectedItemRequired().details?.dateTime))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('曝光：' + this.display(this.selectedItemRequired().details?.exposureTime) + ' · 光圈：' +
-                  this.display(this.selectedItemRequired().details?.fNumber) + ' · ISO：' + this.display(this.selectedItemRequired().details?.iso))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('焦距：' + this.display(this.selectedItemRequired().details?.focalLength) + ' · 35mm：' +
-                  this.display(this.selectedItemRequired().details?.focalLength35mm) + ' · 曝光补偿：' +
-                  this.display(this.selectedItemRequired().details?.exposureBias))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('尺寸：' + this.displayNumber(this.selectedItemRequired().details?.width) + ' × ' +
-                  this.displayNumber(this.selectedItemRequired().details?.height) + ' · HDR：' +
-                  formatHdrKindLabel(
-                    this.selectedItemRequired().details?.hdrKind,
-                    this.selectedItemRequired().details?.hdrParseError
-                  ))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                if (this.selectedItemRequired().details?.edrScale !== undefined ||
-                  this.selectedItemRequired().details?.gainMapMax !== undefined) {
-                  Text('EDR 增益：' + formatEdrScale(this.selectedItemRequired().details?.edrScale) +
-                    ' · 增益上限：' + formatGainMapMax(this.selectedItemRequired().details?.gainMapMax))
-                    .fontSize(13)
-                    .fontColor($r('sys.color.font_secondary'))
-                    .width('100%')
-                    .margin({ top: 3, bottom: 8 });
-                }
-                if (appleMetadataRows(this.selectedItemRequired().details).length > 0) {
-                  Column() {
-                    Row() {
-                      Text('Apple 元数据')
-                        .fontSize(15)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor($r('sys.color.font_primary'))
-                        .layoutWeight(1);
-                      Text(this.vendorBlockExpanded('apple') ? '收起' : '展开')
-                        .fontSize(13)
-                        .fontColor($r('sys.color.font_secondary'));
-                    }
-                    .width('100%')
-                    .margin({ top: 6, bottom: 6 })
-                    .onClick((): void => {
-                      this.toggleVendorBlock('apple');
-                    });
-                    if (this.vendorBlockExpanded('apple')) {
-                      ForEach(appleMetadataRows(this.selectedItemRequired().details), (row: VendorPrivateRow) => {
-                        Text(row.label + '：' + row.text)
-                          .fontSize(13)
-                          .fontColor($r('sys.color.font_secondary'))
-                          .width('100%')
-                          .margin({ top: 3 });
-                      }, (row: VendorPrivateRow) => 'queue-apple:' + row.label);
-                    }
-                  }
-                  .width('100%')
-                  .alignItems(HorizontalAlign.Start)
-                  .margin({ bottom: 8 });
-                }
-              }
-
-              if (this.selectedItemRequired().classification !== undefined) {
-                Text('分类结果')
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%')
-                  .margin({ bottom: 6 });
-                Text('状态：' + this.display(this.selectedItemRequired().classification?.status))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('模式：' + this.display(this.selectedItemRequired().classification?.modeKey) +
-                  ' · 目录：' + this.display(this.selectedItemRequired().classification?.folderName))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('HDR：' + this.display(this.selectedItemRequired().classification?.hdrKind) + ' · 家族：' +
-                  this.display(this.selectedItemRequired().classification?.family))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('标签：' + String(this.selectedItemRequired().classification?.hasTagFlags) + ' · 标志：' +
-                  this.displayBigInt(this.selectedItemRequired().classification?.tagFlags) + ' · 未知：' +
-                  this.displayBigInt(this.selectedItemRequired().classification?.unknownFlags))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%')
-                  .margin({ bottom: 10 });
-              }
-
-              if (this.selectedItemRequired().result !== undefined) {
-                Text('上次成功结果：' + this.selectedItemRequired().result?.modeLabel)
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%')
-                  .margin({ bottom: 6 });
-                Text('结果路径：' + this.selectedItemRequired().result?.outputPath)
-                  .fontSize(12)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                Text('核心模式：' + this.display(this.selectedItemRequired().result?.conversion.mode) +
-                  ' · 家族：' + this.display(this.selectedItemRequired().result?.conversion.family))
-                  .fontSize(14)
-                  .fontColor($r('sys.color.font_primary'))
-                  .width('100%');
-                if (this.selectedItemRequired().attemptStatus === 'failed' && this.selectedItemRequired().errorMessage.length > 0) {
-                  Text('最新重转换失败；上次成功结果仍保留：' + this.selectedItemRequired().errorMessage)
-                    .fontSize(13)
-                    .fontColor($r('sys.color.ohos_id_color_alert'))
-                    .width('100%')
-                    .margin({ top: 4 });
-                }
-                if (this.selectedItemRequired().exportedUri.length > 0) {
-                  Text('已导出：' + this.selectedItemRequired().exportedUri)
-                    .fontSize(12)
-                    .fontColor($r('sys.color.ohos_id_color_connected'))
-                    .width('100%')
-                    .margin({ top: 4 });
-                }
-              }
-
-              if (this.selectedItemRequired().result !== undefined) {
-                Button('发送到其他设备（LocalSend）')
-                  .width('100%')
-                  .height(44)
-                  .margin({ top: 10 })
-                  .enabled(!this.pageBusy && !this.queueRunning)
-                  .onClick((): void => {
-                    this.openTransferForSelected();
-                  });
-              }
-
-              this.motionPhotoPanel();
-
-              if (this.selectedShareRequiresReselection()) {
-                Button('重新选择失效分享照片')
-                  .fontSize(14)
-                  .width('100%')
-                  .height(44)
-                  .enabled(!this.pageBusy && !this.selectedItemRequired().externalBusy)
-                  .onClick((): void => {
-                    this.retrySelected();
-                  })
-                  .margin({ top: 12 });
-              }
-              Row() {
-                Button('删除项目')
-                  .fontSize(14)
-                  .fontColor($r('sys.color.ohos_id_color_primary_contrary'))
-                  .backgroundColor($r('sys.color.ohos_id_color_alert'))
-                  .width('100%')
-                  .height(44)
-                  .enabled(!this.pageBusy && !this.selectedItemRequired().externalBusy && this.selectedItemRequired().status !== 'running')
-                  .onClick(() => {
-                    this.removeSelected();
-                  });
-              }
-              .width('100%')
-              .margin({ top: 12 });
-              Button('导出上次成功结果')
-                .fontSize(15)
-                .width('100%')
-                .height(48)
-                .margin({ top: 10 })
-                .enabled(!this.pageBusy && !this.selectedItemRequired().externalBusy && this.selectedItemRequired().status !== 'running' &&
-                  this.selectedItemRequired().cleanupStatus !== 'failed' && this.selectedItemRequired().result !== undefined)
-                .onClick(() => {
-                  this.exportSelected();
-                });
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%')
-            .padding(14)
-            .backgroundColor($r('sys.color.background_tertiary'))
-            .border({ width: 1, color: $r('sys.color.ohos_id_color_list_separator') })
-            .borderRadius(20)
-            .margin({ bottom: 12 });
+  private moreDots() {
+    Row({ space: 3 }) {
+      ForEach([0, 1, 2], (_dot: number) => {
+        Circle().width(3).height(3).fill($r('sys.color.font_primary'));
+      });
+    }
   }
 
   @Builder
-  private settingsPage() {
+  private navTab(index: MainTab, title: string) {
+    Column({ space: 5 }) {
+      Text(index === MainTab.Transfer ? this.transferTabLabel() : title).fontSize(this.mainTab === index ? 18 : 16)
+        .fontWeight(this.mainTab === index ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.mainTab === index ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'));
+      Row().width(22).height(3).borderRadius(2).backgroundColor($r('sys.color.font_emphasize'))
+        .opacity(this.mainTab === index ? 1 : 0);
+    }
+    .justifyContent(FlexAlign.Center).constraintSize({ minHeight: 46 }).padding({ left: 6, right: 6, top: 6 })
+    .accessibilityGroup(true).accessibilitySelected(this.mainTab === index)
+    .onClick((): void => this.mainPager.changeIndex(index, true));
+  }
+
+  @Builder
+  private navTabs() {
+    Row({ space: this.workspaceWidth < 355 ? 10 : 16 }) {
+      this.navTab(MainTab.Convert, '转换');
+      this.navTab(MainTab.Gallery, '应用图库');
+      this.navTab(MainTab.Transfer, '互传');
+    }
+  }
+
+  @Builder
+  private header() {
     Column() {
-      Scroll(this.settingsScrollController) {
-        Column() {
-          if (!this.shouldUseImmersiveMainChrome()) {
-            Text('设置')
-              .fontSize(30)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('sys.color.font_primary'))
-              .width('100%');
-          }
-          Text('调整输出格式与转换时保留的照片信息')
-            .fontSize(14)
-            .fontColor($r('sys.color.font_secondary'))
-            .width('100%')
-            .margin({ top: 4, bottom: 14 });
+      Row() {
+        Text('XDRemux').fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
+          .letterSpacing(-0.6).layoutWeight(1).maxLines(1);
+        if (this.splitLayout()) {
+          this.navTabs();
+          Blank().layoutWeight(1);
+        }
+        Button({ type: ButtonType.Circle }) {
+          this.moreDots();
+        }.width(40).height(40).backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+        .accessibilityText('更多').bindMenu(this.moreMenu());
+      }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 6, right: 4 });
+      if (!this.splitLayout()) {
+        this.navTabs();
+      }
+    }
+    .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 4 })
+    .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 10 })
+      .onActionStart((): void => {
+        this.headerDragX = 0;
+        this.mainPager.startFakeDrag();
+      })
+      .onActionUpdate((event: GestureEvent): void => {
+        this.mainPager.fakeDragBy(event.offsetX - this.headerDragX);
+        this.headerDragX = event.offsetX;
+      })
+      .onActionEnd((): void => { this.mainPager.stopFakeDrag(); })
+      .onActionCancel((): void => { this.mainPager.stopFakeDrag(); })
+    );
+  }
 
-          Row() {
-            Text('Rust 核心')
-              .fontSize(13)
-              .fontColor($r('sys.color.font_secondary'))
-              .layoutWeight(1);
-            Text('xdremux ' + this.coreVersion)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'));
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor($r('sys.color.background_secondary'))
-          .borderRadius(14)
-          .margin({ bottom: 10 });
+  @Builder
+  private sectionTitle() {
+    Row({ space: 6 }) {
+      Row({ space: 3 }) {
+        Text((this.queueFilter === 'all' ? '' : this.filterTitle(this.queueFilter) + ' ') +
+          String(this.visibleQueue.length) + ' 张' + (this.queueFilter === 'all' ? '照片' : ''))
+          .fontSize(14).fontColor($r('sys.color.font_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (this.queueItems.length > 0) {
+          SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10).fontColor([$r('sys.color.font_secondary')]);
+        }
+      }.height(42).bindMenu(this.filterMenu()).enabled(this.queueItems.length > 0)
+        .accessibilityText('筛选照片').accessibilityGroup(true);
+      Blank();
+      Button() {
+        Row({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.gearshape')).fontSize(15).fontColor([$r('sys.color.font_emphasize')]);
+          Text(this.defaultTitle())
+            .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
+            .maxLines(1).minFontSize(10).maxFontSize(13).flexShrink(1);
+        }.padding({ left: 10, right: 10 });
+      }
+      .height(36).backgroundColor($r('sys.color.ohos_id_color_list_card_bg')).constraintSize({ maxWidth: '68%' })
+      .accessibilityText('默认输出 · ' + targetTitle(outputTargetOf(this.committedSettingsView)))
+      .enabled(this.settingsLoaded && !this.settingsSaving && !this.queueRunning)
+      .onClick((): void => this.showOptions());
+    }.width('100%').padding({ left: 6, right: 2, top: 6, bottom: 8 });
+  }
 
-          Row() {
-            Column() {
-              Text('开源许可')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.font_primary'))
-                .width('100%');
-              Text('GPL-3.0-only · 源代码与第三方组件许可')
-                .fontSize(12)
-                .fontColor($r('sys.color.font_secondary'))
-                .width('100%')
-                .margin({ top: 2 });
-            }
-            .layoutWeight(1);
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(18)
-              .fontColor([$r('sys.color.font_secondary')]);
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor($r('sys.color.background_secondary'))
-          .borderRadius(14)
-          .margin({ bottom: 10 })
-          .onClick((): void => {
-            this.licensesVisible = true;
-          })
-          // One bindSheet per node: the transfer sheet lives on the page root.
-          .bindSheet(this.licensesVisible, this.licensesSheet(), {
-            height: SheetSize.LARGE,
-            title: { title: '开源许可' },
-            onDisappear: (): void => {
-              this.licensesVisible = false;
-            }
-          });
+  @Builder
+  private notice(params: QueueNotice) {
+    Row({ space: 8 }) {
+      Text(params.text).fontSize(13).fontColor($r('sys.color.font_primary')).layoutWeight(1);
+      Button(params.action).height(38).fontSize(14).buttonStyle(ButtonStyleMode.TEXTUAL).onClick(params.callback);
+    }.width('100%').backgroundColor($r('sys.color.ohos_id_color_list_card_bg')).borderRadius(15)
+    .padding({ left: 12, right: 4, top: 4, bottom: 4 }).margin({ bottom: 8 });
+  }
 
-          if (this.settingsWarning.length > 0) {
-            Text(this.settingsWarning)
-              .fontSize(13)
-              .fontColor($r('sys.color.ohos_id_color_warning'))
-              .width('100%')
-              .margin({ bottom: 8 });
-          }
+  @Builder
+  private recovery() {
+    if (this.queueRecoveryRequired) {
+      this.notice({
+        text: this.queueWarning || '记录损坏，需先备份并恢复队列',
+        action: '备份并恢复',
+        callback: (): void => { void this.recoverQueueRecord(); }
+      });
+    } else if (this.queuePersistenceFailed()) {
+      this.notice({
+        text: this.batchExportEntries.some((entry: BatchExportEntry): boolean => entry.status === 'journal-failed') ?
+          '文件已写入，导出记录尚未保存。重试只保存记录。' : this.queueError || '队列记录保存失败，请先重试保存',
+        action: '重试保存',
+        callback: (): void => { void this.retryQueuePersistence(); }
+      });
+    } else if (this.queueError && !this.queueReady) {
+      this.notice({
+        text: this.queueError,
+        action: '重试',
+        callback: (): void => { void this.restoreQueueSession(); }
+      });
+    } else if (!this.settingsLoaded && this.settingsError) {
+      this.notice({
+        text: this.settingsError,
+        action: '重试',
+        callback: (): void => { void this.loadSettings(); }
+      });
+    } else if (this.importReport) {
+      this.notice({
+        text: this.importReport,
+        action: '知道了',
+        callback: (): void => { this.importReport = ''; }
+      });
+    } else if (this.exportReport) {
+      this.notice({
+        text: this.exportReport,
+        action: '查看',
+        callback: (): void => {
+          this.exportReport = '';
+          this.openPanel('storage');
+        }
+      });
+    } else if (this.queueWarning) {
+      this.notice({
+        text: this.queueWarning,
+        action: '知道了',
+        callback: (): void => { this.queueWarning = ''; }
+      });
+    }
+  }
 
-          if (this.settingsLoaded) {
-            this.settingsPanel();
-          } else if (this.settingsLoading) {
-            Text('正在读取已保存设置…')
-              .fontSize(14)
-              .fontColor($r('sys.color.font_secondary'))
-              .width('100%')
-              .padding(16)
-              .backgroundColor($r('sys.color.background_secondary'))
-              .borderRadius(14);
+
+  @Builder
+  private photoRow(item: QueueItem, index: number) {
+    Column() {
+      Row({ space: 11 }) {
+        Stack({ alignContent: Alignment.BottomStart }) {
+          if (item.inputPath) {
+            Image(fileUri.getUriFromPath(item.inputPath)).width('100%').height('100%')
+              .autoResize(true).orientation(ImageRotateOrientation.AUTO)
+              .dynamicRangeMode(DynamicRangeMode.STANDARD).objectFit(ImageFit.Cover);
+          } else if (item.externalBusy) {
+            LoadingProgress().width(22).height(22).align(Alignment.Center);
           } else {
-            if (this.settingsError.length > 0) {
-              Text(this.settingsError)
-                .fontSize(13)
-                .fontColor($r('sys.color.ohos_id_color_alert'))
-                .width('100%')
-                .margin({ bottom: 8 });
-            }
-            Button('重试加载设置')
-              .width('100%')
-              .height(44)
-              .onClick(() => {
-                this.loadSettings();
-              });
+            SymbolGlyph($r('sys.symbol.picture')).fontSize(22).align(Alignment.Center);
           }
+          if (hasLivePair(item) || item.details?.motionPhoto) {
+            SymbolGlyph($r('sys.symbol.livephoto')).fontSize(13).fontColor([Color.White])
+              .padding(3).backgroundColor('#8A000000').borderRadius(12).margin(4);
+          }
+        }.width(this.splitLayout() ? 56 : 64).height(this.splitLayout() ? 56 : 64)
+          .backgroundColor($r('sys.color.background_tertiary')).borderRadius(13).clip(true);
+        Column({ space: 4 }) {
+          Text(item.displayName).fontSize(15).fontWeight(FontWeight.Medium).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.CENTER)
+            .fontColor($r('sys.color.font_primary'));
+          Text() {
+            Span(itemStatus(item)).fontColor(matchesFilter(item, 'failed') ? $r('sys.color.ohos_id_color_alert') :
+              item.status === 'succeeded' ? this.successColor() :
+              item.status === 'running' ? $r('sys.color.font_emphasize') : $r('sys.color.font_secondary'));
+            Span(' · ' + photoSource(item)).fontColor($r('sys.color.font_secondary'));
+          }.fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          Text(item.status === 'succeeded' && item.result ? '✓  ' + resultTitle(item) :
+            item.status === 'running' ? this.progressStageLabel(this.activeStage) :
+            needsSource(item) ? '重新选择来源' : item.appleLivePairError ? '选择视频或仅用静帧' :
+            '→  ' + this.outputFor(item).label)
+            .fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontColor($r('sys.color.font_primary'));
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+        if (this.splitLayout() && item.id === this.selectedItemId) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('sys.color.font_emphasize')]);
+        } else {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('sys.color.font_secondary')]);
         }
-        .alignItems(HorizontalAlign.Start)
-        .width('100%')
-        .padding({ left: 20, right: 20, top: this.shouldUseImmersiveMainChrome() ? 98 : 24, bottom: 108 });
+      }.padding({ left: 12, right: 12, top: 13, bottom: 13 }).width('100%');
+      if (index < this.visibleQueue.length - 1) {
+        Divider().margin({ left: this.splitLayout() ? 79 : 87, right: 12 }).color($r('sys.color.ohos_id_color_list_separator'));
       }
-      .layoutWeight(1)
-      .width('100%')
-      .clipContent(ContentClipMode.BOUNDARY)
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP]);
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('sys.color.background_primary'));
+    .width('100%').backgroundColor(this.splitLayout() && item.id === this.selectedItemId ?
+      this.systemAccentColorWithAlpha(0.11) : Color.Transparent)
+    .accessibilityGroup(true).onClick((): void => this.openPhoto(item.id));
   }
 
   @Builder
-  private queueTaskCard(item: QueueItem): void {
-    Row() {
-      Row() {
-        if (item.inputPath.length > 0) {
-          Image('file://' + item.inputPath)
-            .width(64)
-            .height(64)
-            .orientation(ImageRotateOrientation.AUTO)
-            .objectFit(ImageFit.Cover)
-            .autoResize(true)
-            .dynamicRangeMode(DynamicRangeMode.STANDARD)
-            .clip(true)
-            .borderRadius(11)
-            .backgroundColor($r('sys.color.background_tertiary'));
-        } else {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.picture'))
-              .fontSize(22)
-              .fontColor([$r('sys.color.font_secondary')]);
-          }
-          .width(64)
-          .height(64)
-          .borderRadius(11)
-          .backgroundColor($r('sys.color.background_tertiary'));
-        }
+  private emptyQueue() {
+    Column({ space: 12 }) {
+      if (this.queueLoading || this.settingsLoading) {
+        LoadingProgress().width(38).height(38);
+        Text('正在打开照片…').fontSize(15).fontColor($r('sys.color.font_secondary'));
+      } else if (this.queueItems.length > 0) {
+        Text(this.queueFilter === 'failed' ? '没有需要处理的照片' :
+          '没有' + this.filterTitle(this.queueFilter) + '的照片').fontSize(18).fontWeight(FontWeight.Medium);
+      } else {
+        SymbolGlyph($r('sys.symbol.picture')).fontSize(44).fontColor([$r('sys.color.font_emphasize')])
+          .padding(20).backgroundColor(this.systemAccentColorWithAlpha(0.09)).borderRadius(26);
+        Text('选择要转换的照片').fontSize(21).fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'));
+        Text('从文件添加实况时，请同时选择同名照片和视频，或选择 .pvt.zip 压缩包。')
+          .textAlign(TextAlign.Center).fontSize(14).lineHeight(22).fontColor($r('sys.color.font_secondary'))
+          .constraintSize({ maxWidth: 300 });
+      }
+    }.justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .width('100%').layoutWeight(1).padding({ left: 16, right: 16 });
+  }
 
-        Column() {
-          Row() {
-            Text(item.displayName)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('sys.color.font_primary'))
-              .maxLines(1)
-              .layoutWeight(1);
-            if (item.status !== 'pending') {
-              Text(this.statusLabel(item))
-                .fontSize(12)
-                .fontColor(item.status === 'failed' ? $r('sys.color.ohos_id_color_alert') :
-                  (item.status === 'succeeded' ? $r('sys.color.ohos_id_color_connected') :
-                    $r('sys.color.ohos_id_color_activated')));
+  @Builder
+  private addButton() {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph($r('sys.symbol.plus')).fontSize(19).fontColor([$r('sys.color.font_emphasize')]);
+    }.width(48).height(48).backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+      .accessibilityText('添加照片').enabled(this.canEditQueue()).bindMenu(this.importMenu());
+  }
+
+  @Builder
+  private batchButton(params: QueueAction) {
+    Button(params.title).fontSize(16).fontWeight(FontWeight.Medium).labelStyle({ minFontSize: 12, maxFontSize: 16, maxLines: 1 })
+      .height(48).layoutWeight(1).padding({ left: 6, right: 6 }).enabled(this.canEditQueue())
+      .backgroundColor(params.primary ? $r('sys.color.ohos_id_color_activated') : $r('sys.color.ohos_id_color_list_card_bg'))
+      .fontColor(params.primary ? Color.White : $r('sys.color.font_emphasize')).onClick(params.action);
+  }
+
+  @Builder
+  private progressBar() {
+    Row({ space: 12 }) {
+      LoadingProgress().width(23).height(23);
+      Text(this.batchExportRunning ?
+        '正在导出 ' + String(summarizeBatchExport(this.batchExportEntries).exported) + ' / ' +
+          String(this.batchExportEntries.length) : this.queueRunning ? this.runLabel() :
+          (this.importProgress || '正在处理…'))
+        .fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1);
+      if (this.queueRunning || this.batchExportRunning) {
+        Button('停止').buttonStyle(ButtonStyleMode.TEXTUAL).fontColor($r('sys.color.ohos_id_color_alert'))
+          .enabled(!this.stopRequested && !this.batchExportStopRequested)
+          .onClick((): void => {
+            if (this.batchExportRunning) {
+              this.stopBatchExport();
+              return;
             }
-          }
-          .width('100%');
+            this.getUIContext().showAlertDialog({
+              title: '停止转换？', message: '将取消当前照片的转换。已生成的成品会保留，其余照片暂不开始。',
+              primaryButton: { value: '继续转换', action: (): void => {} },
+              secondaryButton: { value: '停止', action: (): void => this.stopQueue() }
+            });
+          });
+      }
+    }.height(48).layoutWeight(1).padding({ left: 8 });
+  }
 
-          if (item.details?.huaweiPortrait === true || item.details?.motionPhoto === true ||
-            (item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0)) {
-            Text([
-              item.details?.huaweiPortrait === true ? '华为人像' : '',
-              item.details?.motionPhoto === true ? '动态照片' : '',
-              item.appleLiveMoviePath !== undefined && item.appleLiveMoviePath.length > 0 ? 'Apple 实况配对' : ''
-            ].filter((part: string): boolean => part.length > 0).join(' · '))
-              .fontSize(11)
-              .fontColor($r('sys.color.ohos_id_color_activated'))
-              .margin({ top: 4 });
-          }
-          Text(this.queueItemModeLabel(item))
-            .fontSize(12)
-            .fontColor($r('sys.color.font_secondary'))
-            .maxLines(1)
-            .width('100%')
-            .margin({ top: 4 });
-
-          if (item.status === 'running' || item.progress.current > 0 || item.progress.total > 0) {
-            Text(this.progressStageLabel(item.progress.stage) + ' · ' +
-              String(item.progress.current) + ' / ' + String(item.progress.total))
-              .fontSize(11)
-              .fontColor($r('sys.color.font_secondary'))
-              .width('100%')
-              .margin({ top: 3 });
-          }
-          if (item.errorMessage.length > 0) {
-            Text(item.errorMessage)
-              .fontSize(12)
-              .fontColor($r('sys.color.ohos_id_color_alert'))
-              .maxLines(2)
-              .width('100%')
-              .margin({ top: 3 });
-          }
+  @Builder
+  private queueActions() {
+    Row({ space: 10 }) {
+      if (this.queueRunning || this.batchExportRunning || this.pageBusy) {
+        this.progressBar();
+        if (this.queueItems.length > 0) {
+          this.addButton();
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-        .margin({ left: 12 });
-      }
-      .alignItems(VerticalAlign.Center)
-      .layoutWeight(1)
-      .onClick((): void => {
-        this.getUIContext().animateTo({ duration: 260, curve: Curve.Friction }, () => {
-          this.queueSettingsEditingItemId = '';
-          if (this.selectedItemId === item.id && this.queueDetailsExpanded) {
-            this.queueDetailsExpanded = false;
-            return;
-          }
-          this.selectQueueItem(item.id);
-          this.queueDetailsExpanded = true;
+      } else if (this.queueItems.length === 0) {
+        this.batchButton({
+          title: '从文件选择',
+          primary: false,
+          action: (): void => { void this.chooseAndImport(false); }
         });
-      });
-
-      Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.gearshape'))
-          .fontSize(19)
-          .fontColor([$r('sys.color.ohos_id_color_primary_contrary')]);
-      }
-      .width(44)
-      .height(44)
-      .backgroundColor($r('sys.color.ohos_id_color_activated'))
-      .enabled(!this.queueRunning && !this.pageBusy && !this.cleanupRunning &&
-        item.status !== 'running' && !item.externalBusy)
-      .accessibilityText('单张转换设置')
-      .onClick((): void => {
-        if (!this.queueRunning && !this.pageBusy && !this.cleanupRunning &&
-          item.status !== 'running' && !item.externalBusy) {
-          this.getUIContext().animateTo({ duration: 260, curve: Curve.Friction }, () => {
-            this.queueDetailsExpanded = false;
-            this.toggleQueueItemSettings(item);
+        this.batchButton({
+          title: '从系统图库选择',
+          primary: true,
+          action: (): void => { void this.chooseAndImport(true); }
+        });
+      } else {
+        if (this.exportCount() > 0) {
+          this.batchButton({
+            title: '导出 ' + String(this.exportCount()) + ' 张',
+            primary: this.actionPhotos(false).length === 0 && !this.splitLayout(),
+            action: (): void => { void this.startBatchExport(); }
           });
         }
+        if (this.actionPhotos(false).length > 0) {
+          this.batchButton({
+            title: '转换 ' + String(this.actionPhotos(false).length) + ' 张',
+            primary: !this.splitLayout(),
+            action: (): void => { void this.startBatch(false); }
+          });
+        } else if (this.queueFilter === 'failed' && this.actionPhotos(true).length > 0) {
+          this.batchButton({
+            title: '重试 ' + String(this.actionPhotos(true).length) + ' 张',
+            primary: !this.splitLayout(),
+            action: (): void => { void this.startBatch(true); }
+          });
+        } else if (this.queueFilter === 'failed' && this.visibleQueue.length > 0) {
+          this.batchButton({
+            title: needsSource(this.visibleQueue[0]) ? '重新选择来源' : '查看原因',
+            primary: false,
+            action: (): void => {
+              const first: QueueItem = this.visibleQueue[0];
+              this.openPhoto(first.id);
+              if (needsSource(first)) void this.chooseAndImport(false, true);
+            }
+          });
+        } else if (this.queueFilter === 'all' && this.queueItems.some((item: QueueItem): boolean => matchesFilter(item, 'failed'))) {
+          this.batchButton({
+            title: '查看失败原因',
+            primary: this.exportCount() === 0 && !this.splitLayout(),
+            action: (): void => this.setFilter('failed')
+          });
+        } else if (this.exportCount() === 0) {
+          if (this.queueFilter !== 'all') {
+            this.batchButton({
+              title: '查看全部',
+              primary: false,
+              action: (): void => this.setFilter('all')
+            });
+          } else {
+            Button('添加照片').height(48).layoutWeight(1).bindMenu(this.importMenu()).enabled(this.canEditQueue());
+          }
+        }
+        this.addButton();
+      }
+    }.width('100%').padding({ left: 4, right: 4, top: 10, bottom: 12 });
+  }
+
+  @Builder
+  private queueList() {
+    Column() {
+      this.sectionTitle();
+      this.recovery();
+      if (this.queueItems.length === 0 || this.visibleQueue.length === 0) {
+        this.emptyQueue();
+      } else {
+        List({ scroller: this.queueScrollController }) {
+          ForEach(this.visibleQueue, (item: QueueItem, index: number) => {
+            ListItem() {
+              this.photoRow(item, index);
+            }
+            .backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+            .borderRadius({ topLeft: index === 0 ? 23 : 0, topRight: index === 0 ? 23 : 0,
+              bottomLeft: index === this.visibleQueue.length - 1 ? 23 : 0,
+              bottomRight: index === this.visibleQueue.length - 1 ? 23 : 0 });
+          }, (item: QueueItem, index: number): string => item.id + '-' +
+            (item.status === 'running' ? 'running' : String(item.revision)) + '-' + String(index));
+        }.width('100%').layoutWeight(1).cachedCount(2).scrollBar(BarState.Auto);
+      }
+      this.queueActions();
+    }
+    .width(this.splitLayout() && this.queueItems.length > 0 ? this.listWidth() : '100%')
+    .constraintSize({ maxWidth: this.queueItems.length === 0 ? 530 : '100%' })
+    .height('100%').padding({ left: 14, right: 14 })
+    .visibility(this.compactDetail() ? Visibility.None : Visibility.Visible);
+  }
+
+
+  @Builder
+  private detailHeader() {
+    Row({ space: 8 }) {
+      if (!this.splitLayout()) {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(19).fontColor([$r('sys.color.font_primary')]);
+        }.width(40).height(40).backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+          .accessibilityText('返回转换列表').onClick((): void => this.leavePhoto());
+      }
+      Text(this.selectedItemRequired().displayName).fontSize(17).fontWeight(FontWeight.Medium)
+        .layoutWeight(1).maxLines(1).ellipsisMode(EllipsisMode.CENTER).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .textAlign(this.splitLayout() ? TextAlign.Start : TextAlign.Center).fontColor($r('sys.color.font_primary'));
+      Button({ type: ButtonType.Circle }) {
+        this.moreDots();
+      }.width(40).height(40).backgroundColor($r('sys.color.ohos_id_color_list_card_bg')).accessibilityText('照片操作')
+        .bindMenu(this.detailMenu());
+    }.width('100%').padding({ top: 8, bottom: 10 });
+  }
+
+  private productPreview(): boolean {
+    const item: QueueItem = this.selectedItemRequired();
+    return previewPath(item, this.previewOriginal) !== item.inputPath;
+  }
+
+  private previewHeight(): number {
+    const item: QueueItem = this.selectedItemRequired();
+    const w: number = this.workspaceWidth - this.leftInset - this.rightInset - (this.splitLayout() ? this.listWidth() + 29 : 28);
+    const available: number = this.workspaceHeight - this.topInset - this.bottomInset - (this.splitLayout() ? 182 : 128);
+    const h: number = Math.min(Math.max(available - 198, 212), available - 42);
+    const ratio: number = item.details?.height && item.details?.width ? item.details.height / item.details.width : 0.75;
+    return Math.max(105, Math.min(h, Math.max(172, w * ratio)));
+  }
+
+  @Builder
+  private detailPhoto() {
+    Stack() {
+      if (this.mainTab === MainTab.Convert && !this.viewerOpen) {
+        PhotoPreview({
+          path: previewPath(this.selectedItemRequired(), this.previewOriginal),
+          label: previewBadge(this.selectedItemRequired(), this.previewOriginal),
+          embedded: previewEmbedded(this.selectedItemRequired(), this.previewOriginal),
+          movie: this.productPreview() ? '' : this.selectedItemRequired().appleLiveMoviePath ?? '',
+          active: this.transferAppVisible && !this.panelVisible,
+          onTap: (): void => this.openViewer()
+        });
+      }
+    }.width('100%').height(this.previewHeight()).clip(true).borderRadius(22)
+      .backgroundColor($r('sys.color.background_tertiary'));
+    Row({ space: 8 }) {
+      if (!this.productPreview() && hasLivePair(this.selectedItemRequired())) {
+        SymbolGlyph($r('sys.symbol.livephoto')).fontSize(15).fontColor([$r('sys.color.font_secondary')]);
+      }
+      Text(this.photoCaption(this.selectedItemRequired())).fontSize(13).fontColor($r('sys.color.font_secondary'))
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+      if (previewPath(this.selectedItemRequired()) !== this.selectedItemRequired().inputPath) {
+        Text(this.productPreview() ? '看原片' : '看成品').fontSize(14).fontColor($r('sys.color.font_emphasize'))
+          .padding(6).onClick((): void => { this.previewOriginal = !this.previewOriginal; });
+      }
+    }.width('100%').padding({ left: 5, right: 4 }).constraintSize({ minHeight: 40 });
+  }
+
+  @Builder
+  private resultCard() {
+    Column({ space: 7 }) {
+      Row({ space: 8 }) {
+        Text(this.selectedItemRequired().status === 'succeeded' ? itemStatus(this.selectedItemRequired()) : '上次成品')
+          .fontSize(14).fontColor(this.successColor());
+        Text(resultTitle(this.selectedItemRequired())).fontSize(14).fontColor($r('sys.color.font_secondary'))
+          .layoutWeight(1).textAlign(TextAlign.End);
+      }.width('100%');
+      Text(resultName(this.selectedItemRequired())).fontSize(17).fontWeight(FontWeight.Medium)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('sys.color.font_primary'));
+      if (this.selectedItemRequired().result?.savedAsMovingPhoto) {
+        Text('成品已存入系统图库 · 动态照片').fontSize(13).fontColor(this.successColor());
+      }
+      if (this.selectedItemRequired().exportedUri) {
+        Text(deliveryLocation(this.selectedItemRequired().exportedUri)).fontSize(12).fontColor($r('sys.color.font_secondary'))
+          .copyOption(CopyOptions.LocalDevice).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      Row({ space: 12 }) {
+        if (this.selectedItemRequired().status === 'succeeded' && !this.selectedItemRequired().appleLivePairError) {
+          Button('重新设置').buttonStyle(ButtonStyleMode.TEXTUAL).fontSize(14)
+            .enabled(this.canEditQueue()).onClick((): void => this.showOptions(this.selectedItemRequired()));
+        } else {
+          Button('导出上次成品').buttonStyle(ButtonStyleMode.TEXTUAL).fontSize(14)
+            .enabled(this.canEditQueue() && this.selectedItemRequired().cleanupStatus === 'none')
+            .onClick((): void => { void this.exportSelected(); });
+        }
+        Button('互传').buttonStyle(ButtonStyleMode.TEXTUAL).fontSize(14)
+          .enabled(!this.pageBusy).onClick((): void => this.openTransferForSelected());
+      }.width('100%').justifyContent(FlexAlign.End);
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 14, bottom: 8 })
+      .backgroundColor($r('sys.color.ohos_id_color_list_card_bg')).borderRadius(20).margin({ bottom: 10 });
+  }
+
+  @Builder
+  private planCard() {
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        Text(hasLivePair(this.selectedItemRequired()) ? '实况输出' : '照片输出')
+          .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'));
+        Text(this.outputFor(this.selectedItemRequired()).label).fontSize(15).layoutWeight(1)
+          .textAlign(TextAlign.End).fontColor($r('sys.color.font_emphasize'));
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('sys.color.font_emphasize')]);
+      }.width('100%').constraintSize({ minHeight: 30 });
+      Divider().color($r('sys.color.ohos_id_color_list_separator'));
+      Text(this.selectedItemRequired().modeOverride || this.selectedItemRequired().appleLivePhotoMode ?
+        '本次输出 · 仅此照片' : '本次输出 · 跟随默认').fontSize(13).fontColor($r('sys.color.font_secondary'));
+      Text(this.outputFor(this.selectedItemRequired()).name).fontSize(17).fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_primary')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+      Text(this.outputFor(this.selectedItemRequired()).description).fontSize(13).fontColor($r('sys.color.font_secondary'));
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+      .backgroundColor($r('sys.color.ohos_id_color_list_card_bg')).borderRadius(20).margin({ bottom: 10 })
+      .accessibilityGroup(true).onClick((): void => {
+        if (this.canEditQueue()) this.showOptions(this.selectedItemRequired());
       });
-    }
-    .width('100%')
-    .padding(14)
-    .backgroundColor($r('sys.color.background_tertiary'))
-    .border({ width: 1, color: $r('sys.color.ohos_id_color_list_separator') })
-    .borderRadius(20)
-    .margin({ bottom: 12 });
   }
 
-  private queueItemModeLabel(item: QueueItem): string {
-    if (item.details?.huaweiPortraitReady === true) {
-      const settings: NativeSettings = this.queuePhotoSettingsForItem(item, item.modeOverride === undefined
-        ? this.committedSettings : this.settingsFromModeSnapshot(item.modeOverride));
-      return 'Apple 人像' + (settings.applePhotographicStyles3 ? ' · 摄影风格 3' :
-        (settings.applePhotographicStyles ? ' · 摄影风格 2' : ''));
+  @Builder
+  private detailProblems() {
+    if (this.selectedItemRequired().cleanupStatus === 'failed') {
+      this.notice({
+        text: this.selectedItemRequired().cleanupErrorMessage || '清理未完成',
+        action: '重试移除',
+        callback: (): void => this.confirmRemove(this.selectedItemRequired())
+      });
+    } else if (this.selectedItemRequired().appleLivePairError) {
+      this.notice({
+        text: this.selectedItemRequired().appleLivePairError ?? '实况视频未配对',
+        action: '仅用静帧',
+        callback: (): void => { void this.clearAppleLivePairForItem(this.selectedItemRequired()); }
+      });
+    } else if (this.selectedItemRequired().status === 'failed') {
+      Text(needsSource(this.selectedItemRequired()) ? '原分享授权已失效，请重新选择这张照片。' :
+        this.selectedItemRequired().errorMessage || '转换未完成')
+        .width('100%').fontSize(14).fontColor($r('sys.color.ohos_id_color_alert')).padding(12)
+        .backgroundColor($r('sys.color.ohos_id_color_list_card_bg')).borderRadius(14).margin({ bottom: 10 });
     }
-    if (item.modeOverride !== undefined) {
-      return this.queuePhotoModeLabel(this.settingsFromModeSnapshot(item.modeOverride));
-    }
-    if (item.lastAttemptModeLabel.length > 0) {
-      // Labels persisted before the Styles 2/3 rename still read "摄影风格".
-      const label: string = item.lastAttemptModeLabel.replace('摄影风格 · 摄影风格 3', '摄影风格 3')
-        .replace(/摄影风格(?! [23])/g, '摄影风格 2');
-      return label.startsWith('OPPO 兼容 · 兼容模式：OPPO 兼容') ? 'OPPO 兼容' : label;
-    }
-    return '使用当前转换设置';
   }
 
-  private queuePhotoModeLabel(settings: NativeSettings): string {
-    if (settings.outputContainer === 'jpeg') {
-      return modeLabel(settings);
-    }
-    if (settings.outputMode === 'oppo' && (settings.oppoCompat === 2 || settings.oppoCompat === 3)) {
-      return 'OPPO 兼容 HEIC';
-    }
-    return modeLabel(settings);
+  @Builder
+  private detailActions() {
+    Row({ space: 10 }) {
+      if (this.queueRunning || this.batchExportRunning || this.pageBusy) {
+        this.progressBar();
+      } else if (this.selectedItemRequired().cleanupStatus === 'failed') {
+        this.batchButton({
+          title: '重试移除',
+          primary: false,
+          action: (): void => this.confirmRemove(this.selectedItemRequired())
+        });
+      } else if (needsSource(this.selectedItemRequired())) {
+        this.batchButton({
+          title: '重新选择来源',
+          primary: true,
+          action: (): void => { void this.chooseAndImport(false, true); }
+        });
+      } else if (this.selectedItemRequired().appleLivePairError) {
+        this.batchButton({
+          title: '重新配对视频',
+          primary: true,
+          action: (): void => { void this.pickAndAttachLiveMovieForItem(this.selectedItemRequired()); }
+        });
+      } else if (this.selectedItemRequired().status === 'succeeded') {
+        this.batchButton({
+          title: this.selectedItemRequired().exportedUri ? '再次导出文件' : '导出文件',
+          primary: true,
+          action: (): void => { void this.exportSelected(); }
+        });
+      } else {
+        this.batchButton({
+          title: this.selectedItemRequired().status === 'failed' ? '重试这张' :
+          this.selectedItemRequired().result ? '重新转换这张' : '转换这张',
+          primary: true,
+          action: (): void => {
+            this.previewOriginal = false;
+            void this.runPhotos([this.selectedItemId], true);
+          }
+        });
+      }
+    }.width('100%').padding({ left: 4, right: 4, top: 10, bottom: 12 });
+  }
+
+  @Builder
+  private detailPane() {
+    Column() {
+      this.detailHeader();
+      Scroll(this.detailScroll) {
+        Column() {
+          this.detailPhoto();
+          this.detailProblems();
+          if (this.selectedItemRequired().originalSavedAsMovingPhoto) {
+            Text('原片已存入系统图库 · 动态照片').fontColor(this.successColor()).fontSize(13)
+              .width('100%').padding({ left: 6, bottom: 10 });
+          }
+          if (this.selectedItemRequired().result) {
+            this.resultCard();
+          }
+          if (this.selectedItemRequired().status !== 'succeeded' && !needsSource(this.selectedItemRequired()) &&
+            !this.selectedItemRequired().appleLivePairError && this.selectedItemRequired().cleanupStatus === 'none') {
+            this.planCard();
+          }
+        }.width('100%');
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto);
+      if (!this.splitLayout() && this.queuePersistenceFailed()) {
+        this.recovery();
+      }
+      this.detailActions();
+    }.layoutWeight(1).height('100%').padding({ left: 14, right: 14 });
   }
 
   @Builder
   private queuePage() {
-    Column() {
-      Scroll(this.queueScrollController) {
-        Column() {
-          if (!this.shouldUseImmersiveMainChrome()) {
-            Text('转换队列')
-              .fontSize(30)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('sys.color.font_primary'))
-              .margin({ bottom: 6 });
-          }
-          if (this.queueLoading) {
-            Row() {
-              LoadingProgress().width(18).height(18);
-              Text('正在恢复照片队列…')
-                .fontSize(13)
-                .fontColor($r('sys.color.font_secondary'))
-                .margin({ left: 9 });
-            }
-            .width('100%')
-            .padding(12)
-            .backgroundColor($r('sys.color.background_secondary'))
-            .borderRadius(14)
-            .margin({ bottom: 10 });
-          }
-
-          if (this.queueRecoveryRequired) {
-            Column() {
-              Text('需要恢复队列记录')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.ohos_id_color_warning'))
-                .width('100%');
-              Text(this.queueWarning.length > 0 ? this.queueWarning :
-                '队列记录无法安全读取；原记录会保留，直到你选择恢复方式。')
-                .fontSize(12)
-                .fontColor($r('sys.color.font_secondary'))
-                .width('100%')
-                .margin({ top: 5, bottom: 10 });
-              Row() {
-                Button('备份并新建空队列')
-                  .fontSize(13)
-                  .fontColor($r('sys.color.ohos_id_color_primary_contrary'))
-                  .backgroundColor($r('sys.color.ohos_id_color_warning'))
-                  .layoutWeight(1)
-                  .height(42)
-                  .enabled(!this.pageBusy && !this.queueLoading && !this.cleanupRunning)
-                  .onClick((): void => {
-                    this.recoverQueueRecord();
-                  });
-                Button('重试读取')
-                  .fontSize(13)
-                  .layoutWeight(1)
-                  .height(42)
-                  .margin({ left: 8 })
-                  .enabled(!this.pageBusy && !this.queueLoading && !this.cleanupRunning)
-                  .onClick((): void => {
-                    this.queueRestoreStarted = false;
-                    this.restoreQueueSession();
-                  });
-              }
-              .width('100%');
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%')
-            .padding(14)
-            .backgroundColor($r('sys.color.background_secondary'))
-            .borderRadius(16)
-            .margin({ bottom: 12 });
-          }
-
-          if (this.queueError.length > 0 && !this.queueRecoveryRequired) {
-            Column() {
-              Text(this.queueError)
-                .fontSize(13)
-                .fontColor($r('sys.color.ohos_id_color_alert'))
-                .width('100%');
-              Button('重试保存队列记录')
-                .fontSize(13)
-                .width('100%')
-                .height(40)
-                .margin({ top: 8 })
-                .enabled(this.queueLoaded && !this.queueLoading && !this.queueRunning &&
-                  !this.pageBusy && !this.cleanupRunning)
-                .onClick((): void => {
-                  this.retryQueuePersistence();
-                });
-            }
-            .width('100%')
-            .padding(12)
-            .backgroundColor($r('sys.color.background_secondary'))
-            .borderRadius(14)
-            .margin({ bottom: 12 });
-          }
-
-          if (!this.shouldUseImmersiveMainChrome() && this.queueItems.length > 0) {
-            Row() {
-              Button('添加照片')
-                .fontSize(13)
-                .layoutWeight(1)
-                .height(42)
-                .enabled(this.queueLoaded && this.queueReady && !this.queueLoading &&
-                  !this.queueRecoveryRequired && !this.queuePersistenceFailed() &&
-                  !this.pageBusy && !this.queueRunning)
-                .onClick((): void => {
-                  this.chooseAndImport(false);
-                });
-              Button('开始批量转换')
-                .fontSize(13)
-                .layoutWeight(1)
-                .height(42)
-                .margin({ left: 8 })
-                .enabled(this.queueLoaded && this.queueReady && !this.queueLoading &&
-                  !this.queueRecoveryRequired && !this.queuePersistenceFailed() &&
-                  !this.pageBusy && !this.queueRunning && this.queuePendingCount() > 0)
-                .onClick((): void => {
-                  this.startQueue();
-                });
-            }
-            .width('100%')
-            .margin({ bottom: 12 });
-          }
-
-          if (this.queueCount('failed') > 0 && !this.queueRunning) {
-            Row() {
-              Column() {
-                Text(String(this.queueCount('failed')) + ' 个失败项目')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'));
-                Text('重新加入下一次批量处理')
-                  .fontSize(11)
-                  .fontColor($r('sys.color.font_secondary'))
-                  .margin({ top: 3 });
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
-              Button('重试失败项目')
-                .fontSize(13)
-                .height(40)
-                .enabled(this.queueReady && !this.queueLoading && !this.queueRecoveryRequired &&
-                  !this.queuePersistenceFailed() && !this.pageBusy && !this.cleanupRunning &&
-                  !this.batchExportRunning)
-                .onClick((): void => {
-                  void this.retryAllFailedQueueItems();
-                });
-            }
-            .width('100%')
-            .padding({ left: 14, right: 8, top: 10, bottom: 10 })
-            .backgroundColor($r('sys.color.background_secondary'))
-            .borderRadius(14)
-            .margin({ bottom: 12 });
-          }
-
-          if (this.queueRunning) {
-            Row() {
-              Column() {
-                Text('正在转换')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'));
-                Text(this.operationStatus)
-                  .fontSize(12)
-                  .fontColor($r('sys.color.font_secondary'))
-                  .maxLines(2)
-                  .margin({ top: 3 });
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
-              Button('停止/取消')
-                .fontSize(13)
-                .height(38)
-                .enabled(!this.cleanupRunning)
-                .onClick((): void => {
-                  this.stopQueue();
-                });
-            }
-            .width('100%')
-            .padding({ left: 14, right: 8, top: 10, bottom: 10 })
-            .backgroundColor($r('sys.color.background_secondary'))
-            .borderRadius(14)
-            .margin({ bottom: 12 });
-          } else if (this.operationStatus !== '准备就绪' &&
-            this.operationStatus !== '队列已恢复；重启会保留项目，转换仍需前台手动开始' &&
-            !this.queueRecoveryRequired &&
-            this.queueError.length === 0) {
-            Text(this.operationStatus)
-              .fontSize(12)
-              .fontColor($r('sys.color.font_secondary'))
-              .width('100%')
-              .padding(11)
-              .backgroundColor($r('sys.color.background_secondary'))
-              .borderRadius(12)
-              .margin({ bottom: 12 });
-          }
-
-          if (this.queueExportableCount() > 0 || this.batchExportRunning) {
-            Row() {
-              Column() {
-                Text(this.batchExportRunning ? '正在批量导出' :
-                  String(this.queueExportableCount()) + ' 个结果可导出')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'));
-                Text(this.batchExportRunning ? '停止后续文件；当前写入会完成' : '转换结果保留在应用沙盒中')
-                  .fontSize(11)
-                  .fontColor($r('sys.color.font_secondary'))
-                  .margin({ top: 3 });
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
-              Button(this.batchExportRunning ? '停止导出' : '批量导出')
-                .fontSize(13)
-                .height(40)
-                .enabled(this.batchExportRunning || (this.queueLoaded && this.queueReady &&
-                  !this.queueLoading && !this.queueRecoveryRequired && !this.queuePersistenceFailed() &&
-                  !this.pageBusy && !this.queueRunning && !this.cleanupRunning &&
-                  !this.settingsSaving && !this.batchExportRunning))
-                .onClick((): void => {
-                  if (this.batchExportRunning) {
-                    this.stopBatchExport();
-                  } else {
-                    this.startBatchExport();
-                  }
-                });
-            }
-            .width('100%')
-            .padding({ left: 14, right: 8, top: 10, bottom: 10 })
-            .backgroundColor($r('sys.color.background_secondary'))
-            .borderRadius(14)
-            .margin({ bottom: 16 });
-          }
-
-          if (this.queueItems.length === 0) {
-            Column() {
-              SymbolGlyph($r('sys.symbol.list_bullet'))
-                .fontSize(34)
-                .fontColor([$r('sys.color.font_secondary')])
-                .margin({ bottom: 12 });
-              Text(this.queueLoading ? '正在载入队列' : '队列还是空的')
-                .fontSize(18)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.font_primary'))
-                .margin({ bottom: 5 });
-              Text(this.queueLoading ? '载入完成后，照片任务会显示在这里' :
-                '从文件选择照片，或在图库中把照片加入队列')
-                .fontSize(13)
-                .fontColor($r('sys.color.font_secondary'))
-                .textAlign(TextAlign.Start)
-                .width('100%')
-                .margin({ bottom: 14 });
-              Button('选择照片并加入队列')
-                .fontSize(14)
-                .width('100%')
-                .height(44)
-                .enabled(this.queueLoaded && this.queueReady && !this.queueLoading &&
-                  !this.queueRecoveryRequired && !this.queuePersistenceFailed() &&
-                  !this.pageBusy && !this.queueRunning)
-                .onClick((): void => {
-                  this.chooseAndImport(false);
-                });
-            }
-            .justifyContent(FlexAlign.Start)
-            .alignItems(HorizontalAlign.Start)
-            .width('100%')
-            .padding({ left: 18, right: 18, top: 20, bottom: 20 })
-            .backgroundColor($r('sys.color.background_secondary'))
-            .borderRadius(20)
-            .margin({ top: 0, bottom: 18 });
-          } else {
-            if (this.queueVisibleItems().length === 0) {
-              Text('这个筛选下暂无照片')
-                .fontSize(13)
-                .fontColor($r('sys.color.font_secondary'))
-                .width('100%')
-                .padding(18)
-                .backgroundColor($r('sys.color.background_secondary'))
-                .borderRadius(14)
-                .margin({ bottom: 10 });
-            } else {
-              ForEach(this.queueVisibleItems(), (item: QueueItem) => {
-                Column() {
-                  this.queueTaskCard(item);
-                  if (item.id === this.queueSettingsEditingItemId) {
-                    Column() {
-                      this.queueItemSettingsPanel(item);
-                    }
-                    .width('100%')
-                    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -8 })));
-                  }
-                  if (item.id === this.selectedItemId && this.queueDetailsExpanded) {
-                    Column() {
-                      this.selectedDetailsContent();
-                    }
-                    .width('100%')
-                    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -8 })));
-                  }
-                }
-                .width('100%')
-                .clip(true);
-              }, (item: QueueItem) => item.id + '-' + String(item.revision));
-            }
-          }
-
-          Column() {
-            Row() {
-              Column() {
-                Text('队列管理')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('sys.color.font_primary'));
-                Text(this.queueToolsExpanded ? '存储清理与最近导出记录' : '存储、清理与导出记录')
-                  .fontSize(11)
-                  .fontColor($r('sys.color.font_secondary'))
-                  .margin({ top: 2 });
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
-              SymbolGlyph(this.queueToolsExpanded ? $r('sys.symbol.chevron_up') :
-                $r('sys.symbol.chevron_down'))
-                .fontSize(14)
-                .fontColor([$r('sys.color.font_secondary')]);
-            }
-            .width('100%')
-            .padding(12)
-            .onClick((): void => {
-              this.queueToolsExpanded = !this.queueToolsExpanded;
-            });
-
-            if (this.queueToolsExpanded) {
-              Column() {
-                Text(this.cacheUsage)
-                  .fontSize(12)
-                  .fontColor($r('sys.color.font_secondary'))
-                  .width('100%')
-                  .margin({ bottom: 8 });
-                Button(this.cleanupRunning ? '清理沙盒中…' : '清理未引用沙盒文件')
-                  .fontSize(13)
-                  .width('100%')
-                  .height(42)
-                  .enabled(this.queueLoaded && this.queueReady && !this.queueRecoveryRequired &&
-                    !this.pageBusy && !this.queueRunning && !this.settingsSaving && !this.cleanupRunning &&
-                    !this.queuePersistenceFailed())
-                  .onClick((): void => {
-                    this.cleanupOrphanFiles();
-                  });
-                Text('只清理本应用沙盒中未被队列引用的文件，不会删除系统文件或原始照片。')
-                  .fontSize(11)
-                  .fontColor($r('sys.color.font_secondary'))
-                  .width('100%')
-                  .margin({ top: 6, bottom: 4 });
-
-                if (this.batchExportEntries.length > 0) {
-                  Text(this.batchExportSummaryText())
-                    .fontSize(12)
-                    .fontColor($r('sys.color.font_primary'))
-                    .width('100%')
-                    .margin({ top: 10, bottom: 6 });
-                  Text('系统可能先创建空目标文件；写入失败时，沙盒结果仍可重试导出。')
-                    .fontSize(11)
-                    .fontColor($r('sys.color.font_secondary'))
-                    .width('100%')
-                    .margin({ bottom: 6 });
-                  ForEach(this.batchExportEntries, (entry: BatchExportEntry) => {
-                    Column() {
-                      Row() {
-                        Text(entry.displayName)
-                          .fontSize(13)
-                          .fontColor($r('sys.color.font_primary'))
-                          .layoutWeight(1);
-                        Text(this.batchExportStatusLabel(entry))
-                          .fontSize(11)
-                          .fontColor(entry.status === 'failed' || entry.status === 'journal-failed' ?
-                            $r('sys.color.ohos_id_color_alert') : (entry.exported ?
-                              $r('sys.color.ohos_id_color_connected') : $r('sys.color.font_secondary')));
-                      }
-                      Text(entry.fileName)
-                        .fontSize(10)
-                        .fontColor($r('sys.color.font_secondary'))
-                        .width('100%')
-                        .margin({ top: 3 });
-                      if (entry.errorMessage.length > 0) {
-                        Text(entry.errorMessage)
-                          .fontSize(11)
-                          .fontColor($r('sys.color.ohos_id_color_alert'))
-                          .width('100%')
-                          .margin({ top: 3 });
-                      }
-                    }
-                    .alignItems(HorizontalAlign.Start)
-                    .width('100%')
-                    .padding(10)
-                    .backgroundColor($r('sys.color.background_primary'))
-                    .borderRadius(10)
-                    .margin({ bottom: 6 });
-                  }, (entry: BatchExportEntry) => entry.id + '-' + entry.fileName + '-' + entry.status + '-' +
-                    String(entry.copySucceeded) + '-' + String(entry.exported));
-                }
-              }
-              .alignItems(HorizontalAlign.Start)
-              .width('100%')
-              .padding({ left: 12, right: 12, bottom: 12 });
-            }
-          }
-          .width('100%')
-          .backgroundColor($r('sys.color.background_secondary'))
-          .borderRadius(14)
-          .margin({ top: 8, bottom: 14 });
+    Row() {
+      this.queueList();
+      if (this.queueItems.length > 0 && (this.compactDetail() || this.splitLayout())) {
+        if (this.splitLayout()) {
+          Divider().vertical(true).color($r('sys.color.ohos_id_color_list_separator')).height('97%');
         }
-        .justifyContent(FlexAlign.Start)
-        .alignItems(HorizontalAlign.Start)
-        .width('100%')
-        .constraintSize({ minHeight: '100%' })
-        .padding({
-          left: 20,
-          right: 20,
-          top: this.shouldUseImmersiveMainChrome() ? (this.queueItems.length > 0 ? 136 : 64) : 28,
-          bottom: 112
-        });
+        if (this.selectedItem()) {
+          this.detailPane();
+        } else {
+          Text('选择左侧照片查看详情').layoutWeight(1).textAlign(TextAlign.Center)
+            .fontColor($r('sys.color.font_secondary')).fontSize(15);
+        }
       }
-      .layoutWeight(1)
-      .width('100%')
-      .clipContent(ContentClipMode.BOUNDARY)
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
-      .onScrollStart((): void => {
-        this.expandQueueImportMiniBarOnScroll();
+    }.width('100%').height('100%').justifyContent(FlexAlign.Center);
+  }
+
+
+  @Builder
+  private settingLine(params: SettingLine) {
+    Row({ space: 12 }) {
+      Column({ space: 4 }) {
+        Text(params.title).fontColor($r('sys.color.font_primary')).fontSize(17).fontWeight(FontWeight.Medium);
+        Text(params.detail).fontColor($r('sys.color.font_secondary')).fontSize(14);
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.font_secondary')]);
+    }.width('100%').padding({ left: 16, right: 16, top: 16, bottom: 16 })
+      .backgroundColor($r('sys.color.background_secondary')).borderRadius(18)
+      .accessibilityGroup(true).onClick(params.action);
+  }
+
+  @Builder
+  private storagePanel() {
+    Text(this.cacheUsage).fontSize(16).fontWeight(FontWeight.Medium);
+    Row({ space: 8 }) {
+      Button('刷新').buttonStyle(ButtonStyleMode.TEXTUAL).onClick((): void => { void this.refreshCacheUsage(); });
+      Button('清理无引用缓存').enabled(this.canEditQueue() && !this.settingsSaving)
+        .onClick((): void => { void this.cleanupOrphanFiles(); });
+    }
+    Text('仅清理转换列表已不再使用的临时文件。应用图库、原片和导出的文件保留。')
+      .fontSize(13).fontColor($r('sys.color.font_secondary'));
+    Divider();
+    Text('最近操作').fontSize(16).fontWeight(FontWeight.Medium);
+    Text(this.operationStatus).fontSize(14).copyOption(CopyOptions.LocalDevice);
+    if (this.queueWarning || this.queueError || this.settingsWarning || this.settingsError) {
+      Text(this.queueError || this.queueWarning || this.settingsError || this.settingsWarning)
+        .fontSize(13).fontColor($r('sys.color.ohos_id_color_alert'));
+    }
+    if (this.batchExportEntries.length > 0) {
+      Text(this.batchExportSummaryText()).fontSize(14);
+      ForEach(this.batchExportEntries, (entry: BatchExportEntry) => {
+        Column({ space: 4 }) {
+          Text(entry.fileName).fontWeight(FontWeight.Medium).fontSize(14);
+          Text(this.batchExportStatusLabel(entry) + (entry.errorMessage ? ' · ' + entry.errorMessage : ''))
+            .fontSize(13).fontColor($r('sys.color.font_secondary'));
+          if (entry.targetUri) {
+            Text(deliveryLocation(entry.targetUri)).fontSize(12).fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice);
+          }
+        }.alignItems(HorizontalAlign.Start).width('100%');
+      }, (entry: BatchExportEntry): string => entry.id + entry.status + entry.targetUri);
+    }
+  }
+
+  @Builder
+  private aboutPanel() {
+    Text('XDRemux · ArkUI').fontSize(20).fontWeight(FontWeight.Bold);
+    Text('版本 ' + VERSION_NAME + ' (' + String(VERSION_CODE) + ') · 转换核心 ' + this.coreVersion)
+      .fontSize(13).fontColor($r('sys.color.font_secondary')).copyOption(CopyOptions.LocalDevice);
+    Text('选择照片').fontSize(17).fontWeight(FontWeight.Medium);
+    Text('系统图库可选择照片。要保留实况，请从文件同时选择同名的 HEIC 与 MOV，或选择 .pvt.zip。')
+      .fontSize(15).lineHeight(23);
+    Text('查看与转换').fontSize(17).fontWeight(FontWeight.Medium);
+    Text('点照片调整单张输出，点预览放大。按住看 SDR，双击缩放，向上滑动查看信息。点击列表上方的照片数可以筛选，底部批量操作只处理当前列表。')
+      .fontSize(15).lineHeight(23);
+    Text('文件去向').fontSize(17).fontWeight(FontWeight.Medium);
+    Text('转换后点「导出文件」选择保存位置。应用图库只存放 XDRemux 的照片副本。互传发送文件后，本地导出状态保持不变。')
+      .fontSize(15).lineHeight(23);
+    Text('动态照片').fontSize(17).fontWeight(FontWeight.Medium);
+    Text('在详情右上角选择将原片或成品存为系统动态照片，核对画面、时长和音轨后点「保存至图库」。视频最长 10 秒。')
+      .fontSize(15).lineHeight(23);
+    Button('开源许可').buttonStyle(ButtonStyleMode.TEXTUAL).onClick((): void => { this.licensesVisible = true; })
+      .bindSheet($$this.licensesVisible, this.licensesSheet(), { height: SheetSize.LARGE, showClose: true });
+  }
+
+  private panelHeight(): number | SheetSize {
+    if (this.panel === 'settings') return 402;
+    if ((this.panel === 'options' || this.panel === 'galleryOptions') && this.editorItem) return hasLivePair(this.editorItem) ? 635 : 565;
+    if (this.panel === 'moving' && this.movingJobs.length === 1) return 484 + 180 * (this.fontScale() - 1);
+    return SheetSize.LARGE;
+  }
+
+  @Builder
+  private workspacePanel() {
+    if (this.panel === 'moving') {
+      MovingPhotoSheet({
+        jobs: this.movingJobs,
+        onWriting: (value: boolean): void => { this.writingMovingPhotos = value; },
+        onClose: (): void => { this.panelVisible = false; }
       });
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('sys.color.background_primary'));
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  private getTabsController(): HdsTabsController {
-    let controller: HdsTabsController | undefined = this.tabsController;
-    if (controller === undefined) {
-      controller = new HdsTabsController();
-      this.tabsController = controller;
-    }
-    return controller;
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  private setImportMiniBarExpanded(expanded: boolean): void {
-    this.importMiniBarExpanded = expanded;
-    this.getTabsController().applyMiniBarStyle(expanded ? HdsBarStyle.EXPAND : HdsBarStyle.COLLAPSE);
-  }
-
-  private expandGalleryImportMiniBarOnScroll(): void {
-    if (!this.shouldUseImmersiveMainChrome() || this.mainTabIndex !== 0 || this.galleryDetailMounted ||
-      this.importMiniBarExpanded || this.galleryPhotos.length === 0) {
-      return;
-    }
-    this.setImportMiniBarExpanded(true);
-  }
-
-  private expandQueueImportMiniBarOnScroll(): void {
-    if (!this.shouldUseImmersiveMainChrome() || this.mainTabIndex !== 1 || this.importMiniBarExpanded) {
-      return;
-    }
-    this.setImportMiniBarExpanded(true);
-  }
-
-  private mainTabTitle(): string {
-    if (this.mainTabIndex === 0) {
-      return '图库';
-    }
-    if (this.mainTabIndex === 1) {
-      return '转换队列';
-    }
-    if (this.mainTabIndex === TRANSFER_TAB_INDEX) {
-      return '互传';
-    }
-    return '设置';
-  }
-
-  private shouldHideMainTabTitle(): boolean {
-    return this.galleryHeroPreloadPending || this.galleryHeroTransitionActive || this.galleryDetailMounted;
-  }
-
-  private mainPageScroller(): Scroller {
-    if (this.mainTabIndex === 0) {
-      return this.galleryScrollController;
-    }
-    if (this.mainTabIndex === 1) {
-      return this.queueScrollController;
-    }
-    if (this.mainTabIndex === TRANSFER_TAB_INDEX) {
-      return this.transferScrollController;
-    }
-    return this.settingsScrollController;
-  }
-
-  private canRunMiniBarAction(): boolean {
-    if (this.mainTabIndex === 0) {
-      return !this.galleryImporting && !this.galleryLoading && !this.pageBusy && !this.queueRunning;
-    }
-    if (this.mainTabIndex === 1) {
-      return this.queueLoaded && this.queueReady && this.settingsLoaded && !this.queueLoading &&
-        !this.queueRecoveryRequired && !this.queuePersistenceFailed() &&
-        !this.pageBusy && !this.queueRunning && !this.cleanupRunning &&
-        this.queueItems.some((item: QueueItem): boolean => item.status === 'pending' && !item.externalBusy);
-    }
-    return false;
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  private canImportQueueMiniBarAction(): boolean {
-    const controller: QueueController | undefined = this.queueController;
-    return this.queueLoaded && this.queueReady && !this.queueLoading && !this.queueRecoveryRequired &&
-      this.settingsLoaded && !this.pageBusy && !this.queueRunning && !this.cleanupRunning &&
-      !this.queuePersistenceFailed() && controller !== undefined && !this.queueHasBlockingOperation(controller);
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  private async runMiniBarAction(): Promise<void> {
-    const tabIndex: number = this.mainTabIndex;
-    this.setImportMiniBarExpanded(false);
-    if (tabIndex === 0) {
-      await this.importGalleryPhotos();
-    } else if (tabIndex === 1) {
-      await this.startQueue();
-    }
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  @Builder
-  private importMiniBar() {
-    if (this.importMiniBarExpanded) {
-      if (this.mainTabIndex === 1) {
-        Row({ space: 8 }) {
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.plus'))
-              .fontSize(24)
-              .fontColor([$r('sys.color.ohos_id_color_primary_contrary')])
-              .hitTestBehavior(HitTestMode.None);
-          }
-          .width(48)
-          .height(48)
-          .backgroundColor(this.systemAccentColorWithAlpha(0.72))
-          .systemMaterial(new uiMaterial.ImmersiveMaterial({
-            style: uiMaterial.ImmersiveStyle.THIN,
-            materialColor: this.systemAccentColorWithAlpha(0.72),
-            interactive: true,
-            lightEffect: { color: Color.White }
-          }))
-          .border({ width: 1, color: '#66FFFFFF' })
-          .enabled(this.canImportQueueMiniBarAction())
-          .accessibilityText('添加照片到转换队列')
-          .onClick((): void => {
-            // Queue imports use the system photo picker and are copied into the
-            // queue sandbox by chooseAndImport before any Rust processing.
-            void this.chooseAndImport(true, false);
-          });
-
-          Button() {
-            Row() {
-              SymbolGlyph($r('sys.symbol.play_arrow_triangle_2_circlepath'))
-                .fontSize(19)
-                .fontColor([$r('sys.color.ohos_id_color_primary_contrary')])
-                .hitTestBehavior(HitTestMode.None);
-              Text('开始转换')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.ohos_id_color_primary_contrary'))
-                .margin({ left: 8 })
-                .hitTestBehavior(HitTestMode.None);
-            }
-            .width('100%')
-            .height('100%')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.None);
-          }
-            .buttonStyle(ButtonStyleMode.NORMAL)
-            .width(216)
-            .height(48)
-            .backgroundColor(this.systemAccentColorWithAlpha(0.72))
-            .systemMaterial(new uiMaterial.ImmersiveMaterial({
-              style: uiMaterial.ImmersiveStyle.THIN,
-              materialColor: this.systemAccentColorWithAlpha(0.72),
-              interactive: true,
-              lightEffect: { color: Color.White }
-            }))
-            .border({ width: 1, color: '#66FFFFFF' })
-            .borderRadius(24)
-            .enabled(this.canRunMiniBarAction())
-            .accessibilityText('开始转换全部待处理照片')
-            .onClick((): void => {
-              void this.runMiniBarAction();
-            });
-        }
-        .width(280)
-        .height(56)
-        .justifyContent(FlexAlign.Start)
-        .alignItems(VerticalAlign.Center)
-        .padding(4);
-      } else {
-        Row({ space: 8 }) {
-          Button() {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.plus'))
-                .fontSize(17)
-                .fontColor([$r('sys.color.ohos_id_color_primary_contrary')])
-                .hitTestBehavior(HitTestMode.None);
-              Text('导入新照片')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.ohos_id_color_primary_contrary'))
-                .hitTestBehavior(HitTestMode.None);
-            }
-            .width('100%')
-            .height('100%')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.None);
-          }
-            .buttonStyle(ButtonStyleMode.NORMAL)
-            .width(132)
-            .height(48)
-            .backgroundColor(this.systemAccentColorWithAlpha(0.72))
-            .systemMaterial(new uiMaterial.ImmersiveMaterial({
-              style: uiMaterial.ImmersiveStyle.THIN,
-              materialColor: this.systemAccentColorWithAlpha(0.72),
-              interactive: true,
-              lightEffect: { color: Color.White }
-            }))
-            .border({ width: 1, color: '#66FFFFFF' })
-            .borderRadius(24)
-            .enabled(this.canRunMiniBarAction())
-            .accessibilityText('导入新照片到本地图库')
-            .onClick((): void => {
-              void this.runMiniBarAction();
-            });
-
-          Button() {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.list_bullet'))
-                .fontSize(17)
-                .fontColor([$r('sys.color.ohos_id_color_primary_contrary')])
-                .hitTestBehavior(HitTestMode.None);
-              Text('全部加入队列')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.ohos_id_color_primary_contrary'))
-                .hitTestBehavior(HitTestMode.None);
-            }
-            .width('100%')
-            .height('100%')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.None);
-          }
-            .buttonStyle(ButtonStyleMode.NORMAL)
-            .width(132)
-            .height(48)
-            .backgroundColor(this.systemAccentColorWithAlpha(0.72))
-            .systemMaterial(new uiMaterial.ImmersiveMaterial({
-              style: uiMaterial.ImmersiveStyle.THIN,
-              materialColor: this.systemAccentColorWithAlpha(0.72),
-              interactive: true,
-              lightEffect: { color: Color.White }
-            }))
-            .border({ width: 1, color: '#66FFFFFF' })
-            .borderRadius(24)
-            .enabled(this.canImportQueueMiniBarAction() && this.galleryLibraryReady && this.galleryPhotos.length > 0)
-            .accessibilityText('全部加入队列')
-            .onClick((): void => {
-              void this.enqueueAllGalleryPhotos();
-            });
-        }
-        .width(280)
-        .height(56)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .padding(4);
-      }
+    } else if (this.panel === 'options' || this.panel === 'galleryOptions') {
+      PhotoOptions({
+        defaults: this.committedSettingsView,
+        item: this.editorItem,
+        liveFirst: this.editLiveFirst,
+        onApply: (values: NativeSettings, live: AppleLivePhotoMode | undefined, follow: boolean): Promise<void> =>
+          this.applyOptions(values, live, follow)
+      });
     } else {
-      Stack({ alignContent: Alignment.Center }) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.plus'))
-            .fontSize(25)
-            .fontColor([$r('sys.color.ohos_id_color_primary_contrary')])
-            .hitTestBehavior(HitTestMode.None);
-        }
-        .width(48)
-        .height(48)
-        .backgroundColor(this.systemAccentColorWithAlpha(0.72))
-        .systemMaterial(new uiMaterial.ImmersiveMaterial({
-          style: uiMaterial.ImmersiveStyle.THIN,
-          materialColor: this.systemAccentColorWithAlpha(0.72),
-          interactive: true,
-          lightEffect: { color: Color.White }
-        }))
-        .opacity(this.mainTabIndex === 1
-          ? this.canImportQueueMiniBarAction() || this.canRunMiniBarAction() ? 1 : 0.45
-          : this.canRunMiniBarAction() ? 1 : 0.45)
-        .accessibilityText('打开导入与转换操作')
-        .onClick((): void => {
-          if (this.mainTabIndex === 1
-            ? this.canImportQueueMiniBarAction() || this.canRunMiniBarAction()
-            : this.canRunMiniBarAction()) {
-            this.setImportMiniBarExpanded(true);
-          }
-        });
-      }
-      .width(56)
-      .height(56);
-    }
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  @Builder
-  private immersiveTabs() {
-    HdsTabs({ index: this.mainTabIndex, controller: this.getTabsController() }) {
-      TabContent() {
-        this.ownGalleryPage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.picture'))
-          .fontColor([$r('sys.color.font_primary')]),
-        selected: new SymbolGlyphModifier($r('sys.symbol.picture_fill'))
-          .fontColor([$r('sys.color.ohos_id_color_activated')])
-      }, '图库')
-        .labelStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        })
-        .iconStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        }))
-
-      TabContent() {
-        this.queuePage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.list_bullet'))
-          .fontColor([$r('sys.color.font_primary')]),
-        selected: new SymbolGlyphModifier($r('sys.symbol.list_bullet'))
-          .fontColor([$r('sys.color.ohos_id_color_activated')])
-      }, '队列')
-        .labelStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        })
-        .iconStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        }))
-
-      TabContent() {
-        this.transferPage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.arrow_left_arrow_right'))
-          .fontColor([$r('sys.color.font_primary')]),
-        selected: new SymbolGlyphModifier($r('sys.symbol.arrow_left_arrow_right'))
-          .fontColor([$r('sys.color.ohos_id_color_activated')])
-      }, this.transferTabLabel())
-        .labelStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        })
-        .iconStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        }))
-
-      TabContent() {
-        this.settingsPage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.gearshape'))
-          .fontColor([$r('sys.color.font_primary')]),
-        selected: new SymbolGlyphModifier($r('sys.symbol.gearshape_fill'))
-          .fontColor([$r('sys.color.ohos_id_color_activated')])
-      }, '设置')
-        .labelStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        })
-        .iconStyle({
-          selectedColor: $r('sys.color.ohos_id_color_activated'),
-          unselectedColor: $r('sys.color.font_primary')
-        }))
-    }
-    .barPosition(BarPosition.End)
-    .vertical(false)
-    .barMode(BarMode.Fixed)
-    .barHeight(56)
-    .barOverlap(true)
-    .scrollable(true)
-    .onChange((index: number) => {
-      this.onMainTabChange(index);
-    })
-    .barFloatingStyle(this.mainTabIndex >= TRANSFER_TAB_INDEX ? {
-      barWidth: { smallWidth: 280, mediumWidth: 280, largeWidth: 280 },
-      barBottomMargin: 28,
-      adaptToHandedness: true,
-      systemMaterialEffect: {
-        materialType: hdsMaterial.MaterialType.ADAPTIVE,
-        materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
-      }
-    } : {
-      barWidth: { smallWidth: 280, mediumWidth: 280, largeWidth: 280 },
-      barBottomMargin: 28,
-      adaptToHandedness: true,
-      systemMaterialEffect: {
-        materialType: hdsMaterial.MaterialType.ADAPTIVE,
-        materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
-      },
-      miniBar: {
-        miniBarBuilder: () => this.importMiniBar(),
-        miniBarWidth: { smallWidth: 280, mediumWidth: 280, largeWidth: 280 },
-        miniBarStyle: this.importMiniBarExpanded ? HdsBarStyle.EXPAND : HdsBarStyle.COLLAPSE,
-        enableMiniBarBackground: true,
-        onBarStyleChange: (miniBarStyle: HdsBarStyle): void => {
-          this.importMiniBarExpanded = miniBarStyle === HdsBarStyle.EXPAND;
-        }
-      }
-    })
-    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP])
-    .width('100%')
-    .height(LayoutPolicy.matchParent)
-    .backgroundColor($r('sys.color.background_primary'));
-  }
-
-  @Available({ minApiVersion: '26.0.0' })
-  @Builder
-  private immersiveMainNavigation() {
-    HdsNavigation() {
-      this.immersiveTabs();
-    }
-    .width('100%')
-    .height('100%')
-    .titleBar({
-      padding: {
-        start: LengthMetrics.vp(20),
-        end: LengthMetrics.vp(20)
-      },
-      content: this.queueFilterTitleBarEnabled() ? {
-        title: {
-          mainTitle: this.mainTabTitle()
-        },
-        bottomBuilder: {
-          builder: (): void => this.mainTabIndex === TRANSFER_TAB_INDEX
-            ? this.transferTitleBarChips() : this.queueFilterTitleBarChips(),
-          height: 56
-        }
-      } : {
-        title: {
-          mainTitle: this.mainTabTitle()
-        }
-      },
-      style: {
-        scrollEffectOpts: {
-          enableScrollEffect: true,
-          scrollEffectType: ScrollEffectType.IMMERSIVE_GRADIENT_BLUR,
-          blurEffectiveStartOffset: LengthMetrics.vp(0),
-          blurEffectiveEndOffset: LengthMetrics.vp(28)
-        },
-        blurStrategy: BlurStrategy.ADAPTIVE,
-        // HDS gradient blur needs the matching material configuration as well as
-        // the individual ChipGroup materials in the title-bar bottomBuilder.
-        systemMaterialEffect: this.mainTabIndex === 1 ? {
-          materialType: hdsMaterial.MaterialType.IMMERSIVE,
-          materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
-        } : undefined,
-        originalStyle: {
-          backgroundStyle: { backgroundColor: '#00FFFFFF' },
-          contentStyle: {
-            titleStyle: {
-              mainTitleColor: this.shouldHideMainTabTitle() ? '#00000000' : $r('sys.color.font_primary')
+      Column({ space: 14 }) {
+        Text(this.panel === 'info' ? '照片与文件信息' : this.panel === 'motion' ? '实况工具' :
+          this.panel === 'storage' ? '任务与存储' : this.panel === 'settings' ? '设置' : '使用帮助与关于')
+          .fontSize(21).fontWeight(FontWeight.Bold).width('100%').padding({ right: 36, top: 15 });
+        Scroll() {
+          Column({ space: 12 }) {
+            if (this.panel === 'info') {
+              PhotoInfo({ item: this.selectedItemRequired() });
+            } else if (this.panel === 'motion') {
+              Text(this.operationStatus).fontSize(13).fontColor($r('sys.color.font_secondary'));
+              this.motionPhotoPanel();
+            } else if (this.panel === 'storage') {
+              this.storagePanel();
+            } else if (this.panel === 'settings') {
+              this.settingLine({
+                title: '默认输出',
+                detail: targetTitle(outputTargetOf(this.committedSettingsView)),
+                action: (): void => this.showOptions()
+              });
+              this.settingLine({
+                title: '实况照片',
+                detail: appleLivePhotoDefaultPolicyLabel(this.committedSettingsView.appleLivePhotoDefaultPolicy),
+                action: (): void => this.showOptions(undefined, true)
+              });
+              this.settingLine({
+                title: '任务与存储',
+                detail: this.cacheUsage,
+                action: (): void => {
+                  void this.refreshCacheUsage();
+                  this.panel = 'storage';
+                }
+              });
+              this.settingLine({
+                title: '使用帮助与关于',
+                detail: '版本、许可与使用说明',
+                action: (): void => { this.panel = 'about'; }
+              });
+            } else {
+              this.aboutPanel();
             }
-          }
-        },
-        scrollEffectStyle: {
-          backgroundStyle: { backgroundColor: '#00FFFFFF' },
-          contentStyle: {
-            titleStyle: {
-              mainTitleColor: this.shouldHideMainTabTitle() ? '#00000000' : $r('sys.color.font_primary')
-            }
-          }
-        }
-      },
-      avoidLayoutSafeArea: true,
-      enableComponentSafeArea: true
-    })
-    .bindToScrollable([this.mainPageScroller()])
-    .titleMode(HdsNavigationTitleMode.MINI)
-    .hideBackButton(true)
-    .hideToolBar(true)
-    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP])
-    .backgroundColor(Color.Transparent)
-    .transition(TransitionEffect.IDENTITY);
-  }
-
-  @Builder
-  private standardTabs() {
-    Tabs({ barPosition: BarPosition.End, index: this.mainTabIndex }) {
-      TabContent() {
-        this.ownGalleryPage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.picture')),
-        selected: new SymbolGlyphModifier($r('sys.symbol.picture_fill'))
-      }, '图库'))
-
-      TabContent() {
-        this.queuePage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.list_bullet')),
-        selected: new SymbolGlyphModifier($r('sys.symbol.list_bullet'))
-      }, '队列'))
-
-      TabContent() {
-        this.transferPage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.arrow_left_arrow_right')),
-        selected: new SymbolGlyphModifier($r('sys.symbol.arrow_left_arrow_right'))
-      }, this.transferTabLabel()))
-
-      TabContent() {
-        this.settingsPage();
-      }
-      .tabBar(new BottomTabBarStyle({
-        normal: new SymbolGlyphModifier($r('sys.symbol.gearshape')),
-        selected: new SymbolGlyphModifier($r('sys.symbol.gearshape_fill'))
-      }, '设置'))
+          }.alignItems(HorizontalAlign.Start).width('100%');
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto);
+      }.padding({ left: 18, right: 18, top: 6, bottom: 16 }).height('100%').width('100%');
     }
-    .barPosition(BarPosition.End)
-    .barMode(BarMode.Fixed)
-    .barHeight(64)
-    .scrollable(true)
-    .onChange((index: number) => {
-      this.onMainTabChange(index);
-    })
-    .expandSafeArea([SafeAreaType.SYSTEM])
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('sys.color.background_primary'))
-    .transition(TransitionEffect.IDENTITY);
   }
 
   build() {
     Stack() {
-      if (this.shouldUseImmersiveMainChrome()) {
-        this.immersiveMainNavigation();
-      } else {
-        this.standardTabs();
-      }
+      Column() {
+        if (!this.compactDetail()) {
+          this.header();
+        }
+        Swiper(this.mainPager) {
+          this.queuePage();
+          this.ownGalleryPage();
+          this.transferPage();
+        }
+        .index($$this.mainTab).loop(false).indicator(false)
+        .disableSwipe(this.compactDetail() || this.viewerOpen || this.galleryDetailMounted ||
+          this.galleryHeroPreloadPending || this.panelVisible)
+        .width('100%').layoutWeight(1);
+      }.width('100%').height('100%')
+        .padding({ top: this.topInset, bottom: this.bottomInset, left: this.leftInset, right: this.rightInset });
       if (this.galleryDetailMounted) {
         this.galleryDetailPage();
       }
+      if (this.viewerOpen) {
+        PhotoViewer({
+          topInset: this.topInset, bottomInset: this.bottomInset,
+          items: this.viewerItems,
+          initialId: this.selectedItemId,
+          originalAtStart: this.previewOriginal,
+          foreground: this.transferAppVisible && !this.panelVisible,
+          onSelection: (id: string, original: boolean): void => {
+            this.selectQueueItem(id);
+            this.previewOriginal = original;
+          },
+          onInfo: (): void => this.openPanel('info'),
+          onClose: (): void => this.closeViewer()
+        });
+      }
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('sys.color.background_primary'));
+    .width('100%').height('100%').backgroundColor($r('sys.color.background_secondary'))
+    .onAreaChange((_old: Area, area: Area): void => {
+      const split: boolean = this.splitLayout();
+      this.workspaceWidth = Number(area.width);
+      this.workspaceHeight = Number(area.height);
+      this.galleryViewportWidth = this.workspaceWidth;
+      this.galleryViewportHeight = this.workspaceHeight;
+      if (split !== this.splitLayout() && this.splitLayout()) {
+        this.refreshVideoDetails();
+        this.revealSelection();
+      }
+      if (this.galleryHeroPreloadPending) this.tryStartGalleryHeroTransition(this.galleryHeroPreloadItemId);
+    })
+    .bindSheet($$this.panelVisible, this.workspacePanel(), {
+      height: this.panelHeight(),
+      backgroundColor: $r('sys.color.background_primary'),
+      showClose: true,
+      dragBar: true,
+      onWillDismiss: (action: DismissSheetAction): void => {
+        if (!this.writingMovingPhotos && !this.settingsSaving) action.dismiss();
+      },
+      onDisappear: (): void => {
+        this.editorItem = undefined;
+        this.movingJobs = [];
+      }
+    });
   }
-
 }

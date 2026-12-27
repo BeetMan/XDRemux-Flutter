@@ -1,9 +1,11 @@
-//! Google Motion Photo export for verified Apple Live Photo pairs.
+//! Google Motion Photo export for verified Apple pairs and embedded Android sources.
 //!
 //! This module owns the Live-Photo-specific parts of the Google Motion Photo
 //! container: pair validation, Apple cover-frame timestamp extraction, motion
-//! XMP, video placement, and final container validation.  It never transcodes
-//! the video and never re-encodes the still image.
+//! XMP, video placement, and final container validation. Video is copied
+//! unchanged. Only an explicit HEIC-to-JPEG request re-encodes the still.
+
+pub mod android;
 
 use crate::isobmff::{self, IlocEntry, IrefEntry};
 use crate::live_photo::{
@@ -51,6 +53,7 @@ impl GoogleMotionPhotoTarget {
 pub enum PresentationTimestampSource {
     AppleStillImageTime,
     AndroidVideoFrameMetadata,
+    EmbeddedMotionPhoto,
     Unknown,
 }
 
@@ -59,6 +62,7 @@ impl PresentationTimestampSource {
         match self {
             Self::AppleStillImageTime => "appleStillImageTime",
             Self::AndroidVideoFrameMetadata => "androidVideoFrameMetadata",
+            Self::EmbeddedMotionPhoto => "embeddedMotionPhoto",
             Self::Unknown => "unknown",
         }
     }
@@ -1004,9 +1008,9 @@ pub(crate) fn google_motion_description(
         Some(primary_padding),
     ));
     if let Some((gainmap_mime, gainmap_length)) = gainmap_mime_and_length {
-        if gainmap_length == 0 {
-            // A zero-length secondary item means "shared with the previous
-            // item" in the specification, not an empty JPEG.
+        if gainmap_length == 0 && still_mime != "image/heic" {
+            // A HEIC gain item shares the primary container. A JPEG
+            // auxiliary resource must be a separate, nonempty stream.
             return Err("gain map length must be non-zero".into());
         }
         items.push_str(&container_item_xml(
@@ -1157,14 +1161,12 @@ fn filtered_start(
     let mut removed_motion_attr = false;
     for attr in event.attributes() {
         let attr = attr.map_err(|error| format!("malformed XMP attribute: {error}"))?;
-        let key = attr.key.as_ref();
-        let value = attr.value.as_ref();
         let (ns, local) = reader.resolver().resolve_attribute(attr.key);
         if namespace_kind(&ns, CAMERA_NS) && is_camera_motion_attr(local.as_ref()) {
             removed_motion_attr = true;
             continue;
         }
-        out.push_attribute((key, value));
+        out.push_attribute(attr);
     }
     Ok((out, removed_motion_attr))
 }
@@ -1710,7 +1712,7 @@ fn dedupe_primary_cdsc(refs: &mut Vec<IrefEntry>, xmp_id: u32, primary_id: u32) 
 }
 
 fn validate_extent_math(
-    still: &[u8],
+    top: &[MovBox],
     parsed: &isobmff::ParsedMeta,
     mdat: &MovBox,
 ) -> Result<(), String> {
@@ -1744,8 +1746,11 @@ fn validate_extent_math(
             }
         }
     }
-    if still.len() != mdat.end() {
-        return Err("HEIC has trailing boxes/data after mdat; refusing unsafe rewrite".into());
+    if top
+        .iter()
+        .any(|b| b.offset >= mdat.end() && !matches!(&b.kind, b"meta" | b"free"))
+    {
+        return Err("HEIC has unmapped boxes after mdat; refusing unsafe rewrite".into());
     }
     Ok(())
 }
@@ -1887,6 +1892,7 @@ fn install_motion_xmp_in_heif(
     video_mime: &str,
     video_length: u64,
     timestamp_us: Option<i64>,
+    shared_gain: bool,
 ) -> Result<(Vec<u8>, u32, Vec<u8>), String> {
     let top = strict_top_boxes(still, "source HEIC")?;
     let metas: Vec<_> = top.iter().filter(|b| &b.kind == b"meta").collect();
@@ -1900,14 +1906,11 @@ fn install_motion_xmp_in_heif(
     }
     let meta = **metas.first().unwrap();
     let mdat = **mdats.first().unwrap();
-    if meta.offset >= mdat.offset {
-        return Err("source HEIC meta box must precede mdat".into());
-    }
     if top.iter().any(|b| &b.kind == b"mpvd") {
         return Err("source HEIC still contains an mpvd box".into());
     }
     let parsed = isobmff::parse_source_meta(still)?;
-    validate_extent_math(still, &parsed, &mdat)?;
+    validate_extent_math(&top, &parsed, &mdat)?;
     if parsed.primary_id == 0 || parsed.primary_id > u16::MAX as u32 {
         return Err("unsupported HEIF primary item id".into());
     }
@@ -2024,7 +2027,7 @@ fn install_motion_xmp_in_heif(
         selection.payload.as_deref(),
         "image/heic",
         8,
-        None,
+        shared_gain.then_some(("image/heic", 0)),
         video_mime,
         video_length,
         timestamp_us,
@@ -2089,8 +2092,16 @@ fn install_motion_xmp_in_heif(
         compacted_idat_box.as_deref(),
     );
 
-    let prefix = &still[..meta.offset];
-    let between = &still[meta.end()..mdat.offset];
+    // Samsung stores mdat before meta. Normalize to meta then mdat,
+    // remapping each file offset relative to the actual old payload.
+    let (first, last) = if meta.offset < mdat.offset {
+        (meta, mdat)
+    } else {
+        (mdat, meta)
+    };
+    let prefix = &still[..first.offset];
+    let between = &still[first.end()..last.offset];
+    let suffix = &still[last.end()..];
 
     // Compact the previous XMP bytes out of the mdat payload instead of
     // leaving stale hidden copies behind.  All surviving construction-method-0
@@ -2250,6 +2261,7 @@ fn install_motion_xmp_in_heif(
     out.extend_from_slice(&merged_xmp);
     out.extend(std::iter::repeat_n(0u8, xmp_padding));
     out.extend_from_slice(&preserved_payload);
+    out.extend_from_slice(suffix);
 
     validate_heif_rewrite(still, &out, xmp_id)?;
     Ok((out, xmp_id, merged_xmp))
@@ -2481,13 +2493,38 @@ pub fn export_google_heic(pair: VerifiedApplePair<'_>) -> Result<MotionPhotoExpo
     let video_mime = validate_video(pair.video())?;
     let (timestamp, timestamp_source) = cover_timestamp_us(pair.video())?;
     let still = strip_existing_heif_motion_video(pair.still())?;
-    let (still_out, xmp_id, _) =
-        install_motion_xmp_in_heif(&still, video_mime, pair.video().len() as u64, timestamp)?;
+    pack_heic(
+        &still,
+        pair.video(),
+        video_mime,
+        timestamp,
+        timestamp_source,
+        false,
+    )
+}
+
+fn pack_heic(
+    still: &[u8],
+    video: &[u8],
+    video_mime: &str,
+    timestamp: Option<i64>,
+    timestamp_source: PresentationTimestampSource,
+    shared_gain: bool,
+) -> Result<MotionPhotoExport, String> {
+    let (still_out, xmp_id, _) = install_motion_xmp_in_heif(
+        still,
+        video_mime,
+        video.len() as u64,
+        timestamp,
+        shared_gain,
+    )?;
     let still_len = still_out.len() as u64;
     let mut bytes = still_out;
-    bytes.extend_from_slice(&make_mpvd(pair.video()));
-    let (asset, video_range) =
-        validate_heic_motion_output(&bytes, pair.video(), video_mime, xmp_id)?;
+    bytes.extend_from_slice(&make_mpvd(video));
+    let (asset, video_range) = validate_heic_motion_output(&bytes, video, video_mime, xmp_id)?;
+    if asset.presentation_timestamp_us != timestamp {
+        return Err("HEIC XMP presentation timestamp differs from the source".into());
+    }
     if asset.still_range.end != still_len {
         return Err("mpvd does not start exactly after the rewritten HEIC still".into());
     }
@@ -2681,6 +2718,24 @@ pub fn append_video_to_prepared_jpeg_at(
 ) -> Result<MotionPhotoExport, String> {
     let video_mime = validate_video(video)?;
     let (timestamp, timestamp_source) = cover_timestamp_us(video)?;
+    pack_jpeg(
+        prepared_jpeg,
+        video,
+        video_offset,
+        video_mime,
+        timestamp,
+        timestamp_source,
+    )
+}
+
+fn pack_jpeg(
+    prepared_jpeg: &[u8],
+    video: &[u8],
+    video_offset: usize,
+    video_mime: &str,
+    timestamp: Option<i64>,
+    timestamp_source: PresentationTimestampSource,
+) -> Result<MotionPhotoExport, String> {
     let scanned_offset = prepared_jpeg_motion_video_offset(prepared_jpeg)?;
     if video_offset != scanned_offset {
         return Err(format!(
@@ -2691,7 +2746,9 @@ pub fn append_video_to_prepared_jpeg_at(
     let mut bytes = Vec::with_capacity(offset + video.len());
     bytes.extend_from_slice(&prepared_jpeg[..offset]);
     bytes.extend_from_slice(video);
-    let asset = parse_motion_photo(&bytes)?
+    // An OPPO primary MP4 can itself contain lpex in moov. Validate
+    // the public directory directly, without the vendor fallback.
+    let asset = crate::motion_photo::parse_android_motion_photo(&bytes)?
         .ok_or("prepared JPEG does not contain valid Google Motion Photo XMP")?;
     if asset.source_kind != "androidMotionPhotoV1" {
         return Err("prepared JPEG XMP is not Android/Google Motion Photo V1".into());

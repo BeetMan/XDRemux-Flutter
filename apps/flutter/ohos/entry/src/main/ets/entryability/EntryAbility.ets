@@ -1,4 +1,5 @@
 import { FlutterAbility, FlutterEngine } from '@ohos/flutter_ohos';
+import { PhotoPreview } from '../PhotoPreview';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import { MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
 import { common } from '@kit.AbilityKit';
@@ -246,6 +247,14 @@ class DeviceNameHandler implements MethodCallHandler {
 }
 
 export default class EntryAbility extends FlutterAbility {
+  private preview?: PhotoPreview;
+
+  cleanUpFlutterEngine(flutterEngine: FlutterEngine): void {
+    this.preview?.dispose();
+    this.preview = undefined;
+    super.cleanUpFlutterEngine(flutterEngine);
+  }
+
   configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     GeneratedPluginRegistrant.registerWith(flutterEngine)
@@ -256,6 +265,8 @@ export default class EntryAbility extends FlutterAbility {
     galleryChannel.setMethodCallHandler(new GalleryPickHandler(this.context));
     const thumbnailChannel = new MethodChannel(messenger, 'xdremux/thumbnail');
     thumbnailChannel.setMethodCallHandler(new ThumbnailHandler());
+    this.preview = new PhotoPreview(this.context);
+    new MethodChannel(messenger, 'xdremux/photo-preview').setMethodCallHandler(this.preview);
     const deviceChannel = new MethodChannel(messenger, 'xdremux/device');
     deviceChannel.setMethodCallHandler(new DeviceNameHandler());
   }

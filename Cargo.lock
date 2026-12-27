@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-core"
-version = "0.4.8"
+version = "1.5.0"
 dependencies = [
  "cc",
  "flate2",

@@ -2,8 +2,10 @@ package com.example.xdremux
 
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Insets
 import android.graphics.ImageDecoder
 import android.graphics.BitmapFactory
 import android.media.MediaCodec
@@ -12,19 +14,24 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
+import android.view.WindowInsets
+import androidx.core.view.OneShotPreDrawListener
+import androidx.core.view.WindowCompat
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterSurfaceView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val transferDocuments by lazy { TransferDocuments(this) }
     private val transferMulticast by lazy { TransferMulticast(this) }
     private val batteryChannel = "xdremux/battery"
     private val hevcProbeChannel = "xdremux/hevc-probe"
@@ -32,27 +39,100 @@ class MainActivity : FlutterActivity() {
     private val thumbnailChannel = "xdremux/thumbnail"
     private val fileImportChannel = "xdremux/file-import"
 
-    // Single worker for thumbnail decoding. The Android software HEVC decoder
-    // (C2SoftHevcDec) crashes under concurrent HEIC decodes, and concurrent
-    // full-resolution HEIC allocations blow the heap — serialize them.
-    private val thumbnailExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "xdremux-thumbnail").apply { priority = Thread.NORM_PRIORITY }
-    }
-    private val thumbnailCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray?>()
+    // Navigation mode changes can replace the Activity with a picker or menu open.
+    // Keep its Dart route, outstanding results and serial workers with the engine.
+    private class RetainedUi(val engine: FlutterEngine, app: Context) {
+        var handlesBack = false
 
-    // Picked-file copies get their own worker so a batch import does not wait
-    // behind the thumbnail decodes of the cards it is filling in (and vice
-    // versa). Copies are plain I/O, not HEIC decodes, so they need not share
-    // the decoder's single thread.
-    private val fileImportExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "xdremux-file-import").apply { priority = Thread.NORM_PRIORITY }
+        // Single worker for thumbnail decoding. The Android software HEVC decoder
+        // (C2SoftHevcDec) crashes under concurrent HEIC decodes, and concurrent
+        // full-resolution HEIC allocations blow the heap — serialize them.
+        val thumbnailExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "xdremux-thumbnail").apply { priority = Thread.NORM_PRIORITY }
+        }
+        val photoPreview = PhotoPreview(engine, thumbnailExecutor)
+
+        // Picked-file copies get their own worker so a batch import does not wait
+        // behind the thumbnail decodes of the cards it is filling in (and vice
+        // versa). Copies are plain I/O, not HEIC decodes, so they need not share
+        // the decoder's single thread.
+        val fileImportExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "xdremux-file-import").apply { priority = Thread.NORM_PRIORITY }
+        }
+        val photoPicker = PhotoPicker(app.contentResolver, fileImportExecutor)
+        val transferDocuments = TransferDocuments(app)
+
+        fun close() {
+            transferDocuments.close()
+            photoPicker.close()
+            thumbnailExecutor.shutdownNow()
+            fileImportExecutor.shutdownNow()
+        }
+    }
+
+    private val retainedUi get() = lastNonConfigurationInstance as? RetainedUi
+    private lateinit var ui: RetainedUi
+    private var refreshButtons = false
+
+    override fun onRetainNonConfigurationInstance(): Any =
+        ui.apply { handlesBack = backCallbackState }
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        retainedUi?.engine
+
+    override fun shouldDestroyEngineWithHost(): Boolean = !isChangingConfigurations
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        retainedUi?.let { setFrameworkHandlesBack(it.handlesBack) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && refreshButtons) window.decorView.requestApplyInsets()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+    }
+
+    override fun onFlutterSurfaceViewCreated(flutterSurfaceView: FlutterSurfaceView) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            flutterSurfaceView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.BAKLAVA && retainedUi != null) {
+            refreshButtons = true
+            // The button insets can arrive after the replacement window gains focus.
+            flutterSurfaceView.setOnApplyWindowInsetsListener { view, insets ->
+                val buttons = Insets.min(
+                    insets.getInsets(WindowInsets.Type.navigationBars()),
+                    insets.getInsets(WindowInsets.Type.tappableElement()),
+                )
+                if (view.hasWindowFocus() && buttons != Insets.NONE) {
+                    refreshButtons = false
+                    view.setOnApplyWindowInsetsListener(null)
+                    view.post { refreshNavigationIcons() }
+                }
+                insets
+            }
+        }
+    }
+
+    // Android 16 can keep the light-bar flag while the new buttons still draw in white.
+    private fun refreshNavigationIcons() {
+        val decor = window.decorView
+        val bars = WindowCompat.getInsetsController(window, decor)
+        if (bars.isAppearanceLightNavigationBars) {
+            bars.isAppearanceLightNavigationBars = false
+            OneShotPreDrawListener.add(decor) { bars.isAppearanceLightNavigationBars = true }
+        }
     }
 
     override fun onDestroy() {
         transferMulticast.release()
-        transferDocuments.close()
-        thumbnailExecutor.shutdownNow()
-        fileImportExecutor.shutdownNow()
+        ui.photoPreview.attach(null)
+        if (!isChangingConfigurations) ui.close()
         super.onDestroy()
     }
 
@@ -63,8 +143,12 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        transferDocuments.configure(MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xdremux/transfer-documents"))
-        transferMulticast.configure(MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xdremux/transfer-discovery"))
+        ui = retainedUi ?: RetainedUi(flutterEngine, applicationContext)
+        ui.photoPreview.attach(window)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        ui.photoPicker.configure(this, MethodChannel(messenger, "xdremux/photo-picker"))
+        ui.transferDocuments.configure(this, MethodChannel(messenger, "xdremux/transfer-documents"))
+        transferMulticast.configure(MethodChannel(messenger, "xdremux/transfer-discovery"))
         // Keeps the screen on while a LAN transfer runs; reception stops
         // when the app leaves the foreground.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xdremux/keep-awake")
@@ -164,19 +248,10 @@ class MainActivity : FlutterActivity() {
                             result.error("bad_args", "path is required", null)
                             return@setMethodCallHandler
                         }
-                        // Keyed by size too: a small list thumbnail must not
-                        // answer a later full-size preview of the same file.
-                        val cacheKey = "$path@$maxPixelSize"
-                        thumbnailCache[cacheKey]?.let {
-                            if (it != null) result.success(it) else result.success(null)
-                            return@setMethodCallHandler
-                        }
-                        thumbnailExecutor.execute {
+                        // Dart invalidates wall thumbnails when a redo replaces
+                        // an output. Do not keep a second path-only copy here.
+                        ui.thumbnailExecutor.execute {
                             val jpeg = renderThumbnailJpeg(path, maxPixelSize)
-                            // ConcurrentHashMap rejects null values (putVal
-                            // throws NPE), so only cache successful decodes. A
-                            // failed decode is worth retrying next time anyway.
-                            if (jpeg != null) thumbnailCache[cacheKey] = jpeg
                             runOnUiThread { result.success(jpeg) }
                         }
                     }
@@ -192,7 +267,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, fileImportChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "importFromUri" -> {
+                    "importFromUri", "copyPhoto" -> {
                         val args = call.arguments as Map<*, *>
                         val uriString = args["uri"] as? String
                         val destPath = args["destPath"] as? String
@@ -200,8 +275,14 @@ class MainActivity : FlutterActivity() {
                             result.error("bad_args", "uri and destPath are required", null)
                             return@setMethodCallHandler
                         }
-                        fileImportExecutor.execute {
-                            val ok = importRawBytes(uriString, destPath)
+                        ui.fileImportExecutor.execute {
+                            // A gallery grant identifies the selected image, even when several
+                            // albums have the same filename. Never substitute a name match.
+                            val ok = if (call.method == "copyPhoto") {
+                                copyUriBytes(uriString, destPath)
+                            } else {
+                                importRawBytes(uriString, destPath)
+                            }
                             runOnUiThread { result.success(ok) }
                         }
                     }
@@ -212,7 +293,7 @@ class MainActivity : FlutterActivity() {
                             result.error("bad_args", "path is required", null)
                             return@setMethodCallHandler
                         }
-                        fileImportExecutor.execute {
+                        ui.fileImportExecutor.execute {
                             val info = probePathInfo(path)
                             runOnUiThread { result.success(info) }
                         }
@@ -223,7 +304,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (!transferDocuments.onActivityResult(requestCode, resultCode, data)) {
+        if (ui.photoPicker.onActivityResult(this, requestCode, resultCode, data)) return
+        if (!ui.transferDocuments.onActivityResult(requestCode, resultCode, data)) {
             super.onActivityResult(requestCode, resultCode, data)
         }
     }
@@ -363,13 +445,18 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // Fallback: copy raw bytes via openFileDescriptor (a direct fd to the
+        return copyUriBytes(uriString, destPath)
+    }
+
+    private fun copyUriBytes(uriString: String, destPath: String): String? {
+        // Copy raw bytes via openFileDescriptor (a direct fd to the
         // underlying file). OPPO's MediaProvider strips the EXIF GPS ASCII
         // fields when serving bytes through openInputStream, but the fd path
         // may preserve them.
         return try {
             val uri = Uri.parse(uriString)
-            contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: return null
+            descriptor.use { pfd ->
                 File(destPath).parentFile?.mkdirs()
                 FileOutputStream(destPath).use { outs ->
                     java.io.FileInputStream(pfd.fileDescriptor).use { ins ->

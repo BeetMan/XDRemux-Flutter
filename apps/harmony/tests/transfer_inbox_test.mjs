@@ -3,6 +3,7 @@ import {
   cleanTransferDeviceName,
   groupTransferInbox,
   isLivePhotoZipName,
+  separateAssetSummary,
   parseTransferAddress,
   transferScanTargets,
   validateLivePhotoBundleEntries
@@ -22,6 +23,8 @@ assert.deepEqual(grouped.map((e) => [e.kind, e.receipt.id, e.movie?.id]), [
   // Different sessions never pair.
   ['photo', 'p4', undefined], ['file', 'm4', undefined]
 ]);
+assert.equal(separateAssetSummary(grouped), '4 张照片和 2 段视频，共 6 个文件');
+assert.equal(separateAssetSummary([grouped[1]]), '1 张照片');
 // Only one still claims a MOV.
 assert.deepEqual(groupTransferInbox([r('a', 'X.heic'), r('b', 'X.jpg'), r('m', 'X.mov')]).map((e) => e.kind), ['live', 'photo']);
 

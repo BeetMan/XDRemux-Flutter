@@ -18,7 +18,7 @@ struct XDRemuxCLI: AsyncParsableCommand {
             editable in Apple Photos. Rust core \(XDRemuxEngine.coreVersion()).
             """,
         version: XDRemuxEngine.coreVersion(),
-        subcommands: [Convert.self, EditCopy.self, Writeback.self, Inspect.self, Plan.self, Classify.self, Categorize.self,
+        subcommands: [Convert.self, EditCopy.self, HDRLook.self, Writeback.self, Inspect.self, Plan.self, Classify.self, Categorize.self,
                       Details.self, Verify.self, Capabilities.self, Models.self],
         defaultSubcommand: Convert.self)
 }
@@ -97,6 +97,48 @@ struct ConversionOptions: ParsableArguments {
     @Flag(name: .long, help: "Photographic Styles 3 texture/grain (apple mode; implies --styles).")
     var styles3 = false
 
+    enum Backend: String, ExpressibleByArgument, CaseIterable { case auto, apple, standard, portable }
+
+    @Option(name: .long, help: "Styles 3 still inference: auto, apple, standard or portable.")
+    var inferenceBackend: Backend = .auto
+
+    @Option(name: .long, help: "Local Portable folder containing models.json (defaults to XDREMUX_MODELS_DIR).",
+            completion: .directory)
+    var modelsDir: String?
+
+    @Option(name: .long, help: "Portable profile in models.json (default: standard).")
+    var modelProfile: String?
+
+    enum MotionTarget: String, ExpressibleByArgument, CaseIterable {
+        case androidStandard = "android-standard", google, standard, oppo, xiaomi
+    }
+    enum MotionFormat: String, ExpressibleByArgument, CaseIterable { case source, jpeg, heic }
+
+    @Option(name: .long, help: "Embedded Motion Photo gallery: android-standard (google/standard), oppo or xiaomi. Existing outputs are protected.")
+    var target: MotionTarget?
+
+    @Option(name: .long, help: "Motion Photo container: source (default), jpeg or heic.")
+    var motionFormat: MotionFormat?
+
+    @Flag(name: [.customLong("allow-lossy"), .customLong("yes"), .customShort("y")],
+          help: "Allow HEIC to be re-encoded as 8-bit SDR JPEG without the gain map. Video is copied unchanged.")
+    var allowLossy = false
+
+    func validate() throws {
+        if target == nil && (motionFormat != nil || allowLossy) {
+            throw ValidationError("--motion-format and --allow-lossy require --target")
+        }
+        if target != nil && (styles || styles3 || portrait || categorize || suffix != "_iso" || mode == .apple) {
+            throw ValidationError("--target writes a single *_MP file and cannot be combined with Apple edits, --mode apple, --suffix or --categorize")
+        }
+        if inferenceBackend != .auto && (!styles3 || mode != .apple) {
+            throw ValidationError("--inference-backend requires --mode apple --styles3")
+        }
+        if (modelsDir != nil || modelProfile != nil) && inferenceBackend != .portable {
+            throw ValidationError("--models-dir and --model-profile require --inference-backend portable")
+        }
+    }
+
     @Flag(name: .long, help: "Apple Portrait data (apple mode).")
     var portrait = false
 
@@ -106,7 +148,7 @@ struct ConversionOptions: ParsableArguments {
     @Option(name: .long, help: "File name suffix before .heic.")
     var suffix = "_iso"
 
-    @Flag(name: .long, inversion: .prefixedNo, help: "Replace an existing output of the same name (default) or append a counter.")
+    @Flag(name: .long, inversion: .prefixedNo, help: "Replace existing still outputs, or use --no-overwrite to append a counter. Motion Photo targets always protect existing files.")
     var overwrite = true
 
     @Flag(name: .long, help: "Put outputs under an 'OPPO 兼容' / 'Apple 标准' folder.")
@@ -119,6 +161,12 @@ struct ConversionOptions: ParsableArguments {
         c.oppoCameraTail = cameraTail
         c.applePhotographicStyles = styles || styles3
         c.applePhotographicStyles3 = styles3
+        c.inferenceBackend = inferenceBackend.rawValue
+        c.modelsDir = modelsDir
+        c.modelProfile = modelProfile
+        c.androidMotionTarget = target?.rawValue
+        c.motionFormat = motionFormat?.rawValue
+        c.allowLossy = target == nil ? nil : allowLossy
         c.applePortrait = portrait
         c.family = family
         c.fileNameSuffix = suffix
@@ -178,6 +226,34 @@ struct Convert: AsyncParsableCommand {
             let label = "[\(index + 1)/\(inputs.count)] \(input.lastPathComponent)"
             let reporter = ProgressReporter(label: label, enabled: !quiet && !format.json, console: console)
             do {
+                if options.target != nil {
+                    let engine = XDRemuxEngine.shared
+                    let plan = try await engine.planOutput(path: input.path, config: config)
+                    guard plan.convertible == true, let output = plan.output else {
+                        throw ConversionJobError.coreFailed(plan.convertError ?? plan.errorMessage)
+                    }
+                    let planned = outputRoot.appendingPathComponent(output.fileName)
+                    let destination = options.overwrite ? planned : OutputPlanner.uniqueURL(planned, motionPhoto: true) {
+                        FileManager.default.fileExists(atPath: $0.path)
+                    }
+                    let work = Task {
+                        try await engine.convertPipeline(input: input.path, output: destination.path, config: config)
+                    }
+                    interrupt.onInterrupt = { work.cancel() }
+                    if interrupt.triggered { work.cancel() }
+                    let result = try await work.value
+                    guard result.success, let motion = result.motion else {
+                        throw ConversionJobError.coreFailed(result.errorMessage)
+                    }
+                    if format.json {
+                        emitJSON(["input": input.path, "output": destination.path, "success": true,
+                                  "container": result.container as Any, "lossy": result.lossy as Any,
+                                  "motion": motion.fields])
+                    } else {
+                        print("\(label) → \(destination.path) · \(motion.summary(lossy: result.lossy))")
+                    }
+                    continue
+                }
                 // Ctrl-C cancels the running task; the core stops at its next
                 // tile and the partial output is discarded with the scratch dir.
                 let work = Task { try await job.run(input: input, config: config) { reporter.update($0) } }
@@ -188,6 +264,8 @@ struct Convert: AsyncParsableCommand {
                     emitJSON(["input": input.path, "output": product.outputURL.path, "success": true,
                               "mode": product.outcome.mode as Any, "family": product.outcome.family as Any,
                               "edrScale": product.outcome.edrScale, "gainMapMax": product.outcome.gainMapMax,
+                              "styles3Inference": product.outcome.styles3Inference as Any,
+                              "styles3Mode": product.outcome.styles3Mode as Any,
                               "outputMode": config.outputMode.rawValue])
                 } else {
                     print("\(label) → \(product.outputURL.path)")
@@ -547,7 +625,11 @@ struct Plan: AsyncParsableCommand {
                           "hdrKind": plan.classification?.hdrKind as Any, "family": plan.classification?.family as Any,
                           "huaweiHdr": plan.huawei?.isHdr as Any, "isMotionPhoto": plan.isMotionPhoto as Any,
                           "admitted": plan.policy?.admitted as Any, "policyReason": plan.policy?.reason as Any,
-                          "outputFileName": plan.output?.fileName as Any])
+                          "motion": plan.motion?.fields as Any, "lossy": plan.output?.lossy as Any,
+                          "container": plan.output?.container as Any, "outputFileName": plan.output?.fileName as Any])
+            } else if options.target != nil {
+                let text = plan.motion?.summary(lossy: plan.output?.lossy) ?? plan.convertError ?? plan.errorMessage ?? "unsupported"
+                print("\(input.lastPathComponent) · \(text) → \(plan.output?.fileName ?? "-")")
             } else {
                 let c = plan.classification
                 let policy = plan.policy.map { $0.admitted ? "admitted" : "skipped: \($0.reason ?? "")" } ?? "?"
@@ -556,6 +638,26 @@ struct Plan: AsyncParsableCommand {
                       + (plan.isMotionPhoto == true ? " · motion photo" : "") + " · \(policy) → \(plan.output?.fileName ?? "-")")
             }
         }
+    }
+}
+
+private extension AndroidMotionReceipt {
+    var fields: [String: Any] {
+        var value: [String: Any] = [
+            "target": target, "effectiveTarget": effectiveTarget, "sourceKind": sourceKind,
+            "videoBytes": videoBytes, "videoMime": videoMime, "omittedResources": omittedResources,
+        ]
+        value["presentationTimestampUs"] = presentationTimestampUs
+        value["presentationSource"] = presentationSource
+        return value
+    }
+
+    func summary(lossy: Bool?) -> String {
+        let gallery = target == effectiveTarget ? target : "\(target) → \(effectiveTarget)"
+        let time = presentationTimestampUs.map { " · cover \($0) µs" } ?? ""
+        let still = lossy == true ? " · 8-bit SDR JPEG (lossy)" : ""
+        let omitted = omittedResources.isEmpty ? "" : " · omitted " + omittedResources.joined(separator: ", ")
+        return "\(gallery) · video \(videoBytes) B" + time + still + omitted
     }
 }
 

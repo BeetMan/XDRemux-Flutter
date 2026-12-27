@@ -4,6 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
@@ -40,11 +44,11 @@ void main() {
       tester.state<HomePageState>(find.byType(HomePage));
 
   Future<void> confirmPreflightIfShown(WidgetTester tester) async {
-    final dialog = find.byType(AlertDialog);
+    final dialog = find.byKey(const Key('preflight-dialog'));
     if (!tester.any(dialog)) return;
     final confirm = find.descendant(
       of: dialog,
-      matching: find.byType(FilledButton),
+      matching: find.byKey(const Key('preflight-confirm')),
     );
     if (tester.any(confirm)) {
       await tester.tap(confirm);
@@ -135,25 +139,26 @@ void main() {
   }
 
   Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
-    final segmented = find.byType(SegmentedButton<OutputTarget>);
-    expect(segmented, findsOneWidget);
-    await tester.ensureVisible(segmented);
+    final choices = find.byKey(const Key('photo-output-targets'));
+    if (!tester.any(choices)) {
+      final dropdown = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byType(ColorOsDropdown<OutputTarget>),
+      );
+      expect(dropdown, findsOneWidget);
+      expect(
+        tester.widget<ColorOsDropdown<OutputTarget>>(dropdown).onChanged,
+        isNotNull,
+      );
+      await chooseDropdownItem(tester, dropdown, target.appTitle);
+      return;
+    }
+    expect(choices, findsOneWidget);
+    await tester.ensureVisible(choices);
     await tester.pumpAndSettle();
-    final widget = tester.widget<SegmentedButton<OutputTarget>>(segmented);
-    expect(widget.onSelectionChanged, isNotNull);
-    final index = widget.segments.indexWhere(
-      (segment) => segment.value == target,
-    );
-    expect(index, isNonNegative);
-    final topLeft = tester.getTopLeft(segmented);
-    final size = tester.getSize(segmented);
-    await tester.tapAt(
-      topLeft +
-          Offset(
-            size.width * (index + 0.5) / widget.segments.length,
-            size.height / 2,
-          ),
-    );
+    final choice = find.byKey(ValueKey(target));
+    expect(tester.widget<ColorOsChip>(choice).onPressed, isNotNull);
+    await tester.tap(choice);
     await tester.pumpAndSettle();
   }
 
@@ -255,7 +260,7 @@ void main() {
         // B receives a persistent per-photo conversion-options snapshot.
         await openDetails(tester, 'b.heic');
         await tapOutputTarget(tester, OutputTarget.appleHeic);
-        final styles3 = find.widgetWithText(SwitchListTile, '摄影风格 3');
+        final styles3 = find.widgetWithText(ColorOsSwitchRow, '摄影风格 3');
         await tester.ensureVisible(styles3);
         await tester.tap(styles3);
         await tester.pumpAndSettle();
@@ -268,7 +273,7 @@ void main() {
         await openDetails(tester, 'c.heic');
         final modeDropdown = find.descendant(
           of: find.byType(PhotoDetailsSession),
-          matching: find.byType(DropdownButtonFormField<String>),
+          matching: find.byType(ColorOsDropdown<String>),
         );
         expect(modeDropdown, findsOneWidget);
         await chooseDropdownItem(tester, modeDropdown, 'Google 动态照片 JPEG');
@@ -276,7 +281,7 @@ void main() {
           c.appleLivePhotoModeOverride,
           AppleLivePhotoModeSelection.googleJpeg,
         );
-        expect(find.byType(SegmentedButton<OutputTarget>), findsNothing);
+        expect(find.byKey(const Key('photo-output-targets')), findsNothing);
         expect(find.textContaining('Google 动态照片 JPEG'), findsWidgets);
         await setQuality(tester, c, 90);
         expect(c.photoOptions?.jpegQuality, 90);
@@ -296,8 +301,8 @@ void main() {
         // inspecting the footer action.
         await tester.pump();
         expect(state.canEditQueue, isTrue);
-        final convertButton = tester.widget<FilledButton>(
-          find.widgetWithText(FilledButton, '转换这张'),
+        final convertButton = tester.widget<ColorOsButton>(
+          find.widgetWithText(ColorOsButton, '转换这张'),
         );
         expect(convertButton.onPressed, isNotNull);
         // Close and reopen while the round is running; the same item keeps
@@ -405,11 +410,9 @@ void main() {
 
         // The normal batch action selects only pending A/B. C's published
         // Google single file is neither re-converted nor overwritten.
-        final fab = tester
-            .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-            .singleWhere((button) => button.heroTag == 'duo-primary-action');
-        expect(fab.onPressed, isNotNull);
-        await tester.tap(find.byWidget(fab));
+        final convert = find.byKey(const Key('batch-primary'));
+        expect(convert.hitTestable(), findsOneWidget);
+        await tester.tap(convert);
         await tester.pump();
         await waitForTerminal(
           tester,

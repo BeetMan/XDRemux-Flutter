@@ -227,11 +227,6 @@ fn read_heif_item_payload(
     Ok(payload)
 }
 
-/// Read the EXIF orientation from an Exif payload.
-///
-/// Accepts either a bare TIFF payload (the bytes after the `Exif\0\0` JPEG
-/// APP1 prefix) or a HEIF Exif item body whose leading 4-byte field points at
-/// the TIFF header.
 /// Force the TIFF's IFD0 Orientation tag to 1 (Normal), in place.
 ///
 /// Platform codecs (Flutter/Skia, ImageIO, MediaCodec) already rotate pixels
@@ -262,6 +257,51 @@ pub fn normalize_tiff_orientation(tiff: &mut [u8]) -> bool {
         return true;
     }
     false
+}
+
+/// Keep the primary image dimensions in sync with the rendered pixels.
+/// Update existing inline SHORT/LONG values only. The thumbnail has its own
+/// dimensions and orientation in IFD1, and MakerNote offsets must stay fixed.
+pub fn update_tiff_dimensions(tiff: &mut [u8], width: u32, height: u32) {
+    let Some((be, ifd0)) = tiff_ifd0_offset(tiff) else {
+        return;
+    };
+    let mut directory = Some(ifd0);
+    for (width_tag, height_tag) in [(0x0100, 0x0101), (0xa002, 0xa003)] {
+        let Some(offset) = directory.take() else {
+            break;
+        };
+        let Some(count) = read_u16(tiff, offset, be) else {
+            break;
+        };
+        for entry in tiff[offset + 2..].chunks_exact_mut(12).take(count as usize) {
+            if read_u32(entry, 4, be) != Some(1) {
+                continue;
+            }
+            let kind = read_u16(entry, 2, be);
+            let tag = read_u16(entry, 0, be).unwrap();
+            if tag == 0x8769 && kind == Some(4) {
+                directory = read_u32(entry, 8, be)
+                    .filter(|&v| v != 0)
+                    .map(|v| v as usize);
+                continue;
+            }
+            let value = if tag == width_tag {
+                width
+            } else if tag == height_tag {
+                height
+            } else {
+                continue;
+            };
+            match kind {
+                Some(3) if value <= u16::MAX as u32 => {
+                    entry[8..10].copy_from_slice(&write_tiff_u16(value as u16, !be));
+                }
+                Some(4) => entry[8..12].copy_from_slice(&write_tiff_u32(value, !be)),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Add an empty ExifIFD when a valid TIFF only has IFD0 (e.g. orientation).
@@ -351,6 +391,7 @@ fn read_u32(buf: &[u8], at: usize, be: bool) -> Option<u32> {
     })
 }
 
+/// Read the primary orientation from bare TIFF or a HEIF Exif item.
 pub fn parse_exif_orientation(exif_blob: &[u8]) -> Result<ExifOrientation, String> {
     let tiff = if exif_blob.starts_with(b"II") || exif_blob.starts_with(b"MM") {
         exif_blob
@@ -1337,6 +1378,45 @@ mod tests {
                 orientation,
                 "EXIF {value} without its mirror"
             );
+        }
+    }
+
+    #[test]
+    fn rendered_dimensions_keep_tiff_types_padding_and_thumbnail() {
+        for le in [false, true] {
+            let u16 = |v| write_tiff_u16(v, le);
+            let u32 = |v| write_tiff_u32(v, le);
+            let entry = |tag, kind, value| {
+                let bytes = if kind == 3 {
+                    let [a, b] = u16(value as u16);
+                    [a, b, 0xaa, 0xbb]
+                } else {
+                    u32(value)
+                };
+                [u16(tag).as_slice(), &u16(kind), &u32(1), &bytes].concat()
+            };
+            let image = |w, h| {
+                let mut tiff = (if le { b"II" } else { b"MM" }).to_vec();
+                tiff.extend(u16(42));
+                tiff.extend(u32(8));
+                tiff.extend(u16(3));
+                tiff.extend(entry(0x0100, 3, w));
+                tiff.extend(entry(0x0101, 4, h));
+                tiff.extend(entry(0x8769, 4, 50));
+                tiff.extend(u32(80));
+                tiff.extend(u16(2));
+                tiff.extend(entry(0xa002, 4, w));
+                tiff.extend(entry(0xa003, 3, h));
+                tiff.extend(u32(0));
+                tiff.extend(u16(2));
+                tiff.extend(entry(0x0100, 4, 160));
+                tiff.extend(entry(0x0101, 4, 120));
+                tiff.extend(u32(0));
+                tiff
+            };
+            let mut tiff = image(4000, 3000);
+            update_tiff_dimensions(&mut tiff, 3000, 4000);
+            assert_eq!(tiff, image(3000, 4000));
         }
     }
 

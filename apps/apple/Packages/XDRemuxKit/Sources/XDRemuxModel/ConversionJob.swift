@@ -137,9 +137,14 @@ public struct ConversionOutcome: Codable, Equatable, Sendable {
     public var edrScale: Double
     public var gainMapMax: Double
     public var errorMessage: String?
+    public var styles3Inference: String?
+    public var styles3Mode: String?
 
     public init(success: Bool, mode: String? = nil, family: String? = nil,
-                edrScale: Double = 0, gainMapMax: Double = 0, errorMessage: String? = nil) {
+                edrScale: Double = 0, gainMapMax: Double = 0, errorMessage: String? = nil,
+                styles3Inference: String? = nil, styles3Mode: String? = nil) {
+        self.styles3Inference = styles3Inference
+        self.styles3Mode = styles3Mode
         self.success = success
         self.mode = mode
         self.family = family

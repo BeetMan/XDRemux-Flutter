@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
+import '../models/android_motion.dart';
+import '../models/styles3_options.dart';
+
 extension ToDartStringOrNull on ffi.Pointer<Utf8> {
   String? toDartStringOrNull() {
     if (this == ffi.nullptr) return null;
@@ -92,6 +95,32 @@ final class ThumbnailResult extends ffi.Struct {
 
   @ffi.Bool()
   external bool success;
+}
+
+/// Gain samples in display orientation. Only [rgba] owns native storage.
+final class PreviewGainMap extends ffi.Struct {
+  external ThumbnailResult rgba;
+
+  @ffi.Uint32()
+  external int width;
+  @ffi.Uint32()
+  external int height;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> ratioMin;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> ratioMax;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> gamma;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> epsilonSdr;
+  @ffi.Array(3)
+  external ffi.Array<ffi.Float> epsilonHdr;
+  @ffi.Float()
+  external double displaySdr;
+  @ffi.Float()
+  external double displayHdr;
+  @ffi.Uint16()
+  external int alternatePrimaries;
 }
 
 /// Result of `xdremux_prepare_tiles`. Must be freed with [freePrepared].
@@ -410,6 +439,11 @@ class XdRemuxFFI {
         int,
       )>('xdremux_convert_pipeline');
 
+  static final _modelsReport = _lib.lookupFunction<
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Bool),
+      ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, bool)>(
+          'xdremux_models_report');
+
   static final _planOutput = _lib.lookupFunction<
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>),
       ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>)>(
@@ -547,6 +581,10 @@ class XdRemuxFFI {
   static final _freeThumbnail = _lib.lookupFunction<
       ffi.Void Function(ThumbnailResult),
       void Function(ThumbnailResult)>('xdremux_free_thumbnail');
+
+  static final _previewGainMap = _lib.lookupFunction<
+      PreviewGainMap Function(ffi.Pointer<Utf8>, ffi.Uint32, ffi.Uint32),
+      PreviewGainMap Function(ffi.Pointer<Utf8>, int, int)>('xdremux_preview_gain_map');
 
   static final _prepareTiles = _lib.lookupFunction<
       PreparedTilesResult Function(ffi.Pointer<Utf8>, ffi.Pointer<ConvertConfig>, ffi.Uint32),
@@ -1085,6 +1123,22 @@ class XdRemuxFFI {
     }
   }
 
+  /// Verify local contracts and exercise all model adapters on a worker isolate.
+  static Map<String, dynamic> verifyStyles3Models(Styles3Options options) {
+    final dir = options.modelsDir.toNativeUtf8();
+    final profile = options.modelProfile.toNativeUtf8();
+    ffi.Pointer<Utf8> report = ffi.nullptr;
+    try {
+      report = _modelsReport(dir, profile, false);
+      if (report == ffi.nullptr) throw StateError('Empty model report');
+      return jsonDecode(report.toDartString()) as Map<String, dynamic>;
+    } finally {
+      calloc.free(dir);
+      calloc.free(profile);
+      if (report != ffi.nullptr) _freeString(report);
+    }
+  }
+
   /// Run the unified Rust pipeline (`xdremux_convert_pipeline`): conversion /
   /// Styles 2 upgrade, Styles 3 inference + assembly + NeutrinoCore readback
   /// (native on macOS 27+ Apple Silicon, Standard elsewhere), verification, and
@@ -1092,6 +1146,8 @@ class XdRemuxFFI {
   static Map<String, dynamic> convertPipeline(
     String inputPath,
     String outputPath, {
+    AndroidMotionOptions? androidMotion,
+    bool allowLossy = false,
     required String outputMode,
     String outputContainer = 'heic',
     int jpegQuality = 95,
@@ -1099,6 +1155,7 @@ class XdRemuxFFI {
     required String oppoCameraTail,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
+    Styles3Options styles3Options = const Styles3Options(),
     bool applePortrait = false,
     String? hevcEncoder,
     bool gainMap444 = false,
@@ -1114,6 +1171,11 @@ class XdRemuxFFI {
       'oppoCameraTail': oppoCameraTail,
       'applePhotographicStyles': applePhotographicStyles,
       'applePhotographicStyles3': applePhotographicStyles3,
+      if (androidMotion != null) ...{
+        ...androidMotion.toJson(),
+        'allowLossy': allowLossy,
+      },
+      if (applePhotographicStyles3) ...styles3Options.request,
       'applePortrait': applePortrait,
       if (hevcEncoder != null) 'hevcEncoder': hevcEncoder,
       'gainMap444': gainMap444,
@@ -1156,12 +1218,15 @@ class XdRemuxFFI {
   /// if not, why. Never writes anything.
   static Map<String, dynamic> planOutput(
     String inputPath, {
+    AndroidMotionOptions? androidMotion,
+    bool allowLossy = false,
     required String outputMode,
     String outputContainer = 'heic',
     required String oppoCompatibility,
     required String oppoCameraTail,
     bool applePhotographicStyles = false,
     bool applePhotographicStyles3 = false,
+    Styles3Options styles3Options = const Styles3Options(),
     bool applePortrait = false,
   }) {
     final inPtr = inputPath.toNativeUtf8();
@@ -1172,6 +1237,11 @@ class XdRemuxFFI {
       'oppoCameraTail': oppoCameraTail,
       'applePhotographicStyles': applePhotographicStyles,
       'applePhotographicStyles3': applePhotographicStyles3,
+      if (androidMotion != null) ...{
+        ...androidMotion.toJson(),
+        'allowLossy': allowLossy,
+      },
+      if (applePhotographicStyles3) ...styles3Options.request,
       'applePortrait': applePortrait,
     }).toNativeUtf8();
     ffi.Pointer<Utf8> report = ffi.nullptr;
@@ -1586,9 +1656,37 @@ class XdRemuxFFI {
     }
   }
 
-  // -------------------------------------------------------------------------
-  // Hardware-encoding split: prepare → Dart/MediaCodec encodes tiles → assemble
-  // -------------------------------------------------------------------------
+  /// For Android's Gainmap. The base is already decoded and oriented by
+  /// ImageDecoder. Read the smaller companion off the UI isolate.
+  static Map<String, Object>? previewGainMap(String path, int width, int height) {
+    Float32List rgb(ffi.Array<ffi.Float> v) =>
+        Float32List.fromList([v[0], v[1], v[2]]);
+    final input = path.toNativeUtf8();
+    try {
+      final gain = _previewGainMap(input, width, height);
+      final pixels = gain.rgba;
+      try {
+        if (!pixels.success) return null;
+        return {
+          'width': gain.width,
+          'height': gain.height,
+          'rgba': Uint8List.fromList(pixels.data.asTypedList(pixels.len)),
+          'ratioMin': rgb(gain.ratioMin),
+          'ratioMax': rgb(gain.ratioMax),
+          'gamma': rgb(gain.gamma),
+          'epsilonSdr': rgb(gain.epsilonSdr),
+          'epsilonHdr': rgb(gain.epsilonHdr),
+          'displaySdr': gain.displaySdr,
+          'displayHdr': gain.displayHdr,
+          'alternatePrimaries': gain.alternatePrimaries,
+        };
+      } finally {
+        _freeThumbnail(pixels);
+      }
+    } finally {
+      calloc.free(input);
+    }
+  }
 
   /// Primary SDR preview; missing additive API is handled by the service.
   static Uint8List? renderThumbnail(String inputPath, {int maxPixelSize = 320}) {

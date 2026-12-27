@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/widgets/photo_conversion_options.dart';
 
@@ -25,13 +26,15 @@ void main() {
     bool reduceMotion = false,
   }) async {
     void record(Object _) => changes++;
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(reduceMotion: reduceMotion);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pumpWidget(
       MaterialApp(
         home: MediaQuery(
-          data: MediaQueryData(
+          data: MediaQueryData.fromView(tester.view).copyWith(
             size: const Size(800, 600),
             disableAnimations: disableAnimations,
-            reduceMotion: reduceMotion,
           ),
           child: Scaffold(
             body: SingleChildScrollView(
@@ -69,13 +72,13 @@ void main() {
       final apple = height(tester);
       await tester.pumpAndSettle();
       expect(height(tester), apple);
-      expect(find.byType(SwitchListTile), findsNWidgets(4));
+      expect(find.byType(ColorOsSwitchRow), findsNWidgets(4));
       final styleLabel = find.bySemanticsLabel(RegExp('摄影风格 3'));
       expect(styleLabel, findsWidgets);
 
       await showEditor(tester, jpeg: true);
       expect(height(tester), apple);
-      expect(find.byType(SwitchListTile), findsNothing);
+      expect(find.byType(ColorOsSwitchRow), findsNothing);
       expect(styleLabel, findsNothing);
       expect(quality, findsOneWidget);
       await tester.pump(half);

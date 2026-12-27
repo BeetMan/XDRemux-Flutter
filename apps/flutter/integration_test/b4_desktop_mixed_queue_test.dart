@@ -7,13 +7,22 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdremux/ui/primitives/coloros_chip.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/ffi/xdremux_ffi.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
+import 'package:xdremux/services/photo_preview.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/widgets/photo_preview.dart';
+import 'package:xdremux/widgets/photo_viewer.dart';
+
+import 'support/isolated_path_provider.dart';
 
 /// Desktop mixed-queue acceptance for B4 section 3.
 ///
@@ -118,6 +127,24 @@ void main() {
     expect(find.byType(PhotoDetailsSession), findsNothing);
   }
 
+  Future<PhotoPreviewController> waitForPhoto(
+    WidgetTester tester,
+    QueueItem item,
+  ) async {
+    final card = tester.widget<PhotoPreviewCard>(find.byType(PhotoPreviewCard));
+    expect(card.item.id, item.id);
+    final preview = card.controller;
+    for (var i = 0; i < 150 && (preview.loading || preview.rendering); i++) {
+      await pumpReal(tester);
+    }
+    await tester.pumpAndSettle();
+    expect(preview.itemId, item.id);
+    expect(preview.rendering, isFalse);
+    expect(preview.frame?.nativeId, isNotNull);
+    expect(find.byType(AppKitView), findsOneWidget);
+    return preview;
+  }
+
   Future<void> chooseDropdownItem(
     WidgetTester tester,
     Finder dropdown,
@@ -132,29 +159,17 @@ void main() {
   }
 
   Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
-    final segmented = find.byType(SegmentedButton<OutputTarget>);
-    if (tester.any(segmented)) {
-      await tester.ensureVisible(segmented);
+    final choices = find.byKey(const Key('photo-output-targets'));
+    if (tester.any(choices)) {
+      await tester.ensureVisible(choices);
       await tester.pumpAndSettle();
-      final widget = tester.widget<SegmentedButton<OutputTarget>>(segmented);
-      expect(widget.onSelectionChanged, isNotNull);
-      final index = widget.segments.indexWhere(
-        (segment) => segment.value == target,
-      );
-      expect(index, isNonNegative);
-      final topLeft = tester.getTopLeft(segmented);
-      final size = tester.getSize(segmented);
-      await tester.tapAt(
-        topLeft +
-            Offset(
-              size.width * (index + 0.5) / widget.segments.length,
-              size.height / 2,
-            ),
-      );
+      final choice = find.byKey(ValueKey(target));
+      expect(tester.widget<ColorOsChip>(choice).onPressed, isNotNull);
+      await tester.tap(choice);
       await tester.pumpAndSettle();
       return;
     }
-    final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
+    final dropdown = find.byType(ColorOsDropdown<OutputTarget>);
     expect(dropdown, findsOneWidget);
     await chooseDropdownItem(tester, dropdown, target.appTitle);
   }
@@ -228,7 +243,7 @@ void main() {
     required String supportPath,
     required String temporaryPath,
   }) {
-    PathProviderPlatform.instance = _IsolatedPathProvider(
+    PathProviderPlatform.instance = IsolatedPathProvider(
       supportPath: supportPath,
       temporaryPath: temporaryPath,
     );
@@ -348,12 +363,35 @@ void main() {
       expect(state.queueItems, hasLength(3));
 
       await openDetails(tester, 'A.heic');
-      await closeDetails(tester);
+      final preview = await waitForPhoto(tester, a);
+      final opening = preview.frame;
+      debugPrint('A: ${preview.role.name}, HDR=${opening?.isHdr}');
+      await tester.tap(find.byKey(const Key('photo-preview-open')));
+      await tester.pumpAndSettle();
+      final viewer = tester.widget<PhotoViewer>(find.byType(PhotoViewer));
+      expect(viewer.preview.frame, same(opening));
+      expect(find.byType(AppKitView), findsOneWidget);
+      if (opening!.displayHdr) {
+        expect(opening.isHdr, isTrue);
+        final canvas = find.byKey(const Key('photo-viewer'));
+        final press = await tester.startGesture(tester.getCenter(canvas));
+        await pumpReal(tester, const Duration(milliseconds: 320));
+        expect(find.text('SDR'), findsOneWidget);
+        await press.up();
+        await tester.pumpAndSettle();
+        expect(find.text('HDR'), findsOneWidget);
+        expect(viewer.preview.frame, same(opening));
+      }
+      await tester.tap(find.byTooltip('下一张'));
+      await tester.pumpAndSettle();
+      expect(viewer.preview.itemId, b.id);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      await waitForPhoto(tester, b);
       expect(a.hasCustomPhotoSettings, isFalse);
 
-      await openDetails(tester, 'B.heic');
       await tapOutputTarget(tester, OutputTarget.appleHeic);
-      final styles3 = find.widgetWithText(SwitchListTile, '摄影风格 3');
+      final styles3 = find.widgetWithText(ColorOsSwitchRow, '摄影风格 3');
       await tester.ensureVisible(styles3);
       await tester.tap(styles3);
       await tester.pumpAndSettle();
@@ -365,7 +403,7 @@ void main() {
       await openDetails(tester, 'IMG_3715.HEIC');
       final modeDropdown = find.descendant(
         of: find.byType(PhotoDetailsSession),
-        matching: find.byType(DropdownButtonFormField<String>),
+        matching: find.byType(ColorOsDropdown<String>),
       );
       expect(modeDropdown, findsOneWidget);
       await chooseDropdownItem(tester, modeDropdown, 'Google 动态照片 JPEG');
@@ -411,6 +449,10 @@ void main() {
       );
       final shareFiles = await OutputExportService().filesFor(c);
       expect(shareFiles, [c.outputPath]);
+      final product = await waitForPhoto(tester, c);
+      expect(product.role, PreviewRole.output);
+      expect(product.frame?.hasGainMap, isTrue);
+      debugPrint('C: ${product.role.name}, HDR=${product.frame?.isHdr}');
       await closeDetails(tester);
 
       final cCopy = File('${compareDir.path}/C_MP.jpg');
@@ -476,11 +518,9 @@ void main() {
       expect(await File(restoredC.outputPath).readAsBytes(), cBytes);
 
       await waitUntilEditable(tester);
-      final fab = tester
-          .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-          .singleWhere((button) => button.heroTag == 'duo-primary-action');
-      expect(fab.onPressed, isNotNull);
-      await tester.tap(find.byWidget(fab));
+      final start = find.byKey(const Key('batch-primary'));
+      expect(tester.widget<ColorOsButton>(start).onPressed, isNotNull);
+      await tester.tap(start);
       await tester.pump();
       await waitForTerminal(
         tester,
@@ -550,29 +590,4 @@ void main() {
     skip: !samplesReady,
     timeout: const Timeout(Duration(minutes: 8)),
   );
-}
-
-class _IsolatedPathProvider extends PathProviderPlatform {
-  _IsolatedPathProvider({
-    required this.supportPath,
-    required this.temporaryPath,
-  });
-
-  final String supportPath;
-  final String temporaryPath;
-
-  @override
-  Future<String?> getTemporaryPath() async => temporaryPath;
-
-  @override
-  Future<String?> getApplicationSupportPath() async => supportPath;
-
-  @override
-  Future<String?> getLibraryPath() async => supportPath;
-
-  @override
-  Future<String?> getApplicationDocumentsPath() async => supportPath;
-
-  @override
-  Future<String?> getApplicationCachePath() async => temporaryPath;
 }

@@ -14,6 +14,11 @@ import 'services/motion_photo_service.dart';
 import 'services/picked_file_resolver.dart';
 import 'platform_x.dart';
 import 'l10n/l10n.dart';
+import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_chip.dart';
+import 'ui/primitives/coloros_switch.dart';
+import 'ui/primitives/coloros_group_card.dart';
+import 'ui/primitives/coloros_page_bar.dart';
 
 /// Dedicated Apple/OPPO round-trip workflow.
 ///
@@ -37,7 +42,10 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
   bool _restoreWatermark = true;
   bool _running = false;
   StreamSubscription<List<String>>? _dropSubscription;
-  String _status = t('请先选择 OPPO 原始照片。', 'Select the original OPPO photo first.');
+  String _status = t(
+    '请先选择 OPPO 原始照片。',
+    'Select the original OPPO photo first.',
+  );
 
   @override
   void initState() {
@@ -65,7 +73,10 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
     setState(() {
       _returnedPath = candidates.first;
       _finalPath = null;
-      _status = t('已拖入 iPhone 回传照片：${_fileLabel(candidates.first)}', 'Dropped iPhone returned photo: ${_fileLabel(candidates.first)}');
+      _status = t(
+        '已拖入 iPhone 回传照片：${_fileLabel(candidates.first)}',
+        'Dropped iPhone returned photo: ${_fileLabel(candidates.first)}',
+      );
     });
   }
 
@@ -98,7 +109,12 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
       if (paths.isEmpty) return null;
       return paths.first;
     } on PlatformException catch (e) {
-      _showError(t('无法打开图库：${e.message ?? e.code}', 'Cannot open gallery: ${e.message ?? e.code}'));
+      _showError(
+        t(
+          '无法打开图库：${e.message ?? e.code}',
+          'Cannot open gallery: ${e.message ?? e.code}',
+        ),
+      );
       return null;
     }
   }
@@ -115,9 +131,14 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
     if (motion != null) {
       try {
         path = await MotionPhotoService.extractStillToTemp(path);
-        motionNote = t('（动态照片，已取静帧作为原图）', ' (motion photo; still extracted as source)');
+        motionNote = t(
+          '（动态照片，已取静帧作为原图）',
+          ' (motion photo; still extracted as source)',
+        );
       } catch (e) {
-        _showError(t('动态照片静帧提取失败：$e', 'Failed to extract still from motion photo: $e'));
+        _showError(
+          t('动态照片静帧提取失败：$e', 'Failed to extract still from motion photo: $e'),
+        );
         return;
       }
     }
@@ -180,10 +201,15 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
       if (!mounted) return;
       setState(() {
         _appleEditPath = result;
-        _status = t('Apple 编辑副本已生成：${_fileLabel(result)}', 'Apple edit copy generated: ${_fileLabel(result)}');
+        _status = t(
+          'Apple 编辑副本已生成：${_fileLabel(result)}',
+          'Apple edit copy generated: ${_fileLabel(result)}',
+        );
       });
     } catch (error) {
-      _showError(t('Apple 照片摄影风格失败：$error', 'Apple Photographic Styles failed: $error'));
+      _showError(
+        t('Apple 照片摄影风格失败：$error', 'Apple Photographic Styles failed: $error'),
+      );
     } finally {
       if (mounted) setState(() => _running = false);
     }
@@ -195,7 +221,10 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
     setState(() {
       _returnedPath = path;
       _finalPath = null;
-      _status = t('已选择 iPhone 回传照片：${_fileLabel(path)}', 'Selected iPhone returned photo: ${_fileLabel(path)}');
+      _status = t(
+        '已选择 iPhone 回传照片：${_fileLabel(path)}',
+        'Selected iPhone returned photo: ${_fileLabel(path)}',
+      );
     });
   }
 
@@ -222,7 +251,12 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
     final donor = _sourcePath;
     if (returned == null || _running) return;
     if (_outputMode == OutputMode.oppo && donor == null) {
-      _showError(t('OPPO 兼容输出必须保留 OPPO 原始照片。', 'OPPO Compatible output requires keeping the original OPPO photo.'));
+      _showError(
+        t(
+          'OPPO 兼容输出必须保留 OPPO 原始照片。',
+          'OPPO Compatible output requires keeping the original OPPO photo.',
+        ),
+      );
       return;
     }
     final options = _writebackOptions;
@@ -231,12 +265,20 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
         !Platform.isWindows &&
         !Platform.isAndroid &&
         !PlatformX.isOhos) {
-      _showError(t('当前平台不支持回传照片处理。', 'This platform does not support returned-photo processing.'));
+      _showError(
+        t(
+          '当前平台不支持回传照片处理。',
+          'This platform does not support returned-photo processing.',
+        ),
+      );
       return;
     }
     setState(() {
       _running = true;
-      _status = t('正在生成最终 ${_outputMode.appTitle} 输出…', 'Generating final ${_outputMode.appTitle} output…');
+      _status = t(
+        '正在生成最终 ${_outputMode.appTitle} 输出…',
+        'Generating final ${_outputMode.appTitle} output…',
+      );
     });
     try {
       final directory = await _workflowDirectory(returned);
@@ -263,7 +305,10 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
       if (!mounted) return;
       setState(() {
         _finalPath = output;
-        _status = t('最终输出已生成：${_fileLabel(output)}', 'Final output generated: ${_fileLabel(output)}');
+        _status = t(
+          '最终输出已生成：${_fileLabel(output)}',
+          'Final output generated: ${_fileLabel(output)}',
+        );
       });
     } catch (error) {
       _showError(
@@ -288,7 +333,10 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
           ? t('保存已取消或失败', 'Save cancelled or failed')
           : PlatformX.isMobile
           ? t('已保存到照片图库', 'Saved to photo library')
-          : t('已保存：${_fileLabel(destination)}', 'Saved: ${_fileLabel(destination)}');
+          : t(
+              '已保存：${_fileLabel(destination)}',
+              'Saved: ${_fileLabel(destination)}',
+            );
     });
   }
 
@@ -301,23 +349,27 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
         // OHOS: only share is wired (system share sheet); gallery save and
         // open-with are intentionally hidden until verified on that platform.
         if (!PlatformX.isOhos) ...[
-          FilledButton.icon(
+          ColorOsButton(
             onPressed: () => _saveFile(path),
-            icon: Icon(
-              mobile ? Icons.photo_library_outlined : Icons.save_alt_outlined,
-            ),
-            label: Text(mobile ? t('保存到照片', 'Save to Photos') : t('另存为…', 'Save as…')),
+            icon: mobile
+                ? Icons.photo_library_outlined
+                : Icons.save_alt_outlined,
+            label: mobile
+                ? t('保存到照片', 'Save to Photos')
+                : t('另存为…', 'Save as…'),
           ),
-          OutlinedButton.icon(
+          ColorOsButton(
+            tone: ColorOsButtonTone.secondary,
             onPressed: () => FileActionService.openFile(path),
-            icon: const Icon(Icons.open_in_new),
-            label: Text(t('打开文件', 'Open file')),
+            icon: Icons.open_in_new,
+            label: t('打开文件', 'Open file'),
           ),
         ],
-        OutlinedButton.icon(
+        ColorOsButton(
+          tone: ColorOsButtonTone.secondary,
           onPressed: () => FileActionService.shareFile(path),
-          icon: const Icon(Icons.share_outlined),
-          label: Text(t('分享', 'Share')),
+          icon: Icons.share_outlined,
+          label: t('分享', 'Share'),
         ),
       ],
     );
@@ -369,34 +421,26 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
     required Widget child,
   }) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return ColorOsGroupCard(
+      key: ValueKey('round-trip-$step'),
+      children: [
+        Row(
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                CircleAvatar(radius: 16, child: Text('$step')),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 4),
-                      Text(description, style: theme.textTheme.bodySmall),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            child,
+            ColorOsChip('$step', color: theme.colorScheme.primary),
+            const SizedBox(width: 10),
+            Expanded(child: Text(title, style: theme.textTheme.titleMedium)),
           ],
         ),
-      ),
+        const SizedBox(height: 8),
+        Text(
+          description,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 16),
+        child,
+      ],
     );
   }
 
@@ -413,293 +457,324 @@ class _AppleOppoWorkflowPageState extends State<AppleOppoWorkflowPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(t('一帧影像，动用两台手机', 'One photo, two phones')),
-        backgroundColor: theme.colorScheme.surfaceContainerHighest,
-        surfaceTintColor: Colors.transparent,
-      ),
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          16,
-          16 + MediaQuery.paddingOf(context).right,
-          32,
+    final exportSteps = [
+      _stepCard(
+        context: context,
+        step: 1,
+        title: t('选择 OPPO 原始照片', 'Select the original OPPO photo'),
+        description: t(
+          '选择未经转换的原片，以便回传时恢复水印和拍摄信息。',
+          'Choose an unconverted original to restore its watermark and camera metadata later.',
         ),
-        children: [
-          Card(
-            color: theme.colorScheme.secondaryContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _pathText(_sourcePath),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (PlatformX.isOhos)
+                  ColorOsButton(
+                    tone: ColorOsButtonTone.secondary,
+                    onPressed: _running
+                        ? null
+                        : () => _selectSource(fromGallery: true),
+                    icon: Icons.photo_library_outlined,
+                    label: t('从图库选择', 'Choose from gallery'),
+                  ),
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
+                  onPressed: _running ? null : () => _selectSource(),
+                  icon: Icons.folder_open_outlined,
+                  label: PlatformX.isOhos
+                      ? t('从文件选择', 'Choose from files')
+                      : t('选择照片', 'Choose photo'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      _stepCard(
+        context: context,
+        step: 2,
+        title: t('生成摄影风格编辑副本', 'Create a Photographic Styles copy'),
+        description: t(
+          '生成一份可在 iPhone「照片」中编辑的副本，原片保留在原处。',
+          'Create an editable copy for Photos on iPhone. The original stays in place.',
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ColorOsChoiceGroup<AppleWatermarkPolicy>(
+              values: AppleWatermarkPolicy.values,
+              label: (policy) => policy.appTitle,
+              value: _watermarkPolicy,
+              onChanged: _running
+                  ? null
+                  : (policy) => setState(() {
+                      _watermarkPolicy = policy;
+                      _appleEditPath = null;
+                    }),
+            ),
+            const SizedBox(height: 8),
+            Text(_watermarkPolicy.appHelp, style: theme.textTheme.bodySmall),
+            const SizedBox(height: 12),
+            ColorOsButton(
+              onPressed: _sourcePath == null || _running
+                  ? null
+                  : _createAppleEditCopy,
+              icon: Icons.auto_awesome,
+              label: t('生成 Apple 照片编辑副本', 'Generate Apple Photos edit copy'),
+            ),
+            if (_appleEditPath != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                t('Apple 照片编辑副本', 'Apple Photos edit copy'),
+                style: theme.textTheme.labelLarge,
+              ),
+              const SizedBox(height: 4),
+              _pathText(_appleEditPath),
+              const SizedBox(height: 8),
+              _fileActions(_appleEditPath!),
+            ],
+          ],
+        ),
+      ),
+    ];
+    final returnSteps = [
+      _stepCard(
+        context: context,
+        step: 3,
+        title: t('在 iPhone 上编辑', 'Edit on iPhone'),
+        description: Platform.isIOS
+            ? t(
+                '将副本分享至「照片」或「文件」，编辑后导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。',
+                'Share the copy to Photos or Files, then edit and export as HEIC. Keep the original framing and size to reuse its HDR gain map.',
+              )
+            : t(
+                '将副本传到 iPhone，在「照片」中编辑并导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。',
+                'Edit the copy in Photos on your iPhone and export it as HEIC. Keep the original framing and size to reuse its HDR gain map.',
+              ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+              ),
               child: Text(
-                Platform.isWindows
-                    ? t('这是独立的四步文件往返流程：一次摄影风格转换生成 Apple 编辑副本，回传后由 Rust 恢复原机水印与 OPPO 元数据。普通“批量转换”队列不会参与此流程。', 'This is a standalone four-step file round-trip: a Photographic Styles conversion produces an Apple edit copy, then Rust restores the original watermark and OPPO metadata after round-trip. The normal batch queue is not involved.')
-                    : Platform.isAndroid
-                    ? t('这是独立的四步文件往返流程。Android 使用 SAF 选择文件；Rust 直接从 OPPO 原始照片生成 Apple 编辑副本并完成 OPPO 写回。', 'This is a standalone four-step file round-trip. Android selects files via SAF; Rust generates the Apple edit copy directly from the OPPO original and completes the OPPO writeback.')
-                    : Platform.isIOS
-                    ? t('这是独立的四步文件往返流程。iOS 支持通过相册、文件和分享导入/导出；Rust 直接从 OPPO 原始照片生成 Apple 编辑副本。', 'This is a standalone four-step file round-trip. iOS imports/exports via Photos, Files and Share; Rust generates the Apple edit copy directly from the OPPO original.')
-                    : t('这是独立的四步文件往返流程。macOS 使用 Apple 原生图像读写路径；OPPO 原始照片与 iPhone 回传照片会保持配对。', 'This is a standalone four-step file round-trip. macOS uses Apple-native image read/write paths; the OPPO original and the iPhone returned photo stay paired.'),
+                Platform.isMacOS
+                    ? t(
+                        '可从「照片」拖入编辑后的 HEIC 或 HEIF 文件。',
+                        'Drag the edited HEIC or HEIF here from Photos.',
+                      )
+                    : t(
+                        '选择编辑后的 HEIC 或 HEIF 文件。',
+                        'Select the edited HEIC or HEIF file.',
+                      ),
+                style: theme.textTheme.bodySmall,
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          _stepCard(
-            context: context,
-            step: 1,
-            title: t('选择 OPPO 原始照片', 'Select the original OPPO photo'),
-            description: t('建议选择未经转换的 OPPO 原始照片；它也是后续恢复原机水印和元数据的来源。', 'Prefer an unconverted OPPO original; it is also the source for restoring the original watermark and metadata later.'),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                _pathText(_sourcePath),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (PlatformX.isOhos)
-                      OutlinedButton.icon(
-                        onPressed: _running
-                            ? null
-                            : () => _selectSource(fromGallery: true),
-                        icon: const Icon(Icons.photo_library_outlined),
-                        label: Text(t('从图库选择', 'Choose from gallery')),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: _running ? null : () => _selectSource(),
-                      icon: const Icon(Icons.folder_open_outlined),
-                      label: Text(
-                        PlatformX.isOhos ? t('从文件选择', 'Choose from files') : t('选择照片', 'Choose photo'),
-                      ),
-                    ),
-                  ],
+                if (PlatformX.isOhos)
+                  ColorOsButton(
+                    tone: ColorOsButtonTone.secondary,
+                    onPressed: _running
+                        ? null
+                        : () => _selectReturnedPhoto(fromGallery: true),
+                    icon: Icons.photo_library_outlined,
+                    label: t('从图库选择', 'Choose from gallery'),
+                  ),
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
+                  onPressed: _running ? null : () => _selectReturnedPhoto(),
+                  icon: Icons.file_download_outlined,
+                  label: PlatformX.isOhos
+                      ? t('从文件选择', 'Choose from files')
+                      : t('选择 iPhone 回传照片', 'Select iPhone returned photo'),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 12),
-          _stepCard(
-            context: context,
-            step: 2,
-            title: t('生成 Apple 照片摄影风格编辑副本', 'Generate Apple Photographic Styles edit copy'),
-            description: t('对所选 OPPO 原始照片做一次摄影风格转换，生成交给 iPhone 编辑的工作文件。', 'Run a Photographic Styles conversion on the selected OPPO original to produce a working file for editing on iPhone.'),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SegmentedButton<AppleWatermarkPolicy>(
-                  segments: AppleWatermarkPolicy.values
-                      .map(
-                        (policy) => ButtonSegment<AppleWatermarkPolicy>(
-                          value: policy,
-                          label: Text(policy.appTitle),
-                        ),
+            if (_returnedPath != null) ...[
+              const SizedBox(height: 10),
+              _pathText(_returnedPath),
+            ],
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      _stepCard(
+        context: context,
+        step: 4,
+        title: t('生成最终照片', 'Make the final photo'),
+        description: t(
+          'OPPO 兼容模式保留原片的相机尾部数据。Apple 标准模式不附加 OPPO 尾部。',
+          'OPPO Compatible keeps the original camera footer. Apple Standard does not add an OPPO footer.',
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ColorOsSwitchRow(
+              title: Text(
+                t(
+                  '按 OPPO 原始照片恢复可见原机水印',
+                  'Restore visible original watermark from OPPO source',
+                ),
+              ),
+              subtitle: Text(
+                _writebackOptions.canRestore
+                    ? t(
+                        '仅在原片有可见水印时恢复。关闭后保留回传画面。',
+                        'Restores a visible watermark if present. Turn off to keep the returned image.',
                       )
-                      .toList(),
-                  selected: {_watermarkPolicy},
-                  onSelectionChanged: _running
-                      ? null
-                      : (value) {
-                          setState(() {
-                            _watermarkPolicy = value.first;
-                            _appleEditPath = null;
-                          });
-                        },
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _watermarkPolicy.appHelp,
-                  style: theme.textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _sourcePath == null || _running
-                      ? null
-                      : _createAppleEditCopy,
-                  icon: const Icon(Icons.auto_awesome),
-                  label: Text(t('生成 Apple 照片编辑副本', 'Generate Apple Photos edit copy')),
-                ),
-                if (_appleEditPath != null) ...[
-                  const SizedBox(height: 12),
-                  Text(t('Apple 照片编辑副本', 'Apple Photos edit copy'), style: theme.textTheme.labelLarge),
-                  const SizedBox(height: 4),
-                  _pathText(_appleEditPath),
-                  const SizedBox(height: 8),
-                  _fileActions(_appleEditPath!),
-                ],
-              ],
+                    : t(
+                        '选择 OPPO 原始照片后可恢复可见水印。',
+                        'Select the OPPO original to restore its visible watermark.',
+                      ),
+              ),
+              value: _writebackOptions.restore,
+              onChanged:
+                  _running || !_canWriteback || !_writebackOptions.canRestore
+                  ? null
+                  : (value) => setState(() {
+                      _restoreWatermark = value;
+                      _clearFinalOutput();
+                    }),
             ),
-          ),
-          const SizedBox(height: 12),
-          _stepCard(
-            context: context,
-            step: 3,
-            title: t('在 iPhone 上编辑', 'Edit on iPhone'),
-            description: Platform.isIOS
-                ? t('将副本分享至「照片」或「文件」，编辑后导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。', 'Share the copy to Photos or Files, then edit and export as HEIC. Keep the original framing and size to reuse its HDR gain map.')
-                : t('将副本传到 iPhone，在「照片」中编辑并导出 HEIC。使用原片 HDR 时请勿裁剪或缩放。', 'Edit the copy in Photos on your iPhone and export it as HEIC. Keep the original framing and size to reuse its HDR gain map.'),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: theme.colorScheme.outlineVariant),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    t('支持 HEIC / HEIF 照片；macOS 可直接从 Apple 照片拖到此窗口。', 'Supports HEIC / HEIF photos; on macOS you can drag them directly from Apple Photos into this window.'),
-                    style: theme.textTheme.bodySmall,
-                  ),
+            const SizedBox(height: 12),
+            ColorOsChoiceGroup<OutputMode>(
+              values: OutputMode.values,
+              label: (mode) => mode.appTitle,
+              value: _outputMode,
+              onChanged: _running || !_canFinalizeApple
+                  ? null
+                  : (mode) => setState(() {
+                      _outputMode = mode;
+                      _clearFinalOutput();
+                    }),
+            ),
+            const SizedBox(height: 8),
+            Text(_outputModeHelp, style: theme.textTheme.bodySmall),
+            const SizedBox(height: 12),
+            ColorOsButton(
+              onPressed:
+                  _returnedPath == null ||
+                      _running ||
+                      (!_canWriteback &&
+                          !(_canFinalizeApple &&
+                              _outputMode == OutputMode.apple))
+                  ? null
+                  : _writeback,
+              busy: _running,
+              icon: Icons.output,
+              label: _running
+                  ? t('处理中…', 'Processing…')
+                  : t('生成最终输出', 'Generate final output'),
+            ),
+            if (Platform.isWindows || Platform.isAndroid) ...[
+              const SizedBox(height: 8),
+              Text(
+                t(
+                  '当前平台由 Rust 完成可见原机水印、OPPO 尾部数据和元数据写回；输出仍需在 Apple/OPPO 设备上做最终兼容性确认。',
+                  'On this platform Rust performs the visible-original-watermark, OPPO tail-data and metadata writeback; the output still needs final compatibility confirmation on Apple/OPPO devices.',
                 ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.tertiary,
+                ),
+              ),
+            ],
+            if (Platform.isIOS && !_writebackOptions.passthrough) ...[
+              const SizedBox(height: 8),
+              Text(
+                t(
+                  'iOS 写回仍处于实验阶段，请在目标设备上确认输出效果。',
+                  'iOS writeback is experimental. Check the result on the target device.',
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ],
+            if (_finalPath != null) ...[
+              const SizedBox(height: 12),
+              Text(t('最终文件', 'Final file'), style: theme.textTheme.labelLarge),
+              const SizedBox(height: 4),
+              _pathText(_finalPath),
+              const SizedBox(height: 8),
+              _fileActions(_finalPath!),
+            ],
+          ],
+        ),
+      ),
+    ];
+    return Scaffold(
+      appBar: colorOsPageBar(
+        context,
+        title: t('一帧影像，动用两台手机', 'One photo, two phones'),
+      ),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1280),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide =
+                    constraints.maxWidth >= 900 &&
+                    MediaQuery.textScalerOf(context).scale(16) <= 24;
+                return ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                   children: [
-                    if (PlatformX.isOhos)
-                      OutlinedButton.icon(
-                        onPressed: _running
-                            ? null
-                            : () => _selectReturnedPhoto(fromGallery: true),
-                        icon: const Icon(Icons.photo_library_outlined),
-                        label: Text(t('从图库选择', 'Choose from gallery')),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: _running ? null : () => _selectReturnedPhoto(),
-                      icon: const Icon(Icons.file_download_outlined),
-                      label: Text(
-                        PlatformX.isOhos
-                            ? t('从文件选择', 'Choose from files')
-                            : t('选择 iPhone 回传照片', 'Select iPhone returned photo'),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_returnedPath != null) ...[
-                  const SizedBox(height: 10),
-                  _pathText(_returnedPath),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          _stepCard(
-            context: context,
-            step: 4,
-            title: t('生成最终照片', 'Make the final photo'),
-            description: t(
-              'OPPO 兼容模式保留原片的相机尾部数据。Apple 标准模式不附加 OPPO 尾部。',
-              'OPPO Compatible keeps the original camera footer. Apple Standard does not add an OPPO footer.',
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(t('按 OPPO 原始照片恢复可见原机水印', 'Restore visible original watermark from OPPO source')),
-                  subtitle: Text(
-                    _writebackOptions.canRestore
-                        ? t(
-                            '仅在原片有可见水印时恢复。关闭后保留回传画面。',
-                            'Restores a visible watermark if present. Turn off to keep the returned image.',
-                          )
-                        : t(
-                            '选择 OPPO 原始照片后可恢复可见水印。',
-                            'Select the OPPO original to restore its visible watermark.',
+                    if (wide)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: exportSteps,
+                            ),
                           ),
-                  ),
-                  value: _writebackOptions.restore,
-                  onChanged: _running || !_canWriteback || !_writebackOptions.canRestore
-                      ? null
-                      : (value) => setState(() {
-                          _restoreWatermark = value;
-                          _clearFinalOutput();
-                        }),
-                ),
-                const SizedBox(height: 12),
-                SegmentedButton<OutputMode>(
-                  segments: OutputMode.values
-                      .map(
-                        (mode) => ButtonSegment<OutputMode>(
-                          value: mode,
-                          label: Text(mode.appTitle),
-                        ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: returnSteps,
+                            ),
+                          ),
+                        ],
                       )
-                      .toList(),
-                  selected: {_outputMode},
-                  onSelectionChanged: _running || !_canFinalizeApple
-                      ? null
-                      : (value) => setState(() {
-                          _outputMode = value.first;
-                          _clearFinalOutput();
-                        }),
-                ),
-                const SizedBox(height: 8),
-                Text(_outputModeHelp, style: theme.textTheme.bodySmall),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed:
-                      _returnedPath == null ||
-                          _running ||
-                          (!_canWriteback &&
-                              !(_canFinalizeApple &&
-                                  _outputMode == OutputMode.apple))
-                      ? null
-                      : _writeback,
-                  icon: _running
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.output),
-                  label: Text(_running ? t('处理中…', 'Processing…') : t('生成最终输出', 'Generate final output')),
-                ),
-                if (Platform.isWindows || Platform.isAndroid) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    t(
-                      '当前平台由 Rust 完成可见原机水印、OPPO 尾部数据和元数据写回；输出仍需在 Apple/OPPO 设备上做最终兼容性确认。',
-                      'On this platform Rust performs the visible-original-watermark, OPPO tail-data and metadata writeback; the output still needs final compatibility confirmation on Apple/OPPO devices.',
-                    ),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.tertiary,
-                    ),
-                  ),
-                ],
-                if (Platform.isIOS && !_writebackOptions.passthrough) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    t(
-                      'iOS 写回仍处于实验阶段，请在目标设备上确认输出效果。',
-                      'iOS writeback is experimental. Check the result on the target device.',
-                    ),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-                ],
-                if (_finalPath != null) ...[
-                  const SizedBox(height: 12),
-                  Text(t('最终文件', 'Final file'), style: theme.textTheme.labelLarge),
-                  const SizedBox(height: 4),
-                  _pathText(_finalPath),
-                  const SizedBox(height: 8),
-                  _fileActions(_finalPath!),
-                ],
-              ],
+                    else ...[
+                      ...exportSteps,
+                      const SizedBox(height: 12),
+                      ...returnSteps,
+                    ],
+                    if (_status.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 16),
+                        child: Text(
+                          _status,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
-          const SizedBox(height: 16),
-          Text(
-            _status,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.primary,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

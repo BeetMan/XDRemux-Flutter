@@ -1,7 +1,7 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Key;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,6 +11,7 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/services/conversion_backend.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 
 /// iOS on-device smoke (iPhone, real Rust FFI):
 ///
@@ -103,7 +104,9 @@ void main() {
     await tester.pumpWidget(const XdRemuxApp());
     await tester.pump();
     // Let _initAsync finish in real time.
-    await tester.runAsync(() => Future<void>.delayed(const Duration(seconds: 3)));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(seconds: 3)),
+    );
     // Dismiss a leftover resume dialog so the queue starts empty.
     final discard = find.text(t('放弃', 'Discard'));
     if (discard.evaluate().isNotEmpty) {
@@ -114,15 +117,26 @@ void main() {
 
     await tester.tap(find.byTooltip(t('设置', 'Settings')));
     await tester.pumpAndSettle();
-    expect(find.text(t('转换设置', 'Settings')), findsOneWidget);
+    expect(
+      find.text(t('默认转换设置', 'Default conversion settings')),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.byType(DropdownButtonFormField<AppLanguage>));
+    await tester.tap(find.byType(ColorOsDropdown<AppLanguage>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('English').last);
     await tester.pumpAndSettle();
 
     expect(uiLanguage, AppLanguage.english);
-    expect(find.text('Settings'), findsWidgets);
-    expect(find.text('General'), findsOneWidget);
+    expect(find.text('Default conversion settings'), findsOneWidget);
+    final general = find.byKey(const Key('settings-general'));
+    if (tester.any(general)) {
+      expect(
+        find.descendant(of: general, matching: find.text('General')),
+        findsOneWidget,
+      );
+    } else {
+      expect(find.text('General'), findsOneWidget);
+    }
   });
 }

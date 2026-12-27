@@ -62,7 +62,7 @@ post_install do |installer|
   ffisyms = %w[
     _xdremux_assemble_tiles _xdremux_classify _xdremux_convert
     _xdremux_convert_with_progress _xdremux_convert_pipeline _xdremux_diagnose_portrait
-    _xdremux_plan_output _xdremux_verify_hdr_jpeg_output
+    _xdremux_plan_output _xdremux_models_report _xdremux_verify_hdr_jpeg_output
     _xdremux_extract_thumbnail _xdremux_free_classification_result
     _xdremux_free_prepared _xdremux_free_result _xdremux_free_string
     _xdremux_free_thumbnail _xdremux_inspect _xdremux_prepare_tiles
@@ -82,7 +82,7 @@ post_install do |installer|
     _xdremux_make_live_photo_bundle _xdremux_live_photo_bundle_valid
     _xdremux_publish_live_photo_pair
     _xdremux_attach_styles _xdremux_attach_style_layers
-    _xdremux_render_thumbnail _xdremux_codec_capabilities
+    _xdremux_render_thumbnail _xdremux_preview_gain_map _xdremux_codec_capabilities
     _xdremux_inject_texture_styles _xdremux_inject_semantic_mattes
     _xdremux_param_set_basic _xdremux_pic_set_planes _xdremux_pic_set_pts
     _xdremux_set_hevc_encoder

@@ -2,7 +2,17 @@
 
 > CI 全自动流程见 `.github/workflows/release.yml` 与 `operations/ci.md`；本页是本地/手动构建。
 
-## 1. Rust 核心（所有平台的地基）
+## 1. Rust 核心
+
+从新克隆的仓库或 worktree 构建含 x265 的版本时，先在仓库根目录准备 x265 4.2 的源码和头文件。已有对应目录可复用。
+
+```bash
+git clone --depth 1 --branch 4.2 https://bitbucket.org/multicoreware/x265_git.git xdremux/rust/vendor/x265
+mkdir -p xdremux/rust/vendor/x265/include
+cp xdremux/rust/vendor/x265/source/x265.h xdremux/rust/vendor/x265/include/
+```
+
+按目标平台构建静态库和 `x265_config.h` 后，再编译 Rust 核心。Apple 和鸿蒙的构建脚本会调用 CMake。
 
 ```bash
 cargo build --release -p xdremux-core          # Windows/Linux 宿主
@@ -134,12 +144,9 @@ Linux 目标位于 `apps/flutter/linux/`，与 Windows/macOS 共用同一套 Dar
 
 系统依赖：Flutter 3.50.3（`.fvmrc`）、clang、cmake、ninja、pkg-config、GTK3、libayatana-appindicator、libnotify。`file_picker` 在 Linux 走 XDG Desktop Portal（需要 `xdg-desktop-portal` 及桌面后端），不需要 zenity。
 
-x265 静态库（Linux 宿主）：
+按第 1 节准备 x265 源码和头文件后，在 Linux 宿主机上构建静态库。
 
 ```bash
-git clone --depth 1 --branch 4.2 https://bitbucket.org/multicoreware/x265_git.git xdremux/rust/vendor/x265
-mkdir -p xdremux/rust/vendor/x265/include
-cp xdremux/rust/vendor/x265/source/x265.h xdremux/rust/vendor/x265/include/x265.h
 cmake -S xdremux/rust/vendor/x265/source -B xdremux/rust/vendor/x265/build_desktop \
   -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
   -DENABLE_ASSEMBLY=OFF

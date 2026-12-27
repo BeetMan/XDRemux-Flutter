@@ -12,6 +12,14 @@ import 'services/transfer/transfer_export.dart';
 import 'services/transfer/transfer_live_photo.dart';
 import 'services/transfer/transfer_models.dart';
 import 'transfer_storage_dialog.dart';
+import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_dropdown.dart';
+import 'ui/primitives/coloros_chip.dart';
+import 'ui/primitives/coloros_confirm_dialog.dart';
+import 'ui/primitives/coloros_group_card.dart';
+import 'ui/primitives/coloros_page_bar.dart';
+import 'ui/primitives/smooth_rounded_border.dart';
+import 'ui/theme/coloros_theme.dart';
 
 part 'transfer_page_receive.dart';
 part 'transfer_page_send.dart';
@@ -371,25 +379,15 @@ class _TransferPageState extends State<TransferPage>
     if (_peer == null) throw const TransferException('identity_mismatch');
     final yes = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t('重试未确认成功的文件？', 'Retry unacknowledged files?')),
+      useSafeArea: false,
+      builder: (ctx) => ColorOsConfirmDialog(
+        title: t('重试未确认成功的文件？', 'Retry unacknowledged files?'),
         content: Text(
-          t(
-            '已发送成功的文件不会重发。',
-            'Files already delivered are not sent again.',
-          ),
+          t('已发送成功的文件不会重发。', 'Files already delivered are not sent again.'),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(t('取消', 'Cancel')),
-          ),
-          FilledButton(
-            key: const ValueKey('confirm-retry'),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(t('重试', 'Retry')),
-          ),
-        ],
+        cancelLabel: t('取消', 'Cancel'),
+        confirmLabel: t('重试', 'Retry'),
+        confirmKey: const ValueKey('confirm-retry'),
       ),
     );
     if (yes == true) {
@@ -460,19 +458,13 @@ class _TransferPageState extends State<TransferPage>
   Future<bool> _confirmDelete(String name) async =>
       await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(t('删除收件箱文件？', 'Delete inbox file?')),
+        useSafeArea: false,
+        builder: (ctx) => ColorOsConfirmDialog(
+          title: t('删除收件箱文件？', 'Delete inbox file?'),
           content: Text(name),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(t('取消', 'Cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(t('删除', 'Delete')),
-            ),
-          ],
+          cancelLabel: t('取消', 'Cancel'),
+          confirmLabel: t('删除', 'Delete'),
+          destructive: true,
         ),
       ) ??
       false;
@@ -492,31 +484,52 @@ class _TransferPageState extends State<TransferPage>
         _message ??
         (transfer.error == null ? null : transferErrorText(transfer.error!));
     // Errors and incoming offers sit on top of whichever tab is open.
-    Widget tab(String key, List<Widget> children) => LayoutBuilder(
-      builder: (context, constraints) {
-        final side = constraints.maxWidth > 792
-            ? (constraints.maxWidth - 760) / 2
-            : 16.0;
-        return SingleChildScrollView(
-          key: ValueKey(key),
-          padding: EdgeInsets.fromLTRB(side, 16, side, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (error != null) ...[
-                _errorBanner(context, error),
-                const SizedBox(height: 12),
-              ],
-              for (final row in offers) ...[
-                _offerCard(row, disabled),
-                const SizedBox(height: 12),
-              ],
-              ...children,
-            ],
-          ),
+    final theme = Theme.of(context);
+    Widget tab(String key, List<Widget> left, List<Widget> right) =>
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final wide =
+                constraints.maxWidth >= 920 &&
+                MediaQuery.textScalerOf(context).scale(16) <= 24;
+            final max = wide ? 1240.0 : 760.0;
+            final side = ((constraints.maxWidth - max) / 2).clamp(
+              16.0,
+              double.infinity,
+            );
+            Widget pane(List<Widget> children) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            );
+            return SingleChildScrollView(
+              key: ValueKey(key),
+              padding: EdgeInsets.fromLTRB(side, 16, side, 32),
+              child: pane([
+                if (error != null) ...[
+                  _errorBanner(context, error),
+                  const SizedBox(height: 12),
+                ],
+                for (final row in offers) ...[
+                  _offerCard(row, disabled),
+                  const SizedBox(height: 12),
+                ],
+                if (wide)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: pane(left)),
+                      const SizedBox(width: 16),
+                      Expanded(child: pane(right)),
+                    ],
+                  )
+                else ...[
+                  ...left,
+                  const SizedBox(height: 12),
+                  ...right,
+                ],
+              ]),
+            );
+          },
         );
-      },
-    );
     final sent = history('send'), received = history('receive');
     return PopScope(
       canPop: _canLeave,
@@ -526,15 +539,17 @@ class _TransferPageState extends State<TransferPage>
       child: DefaultTabController(
         length: 2,
         child: Scaffold(
-          appBar: AppBar(
-            title: Text(t('局域网互传', 'Local transfer')),
-            leading: IconButton(
+          appBar: colorOsPageBar(
+            context,
+            title: t('局域网互传', 'Local transfer'),
+            backButton: IconButton(
+              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
               icon: const Icon(Icons.arrow_back),
               onPressed: disabled ? null : _leave,
             ),
             actions: [
               Padding(
-                padding: const EdgeInsets.only(right: 4),
+                padding: const EdgeInsets.only(right: 16),
                 child: _chip(
                   context,
                   transfer.receiving
@@ -545,24 +560,54 @@ class _TransferPageState extends State<TransferPage>
               ),
             ],
             bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(kTextTabBarHeight + 4),
+              preferredSize: const Size.fromHeight(58),
               child: Column(
                 children: [
-                  TabBar(
-                    tabs: [
-                      Tab(
-                        key: const ValueKey('tab-send'),
-                        text: t('发送', 'Send'),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Container(
+                      height: 54,
+                      constraints: const BoxConstraints(maxWidth: 400),
+                      padding: const EdgeInsets.all(4),
+                      decoration: ShapeDecoration(
+                        shape: const StadiumBorder(),
+                        color: theme.colorScheme.onSurface.withAlpha(15),
                       ),
-                      Tab(
-                        key: const ValueKey('tab-receive'),
-                        child: Badge(
-                          isLabelVisible: offers.isNotEmpty,
-                          label: Text('${offers.length}'),
-                          child: Text(t('接收', 'Receive')),
+                      child: TabBar(
+                        dividerHeight: 0,
+                        indicatorSize: TabBarIndicatorSize.tab,
+                        indicator: ShapeDecoration(
+                          color: theme.colorScheme.surface,
+                          shape: const StadiumBorder(),
+                          shadows: const [
+                            BoxShadow(
+                              blurRadius: 6,
+                              offset: Offset(0, 2),
+                              color: Color(0x16000000),
+                            ),
+                          ],
                         ),
+                        labelColor: theme.colorScheme.onSurface,
+                        unselectedLabelColor:
+                            theme.colorScheme.onSurfaceVariant,
+                        labelStyle: theme.textTheme.titleSmall,
+                        splashBorderRadius: BorderRadius.circular(32),
+                        tabs: [
+                          Tab(
+                            key: const ValueKey('tab-send'),
+                            text: t('发送', 'Send'),
+                          ),
+                          Tab(
+                            key: const ValueKey('tab-receive'),
+                            child: Badge(
+                              isLabelVisible: offers.isNotEmpty,
+                              label: Text('${offers.length}'),
+                              child: Text(t('接收', 'Receive')),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                   SizedBox(
                     height: 4,
@@ -575,41 +620,45 @@ class _TransferPageState extends State<TransferPage>
           body: SafeArea(
             child: TabBarView(
               children: [
-                tab('send-tab', [
-                  _filesCard(context, disabled),
-                  const SizedBox(height: 12),
-                  _deviceCard(context, disabled),
-                  const SizedBox(height: 12),
-                  ..._sendAction(context, disabled),
-                  if (sent.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    _section(
-                      context,
-                      icon: Icons.upload,
-                      title: t('发送记录', 'Sent'),
-                      children: [
-                        for (final row in sent) _transferCard(row, disabled),
-                      ],
-                    ),
-                  ],
-                ]),
-                tab('receive-tab', [
-                  _receiveSection(context, disabled),
-                  if (received.isNotEmpty) ...[
+                tab(
+                  'send-tab',
+                  [_filesCard(context, disabled)],
+                  [
+                    _deviceCard(context, disabled),
                     const SizedBox(height: 12),
-                    _section(
-                      context,
-                      icon: Icons.download,
-                      title: t('接收记录', 'Received'),
-                      children: [
-                        for (final row in received)
-                          _transferCard(row, disabled),
-                      ],
-                    ),
+                    ..._sendAction(context, disabled),
+                    if (sent.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      _section(
+                        context,
+                        icon: Icons.upload,
+                        title: t('发送记录', 'Sent'),
+                        children: [
+                          for (final row in sent) _transferCard(row, disabled),
+                        ],
+                      ),
+                    ],
                   ],
-                  const SizedBox(height: 12),
-                  _inboxSection(context, disabled),
-                ]),
+                ),
+                tab(
+                  'receive-tab',
+                  [
+                    _receiveSection(context, disabled),
+                    if (received.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      _section(
+                        context,
+                        icon: Icons.download,
+                        title: t('接收记录', 'Received'),
+                        children: [
+                          for (final row in received)
+                            _transferCard(row, disabled),
+                        ],
+                      ),
+                    ],
+                  ],
+                  [_inboxSection(context, disabled)],
+                ),
               ],
             ),
           ),
@@ -627,44 +676,38 @@ class _TransferPageState extends State<TransferPage>
     required List<Widget> children,
   }) {
     final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    return ColorOsGroupCard(
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                Icon(icon, color: theme.colorScheme.primary),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (subtitle != null)
-                        Text(
-                          subtitle,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
+            Icon(icon, color: theme.colorScheme.primary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
-                ?trailing,
-              ],
+                  if (subtitle != null)
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
             ),
-            const SizedBox(height: 12),
-            ...children,
+            ?trailing,
           ],
         ),
-      ),
+        const SizedBox(height: 12),
+        ...children,
+      ],
     );
   }
 
@@ -689,34 +732,12 @@ class _TransferPageState extends State<TransferPage>
   );
 
   Widget _chip(BuildContext context, String label, {required bool active}) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: active
-            ? scheme.primaryContainer
-            : scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.circle,
-            size: 8,
-            color: active ? scheme.primary : scheme.outline,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: active
-                  ? scheme.onPrimaryContainer
-                  : scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
+    final theme = Theme.of(context);
+    return ColorOsChip(
+      label,
+      color: active
+          ? ColorOsTokens.of(theme).success
+          : theme.colorScheme.onSurfaceVariant,
     );
   }
 
@@ -751,7 +772,6 @@ class _TransferPageState extends State<TransferPage>
       ),
     );
   }
-
 }
 
 /// Owns its text controller, so it outlives the dialog's exit animation.
@@ -772,8 +792,8 @@ class _DeviceNameDialogState extends State<_DeviceNameDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(t('本机名称', 'Device name')),
+  Widget build(BuildContext context) => ColorOsDialog(
+    title: t('本机名称', 'Device name'),
     content: TextField(
       key: const ValueKey('device-name-field'),
       controller: _field,
@@ -787,16 +807,19 @@ class _DeviceNameDialogState extends State<_DeviceNameDialog> {
       ),
       onSubmitted: (v) => Navigator.pop(context, v),
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: Text(t('取消', 'Cancel')),
-      ),
-      FilledButton(
-        key: const ValueKey('save-device-name'),
-        onPressed: () => Navigator.pop(context, _field.text),
-        child: Text(t('保存', 'Save')),
-      ),
-    ],
+    actions: ColorOsButtonGroup(
+      children: [
+        ColorOsButton(
+          tone: ColorOsButtonTone.secondary,
+          onPressed: () => Navigator.pop(context),
+          label: t('取消', 'Cancel'),
+        ),
+        ColorOsButton(
+          key: const ValueKey('save-device-name'),
+          onPressed: () => Navigator.pop(context, _field.text),
+          label: t('保存', 'Save'),
+        ),
+      ],
+    ),
   );
 }

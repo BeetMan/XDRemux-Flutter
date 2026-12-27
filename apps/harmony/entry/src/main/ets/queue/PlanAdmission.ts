@@ -1,6 +1,7 @@
 import { effectiveAppleLivePhotoMode } from '../settings/SettingsModel.ts';
 import type { AppleLivePhotoMode, NativeSettings } from '../settings/SettingsModel.ts';
 import type {
+  NativeAdmissionOptions,
   NativeAppleLiveDiscoverResult,
   NativeAppleLivePairExportResult,
   NativeAppleLivePairResult,
@@ -59,6 +60,11 @@ export function decodeAppleLivePairExportResult(rawJson: string): NativeAppleLiv
 }
 
 function refusalMessage(reason: string | null | undefined, fallback: string): string {
+  if (reason === 'source already carries Photographic Styles 3') return '这张照片已有摄影风格 3，无需重复写入。';
+  if (reason === 'source already carries Photographic Styles') return '这张照片已有摄影风格，无需重复写入。';
+  if (reason?.startsWith('Apple Portrait layers cannot be added to a standard ISO HDR HEIC')) {
+    return '此 ISO HDR HEIC 无法在保留增益图的同时添加 Apple 人像。';
+  }
   if (reason === 'ISO HDR JPEG export requires a HEIC source with an HDR gain map') {
     return '请用带 HDR 增益图的 HEIC 原片导出 ISO HDR JPEG，或更改输出格式。';
   }
@@ -66,6 +72,28 @@ function refusalMessage(reason: string | null | undefined, fallback: string): st
     return '这张照片的增益图没有 HDR 亮度信息，无法导出 ISO HDR JPEG。请改用 HEIC。';
   }
   return reason === undefined || reason === null || reason.length === 0 ? fallback : reason;
+}
+
+export function outputOptionRefusal(plan: NativeOutputPlan | undefined, settings: NativeSettings,
+  live?: AppleLivePhotoMode): string {
+  if (!plan) return '';
+  if (!plan.success || plan.refusalKind === 'unusable') {
+    return plan.errorMessage || plan.convertError || '无法读取输入照片';
+  }
+  const choices: NativeAdmissionOptions | undefined = plan.admissionOptions;
+  if (!choices) return '';
+  if (live === 'googleHeic') return '';
+  if (live === 'googleJpeg' || settings.outputContainer === 'jpeg') {
+    return choices.jpeg ? refusalMessage(choices.jpeg, '请选择带 HDR 增益图的 HEIC') : '';
+  }
+  if (settings.outputMode === 'oppo') {
+    return (settings.oppoCompat === 0 ? choices.apple : choices.oppo) ?? '';
+  }
+  if (settings.applePortrait) return plan.huawei?.portraitReady ? '' : refusalMessage(choices.portrait, '');
+  if (plan.huawei?.isHdr && (plan.isMotionPhoto || settings.applePhotographicStyles)) return '';
+  if (settings.applePhotographicStyles3) return refusalMessage(choices.styles3, '');
+  if (settings.applePhotographicStyles) return refusalMessage(choices.styles2, '');
+  return live === 'appleLivePhoto' ? '' : choices.apple ?? '';
 }
 
 /** A paired still can bypass conversion only when it can actually be reused. */

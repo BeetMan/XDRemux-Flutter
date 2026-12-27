@@ -114,6 +114,7 @@ pub struct TextureTimings {
 
 #[derive(Debug, Clone)]
 pub struct TextureInferResult {
+    pub semantic_flags: crate::styles_native::SemanticFlags,
     pub plist_bytes: Vec<u8>,
     pub part_masks: Vec<TextureMaskCarrier>,
     pub instance_masks: Vec<TextureMaskCarrier>,
@@ -137,10 +138,10 @@ pub struct TextureReadbackResult {
     pub raw: Value,
 }
 
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(PathBuf);
 
 impl WorkDir {
-    fn new(tag: &str) -> Result<Self, String> {
+    pub(crate) fn new(tag: &str) -> Result<Self, String> {
         let id = WORKDIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("xdremux_tex_{tag}_{}_{}", std::process::id(), id));
@@ -149,7 +150,7 @@ impl WorkDir {
         Ok(Self(dir))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -307,7 +308,11 @@ fn probe_adapter_binary(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-fn run_adapter_request(adapter: &Path, req: &Value, stage: &str) -> Result<Value, String> {
+pub(crate) fn run_adapter_request(
+    adapter: &Path,
+    req: &Value,
+    stage: &str,
+) -> Result<Value, String> {
     run_adapter_request_with_cancel(adapter, req, stage, 0)
 }
 
@@ -963,11 +968,12 @@ pub fn infer_texture_styles_with_cancel(
         (mask_w, mask_h)
     };
 
-    let load_or_encode_carrier = |role: &str,
-                                  l8_file: &str,
-                                  uri: &str,
-                                  ref_key: Option<String>,
-                                  expected_sha: Option<&str>|
+    let mut semantic_flags = crate::styles_native::SemanticFlags::default();
+    let mut load_or_encode_carrier = |role: &str,
+                                      l8_file: &str,
+                                      uri: &str,
+                                      ref_key: Option<String>,
+                                      expected_sha: Option<&str>|
      -> Result<TextureMaskCarrier, String> {
         let l8_path = infer_dir.join(l8_file);
         let l8_bytes = std::fs::read(&l8_path)
@@ -986,6 +992,7 @@ pub fn infer_texture_styles_with_cancel(
                 return Err(format!("encode_l8: sha256 mismatch on {l8_file}"));
             }
         }
+        semantic_flags.measure(role, &l8_bytes);
         let codec_heic = if exif_orient <= 1 {
             let cp_path = infer_dir.join(format!("codec-{role}.heic"));
             std::fs::read(&cp_path)
@@ -1069,6 +1076,7 @@ pub fn infer_texture_styles_with_cancel(
     timings.peak_children_rss_kb = children_max_rss_kb();
 
     Ok(TextureInferResult {
+        semantic_flags,
         plist_bytes,
         part_masks,
         instance_masks,

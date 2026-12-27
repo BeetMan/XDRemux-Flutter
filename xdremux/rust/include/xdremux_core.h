@@ -102,6 +102,27 @@ typedef struct ThumbnailResult {
   bool success;
 } ThumbnailResult;
 
+/**
+ * Oriented RGBA8 gain pixels and linear display parameters for an existing
+ * SDR primary. Free `rgba` once with `xdremux_free_thumbnail`.
+ */
+typedef struct PreviewGainMap {
+  struct ThumbnailResult rgba;
+  uint32_t width;
+  uint32_t height;
+  float ratio_min[3];
+  float ratio_max[3];
+  float gamma[3];
+  float epsilon_sdr[3];
+  float epsilon_hdr[3];
+  float display_sdr;
+  float display_hdr;
+  /**
+   * 0 uses the primary's gamut. Otherwise the tmap's H.273 colour primaries.
+   */
+  uint16_t alternate_primaries;
+} PreviewGainMap;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -133,6 +154,16 @@ char *xdremux_models_report(const char *models_dir,
  * config takes precedence for that conversion.
  */
 bool xdremux_set_hevc_encoder(const char *name);
+
+/**
+ * Plan or publish one static HDR Look HEIC. Returns a JSON report. Existing
+ * files are never replaced. A dry run does not write files or call the adapter.
+ */
+char *xdremux_hdr_look(const char *input,
+                       const char *output,
+                       bool de_ltm,
+                       bool hdr_upconvert,
+                       bool dry_run);
 
 /**
  * Inspect a photo for Motion Photo structure. Returns a JSON report with
@@ -557,6 +588,14 @@ bool xdremux_verify_portrait_output(const char *path);
  * Huawei portrait check used by the app. See [`huawei_portrait_output_ok`].
  */
 bool xdremux_verify_huawei_portrait_output(const char *path);
+
+/**
+ * Decode only the gain plane of a HEIF file. The supplied dimensions refer
+ * to the already oriented native preview, including any decoder downscaling.
+ */
+struct PreviewGainMap xdremux_preview_gain_map(const char *path,
+                                               uint32_t width,
+                                               uint32_t height);
 
 /**
  * Extract an embedded JPEG thumbnail from a HEIC file.
