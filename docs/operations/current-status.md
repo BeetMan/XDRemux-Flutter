@@ -14,12 +14,12 @@
 
 - **共享核心**　[第九批](../validation/v1.5.0-batch9.md)修复首次写入摄影风格时的人物和皮肤占比、原生纹理统计并发读取。实拍人像、实况补轨和损坏的 PVT 成品校验沿用已有回归样本。
 - **Flutter**　[第十批](../validation/v1.5.0-batch10.md)接入 Android 通用、OPPO、小米相册目标和桌面 Portable 标准档。手机可从相册添加、逐张转换、预览原片与成品。宽屏共用设置和队列，支持侧栏、照片列表与详情分栏。[ColorOS 17 真机记录](../validation/v1.5.0-f-coloros17.md)标注了对应测试包和验证平台。
-- **Apple**　SwiftUI 已支持单张设置、转换和恢复。Mac 命令行支持[静图 HDR Look](../validation/v1.5.0-b10-hdr-look.md)，逆色调映射需 Apple Silicon、macOS 27 或更高版本和适配器。
+- **Apple**　SwiftUI 已支持单张设置、转换和恢复。Mac 命令行的 HDR Look 支持[静图](../validation/v1.5.0-b10-hdr-look.md)和[实况照片](../validation/v1.5.0-b11-live-hdr-look.md)。可输出 HEIC 与 HLG MOV 或 PVT 实况包。实况渲染与静图逆色调映射需 Apple Silicon、macOS 27 或更高版本和适配器。
 - **鸿蒙原生**　转换、应用图库和互传可左右切换。单张详情、筛选批量转换、重新导出及图库保存共用最新成品状态。[原生版使用说明](../../apps/harmony/README.md)
 
 ## 下一批与发版条件
 
-[第十一批](../plans/v1.5.0-release.md#5-后续开发与冻结)优先做实况 HDR Look、更多 Android 相册目标、SwiftUI 对齐已有相册目标和 Mac Portable。DNG 目前只读识别，估算人像与电影效果仍在实验阶段。
+[第十一批](../plans/v1.5.0-release.md#5-后续开发与冻结)已完成实况 HDR Look 的 Mac 端验收。接下来补更多 Android 相册目标，SwiftUI 对齐已有相册目标和 Mac Portable。DNG 目前只读识别，估算人像与电影效果仍在实验阶段。
 
 [旧队列恢复](../validation/v1.5.0-upgrade.md)已分别覆盖三个客户端。正式发布前仍需同身份、同签名覆盖安装，验证原成品、系统相册、分享、iPhone 保存重开、Windows 原生安装与高刷新率设备表现。各渠道在[发版预检](releasing.md)前核对实际已用构建号。
 

@@ -12,7 +12,7 @@
 
 ## Mac 命令行
 
-`xdremux hdr-look` 可从带有相机风格数据的静态照片导出 HDR HEIC。逆色调映射需要 Apple Silicon、macOS 27 或更高版本和纹理适配器。[适用范围与样片对照](https://github.com/BeetMan/XDRemux-Flutter/blob/main/docs/validation/v1.5.0-b10-hdr-look.md)
+`xdremux hdr-look` 支持带相机风格数据的[静图](https://github.com/BeetMan/XDRemux-Flutter/blob/main/docs/validation/v1.5.0-b10-hdr-look.md)和[实况照片](https://github.com/BeetMan/XDRemux-Flutter/blob/main/docs/validation/v1.5.0-b11-live-hdr-look.md)。实况可导出 HEIC 与 10 位 HLG MOV，也可用 `--motion-format pvt` 生成实况包。只需静图时使用 `--still-only`。实况渲染和静图逆色调映射需要 Apple Silicon、macOS 27 或更高版本和纹理适配器。
 
 ## 安装与升级
 
