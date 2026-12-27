@@ -16,11 +16,7 @@ void main() {
         return null;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      const pixels = RepaintBoundary(
-        child: SizedBox(width: 140, height: 80, child: HarmonyPhoto(id: 7)),
-      );
-
-      Future<void> move(double offset, double scale) async {
+      Future<void> move(double offset, double scale, {int id = 7}) async {
         await tester.pumpWidget(
           Align(
             alignment: Alignment.topLeft,
@@ -29,7 +25,13 @@ void main() {
               child: Transform.scale(
                 alignment: Alignment.topLeft,
                 scale: scale,
-                child: pixels,
+                child: RepaintBoundary(
+                  child: SizedBox(
+                    width: 140,
+                    height: 80,
+                    child: HarmonyPhoto(id: id),
+                  ),
+                ),
               ),
             ),
           ),
@@ -58,6 +60,12 @@ void main() {
         'width': 280,
         'height': 160,
       });
+      final beforeSwap = calls.length;
+      await move(-10, 2, id: 9);
+      expect(calls.last.method, 'place');
+      expect(calls.last.arguments['id'], 9);
+      expect(calls.last.arguments['surface'], surface);
+      expect(calls.length, beforeSwap + 1);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(calls.last.method, 'hide');
       expect(calls.last.arguments, surface);

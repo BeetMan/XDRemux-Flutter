@@ -247,7 +247,7 @@ export class PhotoPreview implements MethodCallHandler {
     const surface = call.argument('surface') as number;
     let layer = this.layers.get(surface);
 
-    if (!layer) {
+    if (!layer || layer.frame !== frame) {
       layer = new PhotoLayer(surface, frame);
       this.layers.set(surface, layer);
     }

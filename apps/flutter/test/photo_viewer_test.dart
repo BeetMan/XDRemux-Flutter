@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Flutter OHOS 3.41 still ships Material in the framework.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -50,6 +52,7 @@ void main() {
     WidgetTester tester, {
     bool screen = true,
     bool viewer = true,
+    Future<PreviewFrame?> Function(String)? decode,
   }) async {
     reads.clear();
     visits.clear();
@@ -58,10 +61,12 @@ void main() {
       QueuePhotoThumbnail.cache[item.inputPath] = null;
     }
     final controller = PhotoPreviewController(
-      decode: (path) async {
-        reads.add(path);
-        return _TestFrame(comparisons, screen);
-      },
+      decode:
+          decode ??
+          (path) async {
+            reads.add(path);
+            return _TestFrame(comparisons, screen);
+          },
     );
     addTearDown(() {
       controller.dispose();
@@ -339,6 +344,57 @@ void main() {
     ]);
     expect(visits, ['B']);
   });
+
+  testWidgets(
+    'a pending HDR page and an SDR page keep the visible photo in sync',
+    (tester) async {
+      final delayed = Completer<PreviewFrame?>();
+      final frames = [
+        _TestFrame(comparisons, true),
+        _TestFrame(comparisons, true),
+        PreviewFrame(
+          width: 600,
+          height: 900,
+          displayHdr: true,
+          hasGainMap: false,
+        ),
+      ];
+      await open(
+        tester,
+        decode: (path) async {
+          final index = documents.indexWhere((item) => item.inputPath == path);
+          return index == 1 ? delayed.future : frames[index];
+        },
+      );
+      void expectPage(int index, PreviewFrame? frame) {
+        final pixels = tester.widget<PreviewPixels>(
+          find.descendant(of: surface, matching: find.byType(PreviewPixels)),
+        );
+        expect(pixels.item, same(documents[index]));
+        expect(pixels.frame, same(frame));
+        expect(find.text(documents[index].fileName), findsOneWidget);
+      }
+
+      await tester.drag(surface, const Offset(-380, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pump();
+      expectPage(1, null);
+      delayed.complete(frames[1]);
+      await tester.pumpAndSettle();
+      expectPage(1, frames[1]);
+      await tester.longPress(surface);
+      await tester.pumpAndSettle();
+      expect(comparisons, [true, false]);
+      await tester.drag(surface, const Offset(-380, 0));
+      await tester.pumpAndSettle();
+      expectPage(2, frames[2]);
+      await tester.longPress(surface);
+      await tester.pumpAndSettle();
+      expectPage(2, frames[2]);
+      expect(comparisons, [true, false]);
+    },
+  );
 
   testWidgets('swipe loads one settled page, down dismisses only when fitted', (
     tester,

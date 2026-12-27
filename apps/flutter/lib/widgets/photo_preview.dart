@@ -94,7 +94,7 @@ class PreviewPixels extends StatelessWidget {
       return Center(
         child: AspectRatio(
           aspectRatio: preview!.aspect,
-          child: HarmonyPhoto(key: ValueKey(id), id: id),
+          child: HarmonyPhoto(id: id),
         ),
       );
     }
@@ -212,8 +212,9 @@ class _PhotoRangeHoldState extends State<PhotoRangeHold> {
     final hdr = widget.frame?.isHdr == true;
     final photo = RawGestureDetector(
       behavior: HitTestBehavior.opaque,
-      // A hold on a plain SDR photo must not become a tap on release.
-      excludeFromSemantics: !hdr,
+      // Changing this flag inserts/removes a render object above the PageView
+      // and resets it to its initial page while the next frame decodes.
+      excludeFromSemantics: true,
       gestures: {
         LongPressGestureRecognizer:
             GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
@@ -232,7 +233,10 @@ class _PhotoRangeHoldState extends State<PhotoRangeHold> {
         child: widget.child,
       ),
     );
-    return widget.builder(photo, _sdr);
+    return widget.builder(
+      Semantics(onLongPress: hdr ? () => _hold(!_sdr) : null, child: photo),
+      _sdr,
+    );
   }
 }
 
