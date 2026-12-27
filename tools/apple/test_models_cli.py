@@ -22,6 +22,7 @@ class ModelCommands(unittest.TestCase):
         self.folder = Path(folder.name)
         self.env = os.environ.copy()
         self.env.pop("XDREMUX_MODELS_DIR", None)
+        self.env.pop("XDREMUX_PORTABLE_MODELS_DIR", None)
         self.env["ORT_DYLIB_PATH"] = str(self.folder / "absent.dylib")
 
     def profile(self, spec):
@@ -40,11 +41,12 @@ class ModelCommands(unittest.TestCase):
 
     def test_configuration_and_explicit_folder(self):
         self.assertIn("--models-dir", self.report("list", code=1)["errorMessage"])
-        self.env["XDREMUX_MODELS_DIR"] = str(self.folder)
+        self.env["XDREMUX_PORTABLE_MODELS_DIR"] = str(self.folder)
         self.assertIn("models.json", self.report("verify", code=1)["errorMessage"])
         self.profile({})
         self.assertIn("no recognized", self.report("verify", code=1)["errorMessage"])
-        self.env["XDREMUX_MODELS_DIR"] = "missing"
+        self.env["XDREMUX_MODELS_DIR"] = str(self.folder / "missing")
+        self.assertIn("models.json", self.report("list", code=1)["errorMessage"])
         self.assertEqual(self.report("list", "--models-dir", self.folder)["profiles"][0]["name"],
                          "standard")
 
