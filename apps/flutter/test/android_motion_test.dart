@@ -51,11 +51,11 @@ void main() {
   tearDown(() => temp.deleteSync(recursive: true));
 
   test(
-    'global motion settings round-trip without saving lossy consent',
+    'global motion settings round-trip without saving either permission',
     () async {
       SharedPreferences.setMockInitialValues({});
       config.androidMotion = const AndroidMotionOptions(
-        target: AndroidMotionTarget.oppo,
+        target: AndroidMotionTarget.honor,
         format: MotionFormat.jpeg,
       );
       await XdRemuxService.saveConfig(config);
@@ -64,6 +64,8 @@ void main() {
       expect(restored.motionPhotoDefaultMode, MotionPhotoMode.android);
       expect(restored.androidMotion.toJson(), config.androidMotion.toJson());
       expect(restored.toJson(), isNot(contains('allowLossy')));
+      expect(restored.toJson(), isNot(contains('allowMotionFallback')));
+      expect(restored.androidMotion.target, AndroidMotionTarget.honor);
       expect(
         ConversionConfig.fromJson({}).motionPhotoDefaultMode,
         MotionPhotoMode.livePhotoPair,
@@ -187,6 +189,50 @@ void main() {
     },
   );
 
+  test(
+    'completed fallback is descriptive and grants no permission on resume',
+    () {
+      final source = File('${temp.path}/input.jpg')..writeAsStringSync('in');
+      final output = File('${temp.path}/input_MP.jpg')
+        ..writeAsStringSync('out');
+      const options = AndroidMotionOptions(target: AndroidMotionTarget.honor);
+      const receipt = AndroidMotionReceipt(
+        request: options,
+        effectiveTarget: AndroidMotionTarget.standard,
+        container: MotionFormat.jpeg,
+        lossy: false,
+        layout: 'android-standard',
+        requiresFallbackConfirmation: true,
+        omittedResources: ['vivoExtInfo'],
+      );
+      final item = _item(source.path)
+        ..overrideMotionPhotoMode(
+          MotionPhotoMode.android,
+          androidMotion: options,
+        )
+        ..status = QueueItemStatus.converted
+        ..completedMotionPhotoMode = MotionPhotoMode.android
+        ..completedAndroidMotion = receipt
+        ..outputPath = output.path
+        ..publishedOutputPaths.add(output.path);
+      final json = jsonEncode(
+        CheckpointService.createItemsFromQueue([item]).single.toJson(),
+      );
+      expect(json, isNot(contains('allowMotionFallback')));
+      expect(json, isNot(contains('allowLossy')));
+      final restored = CheckpointService.queueItemFromCheckpoint(
+        CheckpointItem.fromJson(jsonDecode(json)),
+        config,
+        fallbackId: 'A',
+      );
+      expect(restored.androidMotionOverride?.target, AndroidMotionTarget.honor);
+      expect(restored.completedAndroidMotion?.toJson(), receipt.toJson());
+      expect(restored.completedAndroidMotion!.summary(), contains('→'));
+      expect(restored.completedAndroidMotion!.detail, isNot(contains('HEIC')));
+      expect(restored.androidMotionPlan, isNull);
+    },
+  );
+
   final fixtures = Platform.environment['XDREMUX_ANDROID_MOTION_FIXTURES'];
   test('FFI respects album and container for all vendor Motion Photos', () {
     final files = Directory(fixtures!)
@@ -202,20 +248,37 @@ void main() {
       final heic = file.path.endsWith('.heic');
       for (final target in AndroidMotionTarget.values) {
         final request = AndroidMotionOptions(target: target);
+        final fallback =
+            target == AndroidMotionTarget.huawei ||
+            target == AndroidMotionTarget.honor;
         final plan = XdRemuxFFI.planOutput(
           file.path,
           outputMode: 'oppo',
           oppoCompatibility: 'off',
           oppoCameraTail: 'off',
           androidMotion: request,
+          allowMotionFallback: fallback,
         );
         final receipt = AndroidMotionReceipt.read(plan, request);
         expect(receipt, isNotNull, reason: '${file.path} $plan');
         expect(
           receipt!.effectiveTarget,
-          heic ? AndroidMotionTarget.standard : target,
+          fallback || (heic && target != AndroidMotionTarget.samsung)
+              ? AndroidMotionTarget.standard
+              : target,
         );
         expect(receipt.lossy, isFalse);
+        expect(receipt.requiresFallbackConfirmation, fallback);
+        expect(receipt.layout, isNotNull);
+        if (target == AndroidMotionTarget.vivo && !heic) {
+          final native = file.parent.uri.pathSegments.contains('vivo');
+          expect(receipt.layout, native ? 'vivo-original' : 'vivo-combined');
+          expect(receipt.vivoImageTime == null, native);
+        }
+        expect(
+          AndroidMotionReceipt.fromJson(receipt.toJson()).toJson(),
+          receipt.toJson(),
+        );
         final output =
             '${temp.path}/${target.name}-${plan["output"]["fileName"]}';
         final result = XdRemuxFFI.convertPipeline(
@@ -225,6 +288,7 @@ void main() {
           oppoCompatibility: 'off',
           oppoCameraTail: 'off',
           androidMotion: request,
+          allowMotionFallback: receipt.requiresFallbackConfirmation,
         );
         expect(
           AndroidMotionReceipt.read(result, request)?.toJson(),

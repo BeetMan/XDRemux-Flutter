@@ -3,7 +3,11 @@ import '../l10n/l10n.dart';
 enum AndroidMotionTarget {
   standard('android-standard'),
   oppo('oppo'),
-  xiaomi('xiaomi');
+  xiaomi('xiaomi'),
+  vivo('vivo'),
+  samsung('samsung'),
+  huawei('huawei'),
+  honor('honor');
 
   const AndroidMotionTarget(this.wire);
   final String wire;
@@ -12,6 +16,34 @@ enum AndroidMotionTarget {
     standard => t('Android 通用', 'Android standard'),
     oppo => 'OPPO',
     xiaomi => t('小米', 'Xiaomi'),
+    vivo => 'vivo',
+    samsung => t('三星', 'Samsung'),
+    huawei => t('华为', 'Huawei'),
+    honor => t('荣耀', 'HONOR'),
+  };
+
+  String? get galleryNote => switch (this) {
+    oppo || xiaomi => t(
+      'HEIC 使用 Android 通用格式。',
+      'HEIC uses the standard Android layout.',
+    ),
+    vivo => t(
+      '完整的 vivo 动态 JPEG 原样保留。其他 JPEG 写入 vivo 封面信息，HEIC 使用 Android 通用格式。',
+      'Keeps complete vivo originals. Other JPEGs get vivo cover data. HEIC uses the standard Android layout.',
+    ),
+    samsung => t(
+      '使用 Android 通用格式，保留主视频，省略三星 SEF 和自动播放副流。',
+      'Uses the standard Android layout. Keeps the main video and omits Samsung SEF and the autoplay stream.',
+    ),
+    huawei => t(
+      '仅原生 OpenHarmony 动态照片可原样保留为 HEIC。其他情况需确认使用 Android 通用格式。',
+      'Only native OpenHarmony HEIC Motion Photos can be kept intact. Other outputs require confirmation to use the standard Android layout.',
+    ),
+    honor => t(
+      '暂不支持荣耀专用格式，转换前需确认使用 Android 通用格式。',
+      'The native HONOR format is unavailable. Confirm before using the standard Android layout.',
+    ),
+    _ => null,
   };
 }
 
@@ -27,8 +59,8 @@ enum MotionFormat {
   };
 }
 
-/// The album and still container are one per-photo motion policy. Permission
-/// to re-encode an HEIC still belongs to the confirmed round, never to prefs.
+/// Only the album and still container persist. Fallback and re-encoding
+/// permissions belong to the confirmed round.
 class AndroidMotionOptions {
   final AndroidMotionTarget target;
   final MotionFormat format;
@@ -56,11 +88,14 @@ class AndroidMotionOptions {
       );
 }
 
-/// The core reports the actual album independently of the request: HEIC
-/// always uses the public Android layout, including for OPPO and Xiaomi.
+/// The actual gallery and on-disk layout come from the core. Older queue
+/// records only have the effective gallery and container.
 class AndroidMotionReceipt {
   final AndroidMotionOptions request;
   final AndroidMotionTarget effectiveTarget;
+  final String? layout;
+  final int? vivoImageTime;
+  final bool requiresFallbackConfirmation;
   final MotionFormat container;
   final bool lossy;
   final List<String> omittedResources;
@@ -69,6 +104,9 @@ class AndroidMotionReceipt {
   const AndroidMotionReceipt({
     required this.request,
     required this.effectiveTarget,
+    this.layout,
+    this.vivoImageTime,
+    this.requiresFallbackConfirmation = false,
     required this.container,
     required this.lossy,
     required this.omittedResources,
@@ -103,6 +141,10 @@ class AndroidMotionReceipt {
     return AndroidMotionReceipt(
       request: options,
       effectiveTarget: target,
+      layout: motion['layout'] as String?,
+      vivoImageTime: motion['vivoImageTime'] as int?,
+      requiresFallbackConfirmation:
+          motion['requiresFallbackConfirmation'] == true,
       container: container,
       lossy: output['lossy'] as bool,
       omittedResources: List<String>.unmodifiable(
@@ -115,6 +157,9 @@ class AndroidMotionReceipt {
   Map<String, dynamic> toJson() => {
     ...request.toJson(),
     'effectiveTarget': effectiveTarget.wire,
+    if (layout != null) 'layout': layout,
+    if (vivoImageTime != null) 'vivoImageTime': vivoImageTime,
+    if (requiresFallbackConfirmation) 'requiresFallbackConfirmation': true,
     'container': container.name,
     'lossy': lossy,
     'omittedResources': omittedResources,
@@ -128,6 +173,10 @@ class AndroidMotionReceipt {
           (v) => v.wire == json['effectiveTarget'],
         ),
         container: MotionFormat.values.byName(json['container']),
+        layout: json['layout'] as String?,
+        vivoImageTime: json['vivoImageTime'] as int?,
+        requiresFallbackConfirmation:
+            json['requiresFallbackConfirmation'] == true,
         lossy: json['lossy'],
         omittedResources: List<String>.unmodifiable(json['omittedResources']),
         jpegQuality: json['jpegQuality'] as int?,
@@ -135,12 +184,20 @@ class AndroidMotionReceipt {
 
   String summary({int? plannedQuality}) {
     final quality = plannedQuality ?? jpegQuality;
-    final name =
-        '${effectiveTarget.label} ${t("动态照片", "Motion Photo")} ${container.label}';
+    final name = requiresFallbackConfirmation
+        ? '${request.target.label} → ${effectiveTarget.label} ${container.label}'
+        : '${effectiveTarget.label} ${t("动态照片", "Motion Photo")} ${container.label}';
     if (!lossy) return name;
     if (quality == null) return '$name · SDR';
     return '$name · SDR · ${t("质量 $quality", "Quality $quality")}';
   }
+
+  String get fallbackReason => request.target == AndroidMotionTarget.huawei
+      ? t(
+          '华为原生格式需要保留原始 OpenHarmony HEIC',
+          'Huawei requires the original OpenHarmony HEIC',
+        )
+      : t('暂不支持荣耀专用格式', 'The native HONOR layout is unavailable');
 
   String get detail {
     final omissions = omittedResources
@@ -150,6 +207,8 @@ class AndroidMotionReceipt {
             'oppoPreviewVideo' => t('OPPO 预览视频', 'OPPO preview video'),
             'samsungSEF' => 'Samsung SEF',
             'samsungAutoPlayVideo' => t('三星自动播放视频', 'Samsung autoplay video'),
+            'vivoExtInfo' => t('vivo 封面信息', 'vivo cover metadata'),
+            'huaweiTrailer' => t('华为私有尾部', 'Huawei private trailer'),
             'heifAuxiliaryImages' => t('HEIF 辅助图', 'HEIF auxiliary images'),
             _ => code,
           },
@@ -157,8 +216,27 @@ class AndroidMotionReceipt {
         .join(t('、', ', '));
     return [
       t('单文件，保留主视频。', 'Single file with the original main video.'),
-      if (effectiveTarget != request.target)
+      if (requiresFallbackConfirmation)
+        t(
+          '$fallbackReason，使用 Android 通用格式。',
+          '$fallbackReason. Uses the standard Android layout.',
+        )
+      else if (effectiveTarget != request.target)
         t('HEIC 使用 Android 通用格式。', 'HEIC uses the standard Android layout.'),
+      if (layout == 'vivo-original')
+        t('原样保留 vivo 动态照片。', 'The original vivo Motion Photo is kept intact.'),
+      if (layout == 'vivo-combined' && vivoImageTime != null)
+        t(
+          'vivo 组合照片，封面帧号 $vivoImageTime（30 fps）。',
+          'Combined vivo Motion Photo, cover frame $vivoImageTime at 30 fps.',
+        ),
+      if (layout == 'openharmony-original')
+        t(
+          '原样保留华为 OpenHarmony HEIC。',
+          'The original Huawei OpenHarmony HEIC is kept intact.',
+        ),
+      if (effectiveTarget == AndroidMotionTarget.samsung)
+        t('三星使用 Android 通用格式。', 'Samsung uses the standard Android layout.'),
       if (lossy)
         t(
           '静帧转为 8 位 SDR，移除 HDR 增益图。',

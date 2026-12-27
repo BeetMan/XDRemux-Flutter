@@ -349,9 +349,10 @@ Future<Map<String, dynamic>> _planAndroidMotionOnBackground(
     oppoCompatibility: 'off',
     oppoCameraTail: 'off',
     androidMotion: options,
-    // Read-only inspection asks whether JPEG would require consent. The
-    // actual encoder receives that permission only after round confirmation.
+    // Inspect both changes without authorizing a write. Only a confirmed
+    // round can send the requested permissions to convertPipeline.
     allowLossy: options.format == MotionFormat.jpeg,
+    allowMotionFallback: true,
   ),
   label: 'android-motion-plan',
 );
@@ -371,6 +372,7 @@ Future<Map<String, dynamic>> _exportAndroidMotionOnBackground(
     oppoCameraTail: 'off',
     androidMotion: plan.request,
     allowLossy: plan.lossy,
+    allowMotionFallback: plan.requiresFallbackConfirmation,
     jpegQuality: quality,
     progressHandle: progressHandle,
   ),
@@ -527,7 +529,7 @@ enum _QueueMenuAction {
   clearQueue,
 }
 
-enum _PreflightSeverity { overwrite, lossy, blocking }
+enum _PreflightSeverity { overwrite, lossy, fallback, blocking }
 
 class _PreflightIssue {
   final _PreflightSeverity severity;
@@ -3155,7 +3157,19 @@ class HomePageState extends State<HomePage>
     for (final task in tasks) {
       final item = _queueItemById(task.itemId);
       if (item == null) continue;
-      if (task.plan.resolution.androidMotionPlan?.lossy == true) {
+      final motion = task.plan.resolution.androidMotionPlan;
+      if (motion != null && motion.requiresFallbackConfirmation) {
+        issues.add(
+          _PreflightIssue(
+            severity: _PreflightSeverity.fallback,
+            title:
+                '${motion.request.target.label} → ${motion.effectiveTarget.label} ${motion.container.label}',
+            fileName: item.fileName,
+            detail: motion.fallbackReason,
+          ),
+        );
+      }
+      if (motion?.lossy == true) {
         issues.add(
           _PreflightIssue(
             severity: _PreflightSeverity.lossy,
@@ -3296,6 +3310,10 @@ class HomePageState extends State<HomePage>
                 (i) => i.severity == _PreflightSeverity.lossy,
               )
             ? t('确认有损转换', 'Confirm lossy conversion')
+            : evaluation.issues.any(
+                (i) => i.severity == _PreflightSeverity.fallback,
+              )
+            ? t('使用通用格式', 'Use standard format')
             : t('继续转换', 'Continue');
         proceed = await _showPreflightDialog(
           title: evaluation.hasBlockedItems
@@ -3338,6 +3356,9 @@ class HomePageState extends State<HomePage>
     final lossy = issues
         .where((i) => i.severity == _PreflightSeverity.lossy)
         .length;
+    final fallbacks = issues
+        .where((i) => i.severity == _PreflightSeverity.fallback)
+        .toList();
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -3358,7 +3379,23 @@ class HomePageState extends State<HomePage>
                     ? t('以下项目需要你确认：', 'Please confirm the following:')
                     : t('请先处理以下问题后再开始：', 'Fix the following issues first:'),
               ),
-              // Both authorizations must be visible above the 12-item cap.
+              // Summarize each permission before truncating the file list.
+              if (fallbacks.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  t(
+                    '本轮有 ${fallbacks.length} 张动态照片将改用 Android 通用格式。',
+                    '${fallbacks.length} Motion Photo(s) will use the standard Android layout for this run.',
+                  ),
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.tertiary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (issues.length > 12)
+                  for (final reason in fallbacks.map((i) => i.detail).toSet())
+                    Text(reason),
+              ],
               if (lossy > 0) ...[
                 const SizedBox(height: 12),
                 Text(
@@ -6900,6 +6937,12 @@ class HomePageState extends State<HomePage>
   Widget _buildQueueSummary(ThemeData theme) {
     final blocking = _preflightIssues.where((issue) => issue.isBlocking).length;
     final warnings = _preflightIssues.length - blocking;
+    final motionDefault =
+        _config.motionPhotoDefaultMode == MotionPhotoMode.android &&
+        _queue.isNotEmpty &&
+        _queue.every(
+          (item) => item.motionPhoto != null && !item.hasAppleLivePair,
+        );
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20 + _leftContentInset,
@@ -6912,7 +6955,9 @@ class HomePageState extends State<HomePage>
         children: [
           PhotoLibraryHeading(
             count: _queue.length,
-            output: _config.outputTarget.appTitle,
+            output: motionDefault
+                ? '${_config.androidMotion.target.label} ${t("动态照片", "Motion Photo")}'
+                : _config.outputTarget.appTitle,
             onSettings: () => _openSettings(context),
           ),
           if (_queueIntakes > 0 && _intakeMessage.isNotEmpty)
@@ -8957,7 +9002,10 @@ class MobileQueueCard extends StatelessWidget {
               plan!,
               actualResult: item.isSuccessful,
             ),
-            compact: !largeText,
+            compact:
+                !largeText &&
+                item.completedAndroidMotion?.requiresFallbackConfirmation !=
+                    true,
           );
 
     final flight = PhotoDetailsFlightScope.maybeOf(context);
