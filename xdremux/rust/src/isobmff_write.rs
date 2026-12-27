@@ -1526,6 +1526,66 @@ fn assign_new_ids(parsed: &ParsedSource, num_tiles: u32) -> (u32, u32, u32, u32)
     (gain_grid_id, tmap_id, xmp_id, group_id)
 }
 
+/// Attach an RGB gain raster in primary storage coordinates. The compressed
+/// SDR tree and its presentation transforms pass through the common writer.
+pub(crate) fn assemble_hdr_look(
+    source: &[u8],
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    iso: &crate::iso21496::IsoMeta,
+) -> Result<Vec<u8>, String> {
+    use crate::iso21496;
+    iso21496::validate_iso_meta(iso)?;
+    let top = isobmff::parse_boxes(source, 0, source.len());
+    let ftyp = find(&top, b"ftyp")?;
+    let meta = find(&top, b"meta")?;
+    let mdat = find(&top, b"mdat")?;
+    let (parsed, source_mdat, idat) = parse_source_structure(source, &top, meta)?;
+    let (tile_payloads, tile_ids, cols, rows, gain_hvcc) =
+        tile_and_encode(pixels, width, height, 3, width as usize * 3, &parsed, true)?;
+    let (gain_grid_id, tmap_id, xmp_id, group_id) =
+        assign_new_ids(&parsed, tile_payloads.len() as u32);
+    let cfg = OutputConfig {
+        _oppo_compat: OppoCompat::Off,
+        gain_colr: Some(isobmff::COLR_UNSPECIFIED_BT709_BOX),
+        tail_policy: OppoCameraTail::Off,
+        tile_payloads,
+        tile_ids,
+        gain_grid_id,
+        tmap_id,
+        xmp_id,
+        group_id,
+        // Even perfectly neutral scenes have a three-channel carrier.
+        tmap_payload: iso21496::make_imageio_native_tmap_payload(iso),
+        xmp_bytes: iso21496::format_hdrgm_xmp(iso).into_bytes(),
+        gain_hvcc,
+        base_clli: iso21496::make_iso_clli_box(iso, false),
+        tmap_clli: iso21496::make_iso_clli_box(iso, true),
+        gain_pixels_oriented: false,
+        // ImageIO expects a displayed-size tmap with zero rotation for
+        // portrait captures. Only the primary and gain grid share irot.
+        tmap_presentation_oriented: true,
+        tmap_colr_index: None,
+    };
+    assemble_bytes(
+        source,
+        ftyp,
+        meta,
+        mdat,
+        &parsed,
+        idat,
+        &source_mdat,
+        None,
+        width,
+        height,
+        cols,
+        rows,
+        ExifOrientation::Normal,
+        &cfg,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Shared: assembly & write
 // ---------------------------------------------------------------------------

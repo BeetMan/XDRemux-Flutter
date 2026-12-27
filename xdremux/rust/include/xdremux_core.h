@@ -135,6 +135,16 @@ char *xdremux_models_report(const char *models_dir,
 bool xdremux_set_hevc_encoder(const char *name);
 
 /**
+ * Plan or publish one static HDR Look HEIC. Returns a JSON report. Existing
+ * files are never replaced. A dry run does not write files or call the adapter.
+ */
+char *xdremux_hdr_look(const char *input,
+                       const char *output,
+                       bool de_ltm,
+                       bool hdr_upconvert,
+                       bool dry_run);
+
+/**
  * Inspect a photo for Motion Photo structure. Returns a JSON report with
  * `isMotionPhoto` plus the resolved still/video byte ranges when present.
  */

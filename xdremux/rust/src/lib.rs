@@ -14,6 +14,7 @@ pub mod edr;
 pub mod exif;
 mod ffi_guard;
 pub mod gainmap;
+mod hdr_look;
 #[cfg(any(feature = "libheif-decoder", test))]
 mod heif_decode;
 mod heif_item_decode;
@@ -268,6 +269,37 @@ pub extern "C" fn xdremux_set_hevc_encoder(name: *const c_char) -> bool {
             }
             None => false,
         }
+    })
+}
+
+/// Plan or publish one static HDR Look HEIC. Returns a JSON report. Existing
+/// files are never replaced. A dry run does not write files or call the adapter.
+#[no_mangle]
+pub extern "C" fn xdremux_hdr_look(
+    input: *const c_char,
+    output: *const c_char,
+    de_ltm: bool,
+    hdr_upconvert: bool,
+    dry_run: bool,
+) -> *mut c_char {
+    ffi_guard::catch_or(ptr::null_mut(), || {
+        let result = match (
+            ffi_guard::borrow_cstr(input),
+            ffi_guard::borrow_cstr(output),
+        ) {
+            (Some(src), Some(dst)) => hdr_look::process(
+                std::path::Path::new(src),
+                std::path::Path::new(dst),
+                de_ltm,
+                hdr_upconvert,
+                dry_run,
+            ),
+            _ => Err("HDR Look requires UTF-8 input and output paths".into()),
+        };
+        let report = result.unwrap_or_else(|message| {
+            serde_json::json!({"success": false, "status": "failed", "errorMessage": message})
+        });
+        ffi_string(Some(&report.to_string()))
     })
 }
 

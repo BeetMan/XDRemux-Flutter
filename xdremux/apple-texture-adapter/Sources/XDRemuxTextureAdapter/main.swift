@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Origin: XDRemux-upstream (09a907c9) Sources/XDRemuxAppleAdapter/TexturePrimitives.swift (adapted)
 import Foundation
+import CoreImage
+import ImageIO
 import Darwin
 import XDTextureNative
 
@@ -156,6 +158,42 @@ private func main() throws {
 
     let status: Int32
     switch req.operation {
+    case "hdr-look-decode":
+        let input = requireInput(req.inputPath)
+        let directory = requireOutput(req.outputPath)
+        let result = input.withCString { source in
+            directory.withCString { xdremux_hdr_look_decode(source, $0) }
+        }
+        if result != 0 { exit(result) }
+        return
+    case "hdr-look-readback", "hdr-look-readback-apple":
+        let type = req.operation == "hdr-look-readback" ? kCGImageAuxiliaryDataTypeISOGainMap : kCGImageAuxiliaryDataTypeHDRGainMap
+        let url = URL(fileURLWithPath: requireInput(req.inputPath))
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil,
+              let aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, type) as? [CFString: Any],
+              let description = aux[kCGImageAuxiliaryDataInfoDataDescription] as? [CFString: Any],
+              description[kCGImagePropertyPixelFormat] != nil,
+              let width = description[kCGImagePropertyWidth] as? Int,
+              let height = description[kCGImagePropertyHeight] as? Int,
+              let image = CIImage(contentsOf: url, options: [.expandToHDR: true]),
+              image.contentHeadroom.isFinite, image.contentHeadroom > 1 else {
+            fail("ImageIO cannot decode the gain map or expand its HDR content", status: 1)
+        }
+        // ImageIO does not expose the planar RGB carrier as a single CFData.
+        // Force the expanded image through Core Image before publishing.
+        let scale = 128 / max(image.extent.width, image.extent.height)
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3),
+              CIContext().createCGImage(small, from: small.extent, format: .RGBAh,
+                                        colorSpace: space, deferred: false) != nil else {
+            fail("Core Image could not render the HDR result", status: 1)
+        }
+        let facts: [String: Any] = [
+            "width": width, "height": height, "headroom": image.contentHeadroom,
+        ]
+        try FileHandle.standardOutput.write(contentsOf: JSONSerialization.data(withJSONObject: facts))
+        return
     case "texture-prepare":
         let input = requireInput(req.inputPath)
         let output = requireOutput(req.outputPath)

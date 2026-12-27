@@ -18,4 +18,6 @@ int xdremux_texture_statistics(
 int xdremux_texture_readback(const char *input, const char *output);
 int xdremux_texture_encode_l8(const char *l8_path, uint32_t width, uint32_t height, const char *output_heic);
 
+int xdremux_hdr_look_decode(const char *input, const char *directory);
+
 #endif

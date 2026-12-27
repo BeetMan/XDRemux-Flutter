@@ -138,10 +138,10 @@ pub struct TextureReadbackResult {
     pub raw: Value,
 }
 
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(PathBuf);
 
 impl WorkDir {
-    fn new(tag: &str) -> Result<Self, String> {
+    pub(crate) fn new(tag: &str) -> Result<Self, String> {
         let id = WORKDIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("xdremux_tex_{tag}_{}_{}", std::process::id(), id));
@@ -150,7 +150,7 @@ impl WorkDir {
         Ok(Self(dir))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -308,7 +308,11 @@ fn probe_adapter_binary(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-fn run_adapter_request(adapter: &Path, req: &Value, stage: &str) -> Result<Value, String> {
+pub(crate) fn run_adapter_request(
+    adapter: &Path,
+    req: &Value,
+    stage: &str,
+) -> Result<Value, String> {
     run_adapter_request_with_cancel(adapter, req, stage, 0)
 }
 
