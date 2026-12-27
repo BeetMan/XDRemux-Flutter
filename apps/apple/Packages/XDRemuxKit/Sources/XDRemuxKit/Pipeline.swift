@@ -15,6 +15,18 @@ public struct AndroidMotionReceipt: Codable, Equatable, Sendable {
     public var videoBytes: Int
     public var videoMime: String
     public var omittedResources: [String]
+
+    func output(for request: AndroidMotionOptions, container: String?, lossy: Bool?,
+                quality: Int?) -> AndroidMotionOutput? {
+        guard target == request.target.rawValue, let effective = AndroidMotionTarget(rawValue: effectiveTarget),
+              let format = container.flatMap(OutputContainer.init), let lossy else { return nil }
+        return AndroidMotionOutput(request: request, effectiveTarget: effective, layout: layout,
+                                   container: format, lossy: lossy, jpegQuality: lossy ? quality : nil,
+                                   omittedResources: omittedResources,
+                                   requiresFallbackConfirmation: requiresFallbackConfirmation,
+                                   vivoImageTime: vivoImageTime, presentationTimestampUs: presentationTimestampUs,
+                                   videoBytes: videoBytes)
+    }
 }
 
 /// `xdremux_convert_pipeline` report (keys from `xdremux/rust/src/pipeline.rs`).
@@ -47,7 +59,8 @@ public struct OutputAdmission: Codable, Equatable, Sendable {
     public var unusable: String?
     public var oppo, apple, styles2, styles3, portrait, jpeg: String?
 
-    public func reason(for config: ConversionConfig, liveMode: AppleLivePhotoMode = .stillOnly) -> String? {
+    public func reason(for config: ConversionConfig, liveMode: AppleLivePhotoMode = .stillOnly,
+                       sourceStyles: Int = 0) -> String? {
         if let unusable { return unusable }
         if liveMode == .googleHeic || (liveMode == .appleLivePhoto && !config.needsAppleLiveEdits) { return nil }
         if liveMode == .googleJpeg { return jpeg }
@@ -56,6 +69,8 @@ public struct OutputAdmission: Codable, Equatable, Sendable {
         case .hdrJpeg: return jpeg
         case .appleHeic:
             if config.applePortrait { return portrait }
+            // A Portable redo reuses the existing style graph after a plain ISO export.
+            if config.usesPortableStyles3 && sourceStyles >= 3 { return apple }
             if config.applePhotographicStyles3 { return styles3 }
             if config.applePhotographicStyles { return styles2 }
             return apple
@@ -119,11 +134,15 @@ extension XDRemuxEngine {
         let data = try encoder.encode(request)
         // The core takes the encoder by name (`hevcEncoder`); the setting is
         // a Bool, so translate it here. No key means the core's default.
-        guard let name = encoders.name(systemEncoder: config.hardwareEncode),
+        let name = encoders.name(systemEncoder: config.hardwareEncode)
+        guard name != nil || config.allowLossy == true || config.allowMotionFallback == true || config.grainSourceName != nil,
               var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return String(decoding: data, as: UTF8.self)
         }
         object["hevcEncoder"] = name
+        if config.allowLossy == true { object["allowLossy"] = true }
+        if config.allowMotionFallback == true { object["allowMotionFallback"] = true }
+        if let original = config.grainSourceName { object["grainSourceName"] = original }
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     }
 
@@ -170,6 +189,20 @@ extension XDRemuxEngine {
         try await readPlan(path: path, json: Self.configJSON(config))
     }
 
+    /// Ask the read-only planner which confirmations a single file needs.
+    public func planAndroidMotion(path: String, config: ConversionConfig) async throws -> AndroidMotionOutput {
+        var probe = config.conversionRequest(motion: .android)
+        probe.allowLossy = probe.androidMotion.format == .jpeg
+        probe.allowMotionFallback = true
+        let plan = try await planOutput(path: path, config: probe)
+        guard plan.success, plan.convertible == true,
+              let output = plan.motion?.output(for: probe.androidMotion, container: plan.output?.container,
+                                               lossy: plan.output?.lossy, quality: probe.jpegQuality) else {
+            throw XDRemuxError.coreFailure(message: plan.convertError ?? plan.errorMessage)
+        }
+        return output
+    }
+
     public func outputAdmission(path: String) async throws -> OutputAdmission {
         let plan = try await readPlan(path: path, json: #"{"includeAdmissionOptions":true}"#)
         guard plan.success, var options = plan.admissionOptions else {
@@ -200,7 +233,10 @@ extension XDRemuxEngine: PipelineBackend {
                                outcome: ConversionOutcome(success: r.success, mode: r.mode, family: r.family,
                                                           edrScale: r.edrScale ?? 0, gainMapMax: r.gainMapMax ?? 0,
                                                           errorMessage: r.errorMessage, styles3Inference: r.styles3Inference,
-                                                          styles3Mode: r.styles3Mode),
+                                                          styles3Mode: r.styles3Mode,
+                                                          androidMotion: r.motion?.output(
+                                                            for: config.androidMotion, container: r.container,
+                                                            lossy: r.lossy, quality: r.jpegQuality)),
                                outputValid: r.outputValid, styles3Applied: r.styles3Applied ?? false)
     }
 }

@@ -576,12 +576,9 @@ fn build_matte_xmp() -> Vec<u8> {
 /// `[1,0,0,1,1,1,4,0,1,1,0,0,1]`. Our previous golden template carried
 /// only keys 0–7 (values identical for those keys). Native samples in
 /// `test-media/sources/iphone-styles-native/` carry keys 0–5 or 0–7 with
-/// real-valued user adjustments under keys 1/2 — merges preserve such
-/// values and only add missing keys from this table. No locally available
-/// native Styles 3 sample shows a level-specific key, so the same
-/// required set is used for both levels; Styles 3 verification keys off
-/// the texture items instead. [未验证] on-device acceptance of keys 8–12
-/// on files Photos re-edits.
+/// real-valued user adjustments under keys 1/2. Key 5 enables the Styles
+/// editor in Photos. Both levels share this state, with Styles 3 adding
+/// the texture items.
 pub(crate) const SMART_STYLE_REQUIRED_KEYS: [&str; 13] = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
 ];
@@ -769,11 +766,8 @@ pub(crate) fn maker_note_merge_probe(data: &[u8], forced: bool) -> Result<(), St
     compose_styles_maker_note_inner(&exif, forced).map(|_| ())
 }
 
-/// Ensure a finished HEIC carries the full required SmartStyle key set:
-/// read its Exif, merge the MakerNote with key completion forced, and
-/// rewrite the Exif item only when the note actually changes. This is the
-/// Styles 2 → 3 upgrade adjustment (existing user values and UUID are
-/// preserved; only missing keys are appended).
+/// Enable editing and complete the SmartStyle keys for a Styles 3 write.
+/// Preserve the photo UUID and user adjustments.
 pub fn ensure_smart_style_flags(data: &[u8]) -> Result<Vec<u8>, String> {
     let Some(exif) = crate::isobmff_write::read_exif_payload(data)? else {
         return Err("ensure SmartStyle flags: no Exif item".into());
@@ -840,37 +834,26 @@ fn merge_styles_note_inner(
             return Err("invalid Apple photo UUID".into());
         }
     }
-    // Tag 84 merges at the dictionary level (plan 0.5.0-D1.2): an existing
-    // dictionary keeps every value (user adjustments included); only
-    // missing required keys are appended when the dictionary is rewritten
-    // anyway. A dictionary that does not parse is never overwritten with
-    // the template. A *complete* note (valid UUID + parseable tag 84) is
-    // kept byte-exact — that covers native edited notes and the golden
-    // portrait template, whose pairing the byte-exact test pins — unless
-    // the caller forces key completion (the Styles 3 upgrade path).
     let has_uuid = entries.iter().any(|e| e.tag == 43);
     let mut merged84_payload: Option<Vec<u8>> = None;
-    let mut tag84_complete = false;
     if let Some(flags_entry) = entries.iter().find(|e| e.tag == 84) {
         let bytes = entry_bytes(note, flags_entry).unwrap();
-        let parsed = crate::styles_bplist::read_dict(bytes).map_err(|e| {
+        let mut parsed = crate::styles_bplist::read_dict(bytes).map_err(|e| {
             format!("cannot parse existing Apple tag 84 ({e}); refusing to overwrite it")
         })?;
-        if tag84_has_required_keys(&parsed) {
-            tag84_complete = true;
-        } else {
+        // iPhone stills can carry tag 84 before the first Styles write.
+        // With key 5 off, Photos offers Filters even with all texture items.
+        let disabled = parsed
+            .iter()
+            .position(|(key, value)| key == "5" && value.as_number() == Some(0.0));
+        if let Some(index) = disabled {
+            parsed[index].1 = crate::styles_bplist::PlistValue::Int(1);
+        } else if has_uuid && !force_key_completion {
+            return Ok(note.to_vec());
+        }
+        if disabled.is_some() || !tag84_has_required_keys(&parsed) {
             merged84_payload = Some(build_tag84_bplist(&merge_tag84_flags(&parsed)));
         }
-    }
-    if has_uuid && tag84_complete && !force_key_completion {
-        return Ok(note.to_vec());
-    }
-    if has_uuid && entries.iter().any(|e| e.tag == 84) && !force_key_completion {
-        // Parseable tag 84 with a legacy key set (e.g. keys 0-7): still a
-        // complete note — preserve it byte-exact rather than rewriting the
-        // dictionary under an otherwise untouched note. (Reaching this
-        // point means the parse above succeeded.)
-        return Ok(note.to_vec());
     }
     let missing = required
         .iter()
@@ -938,10 +921,7 @@ fn merge_styles_note_inner(
         } else {
             None
         };
-        // A parseable existing tag 84 with no missing keys is kept as-is
-        // (byte-exact) even under forced completion: only a merged payload
-        // (missing keys appended) may replace it. Without this guard the
-        // replacement would churn between serializations on every ensure.
+        // Leave an enabled, complete dictionary byte-exact.
         if required_entry.tag == 84 && existing.is_some() && merged_payload.is_none() {
             continue;
         }

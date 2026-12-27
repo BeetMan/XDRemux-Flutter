@@ -56,6 +56,8 @@ public struct FlutterCheckpoint: Equatable, Sendable {
         public var appleLivePhotoMode: AppleLivePhotoMode?
         public var motionPhotoMode: String?
         public var motionPhotoModeOverride: String?
+        public var androidMotionOverride: AndroidMotionOptions?
+        public var completedAndroidMotion: AndroidMotionOutput?
         public var appleLivePhotoModeOverride: String?
         public var photoOptions: PhotoOptions?
         public var completedPhotoOptions: PhotoOptions?
@@ -219,7 +221,8 @@ public struct FlutterCheckpoint: Equatable, Sendable {
     /// `failed` keeps its message.
     public func journalRecords() -> [QueueJournal.Record] {
         items.map { item in
-            let name = (item.inputPath as NSString).lastPathComponent
+            let input = URL(fileURLWithPath: item.inputPath)
+            let name = header.appVersion.hasPrefix("native-") ? QueueJournal.sourceName(of: input) : input.lastPathComponent
             var record: QueueJournal.Record
             switch item.status {
             case .converted, .skippedExisting:
@@ -251,6 +254,7 @@ public struct FlutterCheckpoint: Equatable, Sendable {
                 record.appleLivePhotoModeOverride = mode == "followOutputTarget" ? .auto : AppleLivePhotoDefaultPolicy(rawValue: mode)
             }
             record.options = item.photoOptions
+            record.androidMotionOverride = item.androidMotionOverride
             if item.isDone {
                 if let completed = item.completedPhotoOptions {
                     record.config = ConversionConfig().applying(completed)
@@ -259,6 +263,14 @@ public struct FlutterCheckpoint: Equatable, Sendable {
                     var settings = record.config ?? ConversionConfig().applying(item.photoOptions)
                     settings.outputTarget = target
                     record.config = settings
+                }
+                if let motion = item.completedAndroidMotion {
+                    record.outcome?.androidMotion = motion
+                    var settings = record.config ?? ConversionConfig().applying(item.photoOptions)
+                    settings.androidMotion = motion.request
+                    settings.outputContainer = motion.container
+                    if let quality = motion.jpegQuality { settings.jpegQuality = quality }
+                    record.config = settings.conversionRequest(motion: .android)
                 }
                 if !item.collectOutputFiles(for: &record) {
                     record.status = .pending
@@ -294,10 +306,12 @@ public struct FlutterCheckpoint: Equatable, Sendable {
             item.sourcePortrait = r.sourcePortrait
             item.appleLiveMoviePath = r.appleLiveMoviePath.map(resolve)
             item.photoOptions = r.options
+            item.androidMotionOverride = r.androidMotionOverride
             item.motionPhotoModeOverride = r.motionMode?.rawValue
             let paired = r.pairedVideoPath.map(resolve)
             let clips = (r.extraVideoPaths ?? []).map(resolve)
             if item.isDone {
+                item.completedAndroidMotion = r.outcome?.androidMotion
                 item.completedPhotoOptions = r.config.map(PhotoOptions.init(from:))
                 item.completedTarget = r.config?.outputTarget
                 var paths = [item.outputPath]
@@ -312,7 +326,8 @@ public struct FlutterCheckpoint: Equatable, Sendable {
             }
             if r.appleLiveMoviePath == nil && (r.motionPhoto != nil || paired != nil || !clips.isEmpty) {
                 let info = r.motionPhoto
-                let completed: MotionPhotoMode = paired != nil ? .livePhotoPair : clips.isEmpty ? .still : .stillAndVideo
+                let completed: MotionPhotoMode = item.completedAndroidMotion != nil ? .android :
+                    paired != nil ? .livePhotoPair : clips.isEmpty ? .still : .stillAndVideo
                 item.completedMotionPhotoMode = item.isDone ? completed : nil
                 item.motionPhotoMode = (r.motionMode ?? config.motionPhotoDefaultMode).rawValue
                 item.motionPhoto = MotionSummary(kind: info?.sourceKind, streamCount: info.map { $0.isDualStream ? 2 : 1 },
@@ -424,7 +439,8 @@ extension QueueJournal.Record {
                     suffixes.map { url.deletingPathExtension().appendingPathExtension($0) }
                 }
                 still = OutputPlanner.uniqueURL(root.appendingPathComponent(source.lastPathComponent),
-                    motionPhoto: google && source.deletingPathExtension().lastPathComponent.hasSuffix("_MP")) { candidate in
+                    motionPhoto: (google || outcome?.androidMotion != nil)
+                        && source.deletingPathExtension().lastPathComponent.hasSuffix("_MP")) { candidate in
                     ([candidate] + companions(candidate)).contains { fm.fileExists(atPath: $0.path) }
                 }
                 try copy(source, still)

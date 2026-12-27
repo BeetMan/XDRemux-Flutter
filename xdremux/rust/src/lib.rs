@@ -552,8 +552,13 @@ fn xdremux_make_live_photo_impl(
         let source = std::fs::read(source_path).map_err(|e| format!("cannot read source: {e}"))?;
         let still = std::fs::read(still_path).map_err(|e| format!("cannot read still: {e}"))?;
         let still = if let Ok(Some(still_asset)) = motion_photo::parse_motion_photo(&still) {
-            still[still_asset.still_range.start as usize..still_asset.still_range.end as usize]
-                .to_vec()
+            let image = &still
+                [still_asset.still_range.start as usize..still_asset.still_range.end as usize];
+            if still_asset.source_kind == "androidHeifMotionPhotoV1" {
+                motion_photo_export::rewrite_heif_motion_xmp(image, None)?.0
+            } else {
+                image.to_vec()
+            }
         } else {
             still
         };
@@ -3530,8 +3535,8 @@ fn xdremux_verify_styles_output_impl(path: *const c_char) -> bool {
 /// Styles 2 item of [`xdremux_verify_styles_output`], and the Styles 3 layers
 /// (the `texture_styles` item and the semantic mattes).
 ///
-/// A queue asks this before it skips a file for a Styles 3 request: a file
-/// that carries Styles 2 only still has that request open.
+/// Importers use the layers to distinguish a redo from a Styles 2 upgrade.
+/// The output plan also checks the editing state before skipping a request.
 #[no_mangle]
 pub extern "C" fn xdremux_verify_styles3_output(path: *const c_char) -> bool {
     ffi_guard::catch_or(false, || xdremux_verify_styles3_output_impl(path))
@@ -3677,25 +3682,6 @@ fn verify_photographic_styles(data: &[u8]) -> bool {
     styles_bplist::contains_data_object(&payload, 51_840)
 }
 
-/// Strict Photographic Styles verification for files *this build just
-/// produced* (plan 0.5.0-D2), as opposed to [`verify_photographic_styles`],
-/// which only recognizes that some Styles payload exists (it also serves
-/// native-file recognition in `photo_details`, where leniency is correct).
-///
-/// On top of the 51,840-byte `styleData` object this reads the final
-/// file's MakerNote tag 84 back from disk bytes and requires:
-/// - the dictionary parses;
-/// - hardware-evidence keys `0`–`7` are present (every native sample and
-///   the golden template carry them; keys 8–12 are written on new files
-///   but no local native sample carries them, so they are not required
-///   for acceptance — [未验证] on device);
-/// - key `0` is the numeric state marker `1`;
-/// - keys `1`–`7` are numeric (int or real — edited states store reals);
-/// - any of keys `8`–`12`, when present, is numeric (with native iOS 27+
-///   key `11` also accepting boolean `false`/`true`).
-/// Extra keys are tolerated. For level 3 the caller separately checks the
-/// texture items ([`has_texture_styles`]); this function checks the
-/// SmartStyle state both levels share.
 /// Primary-anchored Styles graph linkage (acceptance 0.5.0-C/D返修）:
 /// following references *from the primary image*, the styleMetadata item
 /// must describe `[primary, tmap]` via `cdsc`, and the linear-thumbnail
@@ -3769,7 +3755,27 @@ pub(crate) fn verify_styles_linkage(data: &[u8], meta: &isobmff::ParsedMeta) -> 
     Ok(())
 }
 
+/// Check the authored state before publishing a Styles result. Importers
+/// still need to recognize existing texture layers so Portable can redo them.
 pub(crate) fn verify_photographic_styles_strict(data: &[u8], level: u8) -> Result<(), String> {
+    let flags = validated_style_flags(data, level)?;
+    if flags
+        .iter()
+        .any(|(key, value)| key == "5" && value.as_number() == Some(0.0))
+    {
+        return Err(format!(
+            "level {level}: tag 84 key 5 disables Styles editing"
+        ));
+    }
+    Ok(())
+}
+
+/// Portable redo can enable editing on an existing, structurally valid source.
+/// Validate the item graph and numeric state before replacing its texture.
+fn validated_style_flags(
+    data: &[u8],
+    level: u8,
+) -> Result<Vec<(String, styles_bplist::PlistValue)>, String> {
     if !verify_photographic_styles(data) {
         return Err(format!(
             "level {level}: missing styleMetadata item or its 51840-byte styleData object"
@@ -3805,7 +3811,7 @@ pub(crate) fn verify_photographic_styles_strict(data: &[u8], level: u8) -> Resul
             }
         }
     }
-    Ok(())
+    Ok(flags)
 }
 
 /// Whether `data` is a complete ISO HDR HEIC.
@@ -4364,9 +4370,66 @@ mod tests {
         out
     }
 
-    /// Plan 0.5.0-D2 negative: a file whose 51,840-byte styleData object is
-    /// intact but whose tag 84 was removed must fail strict verification
-    /// (the lenient recognizer still accepts it — that split is intended).
+    #[test]
+    fn photos_styles_enable_editing_on_first_write_and_redo() {
+        use styles_bplist::PlistValue::{Int, Real};
+        let (iso, dir) = iso_hdr_fixture("photos_styles_enabled");
+        let uuid = "11111111-2222-4333-8444-555555555555";
+        let mut flags = styles_scaffold::smart_style_default_flags();
+        flags[1].1 = Real(-0.25);
+        flags[2].1 = Real(0.5);
+        flags[5].1 = Int(0);
+        let with_flags = |data: &[u8], entries: &[_]| {
+            let payload = styles_scaffold::build_tag84_bplist(entries);
+            let note = apple_note_with_tag84(uuid, Some(&payload));
+            let exif = isobmff_write::read_exif_payload(data).unwrap().unwrap();
+            let exif = styles_scaffold::inject_maker_note(&exif, &note).unwrap();
+            replace_exif_payload(data, &exif)
+        };
+        let source = with_flags(&iso, &flags[..6]);
+        let styled = styles_native::styles_native_preserving_hdr(&source).unwrap();
+        let mut expected = flags.clone();
+        expected[5].1 = Int(1);
+        let check = |bytes: &[u8]| {
+            let read = styles_scaffold::smart_style_flags_of_heic(bytes)
+                .unwrap()
+                .unwrap();
+            assert_eq!(read, expected);
+            let exif = isobmff_write::read_exif_payload(bytes).unwrap().unwrap();
+            assert!(contains_ascii(&exif, uuid.as_bytes()));
+            assert_eq!(
+                styles_scaffold::ensure_smart_style_flags(bytes).unwrap(),
+                bytes
+            );
+        };
+        check(&styled);
+        let textured = texture_styles::apply_styles3_texture_with_contour(
+            &styled,
+            1,
+            None,
+            apple_texture::TextureInferenceMode::Standard,
+        )
+        .unwrap();
+        let disabled = with_flags(&textured.bytes, &flags);
+        assert!(verify_photographic_styles_strict(&disabled, 3)
+            .unwrap_err()
+            .contains("key 5"));
+        let path = dir.join("disabled.heic");
+        std::fs::write(&path, &disabled).unwrap();
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert!(
+            xdremux_verify_styles3_output(c.as_ptr()),
+            "the original texture and mattes must remain recognizable for redo"
+        );
+        let request = r#"{"outputMode":"apple","applePhotographicStyles3":true}"#;
+        let plan = pipeline::plan_output(path.to_str().unwrap(), request);
+        assert_eq!(plan["requestSatisfied"], false, "{plan}");
+        let repaired = styles_scaffold::ensure_smart_style_flags(&disabled).unwrap();
+        check(&repaired);
+        verify_photographic_styles_strict(&repaired, 3).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn strict_verify_rejects_missing_tag84_even_when_style_data_present() {
         use crate::styles_scaffold;

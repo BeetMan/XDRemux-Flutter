@@ -588,8 +588,8 @@ bool xdremux_verify_styles_output(const char *path);
  * Styles 2 item of [`xdremux_verify_styles_output`], and the Styles 3 layers
  * (the `texture_styles` item and the semantic mattes).
  *
- * A queue asks this before it skips a file for a Styles 3 request: a file
- * that carries Styles 2 only still has that request open.
+ * Importers use the layers to distinguish a redo from a Styles 2 upgrade.
+ * The output plan also checks the editing state before skipping a request.
  */
 bool xdremux_verify_styles3_output(const char *path);
 

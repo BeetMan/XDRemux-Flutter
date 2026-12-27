@@ -139,10 +139,13 @@ public struct ConversionOutcome: Codable, Equatable, Sendable {
     public var errorMessage: String?
     public var styles3Inference: String?
     public var styles3Mode: String?
+    public var androidMotion: AndroidMotionOutput?
 
     public init(success: Bool, mode: String? = nil, family: String? = nil,
                 edrScale: Double = 0, gainMapMax: Double = 0, errorMessage: String? = nil,
-                styles3Inference: String? = nil, styles3Mode: String? = nil) {
+                styles3Inference: String? = nil, styles3Mode: String? = nil,
+                androidMotion: AndroidMotionOutput? = nil) {
+        self.androidMotion = androidMotion
         self.styles3Inference = styles3Inference
         self.styles3Mode = styles3Mode
         self.success = success
@@ -355,20 +358,30 @@ public struct ConversionJob: Sendable {
     /// `.stillAndVideo` exports the clip(s) next to the still.
     public func run(input: URL, sourceName: String? = nil, config: ConversionConfig,
                     motionMode: MotionPhotoMode? = nil,
+                    confirmedMotion: AndroidMotionOutput? = nil,
                     appleLiveMovie: URL? = nil, appleLiveMode: AppleLivePhotoMode? = nil,
                     sourceStyles: Int = 0, sourcePortrait: Bool = false,
                     plannedStill: URL? = nil,
                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ConversionProduct {
+        let motion = appleLiveMovie == nil ? motionMode : nil
         var config = config
         let mode = appleLiveMovie == nil ? .stillOnly : appleLiveMode ?? config.effectiveAppleLivePhotoMode
         if appleLiveMovie != nil {
             config = config.livePhotoRequest(mode: mode, sourceStyles: sourceStyles, sourcePortrait: sourcePortrait)
         }
+        config = config.conversionRequest(motion: motion)
+        if motion == .android {
+            guard let confirmedMotion, confirmedMotion.request == config.androidMotion,
+                  !confirmedMotion.lossy || confirmedMotion.jpegQuality == config.jpegQuality,
+                  backend is PipelineBackend else { throw ConversionJobError.verificationFailed }
+            config.outputContainer = confirmedMotion.container
+        }
         let google = mode == .googleHeic || mode == .googleJpeg
         var naming = config
         if google { naming.fileNameSuffix = "_MP" }
         let name = sourceName ?? input.lastPathComponent
-        var published = plannedStill ?? OutputPlanner.publishedURL(forInput: name, config: naming, outputRoot: outputRoot)
+        var published = plannedStill ?? OutputPlanner.publishedURL(forInput: name, config: naming, outputRoot: outputRoot,
+                                                                  android: motion == .android)
         let scratchDir = scratchRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let temp = scratchDir.appendingPathComponent(published.lastPathComponent)
         if fileSystem.sameFile(published, input) { throw ConversionJobError.samePath }
@@ -393,8 +406,15 @@ public struct ConversionJob: Sendable {
             outcome = ConversionOutcome(success: true, mode: "apple-live")
         } else if let pipeline = backend as? PipelineBackend {
             // One core call does convert + verify + Styles 3 (pipeline.rs).
+            var request = config
+            if motion == .android {
+                request.allowLossy = confirmedMotion?.lossy
+                request.allowMotionFallback = confirmedMotion?.requiresFallbackConfirmation
+            } else if config.applePhotographicStyles3 && name != input.lastPathComponent {
+                request.grainSourceName = name
+            }
             let result = try await pipeline.runPipeline(input: input.path, output: temp.path,
-                                                        config: config, progress: progress)
+                                                        config: request, progress: progress)
             // A cancelled conversion leaves a partial file in scratch; the
             // defer above removes it and nothing reaches the output folder.
             if result.cancelled { throw CancellationError() }
@@ -407,6 +427,9 @@ public struct ConversionJob: Sendable {
                 }
             }
             guard fileSystem.fileExists(temp) else { throw ConversionJobError.missingOutput }
+            if motion == .android, result.outcome.androidMotion != confirmedMotion || result.outputValid != true {
+                throw ConversionJobError.verificationFailed
+            }
             outcome = result.outcome
         } else {
             let rust = config.rustConfig
@@ -452,6 +475,7 @@ public struct ConversionJob: Sendable {
             still = URL(fileURLWithPath: pair.stillPath)
             pairedVideo = URL(fileURLWithPath: pair.videoPath)
             try Task.checkCancellation()
+            #if os(macOS)
             if bundle, let video = pairedVideo {
                 try fileSystem.createDirectory(published.deletingLastPathComponent())
                 let planned = published.deletingPathExtension().appendingPathExtension("pvt")
@@ -470,10 +494,12 @@ public struct ConversionJob: Sendable {
                                          outcome: outcome, config: config,
                                          pairedVideoURL: destination.appendingPathComponent(video.lastPathComponent))
             }
-        } else if appleLiveMovie == nil, let motion = backend as? MotionPhotoBackend, let mode = motionMode,
+            #endif
+        } else if appleLiveMovie == nil, let mode = motionMode, mode != .android,
+           let motion = backend as? MotionPhotoBackend,
            try await motion.motionPhotoInfo(path: input.path) != nil {
             switch config.effectiveMotionMode(mode) {
-            case .still:
+            case .still, .android:
                 break
             case .livePhotoPair:
                 let liveDir = scratchDir.appendingPathComponent("live", isDirectory: true)
@@ -502,12 +528,10 @@ public struct ConversionJob: Sendable {
                 motion, still: still, video: pairedVideo, planned: published, replace: config.skipExisting)
         } else {
             if !config.skipExisting {
-                published = OutputPlanner.uniqueURL(published, motionPhoto: google, exists: fileSystem.entryExists)
-            } else if fileSystem.entryExists(published) {
-                if fileSystem.sameFile(published, input) { throw ConversionJobError.samePath }
-                try fileSystem.removeItem(published)
+                published = OutputPlanner.uniqueURL(published, motionPhoto: google || motion == .android,
+                                                     exists: fileSystem.entryExists)
             }
-            try fileSystem.moveItem(from: still, to: published)
+            try fileSystem.publishFile(from: still, to: published)
         }
         var publishedExtras: [URL] = []
         for clip in extraVideos {

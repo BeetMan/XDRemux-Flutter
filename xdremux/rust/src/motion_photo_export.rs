@@ -1031,29 +1031,6 @@ pub(crate) fn google_motion_description(
     ))
 }
 
-/// Standalone primary XMP used when the source still did not already carry one.
-pub(crate) fn standalone_motion_xmp(
-    still_mime: &str,
-    primary_padding: u64,
-    gainmap_mime_and_length: Option<(&str, u64)>,
-    video_mime: &str,
-    video_length: u64,
-    timestamp_us: Option<i64>,
-) -> Result<Vec<u8>, String> {
-    Ok(format!(
-        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">{}</rdf:RDF></x:xmpmeta>",
-        google_motion_description(
-            still_mime,
-            primary_padding,
-            gainmap_mime_and_length,
-            video_mime,
-            video_length,
-            timestamp_us,
-        )?
-    )
-    .into_bytes())
-}
-
 /// Public XMP packet factory used by the JPEG/MPF owner (task A).  B owns the
 /// motion directory and timestamp semantics; A owns merging this packet into
 /// the primary JPEG and computing the final MPF layout.  `gainmap_length` must
@@ -1071,7 +1048,8 @@ pub fn google_jpeg_motion_xmp(
         return Err("Motion Photo video length must be non-zero".into());
     }
     let gainmap = gainmap_length.map(|length| ("image/jpeg", length));
-    standalone_motion_xmp(
+    merge_motion_xmp(
+        None,
         "image/jpeg",
         0,
         gainmap,
@@ -1373,15 +1351,18 @@ pub(crate) fn merge_motion_xmp(
         video_length,
         timestamp_us,
     )?;
+    replace_motion_declaration(existing_xmp, Some(&fragment))
+}
+
+fn replace_motion_declaration(
+    existing_xmp: Option<&[u8]>,
+    replacement: Option<&str>,
+) -> Result<Vec<u8>, String> {
     let Some(existing) = existing_xmp else {
-        return standalone_motion_xmp(
-            still_mime,
-            primary_padding,
-            gainmap_mime_and_length,
-            video_mime,
-            video_length,
-            timestamp_us,
-        );
+        let fragment = replacement.ok_or("missing HEIF Motion Photo XMP")?;
+        return Ok(format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">{fragment}</rdf:RDF></x:xmpmeta>"
+        ).into_bytes());
     };
     let upper: Vec<u8> = existing
         .iter()
@@ -1433,14 +1414,16 @@ pub(crate) fn merge_motion_xmp(
         }
     }
 
-    let mut insertions = 0;
-    for piece in &mut cleaned {
-        if let XmpPiece::Node(node) = piece {
-            insertions += insert_motion_fragment(node, &fragment);
+    if let Some(fragment) = replacement {
+        let mut insertions = 0;
+        for piece in &mut cleaned {
+            if let XmpPiece::Node(node) = piece {
+                insertions += insert_motion_fragment(node, fragment);
+            }
         }
-    }
-    if insertions != 1 {
-        return Err("existing XMP has no unique rdf:RDF element".into());
+        if insertions != 1 {
+            return Err("existing XMP has no unique rdf:RDF element".into());
+        }
     }
     let mut writer = Writer::new(Vec::new());
     for piece in cleaned {
@@ -1884,16 +1867,13 @@ fn choose_xmp_item(
     })
 }
 
-/// Install merged motion XMP in a HEIC/HEIF still.  The output is the still
-/// part only; `mpvd` is appended by the caller after the exact video length is
-/// known.  Existing image payloads are preserved byte-for-byte.
-fn install_motion_xmp_in_heif(
+/// Rewrite the HEIF still with the new Motion Photo declaration, or remove
+/// it when the video moves to a separate Live Photo MOV. The input ends
+/// before mpvd. Image payloads are preserved byte-for-byte.
+pub(crate) fn rewrite_heif_motion_xmp(
     still: &[u8],
-    video_mime: &str,
-    video_length: u64,
-    timestamp_us: Option<i64>,
-    shared_gain: bool,
-) -> Result<(Vec<u8>, u32, Vec<u8>), String> {
+    replacement: Option<&str>,
+) -> Result<(Vec<u8>, u32), String> {
     let top = strict_top_boxes(still, "source HEIC")?;
     let metas: Vec<_> = top.iter().filter(|b| &b.kind == b"meta").collect();
     let mdats: Vec<_> = top.iter().filter(|b| &b.kind == b"mdat").collect();
@@ -2023,15 +2003,7 @@ fn install_motion_xmp_in_heif(
         None
     };
 
-    let merged_xmp = merge_motion_xmp(
-        selection.payload.as_deref(),
-        "image/heic",
-        8,
-        shared_gain.then_some(("image/heic", 0)),
-        video_mime,
-        video_length,
-        timestamp_us,
-    )?;
+    let merged_xmp = replace_motion_declaration(selection.payload.as_deref(), replacement)?;
 
     let mut refs = parsed.refs.clone();
     dedupe_primary_cdsc(&mut refs, xmp_id, parsed.primary_id);
@@ -2101,7 +2073,6 @@ fn install_motion_xmp_in_heif(
     };
     let prefix = &still[..first.offset];
     let between = &still[first.end()..last.offset];
-    let suffix = &still[last.end()..];
 
     // Compact the previous XMP bytes out of the mdat payload instead of
     // leaving stale hidden copies behind.  All surviving construction-method-0
@@ -2261,10 +2232,14 @@ fn install_motion_xmp_in_heif(
     out.extend_from_slice(&merged_xmp);
     out.extend(std::iter::repeat_n(0u8, xmp_padding));
     out.extend_from_slice(&preserved_payload);
-    out.extend_from_slice(suffix);
+    // Only unreferenced free boxes can follow the last meta/mdat pair.
+    // Live Photo pairing appends Exif inside a terminal mdat.
+    if replacement.is_some() {
+        out.extend_from_slice(&still[last.end()..]);
+    }
 
     validate_heif_rewrite(still, &out, xmp_id)?;
-    Ok((out, xmp_id, merged_xmp))
+    Ok((out, xmp_id))
 }
 
 fn compare_item_payloads(
@@ -2511,13 +2486,15 @@ fn pack_heic(
     timestamp_source: PresentationTimestampSource,
     shared_gain: bool,
 ) -> Result<MotionPhotoExport, String> {
-    let (still_out, xmp_id, _) = install_motion_xmp_in_heif(
-        still,
+    let fragment = google_motion_description(
+        "image/heic",
+        8,
+        shared_gain.then_some(("image/heic", 0)),
         video_mime,
         video.len() as u64,
         timestamp,
-        shared_gain,
     )?;
+    let (still_out, xmp_id) = rewrite_heif_motion_xmp(still, Some(&fragment))?;
     let still_len = still_out.len() as u64;
     let mut bytes = still_out;
     bytes.extend_from_slice(&make_mpvd(video));
@@ -3211,6 +3188,12 @@ mod tests {
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>"#;
+        let still = replace_motion_declaration(Some(existing), None).unwrap();
+        let text = std::str::from_utf8(&still).unwrap();
+        assert!(text.contains("hdr:gainmap=\"preserve\"") && text.contains("<hdr:Extra"));
+        assert!(!text.contains("MotionPhoto"));
+        assert!(!text.contains("MicroVideoOffset"));
+        assert!(!text.contains("Container:Directory"));
         let merged = merge_motion_xmp(
             Some(existing),
             "image/heic",

@@ -203,8 +203,57 @@ extension EngineSmokeTests {
         try? FileManager.default.removeItem(atPath: output)
     }
 
-    /// Opt-in: Apple mode with Photographic Styles 3 through `ConversionJob`
-    /// passes the styles structure check after the PS3 post-process.
+    #if os(macOS)
+    func testPortableStillJobAndModelReportIfProvided() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let directory = env["XDREMUX_PORTABLE_MODELS_DIR"], let path = env["XDREMUX_PORTABLE_STILL"] else {
+            throw XCTSkip("Set XDREMUX_PORTABLE_MODELS_DIR and XDREMUX_PORTABLE_STILL to a standard pack and ISO still")
+        }
+        let engine = XDRemuxEngine.shared
+        let list = try await engine.modelsReport(directory: directory)
+        XCTAssertTrue(try list.checked().decode(ModelInventory.self).profiles.contains { $0.name == "standard" })
+        let checked = try await engine.modelsReport(directory: directory, profile: "standard")
+        let verification = try checked.checked().decode(ModelVerification.self)
+        XCTAssertTrue(verification.missingStylesRoles.isEmpty)
+        XCTAssertTrue(verification.yuNetRan)
+        let input = URL(fileURLWithPath: path)
+        let job = ConversionJob(backend: engine, scratchRoot: tempDir, outputRoot: tempDir)
+        var defaults = ConversionConfig()
+        defaults.androidMotion = .init(target: .vivo, format: .jpeg)
+        defaults.motionPhotoDefaultMode = .android
+        var item = PhotoOptions(from: defaults)
+        item.outputTarget = .appleHeic
+        item.applePhotographicStyles3 = true
+        item.inferenceBackend = "portable"
+        item.modelsDir = directory
+        item.modelProfile = "standard"
+        let output = try await job.run(input: input, config: defaults.applying(item))
+        XCTAssertEqual(output.outcome.styles3Inference, "portable")
+        XCTAssertNil(output.outcome.androidMotion)
+        let valid = try await engine.verifyStyles3Output(path: output.outputURL.path)
+        XCTAssertTrue(valid)
+        let admission = try await engine.outputAdmission(path: output.outputURL.path)
+        XCTAssertNil(admission.reason(for: defaults.applying(item), sourceStyles: 3))
+        let redo = try await job.run(input: output.outputURL, config: defaults.applying(item), sourceStyles: 3)
+        XCTAssertEqual(redo.outcome.styles3Mode, "redo")
+        let redoValid = try await engine.verifyStyles3Output(path: redo.outputURL.path)
+        XCTAssertTrue(redoValid)
+        let original = try Data(contentsOf: output.outputURL)
+        let staged = tempDir.appendingPathComponent("\(UUID().uuidString)-\(input.lastPathComponent)")
+        try FileManager.default.copyItem(at: input, to: staged)
+        let imported = try await job.run(input: staged, sourceName: input.lastPathComponent, config: defaults.applying(item))
+        XCTAssertNil(imported.config.grainSourceName)
+        XCTAssertEqual(try Data(contentsOf: imported.outputURL), original)
+        item.modelsDir = tempDir.appendingPathComponent("missing").path
+        do {
+            _ = try await job.run(input: input, config: defaults.applying(item))
+            XCTFail("Missing weights must fail without replacing the Portable output")
+        } catch is ConversionJobError {}
+        XCTAssertEqual(try Data(contentsOf: output.outputURL), original)
+    }
+    #endif
+
+    /// Styles 3 through the Apple conversion job must pass the structural check.
     func testStyles3EndToEndIfSampleProvided() async throws {
         guard let dir = ProcessInfo.processInfo.environment["XDREMUX_SAMPLE_DIR"] else {
             throw XCTSkip("set XDREMUX_SAMPLE_DIR to a folder of ProXDR .heic files")
@@ -434,6 +483,30 @@ extension EngineSmokeTests {
         return input
     }
 
+    func testPerRunFieldsReachThePipelineButStayOutOfSettings() throws {
+        var config = ConversionConfig()
+        config.allowMotionFallback = true
+        config.allowLossy = true
+        let encoders = HEVCEncoders(available: ["system"], defaultName: "system")
+        let accepted = try XDRemuxEngine.configJSON(config, encoders: encoders)
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(accepted.utf8)) as? [String: Any])
+        XCTAssertEqual(wire["allowMotionFallback"] as? Bool, true)
+        XCTAssertEqual(wire["allowLossy"] as? Bool, true)
+        let saved = try JSONEncoder().encode(config)
+        XCTAssertEqual(try JSONDecoder().decode(ConversionConfig.self, from: saved), ConversionConfig())
+
+        config = config.conversionRequest(motion: nil)
+        config.outputTarget = .appleHeic
+        config.applePhotographicStyles3 = true
+        config.grainSourceName = "Original.HEIC"
+        let staged = try XDRemuxEngine.configJSON(config, encoders: encoders)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(staged.utf8)) as? [String: Any])
+        XCTAssertEqual(payload["grainSourceName"] as? String, "Original.HEIC")
+        XCTAssertNil(payload["allowMotionFallback"])
+        XCTAssertNil(payload["allowLossy"])
+        XCTAssertNil(try JSONDecoder().decode(ConversionConfig.self, from: JSONEncoder().encode(config)).grainSourceName)
+    }
+
     func testEmbeddedAndroidMotionReceiptMatchesPlanIfSampleProvided() async throws {
         let engine = XDRemuxEngine.shared
         let input = try await copyMotionPhotoSample()
@@ -465,6 +538,72 @@ extension EngineSmokeTests {
             let exported = try await engine.motionPhotoReport(path: output.path)
             XCTAssertTrue(exported.isMotionPhoto)
             XCTAssertEqual(exported.presentationTimestampUs, source.presentationTimestampUs)
+        }
+    }
+
+    func testAndroidJobPublishesConfirmedSingleFileIfSampleProvided() async throws {
+        guard let root = ProcessInfo.processInfo.environment["XDREMUX_ANDROID_MOTION_FIXTURES"] else {
+            throw XCTSkip("Set XDREMUX_ANDROID_MOTION_FIXTURES to the Motion Photo samples")
+        }
+        let engine = XDRemuxEngine.shared
+        let input = URL(fileURLWithPath: root).appendingPathComponent("samsung/heif-ultrahdr-01.heic")
+        let job = ConversionJob(backend: engine, scratchRoot: tempDir, outputRoot: tempDir)
+        var config = ConversionConfig()
+        config.outputTarget = .appleHeic
+        config.applePhotographicStyles3 = true
+        config.inferenceBackend = "portable"
+        config.gainMap444 = true
+        config.skipExisting = false
+        config.jpegQuality = 90
+        for target in AndroidMotionTarget.allCases {
+            config.androidMotion = .init(target: target, format: .jpeg)
+            let plan = try await engine.planAndroidMotion(path: input.path, config: config)
+            XCTAssertEqual(plan.requiresFallbackConfirmation, [.huawei, .honor].contains(target))
+            XCTAssertTrue(plan.lossy)
+            XCTAssertEqual(plan.jpegQuality, 90)
+            let file = try await job.run(input: input, sourceName: "Gallery_MP.HEIC", config: config,
+                                         motionMode: .android, confirmedMotion: plan)
+            XCTAssertEqual(file.outcome.androidMotion, plan)
+            XCTAssertEqual(file.config.outputContainer, .jpeg)
+            XCTAssertNil(file.config.allowLossy)
+            XCTAssertNil(file.config.allowMotionFallback)
+            XCTAssertTrue(file.outputURL.lastPathComponent.hasSuffix("_MP.jpg"))
+            XCTAssertEqual(file.allFiles, [file.outputURL])
+            let actual = try await engine.motionPhotoReport(path: file.outputURL.path)
+            XCTAssertTrue(actual.isMotionPhoto)
+            XCTAssertEqual(actual.presentationTimestampUs.map(Int64.init), plan.presentationTimestampUs)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tempDir.path).count, 7)
+    }
+
+    func testSamsungHEICAndGalleryExportProduceAppleLivePhotosIfSampleProvided() async throws {
+        guard let root = ProcessInfo.processInfo.environment["XDREMUX_ANDROID_MOTION_FIXTURES"] else {
+            throw XCTSkip("Set XDREMUX_ANDROID_MOTION_FIXTURES to the Motion Photo samples")
+        }
+        let engine = XDRemuxEngine.shared
+        let input = URL(fileURLWithPath: root).appendingPathComponent("samsung/heif-ultrahdr-01.heic")
+        let job = ConversionJob(backend: engine, scratchRoot: tempDir, outputRoot: tempDir)
+        var config = ConversionConfig()
+        config.outputTarget = .appleHeic
+        config.androidMotion = .init(target: .samsung, format: .source)
+        let plan = try await engine.planAndroidMotion(path: input.path, config: config)
+        let gallery = try await job.run(input: input, config: config, motionMode: .android, confirmedMotion: plan)
+
+        // The camera puts mdat before meta. The gallery export retains trailing free space.
+        for source in [input, gallery.outputURL] {
+            let pair = try await job.run(input: source, config: config, motionMode: .livePhotoPair)
+            let movie = try XCTUnwrap(pair.pairedVideoURL)
+            let verified = try await engine.verifyAppleLivePair(still: pair.outputURL.path, movie: movie.path)
+            XCTAssertTrue(verified.paired, verified.errorMessage ?? source.lastPathComponent)
+            let hdr = try await engine.verifyOutput(path: pair.outputURL.path)
+            XCTAssertTrue(hdr)
+            let still = try await engine.motionPhotoReport(path: pair.outputURL.path)
+            XCTAssertFalse(still.isMotionPhoto)
+            XCTAssertNil(still.errorMessage)
+            let live = try await engine.discoverAppleLiveMovie(still: pair.outputURL.path)
+            let cover = try XCTUnwrap(live.presentationTimestampUs)
+            let original = try XCTUnwrap(plan.presentationTimestampUs)
+            XCTAssertEqual(Int64(cover), original, accuracy: 33_334)
         }
     }
 

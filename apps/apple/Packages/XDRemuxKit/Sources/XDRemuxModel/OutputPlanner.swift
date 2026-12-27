@@ -22,8 +22,15 @@ public enum OutputPlanner {
 
     /// Final location inside `outputRoot` (the user's chosen directory or the
     /// app's own `outputs/` folder).
-    public static func publishedURL(forInput inputName: String, config: ConversionConfig, outputRoot: URL) -> URL {
+    public static func publishedURL(forInput inputName: String, config: ConversionConfig, outputRoot: URL,
+                                    android: Bool = false) -> URL {
         var dir = outputRoot
+        if android {
+            if config.categorizeOutputByMode { dir.appendPathComponent("Android Motion Photo", isDirectory: true) }
+            var stem = (inputName as NSString).deletingPathExtension
+            if stem.hasSuffix("_MP") { stem.removeLast(3) }
+            return dir.appendingPathComponent(stem + "_MP." + (config.outputContainer == .jpeg ? "jpg" : "heic"))
+        }
         if config.categorizeOutputByMode {
             dir.appendPathComponent(config.outputContainer == .jpeg ? "HDR JPEG" : modeFolderName(config.outputMode), isDirectory: true)
         }
@@ -47,7 +54,7 @@ public enum OutputPlanner {
         var naming = config.livePhotoRequest(mode: live, sourceStyles: 0, sourcePortrait: false)
         let google = live == .googleHeic || live == .googleJpeg
         if google { naming.fileNameSuffix = "_MP" }
-        let planned = publishedURL(forInput: name, config: naming, outputRoot: root)
+        let planned = publishedURL(forInput: name, config: naming, outputRoot: root, android: motion == .android)
         func files(_ still: URL) -> [URL] {
             let stem = still.deletingPathExtension()
             #if os(macOS)
@@ -60,7 +67,7 @@ public enum OutputPlanner {
             }
             return [still]
         }
-        let target = uniqueURL(planned, motionPhoto: google) { candidate in
+        let target = uniqueURL(planned, motionPhoto: google || motion == .android) { candidate in
             files(candidate).contains { file in
                 protected.contains(file.standardizedFileURL.path.lowercased())
                     || ((!config.skipExisting || candidate != planned) && exists(file))

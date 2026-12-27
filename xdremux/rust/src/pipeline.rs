@@ -96,6 +96,8 @@ pub struct PipelineConfig {
     pub oppo_camera_tail: u8,
     pub styles: bool,
     pub styles3: bool,
+    /// Original filename when the caller staged the photo under a different name.
+    pub grain_source_name: Option<String>,
     pub inference_backend: InferenceBackend,
     pub android_motion: Option<crate::motion_photo_export::android::Request>,
     pub portrait: bool,
@@ -118,6 +120,7 @@ impl Default for PipelineConfig {
             oppo_camera_tail: 255, // "automatic"
             styles: false,
             styles3: false,
+            grain_source_name: None,
             inference_backend: InferenceBackend::System(TextureInferenceMode::Auto),
             android_motion: None,
             portrait: false,
@@ -206,6 +209,9 @@ fn config_from_value(v: &Value) -> Result<PipelineConfig, String> {
     }
     cfg.styles = b("applePhotographicStyles", false);
     cfg.styles3 = b("applePhotographicStyles3", false);
+    cfg.grain_source_name = s("grainSourceName")
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
     cfg.inference_backend = InferenceBackend::parse(v)?;
     cfg.gain_map_444 = b("gainMap444", false);
     cfg.portrait = b("applePortrait", false);
@@ -319,12 +325,12 @@ fn request_already_satisfied(data: &[u8], cfg: &PipelineConfig) -> bool {
     if cfg.apple_output {
         if cfg.wants_styles3() {
             if !crate::verify_iso_gain_map(data)
-                || !crate::verify_photographic_styles(data)
+                || crate::verify_photographic_styles_strict(data, 3).is_err()
                 || !styles3_layers_present(data)
             {
                 return false;
             }
-        } else if cfg.wants_styles() && !crate::verify_photographic_styles(data) {
+        } else if cfg.wants_styles() && crate::verify_photographic_styles_strict(data, 2).is_err() {
             return false;
         }
         if cfg.wants_portrait() && !crate::verify_portrait_graph(data) {
@@ -637,7 +643,7 @@ fn run_with_config(input: &str, output: &str, cfg: &PipelineConfig, handle: u32)
         "styles3InstanceKeys": null, "grainSeed": null
     });
     let final_bytes = if cfg.wants_styles3() {
-        let seed = grain_seed(file_name(input));
+        let seed = grain_seed(file_name(cfg.grain_source_name.as_deref().unwrap_or(input)));
         let step = (|| -> Result<Vec<u8>, String> {
             crate::progress::check_cancelled_for(handle)?;
             let (base, mode, seed) = if upgrade && cfg.portable().is_some() {
@@ -1343,8 +1349,7 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                                                 Some(e)
                                             }
                                             Ok(ExistingStyles3State::CompleteNonPlaceholder) => {
-                                                crate::verify_photographic_styles_strict(&data, 3)
-                                                    .err()
+                                                crate::validated_style_flags(&data, 3).err()
                                             }
                                             Ok(_) => None,
                                         };
@@ -1818,6 +1823,18 @@ mod tests {
             assert_eq!(result["styles3Inference"], "portable");
             assert_eq!(result["styles3Mode"], expected);
             assert_eq!(result["styles3PeopleCount"], people);
+            let written = std::fs::read(&dst).unwrap();
+            let flags = crate::styles_scaffold::smart_style_flags_of_heic(&written)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                flags
+                    .iter()
+                    .find(|(key, _)| key == "5")
+                    .and_then(|(_, v)| v.as_number()),
+                Some(1.0),
+                "{path}"
+            );
             if expected == "first" {
                 first_seed = result["grainSeed"].clone();
             }

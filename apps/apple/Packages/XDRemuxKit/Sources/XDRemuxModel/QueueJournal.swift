@@ -7,6 +7,14 @@ import Foundation
 public struct QueueJournal: Codable, Equatable, Sendable {
     public static let schemaVersion = 1
 
+    /// Native imports prefix the original filename so two inputs can share a name.
+    public static func sourceName(of sandboxCopy: URL) -> String {
+        let name = sandboxCopy.lastPathComponent
+        guard name.count > 37, name.dropFirst(36).first == "-",
+              UUID(uuidString: String(name.prefix(36))) != nil else { return name }
+        return String(name.dropFirst(37))
+    }
+
     public struct Record: Codable, Equatable, Sendable, Identifiable {
         public enum Status: String, Codable, Sendable {
             case pending, running, succeeded, failed
@@ -22,6 +30,7 @@ public struct QueueJournal: Codable, Equatable, Sendable {
         public var pairedVideoPath: String?
         public var extraVideoPaths: [String]?
         public var motionMode: MotionPhotoMode?
+        public var androidMotionOverride: AndroidMotionOptions?
         public var motionPhoto: MotionPhotoInfo?
         public var hdrKind: String?
         public var sourceStyles: Int?

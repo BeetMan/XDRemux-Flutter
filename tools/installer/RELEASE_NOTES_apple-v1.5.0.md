@@ -7,6 +7,8 @@
 - 每张照片分别保存转换选项。详情中可查看当前设置和成品，恢复队列后可继续处理尚未完成的照片。
 - 符合条件的 HDR HEIC 可导出双层 ISO HDR JPEG，也能转换为适合 OPPO 图库的兼容 HEIC。
 - Apple 实况可以保留配对，或转换为 Google 动态照片 HEIC / JPEG。选择 Google JPEG 后，静帧和视频保存在同一个文件中。
+- 打开内嵌视频的动态照片，在「处理方式」选「Android 动态照片」。可逐张指定 Android 通用、OPPO、小米、vivo、三星、华为或荣耀相册。转换前会提示需要改用通用格式、转为 SDR JPEG 或覆盖同名文件的照片。结果页显示实际格式。
+- Mac 在「Apple 标准 HEIC」下打开「摄影风格 3」，可逐张选择 Portable 推理、模型目录和档位。点击「验证模型」检查本地资源。已有摄影风格 3 的静帧也可重做纹理。
 - 已有摄影风格的实况升级到摄影风格 3 时，补齐配对 MOV 的风格轨，并保留画面、声音与配对标识。
 - 从分享扩展接收照片后，在主应用里选择转换方式。导出前请确认选中的是所需的静帧、实况配对或单文件动态照片。
 
@@ -24,6 +26,8 @@
 原生版沿用 `io.github.beetman.xdremux.swiftui`，可与 [Flutter 版](https://github.com/BeetMan/XDRemux-Flutter/blob/main/tools/installer/RELEASE_NOTES_v1.5.0.md) 共存。鸿蒙设备请参阅 [ArkUI 版](https://github.com/BeetMan/XDRemux-Flutter/blob/main/apps/harmony/RELEASE_NOTES_v1.5.0.md)。
 
 ## 已知限制
+
+Portable 用于静帧。模型和 ONNX Runtime 需自行准备，运行库只使用可信来源。不同厂商的相册对动态照片的播放和分享支持有所不同。
 
 请保留一份未经编辑的 HDR Look 实况成品。在 Mac「照片」中更换封面后，新封面可能偏暗。实况带有摄影风格时，换封面或调色后保存，HDR 视频回放也可能变暗。
 

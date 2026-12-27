@@ -7409,6 +7409,1179 @@
           }
         }
       }
+    },
+    "Android 动态照片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android Motion Photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 动态照片"
+          }
+        }
+      }
+    },
+    "Android 通用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android standard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 通用"
+          }
+        }
+      }
+    },
+    "HEIC 静帧将转为 8 位 SDR JPEG，并移除 HDR 增益图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The HEIC stills will be re-encoded as 8-bit SDR JPEGs without their HDR gain maps."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HEIC 静帧将转为 8 位 SDR JPEG，并移除 HDR 增益图。"
+          }
+        }
+      }
+    },
+    "HEIF 辅助图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HEIF auxiliary images"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HEIF 辅助图"
+          }
+        }
+      }
+    },
+    "OPPO 私有尾部": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPPO private trailer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPPO 私有尾部"
+          }
+        }
+      }
+    },
+    "OPPO 预览视频": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPPO preview video"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPPO 预览视频"
+          }
+        }
+      }
+    },
+    "SDR 输出": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDR output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDR 输出"
+          }
+        }
+      }
+    },
+    "Standard 基础版": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard 基础版"
+          }
+        }
+      }
+    },
+    "vivo 原片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vivo original"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vivo 原片"
+          }
+        }
+      }
+    },
+    "vivo 封面信息": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vivo cover metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vivo 封面信息"
+          }
+        }
+      }
+    },
+    "vivo 组合照片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vivo combined"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vivo 组合照片"
+          }
+        }
+      }
+    },
+    "三星": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Samsung"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三星"
+          }
+        }
+      }
+    },
+    "三星自动播放视频": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Samsung autoplay video"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三星自动播放视频"
+          }
+        }
+      }
+    },
+    "主视频和静帧保存在同一个文件中，保留原有封面时间。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep the still and main video together in one file with the original cover time."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主视频和静帧保存在同一个文件中，保留原有封面时间。"
+          }
+        }
+      }
+    },
+    "仅 HEIC 转 JPEG 时使用。静帧会转为 8 位 SDR，并移除 HDR 增益图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For HEIC to JPEG only. The still becomes 8-bit SDR and loses the HDR gain map."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅 HEIC 转 JPEG 时使用。静帧会转为 8 位 SDR，并移除 HDR 增益图。"
+          }
+        }
+      }
+    },
+    "仅适用于内嵌视频的动态照片。Apple 实况配对沿用上方的实况设置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies to photos with embedded video. Apple Live Photo pairs use the Live Photo settings above."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅适用于内嵌视频的动态照片。Apple 实况配对沿用上方的实况设置。"
+          }
+        }
+      }
+    },
+    "使用本地模型重建静帧纹理。已有摄影风格 3 的照片会重做纹理。请只使用可信的 ONNX Runtime。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rebuild the texture of still photos using local models, including those with Styles 3. Use a trusted ONNX Runtime library."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用本地模型重建静帧纹理。已有摄影风格 3 的照片会重做纹理。请只使用可信的 ONNX Runtime。"
+          }
+        }
+      }
+    },
+    "写入基础纹理和颗粒，跳过人物分割。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add basic texture and grain without person segmentation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入基础纹理和颗粒，跳过人物分割。"
+          }
+        }
+      }
+    },
+    "华为": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Huawei"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "华为"
+          }
+        }
+      }
+    },
+    "华为原片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Huawei original"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "华为原片"
+          }
+        }
+      }
+    },
+    "华为私有尾部": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Huawei private trailer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "华为私有尾部"
+          }
+        }
+      }
+    },
+    "实际格式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual format"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实际格式"
+          }
+        }
+      }
+    },
+    "封面帧号": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cover frame"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "封面帧号"
+          }
+        }
+      }
+    },
+    "小米": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xiaomi"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小米"
+          }
+        }
+      }
+    },
+    "已省略": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Omitted"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已省略"
+          }
+        }
+      }
+    },
+    "所选相册的专用格式不可用。保留主视频，改用 Android 通用格式。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected gallery format is unavailable. Keep the main video in the standard Android layout."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选相册的专用格式不可用。保留主视频，改用 Android 通用格式。"
+          }
+        }
+      }
+    },
+    "推理方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inference"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推理方式"
+          }
+        }
+      }
+    },
+    "支持的 Mac 使用 Apple Native，其他设备使用 Standard。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Apple Native on supported Macs and Standard elsewhere."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持的 Mac 使用 Apple Native，其他设备使用 Standard。"
+          }
+        }
+      }
+    },
+    "改用通用格式（%lld）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Android standard (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用通用格式（%lld）"
+          }
+        }
+      }
+    },
+    "有损转换（%lld）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossy conversion (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有损转换（%lld）"
+          }
+        }
+      }
+    },
+    "查看上次成品": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View last output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看上次成品"
+          }
+        }
+      }
+    },
+    "模型档位": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型档位"
+          }
+        }
+      }
+    },
+    "模型验证通过（%lld 项）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Models verified (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型验证通过（%lld 项）"
+          }
+        }
+      }
+    },
+    "正在存入照片 %lld/%lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving to Photos %lld of %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在存入照片 %lld/%lld"
+          }
+        }
+      }
+    },
+    "正在检查动态照片…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking Motion Photo…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查动态照片…"
+          }
+        }
+      }
+    },
+    "沿用原格式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep original"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沿用原格式"
+          }
+        }
+      }
+    },
+    "清除目录": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除目录"
+          }
+        }
+      }
+    },
+    "目标相册": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target gallery"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标相册"
+          }
+        }
+      }
+    },
+    "省略 %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Excludes %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "省略 %@"
+          }
+        }
+      }
+    },
+    "确认本次转换": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review conversion"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认本次转换"
+          }
+        }
+      }
+    },
+    "继续转换（%lld）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续转换（%lld）"
+          }
+        }
+      }
+    },
+    "缺少摄影风格模型 %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing Styles models · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少摄影风格模型 %@"
+          }
+        }
+      }
+    },
+    "荣耀": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HONOR"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "荣耀"
+          }
+        }
+      }
+    },
+    "覆盖同名输出（%lld）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace existing files (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "覆盖同名输出（%lld）"
+          }
+        }
+      }
+    },
+    "该原片无法写入所选相册的专用格式，转换前需确认使用 Android 通用格式。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This photo needs the standard Android layout. Confirm before converting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该原片无法写入所选相册的专用格式，转换前需确认使用 Android 通用格式。"
+          }
+        }
+      }
+    },
+    "质量 %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quality %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "质量 %lld"
+          }
+        }
+      }
+    },
+    "选择包含 models.json 的文件夹。请只使用可信的本地模型和 ONNX Runtime。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the folder containing models.json. Use trusted local models and an ONNX Runtime library you trust."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择包含 models.json 的文件夹。请只使用可信的本地模型和 ONNX Runtime。"
+          }
+        }
+      }
+    },
+    "选择含 models.json 的目录或使用环境变量。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a folder containing models.json or use the environment settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择含 models.json 的目录或使用环境变量。"
+          }
+        }
+      }
+    },
+    "选择模型目录": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose model folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择模型目录"
+          }
+        }
+      }
+    },
+    "通过（主视频与封面时间）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main video and cover time verified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过（主视频与封面时间）"
+          }
+        }
+      }
+    },
+    "需要搭载 Apple 芯片的 Mac 和 macOS 27 或更高版本。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires Apple silicon and macOS 27 or later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要搭载 Apple 芯片的 Mac 和 macOS 27 或更高版本。"
+          }
+        }
+      }
+    },
+    "静帧格式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Still format"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静帧格式"
+          }
+        }
+      }
+    },
+    "验证模型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "验证模型"
+          }
+        }
+      }
+    },
+    "华为专用写入仅支持自动推理，请将摄影风格 3 改为自动。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Auto for Styles 3 when using Huawei-specific export."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "华为专用写入仅支持自动推理，请将摄影风格 3 改为自动。"
+          }
+        }
+      }
+    },
+    "Portable 仅处理静帧。请选择仅静帧或将摄影风格 3 改为自动。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Portable processes stills only. Choose Still Only or switch Styles 3 to Auto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Portable 仅处理静帧。请选择仅静帧或将摄影风格 3 改为自动。"
+          }
+        }
+      }
+    },
+    "JPEG Motion Photo cannot be remuxed as HEIC; select JPEG or source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JPEG Motion Photo cannot be remuxed as HEIC; select JPEG or source"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JPEG 动态照片不能直接转为 HEIC。请选择 JPEG 或沿用原格式。"
+          }
+        }
+      }
+    },
+    "Xiaomi JPEG requires a known presentation timestamp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xiaomi JPEG requires a known presentation timestamp"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小米动态 JPEG 需要原片包含封面时间，请改选其他相册。"
+          }
+        }
+      }
+    },
+    "source HEIC meta box must precede mdat for OPPO-compatible remux": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "source HEIC meta box must precede mdat for OPPO-compatible remux"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张 HEIC 的数据布局不支持 OPPO 兼容输出，请改选其他输出目标。"
+          }
+        }
+      }
+    },
+    "input is not an embedded Motion Photo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "input is not an embedded Motion Photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原片没有内嵌动态视频。"
+          }
+        }
+      }
+    },
+    "vivo cover time exceeds the gallery's millisecond range": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vivo cover time exceeds the gallery's millisecond range"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "封面时间超出 vivo 相册支持的范围。"
+          }
+        }
+      }
+    },
+    "HEIC 转 JPEG 时使用上方的 JPEG 质量。静帧会转为 8 位 SDR，并移除 HDR 增益图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HEIC to JPEG uses the quality set above. The still will become an 8-bit SDR JPEG without the HDR gain map."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HEIC 转 JPEG 时使用上方的 JPEG 质量。静帧会转为 8 位 SDR，并移除 HDR 增益图。"
+          }
+        }
+      }
+    },
+    "无法读取模型清单。请重新选择包含 models.json 的模型目录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t read the model manifest. Choose the folder containing models.json again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取模型清单。请重新选择包含 models.json 的模型目录。"
+          }
+        }
+      }
+    },
+    "当前目录没有该档位。请从「模型档位」重新选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This folder doesn’t have the selected profile. Choose an available model profile."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前目录没有该档位。请从「模型档位」重新选择。"
+          }
+        }
+      }
+    },
+    "找不到 ONNX Runtime。请将适用于此 Mac 的运行库放在 models.json 旁。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ONNX Runtime is missing. Place a compatible Mac runtime library beside models.json."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到 ONNX Runtime。请将适用于此 Mac 的运行库放在 models.json 旁。"
+          }
+        }
+      }
+    },
+    "封面时间": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cover time"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "封面时间"
+          }
+        }
+      }
+    },
+    "纹理处理": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "纹理处理"
+          }
+        }
+      }
+    },
+    "首次写入": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "首次写入"
+          }
+        }
+      }
+    },
+    "从摄影风格 2 升级": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upgraded from Styles 2"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从摄影风格 2 升级"
+          }
+        }
+      }
+    },
+    "重做已有纹理": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rebuilt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重做已有纹理"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
