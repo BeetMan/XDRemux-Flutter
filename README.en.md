@@ -12,6 +12,8 @@ All front-ends share a common **Rust image processing core**: a Flutter cross-pl
 > Current releases: Flutter cross-platform **[v0.4.8 (0.4.8+42)](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/v0.4.8)** ([release notes, Chinese](tools/installer/RELEASE_NOTES_v0.4.8.md)), HarmonyOS ArkUI Native **[0.5.5](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5)**, and Apple SwiftUI Native **[0.1.2 (pre-release)](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/apple-v0.1.2)** ([release notes, Chinese](tools/installer/RELEASE_NOTES_apple-v0.1.2.md)).
 > Apple Photographic Styles, Portrait, and Live Photo features include experimental implementations; real-world behavior depends on the original photo structure, OS version, and target device. Always keep your originals and test on a small batch first.
 
+**Version 1.5 is in development.** It adds a ColorOS 17-style photo library in Flutter, per-photo conversion settings and three-tab navigation in ArkUI. See the [development status](docs/operations/current-status.md) (in Chinese).
+
 ## Supported tasks
 
 | Task | Result or capability |

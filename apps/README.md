@@ -1,6 +1,6 @@
 # Apps
 
-Graphical or platform-specific application shells live here. All of them call the shared Rust core in `xdremux/rust`.
+Graphical or platform-specific application shells live here. The 1.5.0 development builds use the same Rust core in `xdremux/rust`. See [build numbers and upgrade paths](../docs/operations/current-status.md) for the three clients.
 
 - `flutter/` — the released cross-platform app (Windows, macOS, Linux, Android, iOS, HarmonyOS). See `docs/app/flutter-app.md`.
 - `apple/` — the native SwiftUI app for iOS / macOS (pre-release 0.1.2 on GitHub and TestFlight), plus the macOS command-line tool `xdremux` in `apple/Packages/XDRemuxKit/Sources/xdremux-cli`. See `apple/README.md`.
