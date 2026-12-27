@@ -163,9 +163,15 @@ static NSArray *StyleSamples(AVAsset *asset, CMTime *still) {
     }
     RequireVideo(styles.count > 0 && CMTIME_IS_NUMERIC(*still),
                  @"Missing smartstyle-info or still-image-time");
-    return [styles sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+    [styles sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return (NSComparisonResult)CMTimeCompare([a[@"time"] CMTimeValue], [b[@"time"] CMTimeValue]);
     }];
+    for (NSUInteger i = 1; i < styles.count; i++) {
+        CMTime previous = [styles[i - 1][@"time"] CMTimeValue];
+        RequireVideo(CMTimeCompare(previous, [styles[i][@"time"] CMTimeValue]) < 0,
+                     @"Duplicate smartstyle-info PTS");
+    }
+    return styles;
 }
 
 static CVPixelBufferRef AllocateVideoPixels(size_t width, size_t height, OSType format) CF_RETURNS_RETAINED;
@@ -317,15 +323,14 @@ static NSDictionary *DecodeVideo(NSString *input, NSString *directory, BOOL unst
                     CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
                     CIImage *image = VideoImage(pixels, NULL);
                     NSUInteger index = frames.count;
-                    RequireVideo(index < styles.count &&
-                                     CMTimeCompare([styles[index][@"time"] CMTimeValue], pts) == 0,
-                                 @"Missing or duplicate exact smartstyle-info frame PTS");
-                    NSDictionary *plist = styles[index][@"plist"];
-                    if (!bypass)
-                        RequireVideo([plist[@"1"] isKindOfClass:NSData.class] && [plist[@"1"] length] > 0,
-                                     @"Missing smartstyle-info key 1 on a non-bypass clip");
                     SavePixels(image, context, linear, canvas, directory, @"sdr", index, YES);
                     if (reverse) {
+                        RequireVideo(index < styles.count &&
+                                         CMTimeCompare([styles[index][@"time"] CMTimeValue], pts) == 0,
+                                     @"Missing exact smartstyle-info frame PTS for video unstyling");
+                        NSDictionary *plist = styles[index][@"plist"];
+                        RequireVideo([plist[@"1"] isKindOfClass:NSData.class] && [plist[@"1"] length] > 0,
+                                     @"Missing smartstyle-info key 1 on a non-bypass clip");
                         ds = [deltaOutput copyNextSampleBuffer];
                         RequireVideo(ds &&
                                          CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(ds), pts) == 0,
@@ -335,7 +340,7 @@ static NSDictionary *DecodeVideo(NSString *input, NSString *directory, BOOL unst
                         SavePixels(VideoImage(neutral, image.colorSpace), context, linear, canvas, directory,
                                    @"unstyled", index, YES);
                     }
-                    [frames addObject:@{@"pts" : time, @"key4" : plist[@"4"], @"h" : plist[@"h"]}];
+                    [frames addObject:time];
                 } @finally {
                     if (ds)
                         CFRelease(ds);
@@ -344,8 +349,8 @@ static NSDictionary *DecodeVideo(NSString *input, NSString *directory, BOOL unst
             }
         RequireVideo(reader.status == AVAssetReaderStatusCompleted && frames.count > 0,
                      reader.error.localizedDescription ?: @"Incomplete coded video decode");
-        RequireVideo(frames.count == styles.count, @"Video and smartstyle-info frame counts differ");
         if (reverse) {
+            RequireVideo(frames.count == styles.count, @"Video and smartstyle-info frame counts differ");
             CMSampleBufferRef extra = [deltaOutput copyNextSampleBuffer];
             if (extra)
                 CFRelease(extra);
@@ -362,9 +367,20 @@ static NSDictionary *DecodeVideo(NSString *input, NSString *directory, BOOL unst
                                                             }];
             AVAssetReader *thumbReader;
             AVAssetReaderTrackOutput *thumbOutput = VideoReader(asset, thumbnail, YES, &thumbReader);
+            // On bypassed captures the camera may lower the rate of both
+            // auxiliary tracks. Only actual Log observations need exposure.
+            NSUInteger style = 0;
             while ((sample = [thumbOutput copyNextSampleBuffer]))
                 @autoreleasepool {
                     @try {
+                        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+                        while (style < styles.count &&
+                               CMTimeCompare([styles[style][@"time"] CMTimeValue], pts) < 0)
+                            ++style;
+                        RequireVideo(style < styles.count &&
+                                         CMTimeCompare([styles[style][@"time"] CMTimeValue], pts) == 0,
+                                     @"Missing exact smartstyle-info PTS for video LinearThumbnail");
+                        NSDictionary *plist = styles[style][@"plist"];
                         CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
                         RequireVideo(pixels != NULL, @"Video LinearThumbnail decoder returned no image");
                         size_t width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels);
@@ -379,7 +395,9 @@ static NSDictionary *DecodeVideo(NSString *input, NSString *directory, BOOL unst
                         SavePixels(image, rawContext, NULL, CGRectMake(0, 0, width, height), directory,
                                    @"thumbnail", observations.count, NO);
                         [observations addObject:@{
-                            @"pts" : VideoTime(CMSampleBufferGetPresentationTimeStamp(sample)),
+                            @"pts" : VideoTime(pts),
+                            @"key4" : plist[@"4"],
+                            @"h" : plist[@"h"],
                             @"width" : @(width),
                             @"height" : @(height)
                         }];

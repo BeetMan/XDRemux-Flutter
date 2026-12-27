@@ -45,15 +45,10 @@ impl Time {
 }
 
 #[derive(Deserialize)]
-struct Frame {
+struct Thumbnail {
     pts: Time,
     key4: f64,
     h: f64,
-}
-
-#[derive(Deserialize)]
-struct Thumbnail {
-    pts: Time,
     width: usize,
     height: usize,
 }
@@ -63,7 +58,7 @@ struct Collection {
     track_id: u32,
     width: usize,
     height: usize,
-    frames: Vec<Frame>,
+    frames: Vec<Time>,
     end: Time,
     still_time: Time,
     thumbnails: Vec<Thumbnail>,
@@ -251,13 +246,8 @@ fn check_collection(collection: &Collection, primary: &LiveHdrPrimary, de_ltm: b
         );
     }
     for (frame, tick) in collection.frames.iter().zip(&primary.presentation_ticks) {
-        if frame.pts.ticks(primary.media_timescale)? != *tick
-            || !frame.key4.is_finite()
-            || frame.key4 <= 0.
-            || !frame.h.is_finite()
-            || frame.h <= 0.
-        {
-            return Err("invalid exact primary PTS or smartstyle-info exposure".to_string());
+        if frame.ticks(primary.media_timescale)? != *tick {
+            return Err("decoder changed the primary presentation timestamp".to_string());
         }
     }
     Ok(())
@@ -374,7 +364,7 @@ pub(in crate::hdr_look) fn render_live(
     let times = collection
         .frames
         .iter()
-        .map(|f| f.pts.seconds())
+        .map(|f| f.seconds())
         .collect::<Result<Vec<_>>>()?;
     let nearest = times
         .iter()
@@ -436,7 +426,7 @@ pub(in crate::hdr_look) fn render_live(
     let mut still_alignment = None;
     let mut still_base = None;
     let mut thumb_index = 0;
-    for (index, frame) in collection.frames.iter().enumerate() {
+    for (index, &time) in times.iter().enumerate() {
         check_cancelled()?;
         let color = half_pixels(&frame_path(dir, color_role, index), size)?;
         let guide = reduce_luma(&color, size, analysis_size)?;
@@ -449,15 +439,10 @@ pub(in crate::hdr_look) fn render_live(
             let path = dir.join(format!("thumbnail-{thumb_index}.f32"));
             let codes = float_pixels(&path, thumb_size)?;
             fs::remove_file(path).map_err(io)?;
-            let scene = decode_live_thumbnail(&codes, still_key4.unwrap_or(frame.key4), frame.h)?;
+            let sample = &collection.thumbnails[thumb_index];
+            let scene = decode_live_thumbnail(&codes, still_key4.unwrap_or(sample.key4), sample.h)?;
             let base = reduce_luma(&color, size, thumb_size)?;
-            keys.push(LiveKeyframe::fit(
-                index,
-                times[index],
-                &base,
-                scene,
-                thumb_size,
-            )?);
+            keys.push(LiveKeyframe::fit(index, time, &base, scene, thumb_size)?);
             thumb_index += 1;
         }
         if index == nearest && (still_gap.is_some() || !de_ltm) {
