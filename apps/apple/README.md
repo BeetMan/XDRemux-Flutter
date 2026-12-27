@@ -83,6 +83,11 @@ produce HEIC files. Existing targets are never replaced. Live rendering requires
 Apple Silicon, macOS 27 or later, supported camera style tracks and the matching
 `xdremux-texture-adapter` next to the CLI or set via `XDREMUX_TEXTURE_ADAPTER`.
 
+Keep the original HDR Look export before editing in Photos on Mac. A new key photo
+may look darker. With Photographic Styles, saving a new key photo or color edits
+may also dim HDR playback. The CLI prints this reminder once to stderr when it
+plans or exports at least one Live Photo. JSON stays on stdout.
+
 `categorize` copies original HEIC, HEIF and JPEG files into `静态照片` or `实况照片` and
 a capture-mode folder when known. It accepts multiple images and folders. Folder scans
 are shallow by default. Use `-r` to descend into subdirectories. Scans skip Live Photo

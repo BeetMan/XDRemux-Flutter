@@ -4,6 +4,11 @@ import Foundation
 import XDRemuxKit
 
 struct HDRLook: AsyncParsableCommand {
+    private static let photosEditingNote = """
+        In Photos on Mac, a new key photo may look darker. With Photographic Styles, \
+        saving a new key photo or color edits may also dim HDR playback. Keep the original export.
+        """
+
     static let configuration = CommandConfiguration(
         commandName: "hdr-look",
         abstract: "Render HDR HEIC stills and matching Main 10 HLG Live Photo videos.",
@@ -14,6 +19,8 @@ struct HDRLook: AsyncParsableCommand {
             Live Photo video and legacy Apple gain map readback also require the adapter. \
             Same-name HEIC and MOV files are paired by content identifier. \
             Pass a renamed MOV explicitly. Existing files stay untouched.
+
+            \(photosEditingNote)
             """)
 
     @Argument(help: "HEIC / HEIF stills, paired MOV files or directories.")
@@ -123,6 +130,9 @@ struct HDRLook: AsyncParsableCommand {
                     FileHandle.standardError.write(Data("\(source.path): \(message)\n".utf8))
                 }
             }
+        }
+        if results.contains(where: { $0["output_video"] != nil }) {
+            FileHandle.standardError.write(Data("hdr-look: \(Self.photosEditingNote)\n".utf8))
         }
         if json || dryRun {
             emitJSON(["schema_version": 2, "command": "hdr-look", "output_dir": dir.path,

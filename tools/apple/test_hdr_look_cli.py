@@ -135,6 +135,31 @@ class HDRLook(unittest.TestCase):
         return tuple(shutil.copyfile(source / file, target / file) for file in (name + ".HEIC", movie))
 
     @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT")
+    def test_photos_editing_note_once_per_live_batch(self):
+        photo, movie = self.live_pair()
+        self.live_pair("IMG_3715")
+        args = ["--dry-run", "-o", "out"]
+        note = "In Photos on Mac"
+        batch = self.invoke(self.src, *args, adapter=False)
+        self.assertEqual(batch.returncode, 0, batch.stderr)
+        self.assertEqual(len(json.loads(batch.stdout)["items"]), 2)
+        self.assertNotIn(note, batch.stdout)
+        self.assertEqual(batch.stderr.count(note), 1)
+        self.assertIn("HDR playback", batch.stderr)
+
+        still = self.invoke(photo, "--still-only", *args, adapter=False)
+        self.assertEqual(still.returncode, 0, still.stderr)
+        self.assertNotIn(note, still.stderr)
+        movie.write_bytes(b"broken")
+        failed = self.invoke(photo, *args, adapter=False)
+        self.assertEqual(failed.returncode, 1)
+        self.assertNotIn(note, failed.stderr)
+        mixed = self.invoke(self.src, "--json", "--motion-format", "pvt", *args, adapter=False)
+        self.assertEqual(mixed.returncode, 1)
+        self.assertEqual(json.loads(mixed.stdout)["failures"], 1)
+        self.assertEqual(mixed.stderr.count(note), 1)
+
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT")
     def test_pair_discovery_renames_and_mixed_batch(self):
         sub = self.src / "Live"
         sub.mkdir()
