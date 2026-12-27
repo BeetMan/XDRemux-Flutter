@@ -19,12 +19,12 @@ import 'ui/theme/coloros_theme.dart';
 /// classify each by its OPPO UserComment capture-mode flags, preview the
 /// plan, then copy into per-mode Chinese folders.
 class OrganizePage extends StatefulWidget {
-  const OrganizePage({super.key});
+  const OrganizePage({
+    super.key,
+    this.pickDirectory = FilePicker.getDirectoryPath,
+  });
 
-  /// Widget tests choose the directory to scan without a platform picker.
-  /// Production leaves this null and uses [FilePicker.getDirectoryPath].
-  @visibleForTesting
-  static Future<String?> Function()? inputDirectoryPickerForTesting;
+  final Future<String?> Function({required String dialogTitle}) pickDirectory;
 
   @override
   State<OrganizePage> createState() => _OrganizePageState();
@@ -144,15 +144,9 @@ class _OrganizePageState extends State<OrganizePage> {
   static const _scanRefreshMs = 150;
 
   Future<void> _pickInputDir() async {
-    final pickForTesting = OrganizePage.inputDirectoryPickerForTesting;
-    final dir = pickForTesting != null
-        ? await pickForTesting()
-        : await FilePicker.getDirectoryPath(
-            dialogTitle: t(
-              '选择要整理的照片目录',
-              'Choose the photo directory to organize',
-            ),
-          );
+    final dir = await widget.pickDirectory(
+      dialogTitle: t('选择要整理的照片目录', 'Choose the photo directory to organize'),
+    );
     if (dir == null || !mounted) return;
     if (dir != _inputDir) _published.clear();
     _inputDir = dir;
@@ -161,7 +155,7 @@ class _OrganizePageState extends State<OrganizePage> {
   }
 
   Future<void> _pickOutputDir() async {
-    final dir = await FilePicker.getDirectoryPath(
+    final dir = await widget.pickDirectory(
       dialogTitle: t('选择分类输出目录', 'Choose the categorized output directory'),
     );
     if (!mounted || dir == null) return;

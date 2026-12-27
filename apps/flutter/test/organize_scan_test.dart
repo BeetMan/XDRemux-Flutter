@@ -104,12 +104,12 @@ void main() {
 
   group('OrganizePage scan', () {
     late Directory temp;
+    Future<String?> pickDirectory({required String dialogTitle}) async =>
+        temp.path;
     setUp(() {
       temp = Directory.systemTemp.createTempSync('organize_page_scan');
-      OrganizePage.inputDirectoryPickerForTesting = () async => temp.path;
     });
     tearDown(() {
-      OrganizePage.inputDirectoryPickerForTesting = null;
       temp.deleteSync(recursive: true);
     });
 
@@ -150,7 +150,9 @@ void main() {
       }
       expect(expected.keys, containsAll(['夜景', '人像', '普通拍照', '（未分类）']));
 
-      await tester.pumpWidget(const MaterialApp(home: OrganizePage()));
+      await tester.pumpWidget(
+        MaterialApp(home: OrganizePage(pickDirectory: pickDirectory)),
+      );
       await tester.tap(find.text('选择照片目录'));
       final summary = find.text('共 12 张照片，10 张可分类，0 组实况照片');
       await _runScan(tester, () => summary.evaluate().isNotEmpty);
@@ -176,7 +178,9 @@ void main() {
         MaterialApp(navigatorKey: navigator, home: const SizedBox()),
       );
       navigator.currentState!.push(
-        MaterialPageRoute<void>(builder: (_) => const OrganizePage()),
+        MaterialPageRoute<void>(
+          builder: (_) => OrganizePage(pickDirectory: pickDirectory),
+        ),
       );
       await tester.pumpAndSettle();
 
