@@ -766,6 +766,46 @@ void main() {
       );
     },
   );
+  testWidgets(
+    'wide transfer shows files and recipient together and retains the address when narrowed',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(home: TransferPage(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+      final files = find.text('要发送的文件');
+      final recipient = find.text('发给谁');
+      final host = find.byKey(const ValueKey('peer-host'));
+      expect(
+        tester.getRect(files).right,
+        lessThan(tester.getRect(recipient).left),
+      );
+      expect(
+        tester.getRect(files).top,
+        closeTo(tester.getRect(recipient).top, 2),
+      );
+      await tester.enterText(host, '127.0.0.1');
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(files).bottom,
+        lessThan(tester.getRect(recipient).top),
+      );
+      expect(tester.widget<TextField>(host).controller!.text, '127.0.0.1');
+      expect(
+        tester
+            .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
+            .onPressed,
+        isNull,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('conversion list adds converted outputs, then originals', (
     tester,
   ) async {

@@ -86,6 +86,7 @@ class ColorOsConfirmDialog extends StatelessWidget {
     required this.cancelLabel,
     required this.confirmLabel,
     this.confirmIcon,
+    this.confirmKey,
     this.destructive = false,
   });
 
@@ -94,6 +95,7 @@ class ColorOsConfirmDialog extends StatelessWidget {
   final String cancelLabel;
   final String confirmLabel;
   final IconData? confirmIcon;
+  final Key? confirmKey;
   final bool destructive;
 
   @override
@@ -118,6 +120,7 @@ class ColorOsConfirmDialog extends StatelessWidget {
       label: cancelLabel,
     );
     final confirm = ColorOsButton(
+      key: confirmKey,
       tone: destructive
           ? ColorOsButtonTone.destructive
           : ColorOsButtonTone.primary,

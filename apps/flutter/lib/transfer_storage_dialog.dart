@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'l10n/l10n.dart';
+import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_confirm_dialog.dart';
+import 'ui/primitives/smooth_rounded_border.dart';
 import 'services/transfer/transfer_controller.dart';
 import 'services/transfer/transfer_storage.dart';
 
@@ -83,25 +86,19 @@ class _TransferStorageDialogState extends State<TransferStorageDialog> {
         .fold<int>(0, (sum, item) => sum + item.bytes);
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(t('确认清理', 'Confirm cleanup')),
+      useSafeArea: false,
+      builder: (context) => ColorOsConfirmDialog(
+        title: t('确认清理', 'Confirm cleanup'),
         content: Text(
           t(
             '删除所选 ${ids.length} 项，文件内容共 ${transferStorageBytes(bytes)}。已导出的文件和队列接管的副本会保留。',
             'Delete ${ids.length} selected items (${transferStorageBytes(bytes)} of file contents). Exported files and queue-owned copies are retained.',
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(t('取消', 'Cancel')),
-          ),
-          FilledButton(
-            key: const ValueKey('confirm-storage-clean'),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(t('删除所选', 'Delete selected')),
-          ),
-        ],
+        cancelLabel: t('取消', 'Cancel'),
+        confirmLabel: t('删除所选', 'Delete selected'),
+        confirmKey: const ValueKey('confirm-storage-clean'),
+        destructive: true,
       ),
     );
     if (confirmed != true || !mounted) return;
@@ -153,6 +150,8 @@ class _TransferStorageDialogState extends State<TransferStorageDialog> {
     return PopScope(
       canPop: !_busy,
       child: AlertDialog(
+        shape: const SmoothRoundedBorder.dialog(),
+        insetPadding: const EdgeInsets.all(16),
         title: Text(t('传输存储管理', 'Transfer storage')),
         content: SizedBox(
           width: 560,
@@ -242,25 +241,25 @@ class _TransferStorageDialogState extends State<TransferStorageDialog> {
           ),
         ),
         actions: [
-          TextButton(
+          ColorOsButton(
+            tone: ColorOsButtonTone.secondary,
             onPressed: _busy ? null : () => Navigator.pop(context),
-            child: Text(t('关闭', 'Close')),
+            label: t('关闭', 'Close'),
           ),
-          TextButton(
+          ColorOsButton(
+            tone: ColorOsButtonTone.secondary,
             key: const ValueKey('refresh-storage'),
             onPressed: _busy ? null : _refresh,
-            child: Text(t('刷新', 'Refresh')),
+            label: t('刷新', 'Refresh'),
           ),
-          FilledButton(
+          ColorOsButton(
             key: const ValueKey('clean-storage'),
             onPressed: _busy || plan == null || _selected.isEmpty
                 ? null
                 : _clean,
-            child: Text(
-              _last?.failed.isNotEmpty == true && _selected.isNotEmpty
-                  ? t('重试所选', 'Retry selected')
-                  : t('清理所选', 'Clean selected'),
-            ),
+            label: _last?.failed.isNotEmpty == true && _selected.isNotEmpty
+                ? t('重试所选', 'Retry selected')
+                : t('清理所选', 'Clean selected'),
           ),
         ],
       ),

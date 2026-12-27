@@ -6,6 +6,7 @@ extension _ReceiveTab on _TransferPageState {
     final model = await TransferController.modelName();
     if (!mounted) return;
     final name = await showDialog<String>(
+      useSafeArea: false,
       context: context,
       builder: (_) => _DeviceNameDialog(current: current, model: model),
     );
@@ -88,11 +89,10 @@ extension _ReceiveTab on _TransferPageState {
                 AsyncSnapshot(hasData: true, :final data?) => InteractiveViewer(
                   child: Image.memory(data),
                 ),
-                AsyncSnapshot(connectionState: ConnectionState.done) =>
-                  Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Text(t('无法预览此文件', 'No preview available')),
-                  ),
+                AsyncSnapshot(connectionState: ConnectionState.done) => Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Text(t('无法预览此文件', 'No preview available')),
+                ),
                 _ => const Padding(
                   padding: EdgeInsets.all(32),
                   child: CircularProgressIndicator(),
@@ -164,25 +164,19 @@ extension _ReceiveTab on _TransferPageState {
     final count = transfer.inbox.length;
     final yes = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t('清空收件箱？', 'Clear the inbox?')),
+      useSafeArea: false,
+      builder: (ctx) => ColorOsConfirmDialog(
+        title: t('清空收件箱？', 'Clear the inbox?'),
         content: Text(
           t(
             '删除收件箱里的 $count 个文件。已存入相册或导出的副本不受影响。',
             'Deletes $count inbox files. Copies already saved or exported stay.',
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(t('取消', 'Cancel')),
-          ),
-          FilledButton(
-            key: const ValueKey('confirm-clear-inbox'),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(t('清空', 'Clear')),
-          ),
-        ],
+        cancelLabel: t('取消', 'Cancel'),
+        confirmLabel: t('清空', 'Clear'),
+        confirmKey: const ValueKey('confirm-clear-inbox'),
+        destructive: true,
       ),
     );
     if (yes != true) return;
@@ -300,17 +294,18 @@ extension _ReceiveTab on _TransferPageState {
               spacing: 12,
               runSpacing: 8,
               children: [
-                FilledButton(
+                ColorOsButton(
                   onPressed: disabled || !transfer.receiving
                       ? null
                       : () => _run(() => transfer.decide(id, true)),
-                  child: Text(t('接收全部', 'Accept all')),
+                  label: t('接收全部', 'Accept all'),
                 ),
-                OutlinedButton(
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
                   onPressed: disabled
                       ? null
                       : () => _run(() => transfer.decide(id, false)),
-                  child: Text(t('拒绝', 'Decline')),
+                  label: t('拒绝', 'Decline'),
                 ),
               ],
             ),
@@ -696,21 +691,23 @@ extension _ReceiveTab on _TransferPageState {
                   transfer.inbox.values.any(
                     (r) => TransferExport.galleryName(r['name'] as String),
                   ))
-                FilledButton.tonalIcon(
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
                   key: const ValueKey('save-all'),
-                  icon: const Icon(Icons.photo_library_outlined),
+                  icon: Icons.photo_library_outlined,
                   onPressed: disabled ? null : () => _run(_saveAll),
-                  label: Text(t('全部存入相册', 'Save all to Photos')),
+                  label: t('全部存入相册', 'Save all to Photos'),
                 ),
               if (transfer.moreInbox ||
                   transfer.inbox.values.any(
                     (r) => _queueCandidate(r['name'] as String),
                   ))
-                FilledButton.tonalIcon(
+                ColorOsButton(
+                  tone: ColorOsButtonTone.secondary,
                   key: const ValueKey('import-all'),
-                  icon: const Icon(Icons.playlist_add),
+                  icon: Icons.playlist_add,
                   onPressed: disabled ? null : () => _run(_importAll),
-                  label: Text(t('全部加入转换队列', 'Queue all photos')),
+                  label: t('全部加入转换队列', 'Queue all photos'),
                 ),
               TextButton.icon(
                 key: const ValueKey('clear-inbox'),
@@ -842,7 +839,11 @@ extension _ReceiveTab on _TransferPageState {
                 onPressed: disabled
                     ? null
                     : () => _run(() async {
-                        var saved = await TransferExport.save(transfer, id, name);
+                        var saved = await TransferExport.save(
+                          transfer,
+                          id,
+                          name,
+                        );
                         if (saved && movie != null) {
                           saved = await TransferExport.save(
                             transfer,
