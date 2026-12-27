@@ -159,9 +159,14 @@ impl<'a> Movie<'a> {
             _ => return Err(invalid("expected one contiguous normal-speed edit")),
         };
         let mut times = sample_pts_units(self.data, &self.track)?;
+        let sample_count = times.len();
+        // A camera edit can hide samples at either end of the clip. Keep the
+        // displayed interval in media ticks, exactly as AVAssetReader does.
+        let end = u128::from(duration) * u128::from(self.media_scale);
+        times.retain(|&pts| {
+            pts >= start && (pts - start) as u128 * u128::from(self.movie_scale) < end
+        });
         times.sort_unstable();
-        // Encoded B frames use decode order. The Apple reader and the curve
-        // solver both use presentation order after the edit-list offset.
         if times.first() != Some(&start) || times.windows(2).any(|p| p[0] == p[1]) {
             return Err(invalid(
                 "primary presentation must start at zero with distinct timestamps",
@@ -172,7 +177,7 @@ impl<'a> Movie<'a> {
         }
         let sizes = parse_sample_sizes(self.data, required(&self.info, b"stbl")?)?;
         let total: u64 = sizes.iter().map(|&s| u64::from(s)).sum();
-        if sizes.len() != times.len() || total == 0 || total > self.data.len() as u64 {
+        if sizes.len() != sample_count || total == 0 || total > self.data.len() as u64 {
             return Err(invalid("invalid primary sample count or sizes"));
         }
         let ticks = u128::from(self.media_duration);
@@ -206,21 +211,17 @@ pub(super) fn live_hdr_primary(data: &[u8]) -> Result<LiveHdrPrimary> {
     Movie::read(data)?.primary()
 }
 
-fn rebuild(
+fn rebuild<'a>(
     data: &[u8],
     parent: &MovBox,
     children: &[MovBox],
-    substitute: impl Fn(&MovBox) -> Result<Option<Vec<u8>>>,
-) -> Result<Vec<u8>> {
+    substitute: impl Fn(&MovBox) -> Option<&'a [u8]>,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     for child in children {
-        if let Some(value) = substitute(child)? {
-            payload.extend(value);
-        } else {
-            payload.extend_from_slice(&data[child.box_range()]);
-        }
+        payload.extend_from_slice(substitute(child).unwrap_or(&data[child.box_range()]));
     }
-    Ok(make_box(&parent.kind, &payload))
+    make_box(&parent.kind, &payload)
 }
 
 fn hdr_description(source: &Movie<'_>, donor: &Movie<'_>) -> Result<Vec<u8>> {
@@ -296,14 +297,11 @@ pub(super) fn replace_live_hdr_primary(
     let src = Movie::read(source)?;
     let dst = Movie::read(donor)?;
     let mut expected = src.primary()?;
-    let encoded = dst.primary()?;
-    // Track IDs belong to each container. Only the camera ID survives.
+    let mut encoded = dst.primary()?;
+    // Preserve the camera's track ID and use the encoder's new bitrate.
     expected.bits_per_second = encoded.bits_per_second;
-    if (LiveHdrPrimary {
-        track_id: expected.track_id,
-        ..encoded
-    }) != expected
-    {
+    encoded.track_id = expected.track_id;
+    if encoded != expected {
         return Err(invalid(
             "encoder changed coded dimensions or the exact primary PTS timeline",
         ));
@@ -344,30 +342,28 @@ fn transplant_primary(src: &Movie<'_>, dst: &Movie<'_>) -> Result<Vec<u8>> {
     }
     let stsd = hdr_description(src, dst)?;
     let tables = rebuild(donor, required(&dst.info, b"stbl")?, &dst.tables, |child| {
-        Ok(if child.kind == *b"stsd" {
-            Some(stsd.clone())
+        if child.kind == *b"stsd" {
+            Some(&stsd)
         } else if child.offset == offset.offset {
-            Some(co64.clone())
+            Some(&co64)
         } else {
             None
-        })
-    })?;
+        }
+    });
     let info = rebuild(source, required(&src.media, b"minf")?, &src.info, |child| {
-        Ok((child.kind == *b"stbl").then(|| tables.clone()))
-    })?;
+        (child.kind == *b"stbl").then_some(tables.as_slice())
+    });
     let media_header = &dst.data[required(&dst.media, b"mdhd")?.box_range()];
     let media = rebuild(
         source,
         required(&src.track_children, b"mdia")?,
         &src.media,
-        |child| {
-            Ok(match &child.kind {
-                b"mdhd" => Some(media_header.to_vec()),
-                b"minf" => Some(info.clone()),
-                _ => None,
-            })
+        |child| match &child.kind {
+            b"mdhd" => Some(media_header),
+            b"minf" => Some(&info),
+            _ => None,
         },
-    )?;
+    );
     let edits = optional(&dst.track_children, b"edts")?.map(|child| &dst.data[child.box_range()]);
     let mut track_data = Vec::new();
     for child in &src.track_children {
@@ -382,8 +378,8 @@ fn transplant_primary(src: &Movie<'_>, dst: &Movie<'_>) -> Result<Vec<u8>> {
     }
     let track = make_box(b"trak", &track_data);
     let moov = rebuild(source, &src.moov, &src.header, |child| {
-        Ok((child.offset == src.track.offset).then(|| track.clone()))
-    })?;
+        (child.offset == src.track.offset).then_some(track.as_slice())
+    });
     output.extend(make_box(b"mdat", data));
     output.extend(moov);
     Ok(output)
@@ -408,6 +404,10 @@ mod tests {
     }
 
     fn fixture(encoder: bool, second_duration: u32) -> Vec<u8> {
+        movie_with_edit(encoder, second_duration, &[])
+    }
+
+    fn movie_with_edit(encoder: bool, second_duration: u32, edit: &[u8]) -> Vec<u8> {
         let ftyp = boxed(b"ftyp", &[b"qt  \0\0\0\0qt  "]);
         let data_start = (ftyp.len() + 8) as u32;
         let mdat = boxed(b"mdat", &[if encoder { b"abcdeFG" } else { b"sdrold!" }]);
@@ -461,7 +461,7 @@ mod tests {
         }
         let minf = boxed(b"minf", &[&boxed(b"stbl", &tables)]);
         let media = boxed(b"mdia", &[&mdhd, &handler, &minf]);
-        let track = boxed(b"trak", &[&tkhd, &tapt, &media]);
+        let track = boxed(b"trak", &[&tkhd, &tapt, edit, &media]);
         let mvhd = boxed(b"mvhd", &[&[0; 12], &header_times]);
         let metadata = boxed(b"meta", &[b"captured Live Photo keys"]);
         let other = if encoder {
@@ -481,6 +481,14 @@ mod tests {
         };
         let moov = boxed(b"moov", &[&mvhd, &track, &other, &metadata]);
         [ftyp, mdat, moov].concat()
+    }
+
+    #[test]
+    fn a_camera_edit_excludes_hidden_leading_and_trailing_samples() {
+        let edit = boxed(b"edts", &[&table(b"elst", &[0, 1, 20, 20, 65536])]);
+        let primary = live_hdr_primary(&movie_with_edit(false, 20, &edit)).unwrap();
+        assert_eq!(primary.presentation_ticks, [0]);
+        assert_eq!(primary.movie_duration, 20);
     }
 
     #[test]
