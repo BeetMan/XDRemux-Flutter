@@ -7,7 +7,7 @@ import '../theme/coloros_theme.dart';
 
 /// Labels are read-only. Actions and choices keep a 48 dp hit target.
 class ColorOsChip extends StatelessWidget {
-  const ColorOsChip(this.label, {super.key, this.color, this.overlay = false})
+  const ColorOsChip(this.label, {super.key, this.color})
     : selected = null,
       icon = null,
       semanticsLabel = null,
@@ -20,8 +20,7 @@ class ColorOsChip extends StatelessWidget {
     required this.onPressed,
     this.semanticsLabel,
   }) : color = null,
-       selected = null,
-       overlay = false;
+       selected = null;
 
   const ColorOsChip.choice(
     this.label, {
@@ -30,14 +29,12 @@ class ColorOsChip extends StatelessWidget {
     required this.onPressed,
   }) : color = null,
        icon = null,
-       semanticsLabel = null,
-       overlay = false;
+       semanticsLabel = null;
 
   final String label;
   final String? semanticsLabel;
   final IconData? icon;
   final Color? color;
-  final bool overlay;
   final bool? selected;
   final VoidCallback? onPressed;
 
@@ -53,19 +50,16 @@ class ColorOsChip extends StatelessWidget {
     if (selected == null && icon == null) {
       return DecoratedBox(
         decoration: ShapeDecoration(
-          color: overlay ? const Color(0xBA000000) : ink.withAlpha(23),
+          color: ink.withAlpha(23),
           shape: const StadiumBorder(),
         ),
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: overlay ? 7 : 9,
-            vertical: 3,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
           child: Text(
             label,
             style: theme.textTheme.labelSmall?.copyWith(
               color: ink,
-              fontSize: overlay ? 10 : 11,
+              fontSize: 11,
               fontWeight: FontWeight.w600,
             ),
           ),

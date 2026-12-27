@@ -16,6 +16,7 @@ import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/ui/primitives/coloros_sidebar_item.dart';
 import 'package:xdremux/widgets/photo_details_route.dart';
 import 'package:xdremux/widgets/photo_preview.dart';
+import 'package:xdremux/widgets/queue_photo_labels.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 import 'package:xdremux/widgets/queue_progress_bar.dart';
 
@@ -1366,6 +1367,45 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'desktop grid keeps badges outside the thumbnail and actions reachable',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-grid-card-');
+      addTearDown(() => temp.delete(recursive: true));
+      final item = (await seedQueue(
+        tester,
+        temp,
+        count: 1,
+        size: const Size(1200, 820),
+      )).single;
+      await tester.pumpAndSettle();
+      for (final size in [
+        const Size(1200, 820),
+        const Size(800, 750),
+        const Size(600, 840),
+      ]) {
+        tester.view.physicalSize = size;
+        tester.platformDispatcher.textScaleFactorTestValue = size.width == 600
+            ? 2
+            : 1;
+        await tester.pumpAndSettle();
+        final photo = tester.getRect(cardImage(item));
+        final badges = tester.getRect(find.byType(QueueSourceLabels));
+        expect(badges.top, greaterThan(photo.bottom));
+        expect(
+          tester.getSize(find.byTooltip('移出队列')).shortestSide,
+          greaterThanOrEqualTo(36),
+        );
+        expect(find.byTooltip('照片详情').hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(const Key('library-add')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
 
   testWidgets(
     'wide photo list follows detail edits, viewer paging and resizes',

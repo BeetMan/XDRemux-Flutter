@@ -103,33 +103,36 @@ class _PhotoSidebarState extends State<PhotoSidebar> {
                 final output = previewOutputPath(item);
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: ColorOsSidebarItem(
-                    key: ValueKey('sidebar-photo-${item.id}'),
-                    selected: selected,
-                    onPressed: () => widget.onSelect(item),
-                    leading: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: SizedBox.square(
-                        dimension: 54,
-                        child: QueuePhotoThumbnail(
-                          inputPath: item.inputPath,
-                          outputPath: output,
-                          isConverted: output != null,
-                          showToggle: false,
+                  child: Tooltip(
+                    message: item.fileName,
+                    child: ColorOsSidebarItem(
+                      key: ValueKey('sidebar-photo-${item.id}'),
+                      selected: selected,
+                      onPressed: () => widget.onSelect(item),
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: SizedBox.square(
+                          dimension: 54,
+                          child: QueuePhotoThumbnail(
+                            inputPath: item.inputPath,
+                            outputPath: output,
+                            isConverted: output != null,
+                            showToggle: false,
+                          ),
                         ),
                       ),
-                    ),
-                    title: item.fileName,
-                    subtitle: Text(
-                      [
-                        item.status.displayName,
-                        if (item.hasCustomPhotoSettings) t('自定义', 'Custom'),
-                        QueueSourceLabels.summary(item),
-                      ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: photoStatusColor(theme, item.status),
+                      title: item.fileName,
+                      subtitle: Text(
+                        [
+                          item.status.displayName,
+                          if (item.hasCustomPhotoSettings) t('自定义', 'Custom'),
+                          QueueSourceLabels.summary(item),
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: photoStatusColor(theme, item.status),
+                        ),
                       ),
                     ),
                   ),

@@ -81,7 +81,7 @@ class EmptyPhotoLibrary extends StatelessWidget {
               Text(
                 desktop
                     ? t(
-                        '拖入 HEIC、JPEG 或实况照片，选择输出格式后即可转换。',
+                        '拖入 HEIC、JPEG 或实况照片，选择格式后转换。',
                         'Drop HEICs, JPEGs, or Live Photos here and choose an output format.',
                       )
                     : t(

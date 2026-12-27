@@ -18,14 +18,9 @@ Color photoStatusColor(ThemeData theme, QueueItemStatus status) {
 
 /// The badges describe the input even after the user changes the output.
 class QueueSourceLabels extends StatelessWidget {
-  const QueueSourceLabels({
-    super.key,
-    required this.item,
-    this.overlay = false,
-  });
+  const QueueSourceLabels({super.key, required this.item});
 
   final QueueItem item;
-  final bool overlay;
 
   static String _format(QueueItem item) {
     if (item.huaweiHdr) return 'Huawei HDR';
@@ -68,10 +63,8 @@ class QueueSourceLabels extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final lightInk = overlay || Theme.of(context).brightness == Brightness.dark;
-    final neutral = overlay
-        ? Colors.white
-        : Theme.of(context).colorScheme.onSurfaceVariant;
+    final lightInk = Theme.of(context).brightness == Brightness.dark;
+    final neutral = Theme.of(context).colorScheme.onSurfaceVariant;
     final hdr = lightInk
         ? Colors.deepPurple.shade100
         : Colors.deepPurple.shade700;
@@ -80,8 +73,7 @@ class QueueSourceLabels extends StatelessWidget {
     final hasHdr =
         item.huaweiHdr || ![null, 'sdr', 'unknown'].contains(item.hdrKind);
 
-    Widget chip(String text, Color color) =>
-        ColorOsChip(text, color: color, overlay: overlay);
+    Widget chip(String text, Color color) => ColorOsChip(text, color: color);
 
     return Wrap(
       spacing: 5,

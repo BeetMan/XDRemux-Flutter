@@ -6074,34 +6074,100 @@ class HomePageState extends State<HomePage>
         hasPhotos ||
         (!shortcuts && (_canRoundTrip || PlatformX.isDesktop)) ||
         Platform.isWindows;
+    final roomy =
+        MediaQuery.sizeOf(context).width >= 960 &&
+        MediaQuery.textScalerOf(context).scale(16) <= 21;
+    final showVersion = roomy && !_mobilePhotoLibrary && _version.isNotEmpty;
+    final addLabel = t('添加文件', 'Add files');
     return AppBar(
       centerTitle: false,
-      titleSpacing: compact ? 20 : 16,
-      title: Text(
-        compact || _mobilePhotoLibrary ? 'XDRemux' : 'XDRemux$_versionSuffix',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.titleLarge?.copyWith(
-          fontSize: compact ? 28 : 22,
-          fontWeight: FontWeight.w700,
-        ),
+      titleSpacing: 20,
+      toolbarHeight: compact ? kToolbarHeight : 68,
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              'XDRemux',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontSize: compact ? 28 : 24,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          if (showVersion) ...[
+            const SizedBox(width: 10),
+            ColorOsChip(_version),
+          ],
+        ],
       ),
       backgroundColor: theme.scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
       actions: sideTools
           ? null
           : [
-              if (hasPhotos && !_showAddFab)
-                IconButton(
-                  key: const Key('library-add'),
-                  icon: const Icon(Icons.add_photo_alternate),
-                  tooltip: t('添加文件', 'Add files'),
-                  onPressed: _canEditQueue ? _addFiles : null,
-                ),
               if (TransferBindings.available) _transferButton(),
+              if (shortcuts && _canRoundTrip)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.auto_awesome_motion_outlined),
+                    tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
+                    onPressed: _openAppleOppoWorkflow,
+                  ),
+                ),
+              if (shortcuts && PlatformX.isDesktop)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.folder_copy_outlined),
+                    tooltip: t('按拍摄模式整理', 'Organize by capture mode'),
+                    onPressed: _openOrganizePage,
+                  ),
+                ),
+              if (shortcuts && hasPhotos && PlatformX.isDesktop)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.folder_open),
+                    tooltip: t('打开输出目录', 'Open output directory'),
+                    onPressed:
+                        !_isProcessing &&
+                            _queue.any((item) => item.isSuccessful)
+                        ? _revealOutputs
+                        : null,
+                  ),
+                ),
+              if (!hasPhotos)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.tune),
+                    tooltip: t('设置', 'Settings'),
+                    onPressed: () => _openSettings(context),
+                  ),
+                ),
+              if (hasMore) ColorOsIconCircle(child: _buildQueueOverflowMenu()),
+              if (hasPhotos && !compact && roomy)
+                const VerticalDivider(width: 28, indent: 21, endIndent: 21),
+              if (hasPhotos && !_showAddFab)
+                if (roomy)
+                  ColorOsButton(
+                    key: const Key('library-add'),
+                    icon: Icons.add_photo_alternate_outlined,
+                    label: addLabel,
+                    tone: ColorOsButtonTone.secondary,
+                    onPressed: _canEditQueue ? _addFiles : null,
+                  )
+                else
+                  ColorOsIconCircle(
+                    child: IconButton(
+                      key: const Key('library-add'),
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                      tooltip: addLabel,
+                      onPressed: _canEditQueue ? _addFiles : null,
+                    ),
+                  ),
               if (!compact && (_canStart || _isProcessing))
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  padding: const EdgeInsets.only(left: 8),
                   child: ColorOsButton(
                     key: const Key('batch-primary'),
                     icon: _isProcessing ? Icons.stop : Icons.play_arrow,
@@ -6113,37 +6179,7 @@ class HomePageState extends State<HomePage>
                         : _startConversion,
                   ),
                 ),
-              if (shortcuts && hasPhotos && PlatformX.isDesktop)
-                IconButton(
-                  icon: const Icon(Icons.folder_open),
-                  tooltip: t('打开输出目录', 'Open output directory'),
-                  onPressed:
-                      !_isProcessing && _queue.any((item) => item.isSuccessful)
-                      ? _revealOutputs
-                      : null,
-                ),
-              if (!hasPhotos)
-                ColorOsIconCircle(
-                  child: IconButton(
-                    icon: const Icon(Icons.tune),
-                    tooltip: t('设置', 'Settings'),
-                    onPressed: () => _openSettings(context),
-                  ),
-                ),
-              if (shortcuts && _canRoundTrip)
-                IconButton(
-                  icon: const Icon(Icons.auto_awesome_motion_outlined),
-                  tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
-                  onPressed: _openAppleOppoWorkflow,
-                ),
-              if (shortcuts && PlatformX.isDesktop)
-                IconButton(
-                  icon: const Icon(Icons.folder_copy_outlined),
-                  tooltip: t('按拍摄模式整理', 'Organize by capture mode'),
-                  onPressed: _openOrganizePage,
-                ),
-              if (hasMore) ColorOsIconCircle(child: _buildQueueOverflowMenu()),
-              const SizedBox(width: 6),
+              SizedBox(width: compact ? 6 : 16),
             ],
     );
   }
@@ -6580,8 +6616,6 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  String get _versionSuffix => _version.isNotEmpty ? ' $_version' : '';
-
   // Keyboard handler for screenshot capture (Ctrl+Shift+S).
   final FocusNode _captureFocusNode = FocusNode();
   void _onKey(KeyEvent event) {
@@ -6860,8 +6894,19 @@ class HomePageState extends State<HomePage>
             : constraints.maxWidth >= 800
             ? 3
             : 2;
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        if (scale > 1.5) {
+          _gridColumns = (constraints.maxWidth / (200 * scale)).floor().clamp(
+            1,
+            _gridColumns,
+          );
+        }
         final width = (constraints.maxWidth - 16) / _gridColumns - 16;
-        final height = width / .9;
+        // The photo takes the flexible space above the metadata and actions.
+        final height =
+            (width * .82).clamp(0.0, 360.0) +
+            148 +
+            (scale - 1).clamp(0.0, 3.0) * 100;
         _gridStride = height + 16;
         return GridView.builder(
           controller: _gridScroll,
@@ -6888,7 +6933,6 @@ class HomePageState extends State<HomePage>
                 plan: photoExecutionPlanForItem(item.id),
                 isSelected: item.id == _selectedItemId,
                 onTap: () => _handleItemTap(item),
-                onRevealInput: () => _revealInExplorer(item.inputPath),
                 onRevealOutput: () {
                   if (Platform.isAndroid ||
                       Platform.isIOS ||
@@ -7713,7 +7757,9 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                                   : _t('保留回传画面。', 'Keeps the returned image.'),
                             ),
                             value: _writebackOptions.restore,
-                            onChanged: _writebackRunning || !_writebackOptions.canRestore
+                            onChanged:
+                                _writebackRunning ||
+                                    !_writebackOptions.canRestore
                                 ? null
                                 : (value) => setState(() {
                                     _writebackRestoreWatermark = value;
@@ -8863,7 +8909,6 @@ class _PhotoCard extends StatelessWidget {
   final Key? cardKey;
   final Key? imageKey;
   final VoidCallback onTap;
-  final VoidCallback onRevealInput;
   final VoidCallback onRevealOutput;
   final VoidCallback? onSendOriginal;
   final VoidCallback onRetry;
@@ -8880,7 +8925,6 @@ class _PhotoCard extends StatelessWidget {
     this.cardKey,
     this.imageKey,
     required this.onTap,
-    required this.onRevealInput,
     required this.onRevealOutput,
     this.onSendOriginal,
     required this.onRetry,
@@ -8897,7 +8941,7 @@ class _PhotoCard extends StatelessWidget {
     final isRunning = status == QueueItemStatus.running;
     final isDone = status == QueueItemStatus.converted;
     final isFailed = status == QueueItemStatus.failed;
-    final isSkipped = status == QueueItemStatus.skippedExisting;
+    final accent = ColorOsTokens.of(theme).accent;
     final outputDescription = plan == null
         ? null
         : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
@@ -8919,7 +8963,6 @@ class _PhotoCard extends StatelessWidget {
       child: Card(
         key: cardKey,
         clipBehavior: Clip.antiAlias,
-        color: isSelected ? theme.colorScheme.secondaryContainer : null,
         shape: SmoothRoundedBorder.card(
           side: isSelected
               ? BorderSide(color: ColorOsTokens.of(theme).accent, width: 2)
@@ -8941,111 +8984,92 @@ class _PhotoCard extends StatelessWidget {
                       isConverted: isDone,
                     ),
                   ),
-                  Positioned(
-                    top: 6,
-                    left: 6,
-                    right: 6,
-                    child: QueueSourceLabels(item: item, overlay: true),
-                  ),
                   if (isRunning)
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Center(
-                            child: _OverlayBadge(
-                              icon: Icons.bolt,
-                              label: item.progress != null
-                                  ? '${item.progress!.current}/${item.progress!.total}'
-                                  : t('转换中', 'Converting'),
-                              color: Colors.blue,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          QueueProgressBar(
-                            itemId: item.id,
-                            startedAt: item.startedAt,
-                            progress: item.progress,
-                            backgroundColor: Colors.white.withAlpha(80),
-                            color: Colors.blue,
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (isDone)
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: _OverlayBadge(
-                        icon: Icons.check_circle,
-                        label: t('完成', 'Done'),
-                        color: Colors.green,
-                      ),
-                    ),
-                  if (isFailed)
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: _OverlayBadge(
-                        icon: Icons.cancel,
-                        label: t('失败', 'Failed'),
-                        color: Colors.red,
-                      ),
-                    ),
-                  if (isSkipped)
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: _OverlayBadge(
-                        icon: Icons.skip_next,
-                        label: t('已跳过', 'Skipped'),
-                        color: Colors.grey,
+                      child: QueueProgressBar(
+                        itemId: item.id,
+                        startedAt: item.startedAt,
+                        progress: item.progress,
+                        backgroundColor: theme.colorScheme.surface,
+                        color: accent,
                       ),
                     ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 4, 2),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.fileName,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                        ),
+                      ),
+                      PhotoSettingsFade(
+                        child: item.hasCustomPhotoSettings
+                            ? ColorOsChip(
+                                t('自定义', 'Custom'),
+                                color: theme.colorScheme.primary,
+                              )
+                            : null,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  QueueSourceLabels(item: item),
+                  const SizedBox(height: 4),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 34),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: showOutputRow
+                          ? QueueOutputRow(
+                              item: item,
+                              target: outputTarget,
+                              plan: plan,
+                              onMotionModeChanged: onMotionModeChanged,
+                              onAppleLiveModeChanged: onAppleLiveModeChanged,
+                            )
+                          : PhotoOutputSummary(
+                              description: outputDescription,
+                              compact: true,
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 6, 6),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      item.fileName,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w500,
-                        fontSize: 11,
-                      ),
-                      overflow: TextOverflow.ellipsis,
+                      isRunning && item.progress != null
+                          ? '${item.progress!.current}/${item.progress!.total}'
+                          : item.status.displayName,
                       maxLines: 1,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 2),
-                    child: Text(
-                      item.status.displayName,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: theme.colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  if (item.status == QueueItemStatus.running &&
-                      item.progress != null)
-                    Text(
-                      '${item.progress!.current}/${item.progress!.total}',
-                      style: TextStyle(
-                        fontSize: 10,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: photoStatusColor(theme, status),
                         fontFeatures: ColorOsText.counterFeatures,
-                        color: theme.colorScheme.primary,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
                   if (canUseOutputResult(item))
                     _cardAction(
                       theme,
@@ -9087,44 +9111,6 @@ class _PhotoCard extends StatelessWidget {
                 ],
               ),
             ),
-            if (outputDescription != null)
-              Padding(
-                padding: EdgeInsets.fromLTRB(8, 0, 8, showOutputRow ? 2 : 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: PhotoOutputSummary(
-                        description: outputDescription,
-                        compact: true,
-                        showStatusIcon: !showOutputRow,
-                      ),
-                    ),
-                    PhotoSettingsFade(
-                      child: item.hasCustomPhotoSettings
-                          ? Text(
-                              t('自定义', 'Custom'),
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: theme.colorScheme.primary,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            )
-                          : null,
-                    ),
-                  ],
-                ),
-              ),
-            if (showOutputRow)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
-                child: QueueOutputRow(
-                  item: item,
-                  target: outputTarget,
-                  plan: plan,
-                  onMotionModeChanged: onMotionModeChanged,
-                  onAppleLiveModeChanged: onAppleLiveModeChanged,
-                ),
-              ),
           ],
         ),
       ),
@@ -9135,54 +9121,18 @@ class _PhotoCard extends StatelessWidget {
     ThemeData theme,
     IconData icon,
     VoidCallback onTap, {
-    String? tooltip,
+    required String tooltip,
   }) {
-    final button = InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Icon(icon, size: 14, color: theme.colorScheme.onSurfaceVariant),
+    return IconButton(
+      onPressed: onTap,
+      tooltip: tooltip,
+      style: IconButton.styleFrom(
+        foregroundColor: theme.colorScheme.onSurfaceVariant,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: const Size.square(36),
+        padding: EdgeInsets.zero,
       ),
-    );
-    return tooltip != null ? Tooltip(message: tooltip, child: button) : button;
-  }
-}
-
-class _OverlayBadge extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  const _OverlayBadge({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-      decoration: BoxDecoration(
-        color: Colors.black.withAlpha(160),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 10,
-              color: color,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
+      icon: Icon(icon, size: 19),
     );
   }
 }
