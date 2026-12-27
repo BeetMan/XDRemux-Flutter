@@ -234,7 +234,7 @@ pub(crate) fn transform_chain_orientation(
     ))
 }
 
-fn colr_facts(meta: &ParsedMeta, item_id: u32) -> (Option<Nclx>, Option<Vec<u8>>) {
+pub(crate) fn colr_facts(meta: &ParsedMeta, item_id: u32) -> (Option<Nclx>, Option<Vec<u8>>) {
     let mut nclx = None;
     let mut icc = None;
     for (_, property) in properties_in_ipma_order(meta, item_id) {

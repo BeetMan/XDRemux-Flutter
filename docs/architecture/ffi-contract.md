@@ -1,6 +1,6 @@
 # Dart ↔ Rust FFI 契约
 
-> 对应代码：`apps/flutter/lib/ffi/xdremux_ffi.dart`（Dart 绑定）、`xdremux/rust/src/lib.rs`（导出，46 个 `extern "C"` 函数）、
+> 对应代码：`apps/flutter/lib/ffi/xdremux_ffi.dart`（Dart 绑定）、`xdremux/rust/src/lib.rs`（C ABI 导出）、
 > `xdremux/rust/include/xdremux_core.h`（cbindgen 生成的 C 头文件，原生 Apple 应用经 `XDRemuxCoreC` 模块导入；
 > 改导出后用 `tools/apple/check_header.sh` 校验）。
 
@@ -101,6 +101,7 @@ captureModeFolder、outputModeFolder；Dart 按拍摄模式分目录、Swift 按
 | `xdremux_apply_styles3` / `xdremux_attach_style_layers` | 完整 Styles 3 请求在支持的 Mac 上使用原生纹理推理，其他平台使用 Standard。原生推理失败时保留已有输出 |
 | `xdremux_progress_cancel` | 取消运行中的转换（见 §2.5） |
 | `xdremux_extract_thumbnail` / `xdremux_render_thumbnail` | 取 EXIF / 内嵌 JPEG 缩略图 / 渲染预览 |
+| `xdremux_preview_gain_map` | 传入 HEIF 路径和系统解码后主图的显示宽高，仅解码并转正增益图。`PreviewGainMap` 含原尺寸 RGBA8 增益像素、三通道线性倍率、解码指数、偏移和显示范围。`alternate_primaries` 为 0 时沿用主图色域，否则取自 `tmap` 的 H.273 基色编号，交给 [Android Gainmap](https://developer.android.com/reference/android/graphics/Gainmap#setAlternativeImagePrimaries(android.graphics.ColorSpace))。复制后调用 `xdremux_free_thumbnail(result.rgba)` 释放。无法匹配主图时 `rgba.success` 为 false。 |
 | `xdremux_convert_pipeline` / `xdremux_plan_output` | 一次调用的转换管线与只读输出规划（见 §2.6），三端共用的策略 |
 | `xdremux_free_string` / `xdremux_free_result` / `xdremux_free_classification_result` / `xdremux_free_prepared` / `xdremux_free_thumbnail` | 释放对应返回值（规则见 §2） |
 
