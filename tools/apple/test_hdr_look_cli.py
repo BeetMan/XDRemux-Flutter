@@ -1,11 +1,14 @@
-"""Static HDR Look CLI. Uses copies of camera originals in an isolated directory."""
+"""Still and Live Photo HDR Look CLI. Uses copies of camera originals in an isolated directory."""
 
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -46,7 +49,7 @@ class HDRLook(unittest.TestCase):
         args = [src, "-o", "out"]
         self.assertEqual(self.invoke(*args, "--no-de-ltm", "--no-hdr-upconvert").returncode, 2)
         self.assertIn("HEIC", self.report(*args, code=1)["results"][0]["error"])
-        self.assertNotEqual(self.invoke(*args, "--motion-format", "pvt").returncode, 0)
+        self.assertNotEqual(self.invoke(*args, "--motion-format", "jpeg").returncode, 0)
         mov = self.src / "a.MOV"
         mov.write_bytes(b"MOV")
         self.assertNotEqual(self.invoke(mov, "-o", "out").returncode, 0)
@@ -123,6 +126,212 @@ class HDRLook(unittest.TestCase):
         self.assertEqual(src.read_bytes(), original)
         preserved = self.report(rendered, "--no-de-ltm", "-o", "copy", adapter=False)
         self.assertEqual(Path(preserved["results"][0]["output"]).read_bytes(), rendered.read_bytes())
+
+    def live_pair(self, name="IMG_3675", directory=None):
+        folder = "iphone-live-3715" if name == "IMG_3715" else f"iphone-outdoor-live/{name}"
+        source = Path(MEDIA) / "sources" / folder
+        target = directory or self.src
+        movie = name + (".mov" if name == "IMG_3715" else ".MOV")
+        return tuple(shutil.copyfile(source / file, target / file) for file in (name + ".HEIC", movie))
+
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT")
+    def test_pair_discovery_renames_and_mixed_batch(self):
+        sub = self.src / "Live"
+        sub.mkdir()
+        photo, movie = self.live_pair(directory=sub)
+        still = shutil.copyfile(photo, self.src / "still.heif")
+        args = ["--dry-run", "-o", "out"]
+        for roots in ([photo], [movie], [movie, photo], [sub, photo, movie]):
+            plan = self.report(*roots, *args, adapter=False)
+            self.assertEqual(len(plan["items"]), 1)
+            item = plan["items"][0]
+            self.assertEqual((item["motion_format"], item["video"]["frames"]), ("pair", 19))
+            self.assertEqual(Path(item["output_video"]).name, "IMG_3675.hdr-look.mov")
+        batch = self.report(self.src, "-r", "--motion-format", "pvt", *args, adapter=False)
+        pair, single = batch["items"]
+        self.assertEqual(Path(single["input"]), still)
+        self.assertNotIn("input_video", single)
+        self.assertTrue(single["output"].endswith(".hdr-look.heic"))
+        self.assertTrue(pair["output"].endswith(".hdr-look.pvt"))
+        for key in ("output_still", "output_video", "output_metadata"):
+            self.assertEqual(Path(pair[key]).parent, Path(pair["output"]))
+        only = self.report(photo, "--still-only", *args, adapter=False)
+        self.assertNotIn("input_video", only["items"][0])
+        kept = self.report(photo, "--still-only", "--no-de-ltm", "-o", "kept", adapter=False)
+        target = Path(kept["results"][0]["output"])
+        self.assertEqual(list(target.parent.iterdir()), [target])
+        self.assertTrue(target.read_bytes() == photo.read_bytes())
+        moved = movie.rename(sub / "renamed.MoV")
+        renamed = self.report(photo, moved, *args, adapter=False)
+        self.assertEqual(Path(renamed["items"][0]["input_video"]), moved)
+        self.assertFalse((self.root / "out").exists())
+
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT")
+    def test_ambiguous_or_mismatched_pairs_never_become_stills(self):
+        photo, movie = self.live_pair()
+        alias = shutil.copyfile(photo, photo.with_suffix(".heif"))
+        p = self.invoke(self.src, "-o", "out", "--no-de-ltm")
+        self.assertIn("Ambiguous", p.stderr)
+        alias.unlink()
+        original = movie.read_bytes()
+        other = Path(MEDIA) / "sources/iphone-live-3715/IMG_3715.mov"
+        shutil.copyfile(other, movie)
+        bad = self.report(photo, movie, "-o", "out", "--dry-run", code=1, adapter=False)
+        self.assertIn("identifiers do not match", bad["items"][0]["error"])
+        wrong = movie.rename(self.src / "other.mov")
+        p = self.invoke(photo, wrong, "-o", "out", "--no-de-ltm")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("content identifier", p.stderr)
+        for tag, expected in [(b"video-map.smart-style-linear-thumbnail", "LinearThumbnail"),
+                              (b"com.apple.quicktime.smartstyle-info", "smartstyle-info")]:
+            self.assertIn(tag, original)
+            movie.write_bytes(original.replace(tag, tag[:-1] + b"x"))
+            bad = self.report(photo, "--dry-run", "-o", "out", code=1, adapter=False)
+            self.assertIn(expected, bad["items"][0]["error"])
+        self.assertFalse((self.root / "out").exists())
+
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT")
+    def test_missing_video_adapter_and_partial_destination(self):
+        photo, movie = self.live_pair()
+        inputs = (photo.read_bytes(), movie.read_bytes())
+        args = [photo, movie, "--no-de-ltm", "-o", "out"]
+        bad = self.report(*args, code=1, adapter=False)
+        self.assertIn("adapter", bad["results"][0]["error"])
+        out = self.root / "out"
+        self.assertFalse(out.exists())
+        out.mkdir()
+        for suffix in ("mov", "heic", "pvt"):
+            existing = out / f"IMG_3675.hdr-look.{suffix}"
+            if suffix == "pvt":
+                existing.mkdir()
+                target = existing / "metadata.plist"
+            else:
+                target = existing
+            target.write_bytes(b"KEEP")
+            fmt = "pvt" if suffix == "pvt" else "pair"
+            error = self.report(*args, "--motion-format", fmt, code=1, adapter=False)["results"][0]["error"]
+            self.assertIn("refusing to replace", error)
+            self.assertEqual(list(out.iterdir()), [existing])
+            self.assertEqual(target.read_bytes(), b"KEEP")
+            target.unlink()
+        self.assertTrue(inputs == (photo.read_bytes(), movie.read_bytes()))
+
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT, Apple Silicon and macOS 27+")
+    def test_interrupt_during_live_render_discards_staging(self):
+        photo, movie = self.live_pair()
+        tmp = self.root / "scratch"
+        tmp.mkdir()
+        args = [CLI, "hdr-look", photo, movie, "--no-de-ltm", "--json", "-o", "out"]
+        with subprocess.Popen(args, cwd=self.root, text=True, env=dict(os.environ, TMPDIR=str(tmp)),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as job:
+            deadline = time.monotonic() + 20
+            while job.poll() is None and time.monotonic() < deadline:
+                if any(tmp.glob("xdremux_tex_hdr_live_*/sdr-0.f16")):
+                    job.send_signal(signal.SIGINT)
+                    break
+                time.sleep(0.02)
+            stdout, stderr = job.communicate(timeout=30)
+        self.assertEqual(job.returncode, 130, (stderr, stdout))
+        result = json.loads(stdout)
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(result["results"][0]["status"], "cancelled")
+        self.assertFalse((self.root / "out").exists())
+        self.assertFalse(list(tmp.glob("xdremux_tex_*")))
+
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT, Apple Silicon and macOS 27+")
+    def test_live_de_ltm_pair_and_native_pvt(self):
+        for name, fmt, count, anchor, us in [("IMG_3715", "pair", 45, 41, 1500000),
+                                            ("IMG_3675", "pvt", 19, 9, 300000)]:
+            with self.subTest(name=name):
+                photo, movie = self.live_pair(name)
+                originals = (photo.read_bytes(), movie.read_bytes())
+                args = [photo, movie, "--motion-format", fmt, "-o", fmt]
+                if fmt == "pvt":
+                    args.extend(["--no-de-ltm", "--hdr-upconvert"])
+                row = self.report(*args)["results"][0]
+                video = row["video"]
+                self.assertEqual((video["frames"], video["still_anchor_frame"], video["still_time_us"]),
+                                 (count, anchor, us))
+                self.assertEqual((video["codec"], video["transfer"]), ("hevc-main10", "hlg"))
+                self.assertTrue(originals == (photo.read_bytes(), movie.read_bytes()))
+                still, motion = Path(row["output_still"]), Path(row["output_video"])
+                self.assertEqual(motion.stat().st_size, row["video_bytes"])
+                if fmt == "pvt":
+                    self.assertTrue(video["still_gain_calibrated"])
+                    self.assertTrue(still.read_bytes() == originals[0])
+                    plist = Path(row["output_metadata"])
+                    self.assertEqual(plistlib.loads(plist.read_bytes())["PFVideoComplementMetadataVersionKey"], "1")
+                    self.assertEqual(set(Path(row["output"]).iterdir()), {still, motion, plist})
+                else:
+                    self.assertEqual(row["gain_map"]["channels"], 3)
+                    self.assertEqual(set(still.parent.iterdir()), {still, motion})
+                if shutil.which("ffprobe"):
+                    self.check_live_video(movie, motion, count)
+
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT, Apple Silicon and macOS 27+")
+    def test_camera_edit_and_sparse_exposure_tracks(self):
+        # 0283 has a hidden leading sample and a 23-tick final frame.
+        # 3673 keeps capturing primary frames as the two auxiliary tracks slow down.
+        cases = [("iphone-18-pro-live", "IMG_0283", 54, 32, True),
+                 ("iphone-outdoor-live", "IMG_3673", 44, 32, False)]
+        for folder, name, frames, keys, gap in cases:
+            with self.subTest(name=name):
+                root = Path(MEDIA) / "sources" / folder / name
+                photo = shutil.copyfile(root / f"{name}.HEIC", self.src / f"{name}.HEIC")
+                movie = shutil.copyfile(root / f"{name}.MOV", self.src / f"{name}.MOV")
+                row = self.report(photo, "-o", "out")["results"][0]
+                video = row["video"]
+                self.assertEqual((video["frames"], video["thumbnail_keyframes"]), (frames, keys))
+                self.assertEqual(video["still_board_inserted"], gap)
+                if shutil.which("ffprobe"):
+                    self.check_live_video(movie, Path(row["output_video"]), frames)
+
+    def check_live_video(self, source, rendered, count):
+        def probe(path, fields, *args):
+            return json.loads(subprocess.check_output(
+                ["ffprobe", "-v", "error", *args, "-show_entries", fields, "-of", "json", path]))
+
+        fields = ("stream=index,codec_tag_string,profile,width,height,time_base,duration_ts,pix_fmt,"
+                  "color_transfer,color_primaries,color_space:stream_side_data=displaymatrix"
+                  ":format_tags=com.apple.quicktime.content.identifier")
+        before, after = [probe(p, fields) for p in (source, rendered)]
+        self.assertEqual(before["format"]["tags"], after["format"]["tags"])
+        self.assertEqual(before["streams"][1:], after["streams"][1:])
+        src, dst = before["streams"][0], after["streams"][0]
+        for key in ("width", "height", "time_base", "duration_ts"):
+            self.assertEqual(src[key], dst[key])
+
+        def orientation(track):
+            return [d["displaymatrix"] for d in track.get("side_data_list", []) if "displaymatrix" in d]
+
+        self.assertEqual(orientation(src), orientation(dst))
+        self.assertEqual((dst["codec_tag_string"], dst["profile"], dst["pix_fmt"]),
+                         ("hvc1", "Main 10", "yuv420p10le"))
+        self.assertEqual((dst["color_primaries"], dst["color_transfer"], dst["color_space"]),
+                         ("bt2020", "arib-std-b67", "bt2020nc"))
+
+        def timeline(path):
+            return [f["pts"] for f in probe(path, "frame=pts", "-select_streams", "v:0")["frames"]]
+
+        pts = timeline(rendered)
+        self.assertEqual(len(pts), count)
+        self.assertEqual(pts, timeline(source))
+
+        def companions(path):
+            # Demux order between tracks can vary with HEVC reordering.
+            data = path.read_bytes()
+            tracks = {}
+            for pkt in probe(path, "packet=stream_index,pts,dts,duration,pos,size")["packets"]:
+                stream = pkt["stream_index"]
+                if stream != 0:
+                    start, size = int(pkt["pos"]), int(pkt["size"])
+                    tracks.setdefault(stream, []).append((pkt, data[start:start + size]))
+            return tracks
+
+        original, result = companions(source), companions(rendered)
+        self.assertEqual(original.keys(), result.keys())
+        for stream, packets in original.items():
+            self.assertTrue(packets == result[stream], f"companion track {stream} changed")
 
 
 if __name__ == "__main__":
