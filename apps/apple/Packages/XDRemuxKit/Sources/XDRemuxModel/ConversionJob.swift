@@ -356,9 +356,12 @@ public struct ConversionJob: Sendable {
     /// backend also conforms to `MotionPhotoBackend`; `.livePhotoPair`
     /// replaces the still with the Live-Photo-tagged one and adds a MOV,
     /// `.stillAndVideo` exports the clip(s) next to the still.
+    /// For Android exports, only a destination listed for replacement in
+    /// this review may be overwritten.
     public func run(input: URL, sourceName: String? = nil, config: ConversionConfig,
                     motionMode: MotionPhotoMode? = nil,
                     confirmedMotion: AndroidMotionOutput? = nil,
+                    confirmedMotionReplacement: URL? = nil,
                     appleLiveMovie: URL? = nil, appleLiveMode: AppleLivePhotoMode? = nil,
                     sourceStyles: Int = 0, sourcePortrait: Bool = false,
                     plannedStill: URL? = nil,
@@ -531,7 +534,11 @@ public struct ConversionJob: Sendable {
                 published = OutputPlanner.uniqueURL(published, motionPhoto: google || motion == .android,
                                                      exists: fileSystem.entryExists)
             }
-            try fileSystem.publishFile(from: still, to: published)
+            if motion == .android && (!config.skipExisting || published != confirmedMotionReplacement) {
+                try fileSystem.moveItem(from: still, to: published)
+            } else {
+                try fileSystem.publishFile(from: still, to: published)
+            }
         }
         var publishedExtras: [URL] = []
         for clip in extraVideos {

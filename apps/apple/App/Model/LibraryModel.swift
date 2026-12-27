@@ -638,6 +638,7 @@ final class LibraryModel {
                 #endif
                 let product = try await job.run(input: item.inputURL, sourceName: item.sourceName, config: request,
                                                 motionMode: motion, confirmedMotion: android?.plan,
+                                                confirmedMotionReplacement: android?.replaces == true ? destination.still : nil,
                                                 appleLiveMovie: item.hasAppleLivePair ? item.appleLiveMovieURL : nil,
                                                 sourceStyles: item.sourceStyles,
                                                 sourcePortrait: item.sourcePortrait, plannedStill: destination.still) { [weak self] fraction in
@@ -657,6 +658,8 @@ final class LibraryModel {
                 }
                 self?.discardPreview(id)
                 if config.autoSaveToGallery && !inBatch { self?.autoSaveAfterConvert(id) }
+            } catch let error as CocoaError where motion == .android && error.code == .fileWriteFileExists {
+                self?.update(id) { $0.state = .failed(L("目标文件已存在。请重试并确认是否覆盖。")) }
             } catch is CancellationError {
                 // The core stopped at its next tile; scratch is gone, nothing published.
                 if let self {
