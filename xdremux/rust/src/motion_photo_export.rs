@@ -2722,6 +2722,7 @@ pub fn append_video_to_prepared_jpeg_at(
         prepared_jpeg,
         video,
         video_offset,
+        &[],
         video_mime,
         timestamp,
         timestamp_source,
@@ -2731,20 +2732,22 @@ pub fn append_video_to_prepared_jpeg_at(
 fn pack_jpeg(
     prepared_jpeg: &[u8],
     video: &[u8],
-    video_offset: usize,
+    image_end: usize,
+    trailer: &[u8],
     video_mime: &str,
     timestamp: Option<i64>,
     timestamp_source: PresentationTimestampSource,
 ) -> Result<MotionPhotoExport, String> {
     let scanned_offset = prepared_jpeg_motion_video_offset(prepared_jpeg)?;
-    if video_offset != scanned_offset {
+    if image_end != scanned_offset {
         return Err(format!(
-            "task-A video offset {video_offset} does not match the final JPEG EOI {scanned_offset}"
+            "task-A video offset {image_end} does not match the final JPEG EOI {scanned_offset}"
         ));
     }
-    let offset = video_offset;
+    let offset = image_end + trailer.len();
     let mut bytes = Vec::with_capacity(offset + video.len());
-    bytes.extend_from_slice(&prepared_jpeg[..offset]);
+    bytes.extend_from_slice(prepared_jpeg);
+    bytes.extend_from_slice(trailer);
     bytes.extend_from_slice(video);
     // An OPPO primary MP4 can itself contain lpex in moov. Validate
     // the public directory directly, without the vendor fallback.
@@ -2804,9 +2807,7 @@ fn pack_jpeg(
         }
     }
     if asset.video_range.start as usize != offset {
-        return Err(
-            "prepared JPEG directory does not place the video after the final JPEG EOI".into(),
-        );
+        return Err("prepared JPEG directory does not point at the video start".into());
     }
     let start = asset.video_range.start as usize;
     let end = asset.video_range.end as usize;

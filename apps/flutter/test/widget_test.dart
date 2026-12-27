@@ -435,11 +435,19 @@ void main() {
 
       await select(MotionPhotoMode.android, 'Android Motion Photo');
       await select(AndroidMotionTarget.xiaomi, 'Xiaomi');
+      await select(AndroidMotionTarget.vivo, 'vivo');
+      await select(AndroidMotionTarget.samsung, 'Samsung');
+      await select(AndroidMotionTarget.huawei, 'Huawei');
+      await select(AndroidMotionTarget.honor, 'HONOR');
+      expect(
+        find.textContaining('The native HONOR format is unavailable'),
+        findsOneWidget,
+      );
       await select(MotionFormat.jpeg, 'JPEG');
       final config = tester
           .state<HomePageState>(find.byType(HomePage))
           .conversionConfig;
-      expect(config.androidMotion.target, AndroidMotionTarget.xiaomi);
+      expect(config.androidMotion.target, AndroidMotionTarget.honor);
       expect(config.androidMotion.format, MotionFormat.jpeg);
       await select(MotionPhotoMode.stillAndVideo, 'Split still + video');
       expect(find.byType(ColorOsDropdown<MotionFormat>), findsNothing);

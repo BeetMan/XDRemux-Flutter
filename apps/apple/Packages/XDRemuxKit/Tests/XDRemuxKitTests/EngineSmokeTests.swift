@@ -439,18 +439,33 @@ extension EngineSmokeTests {
         let input = try await copyMotionPhotoSample()
         let source = try await engine.motionPhotoReport(path: input.path)
         var config = ConversionConfig()
-        config.androidMotionTarget = "oppo"
         config.motionFormat = "source"
-        let plan = try await engine.planOutput(path: input.path, config: config)
-        let output = tempDir.appendingPathComponent("out").appendingPathComponent(try XCTUnwrap(plan.output?.fileName))
-        let result = try await engine.convertPipeline(input: input.path, output: output.path, config: config)
-        XCTAssertTrue(result.success, result.errorMessage ?? "")
-        XCTAssertEqual(result.motion, plan.motion)
-        XCTAssertEqual(result.motion?.effectiveTarget, "oppo")
-        XCTAssertEqual(result.lossy, false)
-        let exported = try await engine.motionPhotoReport(path: output.path)
-        XCTAssertTrue(exported.isMotionPhoto)
-        XCTAssertEqual(exported.presentationTimestampUs, source.presentationTimestampUs)
+        for target in ["oppo", "vivo", "samsung", "huawei", "honor"] {
+            config.androidMotionTarget = target
+            let fallback = target == "huawei" || target == "honor"
+            config.allowMotionFallback = false
+            if fallback {
+                let refused = try await engine.planOutput(path: input.path, config: config)
+                XCTAssertEqual(refused.convertible, false)
+                XCTAssertTrue(refused.convertError?.contains("--allow-fallback") == true)
+                config.allowMotionFallback = true
+            }
+            let plan = try await engine.planOutput(path: input.path, config: config)
+            let output = tempDir.appendingPathComponent(target).appendingPathComponent(try XCTUnwrap(plan.output?.fileName))
+            let result = try await engine.convertPipeline(input: input.path, output: output.path, config: config)
+            XCTAssertTrue(result.success, result.errorMessage ?? "")
+            XCTAssertEqual(result.motion, plan.motion)
+            let motion = try XCTUnwrap(result.motion)
+            XCTAssertEqual(motion.target, target)
+            XCTAssertEqual(motion.effectiveTarget, fallback ? "android-standard" : target)
+            XCTAssertEqual(motion.requiresFallbackConfirmation, fallback)
+            XCTAssertEqual(motion.layout, ["vivo": "vivo-combined", "oppo": "oppo"][target] ?? "android-standard")
+            XCTAssertEqual(motion.vivoImageTime != nil, target == "vivo")
+            XCTAssertEqual(result.lossy, false)
+            let exported = try await engine.motionPhotoReport(path: output.path)
+            XCTAssertTrue(exported.isMotionPhoto)
+            XCTAssertEqual(exported.presentationTimestampUs, source.presentationTimestampUs)
+        }
     }
 
     func testLivePhotoPairEndToEndIfSampleProvided() async throws {

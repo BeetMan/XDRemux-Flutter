@@ -690,6 +690,13 @@ void main() {
       await chooseDropdownItem(
         tester,
         find.byType(ColorOsDropdown<AndroidMotionTarget>),
+        'vivo',
+      );
+      expect(item.androidMotionOverride?.target, AndroidMotionTarget.vivo);
+      expect(find.textContaining('vivo 动态 JPEG 原样保留'), findsOneWidget);
+      await chooseDropdownItem(
+        tester,
+        find.byType(ColorOsDropdown<AndroidMotionTarget>),
         '小米',
       );
       await chooseDropdownItem(

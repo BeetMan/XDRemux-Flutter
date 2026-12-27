@@ -52,6 +52,9 @@ cd apps/apple/Packages/XDRemuxKit && swift build -c release --product xdremux
 .build/release/xdremux convert photo.heic -m apple --styles3 --json                     # Apple 标准 + Photographic Styles 3 (post-process + styles verify)
 .build/release/xdremux inspect ~/Pictures/oppo                                          # convertible? family / hdr kind
 .build/release/xdremux plan ~/Pictures/oppo -m apple --styles3                          # core's plan: classification, policy, output name
+.build/release/xdremux plan motion.jpg --target vivo --json
+.build/release/xdremux convert motion.heic --target samsung -o exported
+.build/release/xdremux convert motion.jpg --target honor --allow-fallback -o exported
 .build/release/xdremux categorize ~/Pictures/oppo -r -o ~/Pictures/sorted --dry-run --json
 .build/release/xdremux hdr-look IMG_3715.HEIC IMG_3715.MOV --dry-run
 .build/release/xdremux hdr-look IMG_3715.HEIC IMG_3715.MOV --motion-format pair -o hdr
@@ -72,6 +75,15 @@ input failed; `--json` prints one object per input. The CLI and the app share `C
 results are identical for the same options. The encoder's own log lines are silenced unless `-v`.
 When the core carries two HEVC encoders (see Build), `--encoder <name>` picks one; `xdremux capabilities`
 lists them under `hevcEncoders`.
+
+For [embedded Android Motion Photos](../../docs/validation/v1.5.0-b11-android-motion.md),
+`--target` selects `android-standard`, `oppo`, `xiaomi`, `vivo`, `samsung`, `huawei` or `honor`.
+The output is one `_MP.jpg` or `_MP.heic` file. The original main video is copied intact.
+The default keeps the source container. Both `plan` and `convert` report the requested
+gallery, actual layout, cover time and omitted resources with `--json`.
+Huawei preserves native OpenHarmony HEIC. Other Huawei outputs and all HONOR exports
+require `--allow-fallback` to use the standard Android layout. HEIC to JPEG also requires
+`--motion-format jpeg --allow-lossy` because it discards HDR and auxiliary images.
 
 `hdr-look` checks the content identifier of a same-name MOV next to a HEIC or HEIF.
 Pass a renamed MOV explicitly. Use `--still-only` to process just the photo.

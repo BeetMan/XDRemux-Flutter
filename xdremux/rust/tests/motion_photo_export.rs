@@ -2430,7 +2430,14 @@ fn android_album_targets_keep_source_time_video_and_only_requested_vendor_fields
     let (source, video) = embedded_jpeg(Some(0), true);
     fs::write(&src, &source).unwrap();
     let mut standard = None;
-    for target in ["android-standard", "standard", "google", "oppo", "xiaomi"] {
+    for target in [
+        "android-standard",
+        "standard",
+        "google",
+        "oppo",
+        "xiaomi",
+        "samsung",
+    ] {
         let request = serde_json::json!({"androidMotionTarget":target}).to_string();
         let path = dir.join(format!("{target}_MP.jpg"));
         let plan = plan_output(src.to_str().unwrap(), &request);
@@ -2459,6 +2466,163 @@ fn android_album_targets_keep_source_time_video_and_only_requested_vendor_fields
         assert_eq!(bytes, fs::read(next).unwrap());
     }
     assert_eq!(fs::read(src).unwrap(), source);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_vivo_cover_and_extinfo_round_trip_without_changing_the_movie() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("vivo-combined");
+    let cfg = r#"{"androidMotionTarget":"vivo"}"#;
+    for (n, pts, frame) in [(1, Some(1_333_944), 40), (2, None, 0)] {
+        let src = dir.join(format!("source{n}.jpg"));
+        let (source, video) = embedded_jpeg(pts, true);
+        fs::write(&src, &source).unwrap();
+        let path = dir.join(format!("vivo{n}_MP.jpg"));
+        let input = src.to_str().unwrap();
+        let out = path.to_str().unwrap();
+        let plan = plan_output(input, cfg);
+        assert_eq!(plan["motion"]["layout"], "vivo-combined");
+        assert_eq!(plan["motion"]["vivoImageTime"], frame);
+        let result = run_pipeline(input, out, cfg, 0);
+        assert_eq!(result["motion"], plan["motion"], "{result}");
+        assert_eq!(result["mode"], "vivo-combined");
+        let bytes = fs::read(&path).unwrap();
+        let asset = parse_motion_photo(&bytes).unwrap().unwrap();
+        assert_eq!(asset.presentation_timestamp_us, pts);
+        let start = asset.video_range.start as usize;
+        assert_eq!(&bytes[start..], video);
+        let xmp = String::from_utf8_lossy(&bytes[..start]);
+        assert!(xmp.contains("VCamera:VMotionPhotoVersion=\"1\""));
+        assert!(!xmp.contains("VMotionPhotoSource") && !xmp.contains("OpCamera:"));
+        assert_eq!(&bytes[start - 58..start - 47], b"cameralbum!");
+        let len = u32::from_be_bytes(bytes[start - 62..start - 58].try_into().unwrap()) as usize;
+        let json_at = start - 62 - len;
+        assert_eq!(&bytes[json_at - 6..json_at], b"\xff\xd9vivo");
+        let json: serde_json::Value = serde_json::from_slice(&bytes[json_at..start - 62]).unwrap();
+        assert_eq!(json["com.android.camera.imageTime"], frame);
+        let redo = dir.join(format!("redo{n}_MP.jpg"));
+        let redone = run_pipeline(out, redo.to_str().unwrap(), cfg, 0);
+        assert_eq!(redone["success"], true, "{redone}");
+        assert_eq!(fs::read(&redo).unwrap(), bytes);
+        let standard = dir.join(format!("standard{n}_MP.jpg"));
+        let receipt = run_pipeline(
+            out,
+            standard.to_str().unwrap(),
+            r#"{"androidMotionTarget":"android-standard"}"#,
+            0,
+        );
+        assert_eq!(
+            receipt["motion"]["omittedResources"],
+            serde_json::json!(["vivoExtInfo"])
+        );
+        let converted = fs::read(standard).unwrap();
+        assert!(converted.ends_with(&video));
+        assert!(!converted.windows(11).any(|w| w == b"cameralbum!"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_huawei_and_honor_require_separate_fallback_and_lossy_consent() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("gallery-consent");
+    let src = dir.join("capture.heic");
+    fs::write(&src, export_default_heic().2.bytes).unwrap();
+    let input = src.to_str().unwrap();
+    for target in ["huawei", "honor"] {
+        let dst = dir.join(format!("{target}_MP.jpg"));
+        let mut options = serde_json::json!({"androidMotionTarget":target,"motionFormat":"jpeg"});
+        for (allow_fallback, allow_lossy, reason) in
+            [(false, true, "--allow-fallback"), (true, false, "lossy")]
+        {
+            options["allowMotionFallback"] = allow_fallback.into();
+            options["allowLossy"] = allow_lossy.into();
+            let cfg = options.to_string();
+            let plan = plan_output(input, &cfg);
+            assert_eq!(plan["convertible"], false);
+            assert!(
+                plan["convertError"].as_str().unwrap().contains(reason),
+                "{plan}"
+            );
+            assert_eq!(
+                run_pipeline(input, dst.to_str().unwrap(), &cfg, 0)["success"],
+                false
+            );
+            assert!(!dst.exists());
+        }
+        options["allowLossy"] = true.into();
+        let plan = plan_output(input, &options.to_string());
+        assert_eq!(plan["output"]["lossy"], true);
+        assert_eq!(plan["motion"]["target"], target);
+        assert_eq!(plan["motion"]["effectiveTarget"], "android-standard");
+        assert_eq!(plan["motion"]["requiresFallbackConfirmation"], true);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_huawei_preserves_native_heic_and_distinguishes_embedded_mpvd() {
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("huawei-native");
+    let src = dir.join("harmony.heic");
+    let mut movie = synthetic_movie(&SyntheticMovieSpec {
+        major_brand: b"mp42",
+        content_id: None,
+        ..Default::default()
+    });
+    let keys = full_box(
+        b"keys",
+        0,
+        0,
+        &[
+            2u32.to_be_bytes().to_vec(),
+            make_box(b"mdta", b"com.openharmony.covertime"),
+            make_box(b"mdta", b"com.openharmony.videoId"),
+        ]
+        .concat(),
+    );
+    let item = |id: u32, value: &[u8]| {
+        make_box(
+            &id.to_be_bytes(),
+            &make_box(b"data", &[&[0; 8][..], value].concat()),
+        )
+    };
+    let items = make_box(
+        b"ilst",
+        &[item(1, &1234.5f32.to_be_bytes()), item(2, b"5678")].concat(),
+    );
+    let meta = full_box(b"meta", 0, 0, &[keys, items].concat());
+    let moov = movie.windows(4).rposition(|k| k == b"moov").unwrap() - 4;
+    movie.extend_from_slice(&meta);
+    let size = (movie.len() - moov) as u32;
+    movie[moov..moov + 4].copy_from_slice(&size.to_be_bytes());
+    let bytes = [fixture_still(), movie.clone(), b"v6_f27".to_vec()].concat();
+    fs::write(&src, &bytes).unwrap();
+    let input = src.to_str().unwrap();
+    let original = dir.join("same_MP.heic");
+    let native = r#"{"androidMotionTarget":"huawei"}"#;
+    let plan = plan_output(input, native);
+    assert_eq!(plan["motion"]["layout"], "openharmony-original", "{plan}");
+    assert_eq!(plan["motion"]["requiresFallbackConfirmation"], false);
+    let result = run_pipeline(input, original.to_str().unwrap(), native, 0);
+    assert_eq!(plan["motion"], result["motion"], "{result}");
+    assert_eq!(result["mode"], "openharmony-original");
+    assert_eq!(fs::read(original).unwrap(), bytes);
+    let standard = dir.join("samsung_MP.heic");
+    let out = standard.to_str().unwrap();
+    let report = run_pipeline(input, out, r#"{"androidMotionTarget":"samsung"}"#, 0);
+    assert_eq!(report["success"], true, "{report}");
+    assert_eq!(
+        report["motion"]["omittedResources"],
+        serde_json::json!(["huaweiTrailer"])
+    );
+    let output = fs::read(&standard).unwrap();
+    let parsed = parse_motion_photo(&output).unwrap().unwrap();
+    assert_eq!(parsed.source_kind, "androidHeifMotionPhotoV1");
+    assert_eq!(parsed.presentation_timestamp_us, Some(1_234_500));
+    assert!(output.ends_with(&movie));
+    assert_eq!(plan_output(out, native)["convertible"], false);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2620,30 +2784,76 @@ fn android_real_vendor_motion_photo_matrix() {
                 &source[start..asset.video_range.end as usize],
             )
             .unwrap();
-            for target in ["android-standard", "oppo", "xiaomi"] {
-                let cfg = serde_json::json!({"androidMotionTarget":target}).to_string();
+            for target in [
+                "android-standard",
+                "oppo",
+                "xiaomi",
+                "vivo",
+                "samsung",
+                "huawei",
+                "honor",
+            ] {
+                let fallback = matches!(target, "huawei" | "honor");
+                let cfg = serde_json::json!({"androidMotionTarget":target,"allowMotionFallback":fallback}).to_string();
                 let plan = plan_output(input, &cfg);
                 assert_eq!(plan["convertible"], true, "{input}: {plan}");
                 let name = plan["output"]["fileName"].as_str().unwrap();
                 let out = dir.join(target).join(name);
                 let result = run_pipeline(input, out.to_str().unwrap(), &cfg, 0);
                 assert_eq!(result["success"], true, "{input}: {result}");
+                let receipt = &result["motion"];
+                assert_eq!(receipt, &plan["motion"]);
+                assert_eq!(receipt["target"], target);
+                assert_eq!(receipt["requiresFallbackConfirmation"], fallback);
+                assert_eq!(receipt["videoBytes"], len);
                 let bytes = fs::read(&out).unwrap();
                 let computed = parse_motion_photo(&bytes).unwrap().unwrap();
                 assert_eq!(
                     asset.presentation_timestamp_us,
                     computed.presentation_timestamp_us
                 );
-                assert_eq!(
-                    &source[start..start + len],
-                    &bytes[computed.video_range.start as usize..]
+                assert!(
+                    &source[start..start + len] == &bytes[computed.video_range.start as usize..],
+                    "{input} → {target} changed the primary movie"
                 );
+                if target == "vivo" && brand == "vivo" {
+                    assert_eq!(receipt["layout"], "vivo-original");
+                    assert_eq!(result["mode"], "vivo-original");
+                    assert!(source == bytes, "{input} must pass through unchanged");
+                } else if target == "vivo" && input.ends_with(".jpg") {
+                    assert_eq!(receipt["layout"], "vivo-combined");
+                    let time = asset.presentation_timestamp_us.unwrap();
+                    assert_eq!(receipt["vivoImageTime"], (time * 30 + 500_000) / 1_000_000);
+                    let gain = |items: &[xdremux_core::motion_photo::MotionPhotoItem]| {
+                        items
+                            .iter()
+                            .find(|item| item.semantic == "GainMap")
+                            .map(|item| item.length)
+                    };
+                    assert_eq!(gain(&asset.items), gain(&computed.items));
+                } else if fallback || target == "samsung" || input.ends_with(".heic") {
+                    assert_eq!(receipt["layout"], "android-standard");
+                    assert_eq!(
+                        receipt["effectiveTarget"],
+                        if target == "samsung" {
+                            "samsung"
+                        } else {
+                            "android-standard"
+                        }
+                    );
+                    if input.ends_with(".heic") {
+                        assert_eq!(
+                            &bytes[computed.video_range.start as usize - 4
+                                ..computed.video_range.start as usize],
+                            b"mpvd"
+                        );
+                    }
+                }
                 if brand == "samsung" {
-                    assert!(result["motion"]["omittedResources"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|s| s == "samsungSEF"));
+                    assert_eq!(
+                        receipt["omittedResources"],
+                        serde_json::json!(["samsungSEF", "samsungAutoPlayVideo"])
+                    );
                     assert!(!bytes.ends_with(b"SEFT"));
                 }
                 let next = dir.join("next").join(target).join(name);
@@ -2660,7 +2870,7 @@ fn android_real_vendor_motion_photo_matrix() {
         }
     }
     assert!(
-        count >= 36,
+        count >= 84,
         "real matrix requires all twelve distinct inputs"
     );
     fs::remove_dir_all(dir).unwrap();

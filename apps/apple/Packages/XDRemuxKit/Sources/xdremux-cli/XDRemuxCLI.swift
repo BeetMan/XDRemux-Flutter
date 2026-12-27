@@ -110,11 +110,11 @@ struct ConversionOptions: ParsableArguments {
     var modelProfile: String?
 
     enum MotionTarget: String, ExpressibleByArgument, CaseIterable {
-        case androidStandard = "android-standard", google, standard, oppo, xiaomi
+        case androidStandard = "android-standard", google, standard, oppo, xiaomi, vivo, samsung, huawei, honor
     }
     enum MotionFormat: String, ExpressibleByArgument, CaseIterable { case source, jpeg, heic }
 
-    @Option(name: .long, help: "Embedded Motion Photo gallery: android-standard (google/standard), oppo or xiaomi. Existing outputs are protected.")
+    @Option(name: .long, help: "Embedded Motion Photo gallery: android-standard (google/standard), oppo, xiaomi, vivo, samsung, huawei or honor. Existing outputs are protected.")
     var target: MotionTarget?
 
     @Option(name: .long, help: "Motion Photo container: source (default), jpeg or heic.")
@@ -124,7 +124,13 @@ struct ConversionOptions: ParsableArguments {
           help: "Allow HEIC to be re-encoded as 8-bit SDR JPEG without the gain map. Video is copied unchanged.")
     var allowLossy = false
 
+    @Flag(name: .long, help: "Allow Android standard output for Honor or when Huawei cannot keep the original OpenHarmony HEIC. HEIC to JPEG also requires --allow-lossy.")
+    var allowFallback = false
+
     func validate() throws {
+        if allowFallback && target != .huawei && target != .honor {
+            throw ValidationError("--allow-fallback requires --target huawei or --target honor")
+        }
         if target == nil && (motionFormat != nil || allowLossy) {
             throw ValidationError("--motion-format and --allow-lossy require --target")
         }
@@ -167,6 +173,7 @@ struct ConversionOptions: ParsableArguments {
         c.androidMotionTarget = target?.rawValue
         c.motionFormat = motionFormat?.rawValue
         c.allowLossy = target == nil ? nil : allowLossy
+        c.allowMotionFallback = target == nil ? nil : allowFallback
         c.applePortrait = portrait
         c.family = family
         c.fileNameSuffix = suffix
@@ -645,19 +652,24 @@ private extension AndroidMotionReceipt {
     var fields: [String: Any] {
         var value: [String: Any] = [
             "target": target, "effectiveTarget": effectiveTarget, "sourceKind": sourceKind,
+            "layout": layout, "requiresFallbackConfirmation": requiresFallbackConfirmation,
             "videoBytes": videoBytes, "videoMime": videoMime, "omittedResources": omittedResources,
         ]
         value["presentationTimestampUs"] = presentationTimestampUs
         value["presentationSource"] = presentationSource
+        value["vivoImageTime"] = vivoImageTime
         return value
     }
 
     func summary(lossy: Bool?) -> String {
         let gallery = target == effectiveTarget ? target : "\(target) → \(effectiveTarget)"
+        let format = layout == effectiveTarget ? "" : " · \(layout)"
+        let frame = vivoImageTime.map { " · vivo frame \($0)" } ?? ""
+        let confirmation = requiresFallbackConfirmation ? " · fallback allowed" : ""
         let time = presentationTimestampUs.map { " · cover \($0) µs" } ?? ""
         let still = lossy == true ? " · 8-bit SDR JPEG (lossy)" : ""
         let omitted = omittedResources.isEmpty ? "" : " · omitted " + omittedResources.joined(separator: ", ")
-        return "\(gallery) · video \(videoBytes) B" + time + still + omitted
+        return gallery + format + confirmation + " · video \(videoBytes) B" + time + frame + still + omitted
     }
 }
 

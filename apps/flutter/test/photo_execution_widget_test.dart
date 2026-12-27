@@ -1330,7 +1330,7 @@ void main() {
   final androidFixtures =
       Platform.environment['XDREMUX_ANDROID_MOTION_FIXTURES'];
   testWidgets(
-    'batch counts lossy motion separately beyond the twelve overwrite rows',
+    'batch shows motion fallback and lossy consent beyond twelve overwrite rows',
     (tester) async {
       final temp = Directory.systemTemp.createTempSync('xdremux-confirm-');
       final output = Directory('${temp.path}/out')..createSync();
@@ -1338,6 +1338,7 @@ void main() {
         'outputDirectory': output.path,
         'outputMode': 'apple',
         'motionPhotoDefaultMode': 'android',
+        'androidMotionTarget': 'huawei',
         'motionFormat': 'jpeg',
         'skipExisting': true,
       });
@@ -1361,6 +1362,8 @@ void main() {
         unawaited(state.startBatchConversion());
         expect(await waitForDialog(tester), isTrue);
         expect(find.textContaining('确认后将覆盖 12 项已有输出'), findsOneWidget);
+        expect(find.textContaining('1 张动态照片将改用 Android 通用格式'), findsOneWidget);
+        expect(find.textContaining('华为原生格式需要保留'), findsWidgets);
         expect(find.textContaining('有损转换 1 张动态照片'), findsOneWidget);
         expect(find.textContaining('8 位 SDR JPEG'), findsOneWidget);
         await cancelDialog(tester);
@@ -1370,12 +1373,85 @@ void main() {
           old.map((file) => file.readAsStringSync()),
           everyElement('KEEP'),
         );
+        final motion = state.queueItems.singleWhere(
+          (item) => item.motionPhoto != null,
+        );
+        unawaited(state.convertQueueItem(motion.id));
+        expect(await waitForDialog(tester), isTrue);
+        expect(find.textContaining('1 张动态照片将改用 Android 通用格式'), findsOneWidget);
+        expect(find.textContaining('华为 → Android 通用 JPEG'), findsWidgets);
+        expect(find.textContaining('有损转换 1 张动态照片'), findsOneWidget);
+        expect(find.textContaining('确认后将覆盖'), findsNothing);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state, itemId: motion.id);
+        expect(
+          motion.status,
+          QueueItemStatus.converted,
+          reason: motion.errorMessage,
+        );
+        expect(
+          motion.completedAndroidMotion?.requiresFallbackConfirmation,
+          isTrue,
+        );
+        expect(
+          motion.completedAndroidMotion?.effectiveTarget,
+          AndroidMotionTarget.standard,
+        );
+        expect(motion.completedAndroidMotion?.lossy, isTrue);
+        expect(output.listSync(), hasLength(13));
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         temp.deleteSync(recursive: true);
       }
     },
     skip: androidFixtures == null || !oppoStill.existsSync(),
+  );
+
+  testWidgets(
+    'Android motion asks for HONOR fallback without a lossy prompt on every run',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('motion-honor-');
+      final output = Directory('${temp.path}/out')..createSync();
+      final input = File(
+        '$androidFixtures/vivo/android-v1-sdr-01.jpg',
+      ).copySync('${temp.path}/vivo.jpg');
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': output.path,
+        'motionPhotoDefaultMode': 'android',
+        'androidMotionTarget': 'honor',
+      });
+      try {
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [input.path], 1);
+        final state = homeState(tester);
+        final item = state.queueItems.single;
+        expect(item.androidMotionPlan?.requiresFallbackConfirmation, isTrue);
+        expect(item.androidMotionPlan?.lossy, isFalse);
+        expect(find.textContaining('荣耀 动态照片'), findsOneWidget);
+        unawaited(state.convertQueueItem(item.id));
+        expect(await waitForDialog(tester), isTrue);
+        expect(find.text('使用通用格式'), findsOneWidget);
+        expect(find.textContaining('荣耀 → Android 通用 JPEG'), findsWidgets);
+        expect(find.textContaining('有损转换'), findsNothing);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state, itemId: item.id);
+        expect(item.status, QueueItemStatus.converted, reason: item.errorMessage);
+        expect(item.completedAndroidMotion?.layout, 'android-standard');
+        expect(find.text('荣耀 → Android 通用 JPEG'), findsOneWidget);
+        final path = item.outputPath;
+        expect(File(path).existsSync(), isTrue);
+        unawaited(state.reconvertQueueItem(item.id));
+        expect(await waitForDialog(tester), isTrue);
+        expect(find.text('使用通用格式'), findsOneWidget);
+        await cancelDialog(tester);
+        expect(currentOutputFilePaths(item), [path]);
+        expect(output.listSync(), hasLength(1));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        temp.deleteSync(recursive: true);
+      }
+    },
+    skip: androidFixtures == null,
   );
 
   testWidgets(

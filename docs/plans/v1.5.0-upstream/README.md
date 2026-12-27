@@ -17,7 +17,7 @@
 ## 第十一批
 
 1. **实况 HDR Look** 已通过 [Mac 命令行和实拍回读](../../validation/v1.5.0-b11-live-hdr-look.md)。导出保留摄影风格和 MOV 伴随轨。命令行提示用户保留未编辑的成品，[Mac「照片」换封面或调色保存](../../validation/v1.5.0-b11-live-hdr-look.md#摄影风格与实况编辑)后可能变暗。iPhone 联合实测覆盖导入、播放、编辑和保存重开。
-2. **Android 动态照片** 以[通用、OPPO、小米的 40 份成品](../../validation/v1.5.0-b10-motion-ui.md)为回归基线，补 vivo 与三星输出、华为与荣耀的回退说明。单列厂商相册播放和跨应用分享。
+2. **Android 动态照片** [Flutter 与 Mac 命令行](../../validation/v1.5.0-b11-android-motion.md)支持 vivo 原片和组合照片、三星通用布局及华为原生 HEIC 保留。华为、荣耀使用通用格式前需用户确认。第十批 40 份成品与基线逐字节一致。Android 16 模拟器已核对跨应用分享，下一项是华为原生实拍和厂商相册播放。
 3. **SwiftUI** 优先在逐张设置中接入现有三个 Android 目标及 macOS 的 Portable 标准档。核对重启后单张覆盖设置、成品位置和重新转换授权。
 
 ## 交付范围

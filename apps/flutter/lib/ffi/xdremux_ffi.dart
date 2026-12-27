@@ -1148,6 +1148,7 @@ class XdRemuxFFI {
     String outputPath, {
     AndroidMotionOptions? androidMotion,
     bool allowLossy = false,
+    bool allowMotionFallback = false,
     required String outputMode,
     String outputContainer = 'heic',
     int jpegQuality = 95,
@@ -1174,6 +1175,7 @@ class XdRemuxFFI {
       if (androidMotion != null) ...{
         ...androidMotion.toJson(),
         'allowLossy': allowLossy,
+        'allowMotionFallback': allowMotionFallback,
       },
       if (applePhotographicStyles3) ...styles3Options.request,
       'applePortrait': applePortrait,
@@ -1220,6 +1222,7 @@ class XdRemuxFFI {
     String inputPath, {
     AndroidMotionOptions? androidMotion,
     bool allowLossy = false,
+    bool allowMotionFallback = false,
     required String outputMode,
     String outputContainer = 'heic',
     required String oppoCompatibility,
@@ -1240,6 +1243,7 @@ class XdRemuxFFI {
       if (androidMotion != null) ...{
         ...androidMotion.toJson(),
         'allowLossy': allowLossy,
+        'allowMotionFallback': allowMotionFallback,
       },
       if (applePhotographicStyles3) ...styles3Options.request,
       'applePortrait': applePortrait,

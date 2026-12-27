@@ -5,6 +5,7 @@ use crate::motion_photo_export::{merge_google_jpeg_motion_xmp, namespace_kind};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::NsReader;
 use quick_xml::Writer;
+use std::collections::BTreeMap;
 
 const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const OPPO: &str = "http://ns.oplus.com/photos/1.0/camera/";
@@ -12,7 +13,11 @@ const VIVO: &str = "http://ns.vivo.com/photos/1.0/camera/";
 
 /// An OPPO target carries only the fields the camera actually supplied.
 /// The primary video can be shorter than the original multi-stream suffix.
-fn vendor_fields(xmp: &[u8], photo: &Embedded<'_>) -> Result<Vec<u8>, String> {
+fn vendor_fields(
+    xmp: &[u8],
+    photo: &Embedded<'_>,
+    vivo: &mut BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(xmp).map_err(|_| "JPEG XMP is not UTF-8")?;
     let mut reader = NsReader::from_reader(text.as_bytes());
     let mut writer = Writer::new(Vec::new());
@@ -27,7 +32,16 @@ fn vendor_fields(xmp: &[u8], photo: &Embedded<'_>) -> Result<Vec<u8>, String> {
                     let key = attr.key.as_ref();
                     let value = attr.value.as_ref();
                     let declaration = key.starts_with("xmlns:");
-                    if namespace_kind(&ns, VIVO) || (declaration && value == VIVO) {
+                    if namespace_kind(&ns, VIVO) {
+                        if photo.album == Album::Vivo {
+                            let value = attr
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .map_err(|e| e.to_string())?;
+                            vivo.insert(format!("VCamera:{}", local.as_ref()), value.into_owned());
+                        }
+                        continue;
+                    }
+                    if declaration && value == VIVO {
                         continue;
                     }
                     if namespace_kind(&ns, OPPO) || (declaration && value == OPPO) {
@@ -59,6 +73,40 @@ fn vendor_fields(xmp: &[u8], photo: &Embedded<'_>) -> Result<Vec<u8>, String> {
         writer.write_event(event).map_err(|e| e.to_string())?;
     }
     Ok(writer.into_inner())
+}
+
+/// Only the version has a default. Source and media-kit identifiers belong
+/// to the capturing camera. Keep these fields on the new motion description.
+fn add_vivo_reference(xmp: &[u8], mut fields: BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+    fields
+        .entry("VCamera:VMotionPhotoVersion".into())
+        .or_insert_with(|| "1".into());
+    let mut reader = quick_xml::Reader::from_reader(xmp);
+    let mut writer = Writer::new(Vec::new());
+    loop {
+        let event = reader.read_event().map_err(|e| e.to_string())?;
+        match event {
+            Event::Start(mut start)
+                if start
+                    .try_get_attribute("GCamera:MotionPhoto")
+                    .map_err(|e| e.to_string())?
+                    .is_some() =>
+            {
+                start.push_attribute(("xmlns:VCamera", VIVO));
+                for (name, value) in fields {
+                    start.push_attribute((name.as_str(), value.as_str()));
+                }
+                writer
+                    .write_event(Event::Start(start))
+                    .map_err(|e| e.to_string())?;
+                let mut bytes = writer.into_inner();
+                bytes.extend_from_slice(&xmp[reader.buffer_position() as usize..]);
+                return Ok(bytes);
+            }
+            Event::Eof => return Err("missing vivo Motion Photo XMP description".into()),
+            _ => writer.write_event(event).map_err(|e| e.to_string())?,
+        }
+    }
 }
 
 fn segment(marker: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -130,16 +178,26 @@ impl Layout {
     pub(super) fn write(&self, still: &[u8], photo: &Embedded<'_>) -> Result<Vec<u8>, String> {
         let gain = &still[self.primary_end..self.gain_end];
         let xmp = self.xmp.as_ref();
+        let mut vivo = BTreeMap::new();
         let packet = xmp
-            .map(|s| vendor_fields(&still[s.payload.start + XMP.len()..s.payload.end], photo))
+            .map(|s| {
+                vendor_fields(
+                    &still[s.payload.start + XMP.len()..s.payload.end],
+                    photo,
+                    &mut vivo,
+                )
+            })
             .transpose()?;
-        let merged = merge_google_jpeg_motion_xmp(
+        let mut merged = merge_google_jpeg_motion_xmp(
             packet.as_deref(),
             (!gain.is_empty()).then_some(gain.len() as u64),
             photo.video_mime,
             photo.video.len() as u64,
             photo.timestamp,
         )?;
+        if photo.album == Album::Vivo {
+            merged = add_vivo_reference(&merged, vivo)?;
+        }
         let app1 = segment(0xe1, &[XMP, &merged].concat())?;
         let xmp_range = xmp.map_or(2..2, |s| s.range.clone());
         let mut primary = Vec::with_capacity(self.primary_end + app1.len());

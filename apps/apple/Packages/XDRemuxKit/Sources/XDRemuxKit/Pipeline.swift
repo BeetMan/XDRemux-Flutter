@@ -6,6 +6,9 @@ import XDRemuxModel
 public struct AndroidMotionReceipt: Codable, Equatable, Sendable {
     public var target: String
     public var effectiveTarget: String
+    public var layout: String
+    public var requiresFallbackConfirmation: Bool
+    public var vivoImageTime: Int?
     public var sourceKind: String
     public var presentationTimestampUs: Int64?
     public var presentationSource: String?

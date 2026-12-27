@@ -530,6 +530,25 @@ class AndroidMotionFields extends StatelessWidget {
             for (final target in AndroidMotionTarget.values)
               target: target.label,
           },
+          description: (target) => switch (target) {
+            AndroidMotionTarget.vivo => t(
+              '原片或组合 JPEG',
+              'Original or combined JPEG',
+            ),
+            AndroidMotionTarget.samsung => t(
+              '通用 JPEG 或 HEIC',
+              'Standard JPEG or HEIC',
+            ),
+            AndroidMotionTarget.huawei => t(
+              '原生 HEIC 或通用格式',
+              'Native HEIC or standard',
+            ),
+            AndroidMotionTarget.honor => t(
+              '确认后使用通用格式',
+              'Confirm standard format',
+            ),
+            _ => null,
+          },
           onChanged: onChanged == null
               ? null
               : (value) => onChanged!(
@@ -548,6 +567,17 @@ class AndroidMotionFields extends StatelessWidget {
                   AndroidMotionOptions(target: options.target, format: value),
                 ),
         ),
+        if (plan == null)
+          if (options.target.galleryNote case final note?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                note,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
         Text(
           switch (options.format) {
             MotionFormat.jpeg when plan?.lossy == true => t(
@@ -559,16 +589,16 @@ class AndroidMotionFields extends StatelessWidget {
               'Keeps the original JPEG and main video without re-encoding. Duplicate names get a number.',
             ),
             MotionFormat.source => t(
-              '静帧和主视频原样封装为一个文件，重名时自动编号。HEIC 使用 Android 通用格式。',
-              'Keep the still and main video in one file without re-encoding. Duplicate names get a number. HEIC uses the standard Android layout.',
+              '静帧和主视频原样封装为一个文件，重名时自动编号。',
+              'Keep the still and main video in one file without re-encoding. Duplicate names get a number.',
             ),
             MotionFormat.jpeg => t(
               '保留主视频和原有 JPEG。HEIC 转为 SDR JPEG 会丢失 HDR，转换前需确认。',
               'Keeps the main video and existing JPEGs. Converting HEIC to SDR JPEG removes HDR and requires confirmation.',
             ),
             MotionFormat.heic => t(
-              '仅支持 HEIC 原片，所有相册都使用 Android 通用格式。JPEG 原片请选择「沿用原格式」。',
-              'HEIC originals only. All galleries use the standard Android layout. For JPEGs, choose Keep original.',
+              '仅支持 HEIC 原片。JPEG 原片请选择「沿用原格式」。',
+              'HEIC originals only. For JPEGs, choose Keep original.',
             ),
           },
           style: theme.textTheme.bodySmall?.copyWith(

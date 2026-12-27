@@ -19,7 +19,7 @@
 
 ## 下一批与发版条件
 
-[第十一批](../plans/v1.5.0-release.md#5-后续开发与冻结)已完成实况 HDR Look 的 Mac 端验收。接下来补更多 Android 相册目标，SwiftUI 对齐已有相册目标和 Mac Portable。DNG 目前只读识别，估算人像与电影效果仍在实验阶段。
+[第十一批](../plans/v1.5.0-release.md#5-后续开发与冻结)的实况 HDR Look 已合入主线。Flutter 和 Mac 命令行新增 [vivo、三星、华为和荣耀相册目标](../validation/v1.5.0-b11-android-motion.md)，已核对 96 份实拍导出及 Android 16 模拟器的保存与分享。下一步在 SwiftUI 逐张设置中接入 Android 通用、OPPO、小米及 Mac Portable 标准档。DNG 目前只读识别，估算人像与电影效果仍在实验阶段。
 
 [旧队列恢复](../validation/v1.5.0-upgrade.md)已分别覆盖三个客户端。正式发布前仍需同身份、同签名覆盖安装，验证原成品、系统相册、分享、iPhone 保存重开、Windows 原生安装与高刷新率设备表现。各渠道在[发版预检](releasing.md)前核对实际已用构建号。
 

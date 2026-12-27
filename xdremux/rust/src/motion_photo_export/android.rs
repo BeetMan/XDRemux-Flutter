@@ -1,6 +1,7 @@
 //! Single-file Android Motion Photo export. The target gallery selects
 //! metadata, independently of the JPEG / HEIC container.
 mod jpeg;
+mod vivo;
 
 use super::{
     pack_heic, pack_jpeg, validate_motion_output_path, validate_video,
@@ -15,6 +16,10 @@ enum Album {
     Standard,
     Oppo,
     Xiaomi,
+    Vivo,
+    Samsung,
+    Huawei,
+    Honor,
 }
 
 impl Album {
@@ -23,6 +28,10 @@ impl Album {
             Self::Standard => "android-standard",
             Self::Oppo => "oppo",
             Self::Xiaomi => "xiaomi",
+            Self::Vivo => "vivo",
+            Self::Samsung => "samsung",
+            Self::Huawei => "huawei",
+            Self::Honor => "honor",
         }
     }
 }
@@ -32,6 +41,7 @@ pub struct Request {
     album: Album,
     format: Option<Container>,
     allow_lossy: bool,
+    allow_fallback: bool,
 }
 
 impl Request {
@@ -43,6 +53,10 @@ impl Request {
             Some("android-standard" | "standard" | "google") => Album::Standard,
             Some("oppo") => Album::Oppo,
             Some("xiaomi") => Album::Xiaomi,
+            Some("vivo") => Album::Vivo,
+            Some("samsung") => Album::Samsung,
+            Some("huawei") => Album::Huawei,
+            Some("honor") => Album::Honor,
             _ => return Err(format!("unknown androidMotionTarget: {target}")),
         };
         let format = match value.get("motionFormat").and_then(Value::as_str) {
@@ -55,6 +69,7 @@ impl Request {
             album,
             format,
             allow_lossy: value["allowLossy"] == true,
+            allow_fallback: value["allowMotionFallback"] == true,
         }))
     }
 
@@ -74,15 +89,31 @@ impl Request {
                 "JPEG Motion Photo cannot be remuxed as HEIC; select JPEG or source".into(),
             );
         }
+        let album = match self.album {
+            Album::Huawei if asset.huawei_metadata.is_some() && container == Container::Heic => {
+                Album::Huawei
+            }
+            Album::Huawei | Album::Honor if !self.allow_fallback => {
+                let reason = match self.album {
+                    Album::Huawei => {
+                        "Huawei requires an existing OpenHarmony HEIC with its appended movie"
+                    }
+                    _ => "Honor has no verified native Motion Photo writer",
+                };
+                return Err(format!(
+                    "{reason}; confirm Android standard output with --allow-fallback"
+                ));
+            }
+            Album::Huawei | Album::Honor => Album::Standard,
+            Album::Oppo | Album::Xiaomi | Album::Vivo if container == Container::Heic => {
+                Album::Standard
+            }
+            target => target,
+        };
         let lossy = source != container;
         if lossy && !self.allow_lossy {
             return Err("HEIC to JPEG re-encodes the still as 8-bit SDR without its HDR gain map; confirm lossy conversion first".into());
         }
-        let album = if container == Container::Heic {
-            Album::Standard
-        } else {
-            self.album
-        };
         let timestamp = asset.presentation_timestamp_us.filter(|t| *t >= 0);
         if album == Album::Xiaomi && timestamp.is_none() {
             return Err("Xiaomi JPEG requires a known presentation timestamp".into());
@@ -95,6 +126,16 @@ impl Request {
             .get(range.start as usize..range.end as usize)
             .ok_or("invalid primary video range")?;
         let video_mime = validate_video(video)?;
+        let preserve_source = album == Album::Huawei
+            || (album == Album::Vivo
+                && source == Container::Jpeg
+                && range.end == data.len() as u64
+                && vivo::camera_original(video)?);
+        let vivo_frame = if album == Album::Vivo && !preserve_source {
+            Some(vivo::cover_frame(timestamp)?)
+        } else {
+            None
+        };
         let gain = match asset.items.as_slice() {
             [_, _] => None,
             [_, aux, _] if aux.semantic.eq_ignore_ascii_case("GainMap") => Some(aux),
@@ -138,7 +179,11 @@ impl Request {
         }
         if let Some(layout) = &jpeg {
             let rest = &still[layout.end()..];
-            if !rest.is_empty() && !data.ends_with(b"SEFT") && rest.iter().any(|&v| v != 0) {
+            if vivo::is_ext_info(rest) {
+                if album != Album::Vivo {
+                    omitted.push("vivoExtInfo");
+                }
+            } else if !data.ends_with(b"SEFT") && rest.iter().any(|&v| v != 0) {
                 return Err("unmapped data between JPEG images and primary video".into());
             }
         }
@@ -146,7 +191,12 @@ impl Request {
             && !data.ends_with(b"SEFT")
             && asset.vendor_metadata.is_none()
         {
-            return Err("unmapped trailing Motion Photo resource".into());
+            if asset.huawei_metadata.is_none() {
+                return Err("unmapped trailing Motion Photo resource".into());
+            }
+            if !preserve_source {
+                omitted.push("huaweiTrailer");
+            }
         }
         if lossy {
             omitted.push("heifAuxiliaryImages");
@@ -161,6 +211,8 @@ impl Request {
             container,
             lossy,
             timestamp,
+            preserve_source,
+            vivo_frame,
             omitted,
             timestamp_source: asset.presentation_source,
             source_kind: asset.source_kind,
@@ -213,22 +265,30 @@ impl Request {
         let photo = self.inspect(&data)?;
         validate_motion_output_path(out, photo.container)?;
         progress::check_cancelled_for(handle)?;
-        let export = photo.render(quality)?;
+        let bytes = if photo.preserve_source {
+            std::borrow::Cow::Borrowed(data.as_slice())
+        } else {
+            std::borrow::Cow::Owned(photo.render(quality)?.bytes)
+        };
         progress::check_cancelled_for(handle)?;
         if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let mut publication = live_photo_publish::Publication::new(false);
-        publication.stage_file(out, &export.bytes)?;
+        publication.stage_file(out, &bytes)?;
         publication
             .finish("motion", || {
                 progress::check_cancelled_for(handle)?;
-                live_photo_publish::compare_file(out, &export.bytes)
+                live_photo_publish::compare_file(out, &bytes)
             })
             .map_err(|e| e.to_string())?;
+        let mode = match photo.album {
+            Album::Vivo | Album::Huawei => photo.layout(),
+            _ => photo.container.as_str(),
+        };
         Ok(json!({
             "success":true,"stage":"done","cancelled":false,"outputValid":true,
-            "mode":export.container,"container":if photo.container==Container::Jpeg{"jpeg"}else{"heic"},
+            "mode":mode,"container":if photo.container==Container::Jpeg{"jpeg"}else{"heic"},
             "lossy":photo.lossy,"motion":photo.receipt(self),
             "jpegQuality":photo.lossy.then_some(quality),
             "verified":["motionPhoto","embeddedVideo","presentationTime"]
@@ -245,6 +305,8 @@ struct Embedded<'a> {
     album: Album,
     container: Container,
     lossy: bool,
+    preserve_source: bool,
+    vivo_frame: Option<u32>,
     timestamp: Option<i64>,
     timestamp_source: Option<String>,
     source_kind: String,
@@ -252,9 +314,22 @@ struct Embedded<'a> {
 }
 
 impl Embedded<'_> {
+    fn layout(&self) -> &'static str {
+        match self.album {
+            Album::Huawei => "openharmony-original",
+            Album::Vivo if self.preserve_source => "vivo-original",
+            Album::Vivo => "vivo-combined",
+            Album::Samsung | Album::Standard => "android-standard",
+            album => album.name(),
+        }
+    }
+
     fn receipt(&self, request: &Request) -> Value {
         json!({
             "target":request.album.name(), "effectiveTarget":self.album.name(),
+            "layout":self.layout(), "vivoImageTime":self.vivo_frame,
+            "requiresFallbackConfirmation": self.album != request.album
+                && matches!(request.album, Album::Huawei | Album::Honor),
             "sourceKind":self.source_kind, "presentationTimestampUs":self.timestamp,
             "presentationSource":self.timestamp_source, "videoBytes":self.video.len(),
             "videoMime":self.video_mime, "omittedResources":self.omitted,
@@ -288,6 +363,7 @@ impl Embedded<'_> {
                     &prepared,
                     self.video,
                     prepared.len(),
+                    &self.vivo_frame.map(vivo::ext_info).unwrap_or_default(),
                     self.video_mime,
                     self.timestamp,
                     provenance,
