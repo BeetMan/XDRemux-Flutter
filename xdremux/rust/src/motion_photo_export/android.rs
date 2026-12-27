@@ -282,9 +282,13 @@ impl Request {
                 live_photo_publish::compare_file(out, &bytes)
             })
             .map_err(|e| e.to_string())?;
+        let mode = match photo.album {
+            Album::Vivo | Album::Huawei => photo.layout(),
+            _ => photo.container.as_str(),
+        };
         Ok(json!({
             "success":true,"stage":"done","cancelled":false,"outputValid":true,
-            "mode":photo.container.as_str(),"container":if photo.container==Container::Jpeg{"jpeg"}else{"heic"},
+            "mode":mode,"container":if photo.container==Container::Jpeg{"jpeg"}else{"heic"},
             "lossy":photo.lossy,"motion":photo.receipt(self),
             "jpegQuality":photo.lossy.then_some(quality),
             "verified":["motionPhoto","embeddedVideo","presentationTime"]
@@ -310,17 +314,20 @@ struct Embedded<'a> {
 }
 
 impl Embedded<'_> {
-    fn receipt(&self, request: &Request) -> Value {
-        let layout = match self.album {
+    fn layout(&self) -> &'static str {
+        match self.album {
             Album::Huawei => "openharmony-original",
             Album::Vivo if self.preserve_source => "vivo-original",
             Album::Vivo => "vivo-combined",
             Album::Samsung | Album::Standard => "android-standard",
             album => album.name(),
-        };
+        }
+    }
+
+    fn receipt(&self, request: &Request) -> Value {
         json!({
             "target":request.album.name(), "effectiveTarget":self.album.name(),
-            "layout":layout, "vivoImageTime":self.vivo_frame,
+            "layout":self.layout(), "vivoImageTime":self.vivo_frame,
             "requiresFallbackConfirmation": self.album != request.album
                 && matches!(request.album, Album::Huawei | Album::Honor),
             "sourceKind":self.source_kind, "presentationTimestampUs":self.timestamp,

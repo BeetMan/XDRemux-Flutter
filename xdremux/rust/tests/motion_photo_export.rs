@@ -2486,6 +2486,7 @@ fn android_vivo_cover_and_extinfo_round_trip_without_changing_the_movie() {
         assert_eq!(plan["motion"]["vivoImageTime"], frame);
         let result = run_pipeline(input, out, cfg, 0);
         assert_eq!(result["motion"], plan["motion"], "{result}");
+        assert_eq!(result["mode"], "vivo-combined");
         let bytes = fs::read(&path).unwrap();
         let asset = parse_motion_photo(&bytes).unwrap().unwrap();
         assert_eq!(asset.presentation_timestamp_us, pts);
@@ -2606,6 +2607,7 @@ fn android_huawei_preserves_native_heic_and_distinguishes_embedded_mpvd() {
     assert_eq!(plan["motion"]["requiresFallbackConfirmation"], false);
     let result = run_pipeline(input, original.to_str().unwrap(), native, 0);
     assert_eq!(plan["motion"], result["motion"], "{result}");
+    assert_eq!(result["mode"], "openharmony-original");
     assert_eq!(fs::read(original).unwrap(), bytes);
     let standard = dir.join("samsung_MP.heic");
     let out = standard.to_str().unwrap();
@@ -2816,6 +2818,7 @@ fn android_real_vendor_motion_photo_matrix() {
                 );
                 if target == "vivo" && brand == "vivo" {
                     assert_eq!(receipt["layout"], "vivo-original");
+                    assert_eq!(result["mode"], "vivo-original");
                     assert!(source == bytes, "{input} must pass through unchanged");
                 } else if target == "vivo" && input.ends_with(".jpg") {
                     assert_eq!(receipt["layout"], "vivo-combined");
@@ -2847,11 +2850,10 @@ fn android_real_vendor_motion_photo_matrix() {
                     }
                 }
                 if brand == "samsung" {
-                    assert!(result["motion"]["omittedResources"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|s| s == "samsungSEF"));
+                    assert_eq!(
+                        receipt["omittedResources"],
+                        serde_json::json!(["samsungSEF", "samsungAutoPlayVideo"])
+                    );
                     assert!(!bytes.ends_with(b"SEFT"));
                 }
                 let next = dir.join("next").join(target).join(name);
