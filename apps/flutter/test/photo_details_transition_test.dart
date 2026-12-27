@@ -852,10 +852,10 @@ void main() {
     expect(find.text('转换这张'), findsOneWidget);
     await tester.tap(find.text('转换这张'));
     await tester.pump();
-    final confirm = find.byType(AlertDialog);
+    final confirm = find.byKey(const Key('preflight-dialog'));
     if (tester.any(confirm)) {
       await tester.tap(
-        find.descendant(of: confirm, matching: find.byType(FilledButton)),
+        find.descendant(of: confirm, matching: find.byKey(const Key('preflight-confirm'))),
       );
       await tester.pump();
     }
@@ -1159,7 +1159,7 @@ void main() {
       await tester.pump();
       expect(item.status, QueueItemStatus.pending);
       expect(homeState(tester).isProcessing, isFalse);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byKey(const Key('preflight-dialog')), findsNothing);
       final close = find.descendant(
         of: find.byType(PhotoDetailsSession),
         matching: find.byKey(const Key('photo-details-close')),
@@ -1170,7 +1170,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 320));
       await tester.tap(find.text('转换这张'));
       await tester.pump();
-      final confirm = find.byType(AlertDialog);
+      final confirm = find.byKey(const Key('preflight-dialog'));
       if (tester.any(confirm)) {
         await tester.tap(find.text('取消').last);
         await tester.pump();
@@ -1350,10 +1350,10 @@ void main() {
     expect(find.byTooltip('重新尝试'), findsWidgets);
     await tester.tap(find.byTooltip('重新尝试').first);
     await tester.pump();
-    final confirm = find.byType(AlertDialog);
+    final confirm = find.byKey(const Key('preflight-dialog'));
     if (tester.any(confirm)) {
       await tester.tap(
-        find.descendant(of: confirm, matching: find.byType(FilledButton)),
+        find.descendant(of: confirm, matching: find.byKey(const Key('preflight-confirm'))),
       );
       await tester.pump();
     }

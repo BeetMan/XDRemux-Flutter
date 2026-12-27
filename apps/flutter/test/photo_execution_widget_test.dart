@@ -360,11 +360,11 @@ void main() {
   }
 
   Future<void> confirmPreflightIfShown(WidgetTester tester) async {
-    final dialog = find.byType(AlertDialog);
+    final dialog = find.byKey(const Key('preflight-dialog'));
     if (!tester.any(dialog)) return;
     final confirm = find.descendant(
       of: dialog,
-      matching: find.byType(FilledButton),
+      matching: find.byKey(const Key('preflight-confirm')),
     );
     if (tester.any(confirm)) {
       await tester.tap(confirm);
@@ -423,10 +423,10 @@ void main() {
         final beforeAdmission = item.admissionIssue;
 
         unawaited(state.startBatchConversion());
-        for (var i = 0; i < 50 && !tester.any(find.byType(AlertDialog)); i++) {
+        for (var i = 0; i < 50 && !tester.any(find.byKey(const Key('preflight-dialog'))); i++) {
           await pumpReal(tester);
         }
-        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.byKey(const Key('preflight-dialog')), findsOneWidget);
         expect(find.textContaining('覆盖'), findsWidgets);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
@@ -795,7 +795,7 @@ void main() {
             AppleLivePhotoDefaultPolicy.appleLivePhoto;
 
         unawaited(state.startBatchConversion());
-        for (var i = 0; i < 80 && !tester.any(find.byType(AlertDialog)); i++) {
+        for (var i = 0; i < 80 && !tester.any(find.byKey(const Key('preflight-dialog'))); i++) {
           await pumpReal(tester);
         }
         if (tester.any(find.text('取消'))) {
@@ -902,9 +902,9 @@ void main() {
   }) async {
     for (var i = 0; i < tenthsOfSecond; i++) {
       await pumpReal(tester);
-      if (tester.any(find.byType(AlertDialog))) return true;
+      if (tester.any(find.byKey(const Key('preflight-dialog')))) return true;
     }
-    return tester.any(find.byType(AlertDialog));
+    return tester.any(find.byKey(const Key('preflight-dialog')));
   }
 
   Future<void> cancelDialog(WidgetTester tester) async {
@@ -913,10 +913,10 @@ void main() {
   }
 
   Future<void> confirmDialog(WidgetTester tester) async {
-    final dialog = find.byType(AlertDialog);
+    final dialog = find.byKey(const Key('preflight-dialog'));
     final confirm = find.descendant(
       of: dialog,
-      matching: find.byType(FilledButton),
+      matching: find.byKey(const Key('preflight-confirm')),
     );
     await tester.tap(confirm);
     await tester.pump();

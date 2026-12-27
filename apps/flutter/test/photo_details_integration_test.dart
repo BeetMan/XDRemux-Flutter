@@ -44,11 +44,11 @@ void main() {
       tester.state<HomePageState>(find.byType(HomePage));
 
   Future<void> confirmPreflightIfShown(WidgetTester tester) async {
-    final dialog = find.byType(AlertDialog);
+    final dialog = find.byKey(const Key('preflight-dialog'));
     if (!tester.any(dialog)) return;
     final confirm = find.descendant(
       of: dialog,
-      matching: find.byType(FilledButton),
+      matching: find.byKey(const Key('preflight-confirm')),
     );
     if (tester.any(confirm)) {
       await tester.tap(confirm);

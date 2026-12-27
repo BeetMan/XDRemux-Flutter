@@ -139,7 +139,7 @@ void main() {
       final message = tester
           .widget<Text>(
             find.descendant(
-              of: find.byType(AlertDialog),
+              of: find.byKey(const Key('import-issues')),
               matching: find.textContaining('OPPO 相册编辑版'),
             ),
           )

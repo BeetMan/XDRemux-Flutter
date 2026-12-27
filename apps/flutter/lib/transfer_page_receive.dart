@@ -670,6 +670,7 @@ extension _ReceiveTab on _TransferPageState {
               : () => showDialog<void>(
                   context: context,
                   barrierDismissible: false,
+                  useSafeArea: false,
                   builder: (_) => TransferStorageDialog(
                     controller: transfer,
                     errorText: transferErrorText,

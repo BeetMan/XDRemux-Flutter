@@ -68,11 +68,11 @@ void main() {
           await tester.pump();
           // A redo over existing output is an overwrite request that the
           // preflight dialog must confirm before the round starts.
-          final dialog = find.byType(AlertDialog);
+          final dialog = find.byKey(const Key('preflight-dialog'));
           if (tester.any(dialog)) {
             final confirm = find.descendant(
               of: dialog,
-              matching: find.byType(FilledButton),
+              matching: find.byKey(const Key('preflight-confirm')),
             );
             if (tester.any(confirm)) {
               await tester.tap(confirm);

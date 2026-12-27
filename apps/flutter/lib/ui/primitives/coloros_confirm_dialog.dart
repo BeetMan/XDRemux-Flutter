@@ -18,8 +18,19 @@ class ColorOsDialog extends StatelessWidget {
     required this.content,
     required this.actions,
     this.icon,
-  });
+  }) : _report = false;
 
+  /// A scrollable report with the decision visible below the file list.
+  /// [content] supplies the scroller so large lists can build rows lazily.
+  const ColorOsDialog.report({
+    super.key,
+    required this.title,
+    required this.content,
+    required this.actions,
+  }) : icon = null,
+       _report = true;
+
+  final bool _report;
   final String title;
   final Widget content;
   final Widget actions;
@@ -31,7 +42,7 @@ class ColorOsDialog extends StatelessWidget {
     const inset = SmoothRoundedBorder.dialogInset;
     final dialog = Dialog(
       insetPadding: const EdgeInsets.all(16),
-      constraints: const BoxConstraints(maxWidth: 420),
+      constraints: BoxConstraints(maxWidth: _report ? 608 : 420),
       shape: const SmoothRoundedBorder.dialog(),
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -39,33 +50,57 @@ class ColorOsDialog extends StatelessWidget {
       child: FrostedSurface(
         radius: SmoothRoundedBorder.dialogRadius,
         preset: ColorOsGlassPreset.dialog,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(inset, 24, inset, inset),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (icon != null) ...[icon!, const SizedBox(height: 8)],
-              Semantics(
-                namesRoute: true,
-                header: true,
-                child: Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium,
-                ),
-              ),
-              Padding(
+        child: Material(
+          type: MaterialType.transparency,
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              const padding = EdgeInsets.fromLTRB(inset, 24, inset, inset);
+              final pin =
+                  _report &&
+                  bounds.maxHeight >= 440 &&
+                  MediaQuery.textScalerOf(context).scale(16) <= 24;
+              final body = Padding(
                 padding: const EdgeInsets.fromLTRB(10, 12, 10, 20),
                 child: DefaultTextStyle.merge(
-                  textAlign: TextAlign.center,
+                  textAlign: _report ? TextAlign.start : TextAlign.center,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                   child: content,
                 ),
-              ),
-              actions,
-            ],
+              );
+              final column = Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (icon != null) ...[icon!, const SizedBox(height: 8)],
+                  Semantics(
+                    namesRoute: true,
+                    header: true,
+                    child: Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                  if (pin)
+                    Flexible(child: body)
+                  else if (_report)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: bounds.maxHeight * .56,
+                      ),
+                      child: body,
+                    )
+                  else
+                    body,
+                  actions,
+                ],
+              );
+              return pin
+                  ? Padding(padding: padding, child: column)
+                  : SingleChildScrollView(padding: padding, child: column);
+            },
           ),
         ),
       ),

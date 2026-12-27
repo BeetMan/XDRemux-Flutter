@@ -119,4 +119,69 @@ void main() {
       expect(results, [true]);
     },
   );
+
+  testWidgets(
+    'long reports keep the actions visible on desktop and reachable in a short window',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 820);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: colorOsTheme(Brightness.light),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  useSafeArea: false,
+                  builder: (ctx) => ColorOsDialog.report(
+                    title: 'Preflight check',
+                    content: SingleChildScrollView(
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < 60; i++) Text('File $i'),
+                        ],
+                      ),
+                    ),
+                    actions: ColorOsButtonGroup(
+                      children: [
+                        ColorOsButton(
+                          tone: ColorOsButtonTone.secondary,
+                          label: 'Cancel',
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                        ColorOsButton(
+                          label: 'Continue',
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                child: const Text('Review'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      final action = find.widgetWithText(ColorOsButton, 'Continue');
+      final button = tester.getRect(action);
+      expect(action.hitTestable(), findsOneWidget);
+      await tester.ensureVisible(find.text('File 59'));
+      await tester.pumpAndSettle();
+      expect(find.text('File 59').hitTestable(), findsOneWidget);
+      expect(tester.getRect(action), button);
+      tester.view.physicalSize = const Size(448, 280);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      expect(action.hitTestable(), findsOneWidget);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.text('Preflight check'), findsNothing);
+    },
+  );
 }

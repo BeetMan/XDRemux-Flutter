@@ -650,7 +650,7 @@ void main() {
         var dialogFound = false;
         for (var i = 0; i < 100; i++) {
           await pumpReal(tester, 100);
-          if (tester.any(find.byType(AlertDialog))) {
+          if (tester.any(find.byKey(const Key('preflight-dialog')))) {
             dialogFound = true;
             break;
           }
@@ -690,14 +690,14 @@ void main() {
         dialogFound = false;
         for (var i = 0; i < 100; i++) {
           await pumpReal(tester, 100);
-          if (tester.any(find.byType(AlertDialog))) {
+          if (tester.any(find.byKey(const Key('preflight-dialog')))) {
             dialogFound = true;
             break;
           }
         }
         expect(dialogFound, isTrue);
-        final dialog = find.byType(AlertDialog).last;
-        final continueBtn = find.descendant(of: dialog, matching: find.byType(FilledButton));
+        final dialog = find.byKey(const Key('preflight-dialog')).last;
+        final continueBtn = find.descendant(of: dialog, matching: find.byKey(const Key('preflight-confirm')));
         expect(continueBtn, findsOneWidget);
         await tester.tap(continueBtn);
         await tester.pump();
@@ -799,7 +799,7 @@ void main() {
         var dialogFound = false;
         for (var i = 0; i < 120; i++) {
           await pumpReal(tester, 100);
-          if (tester.any(find.byType(AlertDialog))) {
+          if (tester.any(find.byKey(const Key('preflight-dialog')))) {
             dialogFound = true;
             break;
           }
@@ -810,8 +810,8 @@ void main() {
         if (tester.any(find.text('取消'))) {
           await tester.tap(find.text('取消').last);
         } else {
-          final dialog = find.byType(AlertDialog).last;
-          await tester.tap(find.descendant(of: dialog, matching: find.byType(FilledButton)).last);
+          final dialog = find.byKey(const Key('preflight-dialog')).last;
+          await tester.tap(find.descendant(of: dialog, matching: find.byKey(const Key('preflight-confirm'))).last);
         }
         // Wait for the intruder's background admission/refresh to drain before
         // asserting the owner's state and the original published bundle bytes.

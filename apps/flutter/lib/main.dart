@@ -2281,58 +2281,44 @@ class HomePageState extends State<HomePage>
     final settingsMayHelp = items.any(
       (entry) => entry.$2.kind == PlanRefusalKind.request,
     );
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(t('以下照片不会转换', 'These photos will not be converted')),
-        content: Text(
-          [
-            ...shown,
-            if (more > 0) t('还有 $more 个文件', 'and $more more files'),
-            if (settingsMayHelp)
-              t(
-                '它们已保留在队列中，调整设置后可以重试。',
-                'They stay in the queue; retry after changing the settings.',
-              ),
-          ].join('\n\n'),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(t('知道了', 'Got it')),
+    await _showImportIssues(
+      t('以下照片不会转换', 'These photos will not be converted'),
+      [
+        ...shown,
+        if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+        if (settingsMayHelp)
+          t(
+            '它们已保留在队列中，调整设置后可以重试。',
+            'They stay in the queue. Retry after changing the settings.',
           ),
-        ],
-      ),
+      ],
     );
   }
 
   Future<void> _showPortraitImportRejection(List<QueueItem> items) async {
     if (!mounted) return;
-    final shown = items
-        .take(8)
-        .map((item) => '${item.fileName}\n${item.errorMessage}');
     final more = items.length - 8;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(t('无法启用人像模式', 'Cannot enable Portrait Mode')),
-        content: Text(
-          [
-            ...shown,
-            if (more > 0) t('还有 $more 个文件', 'and $more more files'),
-          ].join('\n\n'),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(t('知道了', 'Got it')),
-          ),
-        ],
-      ),
-    );
+    await _showImportIssues(t('无法启用人像模式', 'Cannot enable Portrait Mode'), [
+      for (final item in items.take(8))
+        '${item.fileName}\n${item.errorMessage}',
+      if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+    ]);
   }
+
+  Future<void> _showImportIssues(String title, List<String> issues) =>
+      showDialog<void>(
+        context: context,
+        useSafeArea: false,
+        builder: (ctx) => ColorOsDialog.report(
+          key: const Key('import-issues'),
+          title: title,
+          content: SingleChildScrollView(child: Text(issues.join('\n\n'))),
+          actions: ColorOsButton(
+            onPressed: () => Navigator.pop(ctx),
+            label: t('知道了', 'Got it'),
+          ),
+        ),
+      );
 
   String? _findOriginalDonorForConvertedFile(String convertedPath) {
     return findOriginalDonorForConvertedFile(
@@ -3208,83 +3194,86 @@ class HomePageState extends State<HomePage>
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(
-          width: 520,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  allowContinue
-                      ? t('以下项目需要你确认：', 'Please confirm the following:')
-                      : t('请先处理以下问题后再开始：', 'Fix the following issues first:'),
-                ),
-                // Overwrite warnings carry authorization: accepting this
-                // dialog is what allows execution to replace existing
-                // outputs. They must always be visible — never hidden by
-                // the 12-issue display cap below.
-                if (issues.any((issue) => !issue.isBlocking)) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    t(
-                      '确认后将覆盖 ${issues.where((issue) => !issue.isBlocking).length} 项已有输出。',
-                      'Confirming will overwrite ${issues.where((issue) => !issue.isBlocking).length} existing output(s).',
-                    ),
-                    style: TextStyle(
-                      color: Theme.of(ctx).colorScheme.tertiary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+      useSafeArea: false,
+      builder: (ctx) => ColorOsDialog.report(
+        key: const Key('preflight-dialog'),
+        title: title,
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                allowContinue
+                    ? t('以下项目需要你确认：', 'Please confirm the following:')
+                    : t('请先处理以下问题后再开始：', 'Fix the following issues first:'),
+              ),
+              // Overwrite warnings carry authorization: accepting this
+              // dialog is what allows execution to replace existing
+              // outputs. They must always be visible — never hidden by
+              // the 12-issue display cap below.
+              if (issues.any((issue) => !issue.isBlocking)) ...[
                 const SizedBox(height: 12),
-                ...issues
-                    .take(12)
-                    .map(
-                      (issue) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              issue.isBlocking
-                                  ? Icons.error_outline
-                                  : Icons.warning_amber_outlined,
-                              size: 20,
-                              color: issue.isBlocking
-                                  ? Theme.of(ctx).colorScheme.error
-                                  : Theme.of(ctx).colorScheme.tertiary,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(child: Text(issue.displayText)),
-                          ],
-                        ),
+                Text(
+                  t(
+                    '确认后将覆盖 ${issues.where((issue) => !issue.isBlocking).length} 项已有输出。',
+                    'Confirming will overwrite ${issues.where((issue) => !issue.isBlocking).length} existing output(s).',
+                  ),
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.tertiary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ...issues
+                  .take(12)
+                  .map(
+                    (issue) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            issue.isBlocking
+                                ? Icons.error_outline
+                                : Icons.warning_amber_outlined,
+                            size: 20,
+                            color: issue.isBlocking
+                                ? Theme.of(ctx).colorScheme.error
+                                : Theme.of(ctx).colorScheme.tertiary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(issue.displayText)),
+                        ],
                       ),
                     ),
-                if (issues.length > 12)
-                  Text(
-                    t(
-                      '还有 ${issues.length - 12} 项，请在队列中查看。',
-                      '${issues.length - 12} more items; see the queue.',
-                    ),
                   ),
-              ],
-            ),
+              if (issues.length > 12)
+                Text(
+                  t(
+                    '还有 ${issues.length - 12} 项，请在队列中查看。',
+                    '${issues.length - 12} more items; see the queue.',
+                  ),
+                ),
+            ],
           ),
         ),
-        actions: [
-          if (allowContinue)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(t('取消', 'Cancel')),
+        actions: ColorOsButtonGroup(
+          children: [
+            if (allowContinue)
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
+                onPressed: () => Navigator.pop(ctx, false),
+                label: t('取消', 'Cancel'),
+              ),
+            ColorOsButton(
+              key: const Key('preflight-confirm'),
+              onPressed: () => Navigator.pop(ctx, allowContinue),
+              label: confirmLabel,
             ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, allowContinue),
-            child: Text(confirmLabel),
-          ),
-        ],
+          ],
+        ),
       ),
     );
     return result == true && allowContinue;
@@ -7565,27 +7554,31 @@ class _SettingsSheetState extends State<_SettingsSheet> {
 
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t('硬件编码检测结果', 'Hardware encoder detection result')),
+      useSafeArea: false,
+      builder: (ctx) => ColorOsDialog.report(
+        title: t('硬件编码检测结果', 'Hardware encoder detection result'),
         content: SingleChildScrollView(
           child: SelectableText(content.toString()),
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: content.toString()));
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(t('已复制到剪贴板', 'Copied to clipboard'))),
-              );
-            },
-            child: Text(t('复制', 'Copy')),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(t('知道了', 'Got it')),
-          ),
-        ],
+        actions: ColorOsButtonGroup(
+          children: [
+            ColorOsButton(
+              tone: ColorOsButtonTone.secondary,
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: content.toString()));
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(t('已复制到剪贴板', 'Copied to clipboard'))),
+                );
+              },
+              label: t('复制', 'Copy'),
+            ),
+            ColorOsButton(
+              onPressed: () => Navigator.pop(ctx),
+              label: t('知道了', 'Got it'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -8385,15 +8378,14 @@ class _SettingsSheetState extends State<_SettingsSheet> {
             if (!context.mounted) return;
             showDialog<void>(
               context: context,
-              builder: (ctx) => AlertDialog(
-                title: Text(t('硬件编码检测失败', 'Hardware encoder detection failed')),
+              useSafeArea: false,
+              builder: (ctx) => ColorOsDialog(
+                title: t('硬件编码检测失败', 'Hardware encoder detection failed'),
                 content: Text('$e'),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: Text(t('知道了', 'Got it')),
-                  ),
-                ],
+                actions: ColorOsButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  label: t('知道了', 'Got it'),
+                ),
               ),
             );
           }

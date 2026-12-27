@@ -179,10 +179,10 @@ void main() {
     final previous = state.lastCompletedRound;
     for (var i = 0; i < 900; i++) {
       await pumpReal(tester);
-      if (tester.any(find.byType(AlertDialog))) {
+      if (tester.any(find.byKey(const Key('preflight-dialog')))) {
         final confirm = find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.byType(FilledButton),
+          of: find.byKey(const Key('preflight-dialog')),
+          matching: find.byKey(const Key('preflight-confirm')),
         );
         if (tester.any(confirm)) {
           await tester.tap(confirm);
