@@ -42,10 +42,17 @@ void main() {
       );
       await tester.tap(find.byTooltip('Actions'));
       await tester.pumpAndSettle();
-      expect(
-        find.byType(FrostedSurface),
-        floating ? findsOneWidget : findsNothing,
-      );
+      expect(find.byType(FrostedSurface), findsOneWidget);
+      if (!floating) {
+        final popup = tester.getRect(find.byKey(const Key('coloros-commands')));
+        expect(
+          popup.top,
+          greaterThanOrEqualTo(
+            tester.getRect(find.byTooltip('Actions')).bottom,
+          ),
+        );
+        expect(popup.left, greaterThanOrEqualTo(16));
+      }
       await tester.tap(find.text('Remove'));
       await tester.pumpAndSettle();
       expect(selected, isEmpty);

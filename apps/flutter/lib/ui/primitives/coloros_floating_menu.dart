@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../material/coloros_shaders.dart';
 import '../material/frosted_surface.dart';
 import '../theme/coloros_theme.dart';
+import 'coloros_popup.dart';
 
 class ColorOsMenuItem<T> {
   const ColorOsMenuItem(
@@ -40,45 +41,30 @@ class ColorOsOverflowButton<T extends Object> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const icon = Icon(Icons.more_vert);
-    if (!floating) {
-      return PopupMenuButton<T>(
-        tooltip: tooltip,
-        icon: icon,
-        onSelected: onSelected,
-        itemBuilder: (_) => [
-          for (final item in itemBuilder())
-            PopupMenuItem(
-              value: item.value,
-              enabled: item.enabled,
-              child: ListTile(
-                leading: Icon(item.icon),
-                title: Text(item.label),
-                enabled: item.enabled,
-                contentPadding: EdgeInsets.zero,
-              ),
-            ),
-        ],
-      );
-    }
     return IconButton(
       tooltip: tooltip,
       icon: icon,
       onPressed: () async {
         final commands = itemBuilder();
-        final selected = await showColorOsFloatingMenu<T>(
-          context: context,
-          items: (sheet) => [
-            for (final item in commands)
-              ListTile(
-                leading: Icon(item.icon),
-                title: Text(item.label),
-                enabled: item.enabled,
-                onTap: item.enabled
-                    ? () => Navigator.pop(sheet, item.value)
-                    : null,
-              ),
-          ],
-        );
+        List<Widget> items(BuildContext sheet) => [
+          for (final item in commands)
+            ListTile(
+              leading: Icon(item.icon, size: 22),
+              title: Text(item.label),
+              enabled: item.enabled,
+              onTap: item.enabled
+                  ? () => Navigator.pop(sheet, item.value)
+                  : null,
+            ),
+        ];
+        final selected = floating
+            ? await showColorOsFloatingMenu<T>(context: context, items: items)
+            : await showColorOsPopup<T>(
+                context: context,
+                title: tooltip,
+                below: true,
+                items: items,
+              );
         if (selected != null && context.mounted) onSelected(selected);
       },
     );

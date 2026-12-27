@@ -1,12 +1,8 @@
-import 'dart:math' as math;
-
 // Flutter OHOS 3.41 still ships Material in the framework.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../material/coloros_shaders.dart';
-import '../material/frosted_surface.dart';
-import '../motion/reduce_motion.dart';
+import 'coloros_popup.dart';
 
 /// The setting and its current value share one tap target. The menu is
 /// anchored to that row in the navigator, including inside a modal sheet.
@@ -38,85 +34,24 @@ class _ColorOsDropdownState<T extends Object>
 
   Future<void> _show() async {
     if (_open || widget.onChanged == null) return;
-    final overlay =
-        Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
-    final box = context.findRenderObject() as RenderBox;
-    final anchor = MatrixUtils.transformRect(
-      box.getTransformTo(overlay),
-      Offset.zero & box.size,
-    );
     final options = widget.options;
     final selected = widget.value;
     final describe = widget.description;
     final title = widget.title;
-    final reduced = reduceMotionOf(context);
-    final theme = Theme.of(context);
     setState(() => _open = true);
-    final choice = await showGeneralDialog<T>(
+    final choice = await showColorOsPopup<T>(
       context: context,
-      useRootNavigator: false,
-      barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      barrierColor: Colors.transparent,
-      transitionDuration: reduced
-          ? Duration.zero
-          : const Duration(milliseconds: 210),
-      transitionBuilder: (_, animation, secondary, child) => child,
-      pageBuilder: (context, animation, secondary) {
-        final insets = MediaQuery.paddingOf(context);
-        final keyboard = MediaQuery.viewInsetsOf(context);
-        final motion = animation.drive(CurveTween(curve: Curves.easeOutCubic));
-        return Theme(
-          data: theme,
-          child: CustomSingleChildLayout(
-            delegate: _MenuLayout(
-              anchor,
-              insets.copyWith(bottom: math.max(insets.bottom, keyboard.bottom)),
-              MediaQuery.textScalerOf(context).scale(16),
-            ),
-            child: FadeTransition(
-              opacity: motion,
-              child: ScaleTransition(
-                alignment: Alignment.centerRight,
-                scale: motion.drive(Tween(begin: .86, end: 1.0)),
-                child: Semantics(
-                  namesRoute: true,
-                  label: title,
-                  explicitChildNodes: true,
-                  child: IntrinsicWidth(
-                    child: FrostedSurface(
-                      key: const Key('coloros-options'),
-                      preset: ColorOsGlassPreset.popup,
-                      radius: 24,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              for (final option in options.entries)
-                                _Option(
-                                  key: ValueKey(option.key),
-                                  label: option.value,
-                                  description: describe?.call(option.key),
-                                  selected: option.key == selected,
-                                  onTap: () =>
-                                      Navigator.pop(context, option.key),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+      title: title,
+      items: (context) => [
+        for (final option in options.entries)
+          _Option(
+            key: ValueKey(option.key),
+            label: option.value,
+            description: describe?.call(option.key),
+            selected: option.key == selected,
+            onTap: () => Navigator.pop(context, option.key),
           ),
-        );
-      },
+      ],
     );
     if (!mounted) return;
     setState(() => _open = false);
@@ -280,49 +215,4 @@ class _Option extends StatelessWidget {
       ),
     );
   }
-}
-
-class _MenuLayout extends SingleChildLayoutDelegate {
-  const _MenuLayout(this.anchor, this.insets, this.fontSize);
-  final Rect anchor;
-  final EdgeInsets insets;
-  final double fontSize;
-
-  Rect _bounds(Size size) =>
-      (insets + const EdgeInsets.all(16)).deflateRect(Offset.zero & size);
-
-  @override
-  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
-    final bounds = _bounds(constraints.biggest);
-    final width = math.min(
-      math.max(248.0, 16 * fontSize),
-      math.max(0.0, bounds.width),
-    );
-    return BoxConstraints(
-      minWidth: math.min(168.0, width),
-      maxWidth: width,
-      maxHeight: math.max(0, bounds.height),
-    );
-  }
-
-  @override
-  Offset getPositionForChild(Size size, Size childSize) {
-    final bounds = _bounds(size);
-    return Offset(
-      (anchor.right + 16 - childSize.width).clamp(
-        bounds.left,
-        math.max(bounds.left, bounds.right - childSize.width),
-      ),
-      (anchor.center.dy - childSize.height / 2).clamp(
-        bounds.top,
-        math.max(bounds.top, bounds.bottom - childSize.height),
-      ),
-    );
-  }
-
-  @override
-  bool shouldRelayout(_MenuLayout oldDelegate) =>
-      anchor != oldDelegate.anchor ||
-      insets != oldDelegate.insets ||
-      fontSize != oldDelegate.fontSize;
 }
