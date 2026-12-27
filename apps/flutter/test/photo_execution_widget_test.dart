@@ -2650,6 +2650,24 @@ void main() {
     }
   }, skip: !oppoStill.existsSync());
 
+  List<Directory> galleryScratchDirs(String root) => Directory(root)
+      .listSync(recursive: true)
+      .whereType<Directory>()
+      .where(
+        (dir) => dir.uri.pathSegments.any(
+          (part) => part.startsWith('.xdremux-gallery-'),
+        ),
+      )
+      .toList();
+
+  // A recorded gallery write precedes the asynchronous snapshot deletion.
+  Future<void> waitForGalleryCleanup(WidgetTester tester, String root) =>
+      waitForTerminal(
+        tester,
+        () => galleryScratchDirs(root).isEmpty,
+        tenthsOfSecond: 100,
+      );
+
   testWidgets(
     'batch gallery registration freezes later JPEGs while the first video copies',
     (tester) async {
@@ -2790,21 +2808,7 @@ void main() {
           tenthsOfSecond: 100,
         );
         expect(destination.jpegSizes, [oldSize, newSize]);
-        bool galleryScratchRemoved() => Directory('${temp.path}/out')
-            .listSync(recursive: true)
-            .whereType<Directory>()
-            .where(
-              (dir) => dir.uri.pathSegments.any(
-                (part) => part.startsWith('.xdremux-gallery-'),
-              ),
-            )
-            .isEmpty;
-        await waitForTerminal(
-          tester,
-          galleryScratchRemoved,
-          tenthsOfSecond: 100,
-        );
-        expect(galleryScratchRemoved(), isTrue);
+        await waitForGalleryCleanup(tester, '${temp.path}/out');
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
@@ -2897,15 +2901,7 @@ void main() {
         expect(find.textContaining('1 项完整保存'), findsWidgets);
         expect(find.textContaining('1 项未完整保存'), findsWidgets);
         expect(find.textContaining('无法创建图库快照'), findsWidgets);
-        final leftovers = Directory('${temp.path}/out')
-            .listSync(recursive: true)
-            .whereType<Directory>()
-            .where(
-              (dir) => dir.uri.pathSegments.any(
-                (part) => part.startsWith('.xdremux-gallery-'),
-              ),
-            );
-        expect(leftovers, isEmpty);
+        expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
         expect(first.errorMessage, isNull);
         expect(second.errorMessage, isNull);
       } finally {
@@ -3065,15 +3061,7 @@ void main() {
           [second.id],
           [second.id],
         ]);
-        final leftovers = Directory('${temp.path}/out')
-            .listSync(recursive: true)
-            .whereType<Directory>()
-            .where(
-              (dir) => dir.uri.pathSegments.any(
-                (part) => part.startsWith('.xdremux-gallery-'),
-              ),
-            );
-        expect(leftovers, isEmpty);
+        await waitForGalleryCleanup(tester, '${temp.path}/out');
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
@@ -3084,16 +3072,6 @@ void main() {
     },
     skip: !masterMotion.existsSync(),
   );
-
-  List<Directory> galleryScratchDirs(String root) => Directory(root)
-      .listSync(recursive: true)
-      .whereType<Directory>()
-      .where(
-        (dir) => dir.uri.pathSegments.any(
-          (part) => part.startsWith('.xdremux-gallery-'),
-        ),
-      )
-      .toList();
 
   testWidgets(
     'Live Photo remake pauses previous gallery save until cancel or completion',
@@ -3385,7 +3363,7 @@ void main() {
           [second.id],
         ]);
         expect(destination.savedPaths, [first.outputPath, second.outputPath]);
-        expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+        await waitForGalleryCleanup(tester, '${temp.path}/out');
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(
@@ -3635,7 +3613,7 @@ void main() {
           items[0].outputPath,
           items[1].outputPath,
         ]);
-        expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+        await waitForGalleryCleanup(tester, '${temp.path}/out');
 
         state.removeQueueItem(
           state.queueItems
