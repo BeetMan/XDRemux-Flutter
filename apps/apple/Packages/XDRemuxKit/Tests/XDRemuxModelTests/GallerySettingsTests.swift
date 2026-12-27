@@ -68,19 +68,22 @@ final class GallerySettingsTests: XCTestCase {
         let output = AndroidMotionOutput(request: AndroidMotionOptions(target: .huawei, format: .jpeg),
             effectiveTarget: .standard, layout: "android-standard", container: .jpeg, lossy: true, jpegQuality: 90,
             omittedResources: ["samsungSEF"], requiresFallbackConfirmation: true)
-        var record = QueueJournal.Record(sourceName: "A.heic", inputPath: "/in/A.heic", status: .succeeded,
+        var record = QueueJournal.Record(sourceName: "A.heic", inputPath: "/in/\(UUID().uuidString)-A.heic", status: .succeeded,
             outputPath: "/out/A_MP.jpg", outcome: ConversionOutcome(success: true, androidMotion: output),
             motionMode: .android)
         record.androidMotionOverride = .init(target: .vivo, format: .source)
         record.motionPhoto = MotionPhotoInfo(sourceKind: "samsung")
         let persisted = try JSONEncoder().encode(QueueJournal(records: [record]))
         let journal = try JSONDecoder().decode(QueueJournal.self, from: persisted)
-        let lines = FlutterCheckpoint.from(journal: journal, config: ConversionConfig(), appVersion: "1.5").jsonl()
+        let lines = FlutterCheckpoint.from(journal: journal, config: ConversionConfig(), appVersion: "native-1.5").jsonl()
+        let flutter = FlutterCheckpoint.from(journal: journal, config: ConversionConfig(), appVersion: "1.5")
+        XCTAssertEqual(flutter.journalRecords().first?.sourceName, URL(fileURLWithPath: record.inputPath).lastPathComponent)
         XCTAssertTrue(lines.contains(#""completedMotionPhotoMode":"android""#))
         XCTAssertTrue(lines.contains(#""androidMotionTarget":"huawei""#))
         XCTAssertFalse(lines.contains("allowLossy"))
         XCTAssertFalse(lines.contains("allowMotionFallback"))
         let restored = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: lines)?.journalRecords().first)
+        XCTAssertEqual(restored.sourceName, "A.heic")
         XCTAssertEqual(restored.androidMotionOverride, record.androidMotionOverride)
         XCTAssertEqual(restored.outcome?.androidMotion, output)
         XCTAssertEqual(restored.config?.jpegQuality, 90)

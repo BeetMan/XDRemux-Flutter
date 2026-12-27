@@ -221,7 +221,8 @@ public struct FlutterCheckpoint: Equatable, Sendable {
     /// `failed` keeps its message.
     public func journalRecords() -> [QueueJournal.Record] {
         items.map { item in
-            let name = (item.inputPath as NSString).lastPathComponent
+            let input = URL(fileURLWithPath: item.inputPath)
+            let name = header.appVersion.hasPrefix("native-") ? QueueJournal.sourceName(of: input) : input.lastPathComponent
             var record: QueueJournal.Record
             switch item.status {
             case .converted, .skippedExisting:
