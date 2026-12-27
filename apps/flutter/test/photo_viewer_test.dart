@@ -117,6 +117,48 @@ void main() {
   }
 
   testWidgets(
+    'captions, file names and range changes stay outside the camera frame',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(440, 744);
+      await open(tester, viewer: false);
+      final caption = find.byType(PreviewCaption);
+      expect(
+        tester.getRect(caption).top,
+        greaterThan(tester.getRect(tapped).bottom),
+      );
+      await tester.tap(tapped);
+      await tester.pumpAndSettle();
+      for (final size in [
+        const Size(440, 744),
+        const Size(844, 390),
+        const Size(1200, 820),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        final canvas = tester.getRect(surface);
+        expect(
+          tester.getRect(find.text('A.heic')).bottom,
+          lessThan(canvas.top),
+        );
+        expect(tester.getRect(find.text('1 / 3')).bottom, lessThan(canvas.top));
+        expect(tester.getRect(caption).top, greaterThan(canvas.bottom));
+        final hold = await tester.startGesture(canvas.center);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          tester.getRect(find.text('SDR')).top,
+          greaterThan(canvas.bottom),
+        );
+        expect(tester.getRect(surface), canvas);
+        await hold.up();
+        await tester.pumpAndSettle();
+        expect(tester.getRect(surface), canvas);
+      }
+    },
+  );
+
+  testWidgets(
     'a transparent menu keeps the detail frame until the viewer covers it',
     (tester) async {
       await open(tester, viewer: false);

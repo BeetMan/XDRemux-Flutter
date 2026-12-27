@@ -11,7 +11,6 @@ import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../platform_x.dart';
 import '../services/photo_preview.dart';
-import '../ui/material/frosted_surface.dart';
 import '../ui/motion/reduce_motion.dart';
 import '../ui/primitives/coloros_icon_circle.dart';
 import '../ui/theme/coloros_theme.dart';
@@ -46,6 +45,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
   final _theme = colorOsTheme(Brightness.dark);
   bool _settling = false;
   bool _controls = true;
+  Size _window = Size.zero;
   Size _viewport = Size.zero;
   Offset _doubleTap = Offset.zero;
   _Gesture? _gesture;
@@ -239,105 +239,44 @@ class _PhotoViewerState extends State<PhotoViewer> {
 
   Widget _navigation() {
     final multiple = widget.items.length > 1;
-    final preview = widget.preview;
     return SafeArea(
-      minimum: const EdgeInsets.all(12),
-      child: Stack(
+      bottom: false,
+      minimum: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
         children: [
-          Align(
-            alignment: Alignment.topCenter,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 52),
-              child: IgnorePointer(
-                child: FrostedSurface(
-                  radius: 26,
-                  child: ColoredBox(
-                    color: Colors.black54,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            widget.items[_index].fileName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
-                            ),
-                          ),
-                          if (multiple)
-                            Text(
-                              '${_index + 1} / ${widget.items.length}',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 12,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+          _button(Icons.close, t('关闭', 'Close'), _close),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              widget.items[_index].fileName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
               ),
             ),
           ),
-          Align(
-            alignment: Alignment.topLeft,
-            child: _button(Icons.close, t('关闭', 'Close'), _close),
-          ),
-          if (multiple && PlatformX.isDesktop) ...[
-            Align(
-              alignment: Alignment.centerLeft,
-              child: _button(
+          if (multiple) ...[
+            const SizedBox(width: 8),
+            if (PlatformX.isDesktop)
+              _button(
                 Icons.chevron_left,
                 t('上一张', 'Previous photo'),
                 _index == 0 ? null : () => _go(-1),
               ),
+            Text(
+              '${_index + 1} / ${widget.items.length}',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: _button(
+            if (PlatformX.isDesktop)
+              _button(
                 Icons.chevron_right,
                 t('下一张', 'Next photo'),
                 _index == widget.items.length - 1 ? null : () => _go(1),
               ),
-            ),
           ],
-          Align(
-            alignment: Alignment.bottomLeft,
-            child: IgnorePointer(
-              child: Padding(
-                padding: const EdgeInsets.only(right: 96),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    PreviewBadge(controller: preview),
-                    if (preview.frame?.isHdr == true)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          t('按住查看 SDR', 'Hold for SDR'),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            shadows: [
-                              Shadow(color: Colors.black, blurRadius: 4),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -373,8 +312,8 @@ class _PhotoViewerState extends State<PhotoViewer> {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final statusHeight = MediaQuery.viewPaddingOf(context).top;
-    if (_viewport != size) {
-      _viewport = size;
+    if (_window != size) {
+      _window = size;
       _reset();
     }
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -393,8 +332,32 @@ class _PhotoViewerState extends State<PhotoViewer> {
                 children: [
                   PhotoRangeHold(
                     frame: widget.preview.frame,
-                    showBadge: _controls,
-                    fullscreen: true,
+                    builder: (photo, comparing) => Column(
+                      children: [
+                        if (_controls) _navigation(),
+                        Expanded(
+                          key: const Key('viewer-canvas'),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              _viewport = constraints.biggest;
+                              return photo;
+                            },
+                          ),
+                        ),
+                        if (_controls)
+                          SafeArea(
+                            top: false,
+                            minimum: const EdgeInsets.symmetric(
+                              vertical: 12,
+                              horizontal: 16,
+                            ),
+                            child: PreviewCaption(
+                              controller: widget.preview,
+                              comparing: comparing,
+                            ),
+                          ),
+                      ],
+                    ),
                     child: GestureDetector(
                       key: const Key('photo-viewer'),
                       behavior: HitTestBehavior.opaque,
@@ -414,24 +377,6 @@ class _PhotoViewerState extends State<PhotoViewer> {
                       ),
                     ),
                   ),
-                  if (_controls)
-                    const IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.black54,
-                              Colors.transparent,
-                              Colors.transparent,
-                              Colors.black45,
-                            ],
-                            stops: [0, .19, .84, 1],
-                          ),
-                        ),
-                      ),
-                    ),
                   if (statusHeight > 0)
                     // A magnified sky can fill the space behind the white
                     // system icons even with all viewer controls hidden.
@@ -439,7 +384,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
                       left: 0,
                       right: 0,
                       top: 0,
-                      height: statusHeight + 20,
+                      height: _controls ? statusHeight : statusHeight + 20,
                       child: IgnorePointer(
                         key: const Key('photo-status-shade'),
                         child: DecoratedBox(
@@ -462,7 +407,6 @@ class _PhotoViewerState extends State<PhotoViewer> {
                         ),
                       ),
                     ),
-                  if (_controls) _navigation(),
                 ],
               ),
             ),

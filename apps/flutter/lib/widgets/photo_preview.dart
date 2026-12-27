@@ -64,7 +64,7 @@ String previewTitle(PhotoPreviewController controller) {
 }
 
 /// The native view only paints pixels. Flutter owns gestures, navigation,
-/// and the badges above the photo.
+/// and the caption outside the photo.
 class PreviewPixels extends StatelessWidget {
   const PreviewPixels({
     super.key,
@@ -157,14 +157,12 @@ class PhotoRangeHold extends StatefulWidget {
     super.key,
     required this.frame,
     required this.child,
-    this.showBadge = true,
-    this.fullscreen = false,
+    required this.builder,
   });
 
   final PreviewFrame? frame;
   final Widget child;
-  final bool showBadge;
-  final bool fullscreen;
+  final Widget Function(Widget photo, bool comparing) builder;
 
   @override
   State<PhotoRangeHold> createState() => _PhotoRangeHoldState();
@@ -198,7 +196,7 @@ class _PhotoRangeHoldState extends State<PhotoRangeHold> {
   @override
   Widget build(BuildContext context) {
     final hdr = widget.frame?.isHdr == true;
-    return RawGestureDetector(
+    final photo = RawGestureDetector(
       behavior: HitTestBehavior.opaque,
       gestures: {
         if (hdr)
@@ -216,83 +214,68 @@ class _PhotoRangeHoldState extends State<PhotoRangeHold> {
       },
       child: Listener(
         onPointerCancel: (_) => _hold(false),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            widget.child,
-            if (hdr && (widget.showBadge || _sdr))
-              Positioned(
-                right:
-                    10 +
-                    (widget.fullscreen
-                        ? MediaQuery.paddingOf(context).right
-                        : 0),
-                bottom:
-                    10 +
-                    (widget.fullscreen
-                        ? MediaQuery.paddingOf(context).bottom
-                        : 0),
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: ShapeDecoration(
-                      color: _sdr
-                          ? Theme.of(context).colorScheme.primary
-                          : Colors.black.withAlpha(160),
-                      shape: const StadiumBorder(),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.contrast,
-                            color: Colors.white,
-                            size: 15,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            _sdr ? 'SDR' : 'HDR',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+        child: widget.child,
       ),
     );
+    return widget.builder(photo, _sdr);
   }
 }
 
-class PreviewBadge extends StatelessWidget {
-  const PreviewBadge({super.key, required this.controller});
+/// Keep labels outside the pixels, including camera frames and watermarks.
+class PreviewCaption extends StatelessWidget {
+  const PreviewCaption({
+    super.key,
+    required this.controller,
+    required this.comparing,
+  });
+
   final PhotoPreviewController controller;
+  final bool comparing;
 
   @override
   Widget build(BuildContext context) {
-    String title = previewTitle(controller);
-    if (controller.showingSdr) {
+    final colors = Theme.of(context).colorScheme;
+    final hdr = controller.frame?.isHdr == true;
+    var title = previewTitle(controller);
+    if (controller.rendering) {
+      title = t('正在生成 HDR 预览…', 'Rendering HDR preview…');
+    } else if (controller.showingSdr) {
       title = t('$title · 当前显示 SDR', '$title · SDR display');
     }
-    return IgnorePointer(
-      child: ColorOsChip(
-        controller.rendering
-            ? t('正在生成 HDR 预览…', 'Rendering HDR preview…')
-            : title,
-        overlay: true,
-        color: Colors.white,
-      ),
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Flexible(
+          child: Text(
+            title,
+            overflow: TextOverflow.ellipsis,
+            maxLines: 1,
+            style: Theme.of(
+              context,
+            ).textTheme.labelMedium?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ),
+        if (hdr) ...[
+          const SizedBox(width: 8),
+          ColorOsChip(
+            comparing ? 'SDR' : 'HDR',
+            color: comparing ? colors.primary : colors.onSurface,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              comparing
+                  ? t('松开恢复', 'Release to restore')
+                  : t('按住查看 SDR', 'Hold for SDR'),
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -324,67 +307,64 @@ class PhotoPreviewCard extends StatelessWidget {
     final visible = !hide && TickerMode.valuesOf(context).enabled;
     return ListenableBuilder(
       listenable: controller,
-      builder: (context, _) => LayoutBuilder(
-        builder: (context, box) {
-          final frame = controller.frame;
-          final size = previewCardSize(
-            frame?.aspect ?? _wallAspect(item) ?? 4 / 3,
-            Size(box.maxWidth, availableHeight),
-            sideBySide: sideBySide,
-          );
-          return Center(
-            child: ClipRRect(
-              key: frameKey,
-              borderRadius: BorderRadius.circular(16),
-              child: SizedBox.fromSize(
-                size: size,
-                child: Opacity(
-                  opacity: hide ? 0 : 1,
-                  child: Semantics(
-                    button: true,
-                    label: '${item.fileName} · ${previewTitle(controller)}',
-                    hint: frame?.isHdr == true
-                        ? t(
-                            '轻点全屏查看，按住显示 SDR 效果',
-                            'Tap to view full screen, hold for SDR',
-                          )
-                        : t('轻点全屏查看', 'Tap to view full screen'),
-                    onTap: openViewer,
-                    child: PhotoRangeHold(
-                      frame: visible ? frame : null,
-                      child: GestureDetector(
-                        key: const Key('photo-preview-open'),
-                        excludeFromSemantics: true,
-                        behavior: HitTestBehavior.opaque,
+      builder: (context, _) {
+        final frame = controller.frame;
+        return Opacity(
+          opacity: hide ? 0 : 1,
+          child: PhotoRangeHold(
+            frame: visible ? frame : null,
+            builder: (photo, comparing) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: photo),
+                const SizedBox(height: 8),
+                PreviewCaption(controller: controller, comparing: comparing),
+              ],
+            ),
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final size = previewCardSize(
+                  frame?.aspect ?? _wallAspect(item) ?? 4 / 3,
+                  Size(box.maxWidth, math.min(availableHeight, box.maxHeight)),
+                  sideBySide: sideBySide,
+                );
+                return Center(
+                  heightFactor: 1,
+                  child: ClipRRect(
+                    key: frameKey,
+                    borderRadius: BorderRadius.circular(16),
+                    child: SizedBox.fromSize(
+                      size: size,
+                      child: Semantics(
+                        button: true,
+                        label: '${item.fileName} · ${previewTitle(controller)}',
+                        hint: frame?.isHdr == true
+                            ? t(
+                                '轻点全屏查看，按住显示 SDR 效果',
+                                'Tap to view full screen, hold for SDR',
+                              )
+                            : t('轻点全屏查看', 'Tap to view full screen'),
                         onTap: openViewer,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            PreviewPixels(
-                              item: item,
-                              frame: visible ? frame : null,
-                              useOutput: !controller.outputUnavailable,
-                            ),
-                            Positioned(
-                              top: 10,
-                              left: 10,
-                              right: 10,
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: PreviewBadge(controller: controller),
-                              ),
-                            ),
-                          ],
+                        child: GestureDetector(
+                          key: const Key('photo-preview-open'),
+                          excludeFromSemantics: true,
+                          behavior: HitTestBehavior.opaque,
+                          onTap: openViewer,
+                          child: PreviewPixels(
+                            item: item,
+                            frame: visible ? frame : null,
+                            useOutput: !controller.outputUnavailable,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }
