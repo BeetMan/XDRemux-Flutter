@@ -63,20 +63,20 @@ class ColorOsButton extends StatefulWidget {
 }
 
 class _ColorOsButtonState extends State<ColorOsButton> {
-  // The ColorOS large action is slightly lighter at both edges. Keep the
-  // white sheen separate from the theme blue and from pressed-state ink.
+  // Draw the COUI midtone as a solid colour. HarmonyOS composites gradient
+  // stops in the display gamut, so only the edge highlights use the shader.
   static const _highlight = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: [
-      Color(0x40FFFFFF),
-      Color(0x24FFFFFF),
-      Color(0x1DFFFFFF),
-      Color(0x19FFFFFF),
-      Color(0x19FFFFFF),
-      Color(0x1DFFFFFF),
-      Color(0x2AFFFFFF),
-      Color(0x50FFFFFF),
+      Color(0x2BFFFFFF),
+      Color(0x0CFFFFFF),
+      Color(0x04FFFFFF),
+      Color(0x00FFFFFF),
+      Color(0x00FFFFFF),
+      Color(0x04FFFFFF),
+      Color(0x13FFFFFF),
+      Color(0x3DFFFFFF),
     ],
     stops: [0, .04, .18, .34, .60, .75, .96, 1],
   );
@@ -98,13 +98,14 @@ class _ColorOsButtonState extends State<ColorOsButton> {
     final highContrast = MediaQuery.highContrastOf(context);
     final primary = widget.tone == ColorOsButtonTone.primary;
     final accent = ColorOsTokens.of(theme).accent;
+    final midtone = Color.alphaBlend(const Color(0x19FFFFFF), accent);
     final (background, foreground) = !enabled
         ? (colors.onSurface.withAlpha(24), theme.disabledColor)
         : switch (widget.tone) {
             ColorOsButtonTone.primary =>
               highContrast
                   ? (colors.primary, colors.onPrimary)
-                  : (accent, Colors.white),
+                  : (Color(midtone.toARGB32()), Colors.white),
             ColorOsButtonTone.secondary => (
               colors.onSurface.withAlpha(
                 theme.brightness == Brightness.dark ? 36 : 18,

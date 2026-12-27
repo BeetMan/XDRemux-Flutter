@@ -43,19 +43,15 @@ void main() {
             expect(layer, isNull);
           } else {
             expect(
-              fill.color,
-              brightness == Brightness.light
-                  ? const Color(0xFF0080FF)
-                  : const Color(0xFF1A8CFF),
+              fill.color!.toARGB32(),
+              brightness == Brightness.light ? 0xFF198CFF : 0xFF3097FF,
             );
             expect(layer, isA<LinearGradient>());
-            final center = (layer as LinearGradient).colors[3];
-            if (brightness == Brightness.light) {
-              expect(
-                Color.alphaBlend(center, fill.color!).toARGB32(),
-                0xFF198CFF,
-              );
-            }
+            final stops = (layer as LinearGradient).colors;
+            expect(stops[3].a, 0);
+            expect(stops[4].a, 0);
+            expect(stops.first.a, greaterThan(0));
+            expect(stops.last.a, greaterThan(0));
           }
         }
       }
