@@ -643,12 +643,9 @@ struct PhotoRow: View {
                 let option = config.androidMotion
                 return option.format == .source ? option.target.title : "\(option.target.title) · \(option.format.rawValue.uppercased())"
             }
-            #if os(macOS)
-            if config.inferenceBackend == "portable", config.applePhotographicStyles3,
-               config.outputTarget == .appleHeic, !item.hasAppleLivePair || config.effectiveAppleLivePhotoMode == .stillOnly {
+            if config.usesPortableStyles3, !item.hasAppleLivePair || config.effectiveAppleLivePhotoMode == .stillOnly {
                 return "Portable"
             }
-            #endif
         }
         return nil
     }

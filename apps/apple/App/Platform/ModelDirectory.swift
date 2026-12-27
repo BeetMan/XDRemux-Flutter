@@ -8,7 +8,8 @@ enum ModelDirectory {
     private static let key = "xdremux.modelDirectoryBookmarks"
 
     static func instructions(for message: String) -> String? {
-        if message.hasPrefix("cannot read model manifest") || message.hasPrefix("Select a Portable folder") {
+        if message.hasPrefix("cannot read model manifest") || message.hasPrefix("Select a Portable folder")
+            || message.hasPrefix("Set --models-dir") {
             return L("无法读取模型清单。请重新选择包含 models.json 的模型目录。")
         }
         if message.lowercased().hasPrefix("profile '") && message.contains("not found") {

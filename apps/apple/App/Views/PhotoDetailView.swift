@@ -746,6 +746,9 @@ struct ResultSection: View {
                         InfoRow("目标相册", motion.androidMotionTarget.title)
                         InfoRow("实际格式", outputTitle)
                         if let quality = motion.jpegQuality { InfoRow("JPEG 质量", String(quality)) }
+                        if let time = motion.presentationTimestampUs {
+                            InfoRow("封面时间", String(format: "%.3f s", Double(time) / 1_000_000))
+                        }
                         if let frame = motion.vivoImageTime { InfoRow("封面帧号", String(frame)) }
                         if !motion.omittedResources.isEmpty { InfoRow("已省略", motion.omissions) }
                     } else {
@@ -753,8 +756,16 @@ struct ResultSection: View {
                     }
                     #if os(macOS)
                     if let backend = product.outcome.styles3Inference {
-                        InfoRow("推理方式", backend == "portable" ? "Portable" : backend.capitalized)
-                        if backend == "portable" { InfoRow("模型档位", product.config.modelProfile ?? "standard") }
+                        InfoRow("推理方式", backend == "native" ? "Apple Native" : backend.capitalized)
+                        if backend == "portable" {
+                            InfoRow("模型档位", product.config.modelProfile ?? "standard")
+                            switch product.outcome.styles3Mode {
+                            case "first": InfoRow("纹理处理", L("首次写入"))
+                            case "upgrade": InfoRow("纹理处理", L("从摄影风格 2 升级"))
+                            case "redo": InfoRow("纹理处理", L("重做已有纹理"))
+                            default: EmptyView()
+                            }
+                        }
                     }
                     #endif
                     InfoRow("文件", product.outputURL.lastPathComponent, singleLine: true)
