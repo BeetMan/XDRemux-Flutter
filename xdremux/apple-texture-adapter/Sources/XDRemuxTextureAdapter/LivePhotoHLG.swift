@@ -92,19 +92,22 @@ func encodeLivePhotoHLG(manifestPath: String, outputPath: String) throws {
         ],
     ])
     input.mediaTimeScale = manifest.mediaTimescale
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+    let attributes: [String: Any] = [
         kCVPixelBufferWidthKey as String: width,
         kCVPixelBufferHeightKey as String: height,
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
         kCVPixelBufferIOSurfacePropertiesKey as String: [:],
         kCVPixelBufferMetalCompatibilityKey as String: true,
-    ])
+    ]
+    var bufferPool: CVPixelBufferPool?
+    try checkMain10Status(CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &bufferPool),
+                          "cannot allocate Main 10 buffer pool")
+    guard let pool = bufferPool else { throw main10Error("HLG encoder has no video buffer pool") }
     guard writer.canAdd(input) else { throw main10Error("cannot attach the HLG Main 10 writer input") }
     writer.add(input)
     guard writer.startWriting() else { throw writer.error ?? main10Error("HLG encoder did not start") }
     defer { if writer.status == .writing { writer.cancelWriting() } }
     writer.startSession(atSourceTime: .zero)
-    guard let pool = adaptor.pixelBufferPool else { throw main10Error("HLG encoder has no video buffer pool") }
     let canvas = CGRect(x: 0, y: 0, width: width, height: height)
     for (index, tick) in stamps.enumerated() {
         try autoreleasepool {
@@ -117,12 +120,12 @@ func encodeLivePhotoHLG(manifestPath: String, outputPath: String) throws {
             try checkMain10Status(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer),
                                   "cannot allocate Main 10 frame")
             guard let pixelBuffer else { throw main10Error("empty Main 10 pixel buffer") }
-            // ColorSync's HLG profile maps linear Display P3 white to 75%
-            // signal and the 1000-nit mastering peak to nominal signal white.
-            context.render(image, to: pixelBuffer, bounds: canvas, colorSpace: hlg)
+            // Core Image reads the destination YCbCr matrix while converting
+            // linear Display P3 to HLG. Set it before writing any pixels.
             CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
             CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
             CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+            context.render(image, to: pixelBuffer, bounds: canvas, colorSpace: hlg)
             let deadline = DispatchTime.now() + .seconds(30)
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing, DispatchTime.now() < deadline else {
@@ -130,7 +133,17 @@ func encodeLivePhotoHLG(manifestPath: String, outputPath: String) throws {
                 }
                 Thread.sleep(forTimeInterval: 0.001)
             }
-            guard adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: tick, timescale: manifest.mediaTimescale)) else {
+            // The last frame of a variable-rate clip can differ in duration
+            // from the preceding one. Give the encoder the exact end of each sample.
+            let pts = CMTime(value: tick, timescale: manifest.mediaTimescale)
+            let next = index + 1 < stamps.count
+                ? CMTime(value: stamps[index + 1], timescale: manifest.mediaTimescale) : end
+            let timing = CMSampleTimingInfo(duration: next - pts, presentationTimeStamp: pts,
+                                            decodeTimeStamp: .invalid)
+            let sample = try CMSampleBuffer(imageBuffer: pixelBuffer,
+                                            formatDescription: CMVideoFormatDescription(imageBuffer: pixelBuffer),
+                                            sampleTiming: timing)
+            guard input.append(sample) else {
                 throw writer.error ?? main10Error("HLG encoder rejected frame \(index)")
             }
         }

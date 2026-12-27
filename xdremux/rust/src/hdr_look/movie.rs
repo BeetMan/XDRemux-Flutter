@@ -298,6 +298,13 @@ pub(super) fn replace_live_hdr_primary(
     let dst = Movie::read(donor)?;
     let mut expected = src.primary()?;
     let mut encoded = dst.primary()?;
+    // An edit can advertise the right end time even if the encoder repeated
+    // a shorter penultimate duration and left the final frame incomplete.
+    if u128::from(dst.media_duration) * u128::from(dst.movie_scale)
+        < u128::from(encoded.movie_duration) * u128::from(dst.media_scale)
+    {
+        return Err(invalid("HLG media ends before the primary presentation"));
+    }
     // Preserve the camera's track ID and use the encoder's new bitrate.
     expected.bits_per_second = encoded.bits_per_second;
     encoded.track_id = expected.track_id;
@@ -489,6 +496,16 @@ mod tests {
         let primary = live_hdr_primary(&movie_with_edit(false, 20, &edit)).unwrap();
         assert_eq!(primary.presentation_ticks, [0]);
         assert_eq!(primary.movie_duration, 20);
+    }
+
+    #[test]
+    fn an_edit_cannot_extend_a_short_last_encoded_sample() {
+        let edit = boxed(b"edts", &[&table(b"elst", &[0, 1, 61, 0, 65536])]);
+        let input = movie_with_edit(false, 20, &edit);
+        let encoded = movie_with_edit(true, 20, &edit);
+        assert!(replace_live_hdr_primary(&input, &encoded)
+            .unwrap_err()
+            .contains("ends before"));
     }
 
     #[test]
