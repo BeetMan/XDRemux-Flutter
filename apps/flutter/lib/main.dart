@@ -8372,10 +8372,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
           try {
             final result = await probeChannel
                 .invokeMethod<Map<Object?, Object?>>('probe');
-            if (!context.mounted) return;
+            if (!mounted) return;
             _showProbeResultDialog(result);
           } catch (e) {
-            if (!context.mounted) return;
+            if (!mounted) return;
             showDialog<void>(
               context: context,
               useSafeArea: false,
