@@ -2,6 +2,7 @@
 //! Static HDR Look. A plan only inspects the source graph. Rendering uses the
 //! camera's embedded resources at full coded resolution, independent of preview.
 mod deltm;
+mod movie;
 mod resources;
 
 use crate::apple_texture::{self, WorkDir};

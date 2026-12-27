@@ -95,17 +95,17 @@ fn parse_pixi_property(property_raw: &[u8]) -> Result<(u8, Vec<u8>), String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HvcCProfile {
-    general_profile_idc: u8,
-    chroma_format_idc: u8,
-    luma_bit_depth: u8,
-    chroma_bit_depth: u8,
+pub(crate) struct HvcCProfile {
+    pub(crate) general_profile_idc: u8,
+    pub(crate) chroma_format_idc: u8,
+    pub(crate) luma_bit_depth: u8,
+    pub(crate) chroma_bit_depth: u8,
 }
 
 /// Parse the fixed-size prefix of an hvcC HEVCDecoderConfigurationRecord.
 /// Offsets: 0 configVersion, 1 profile byte, 2..6 compat, 6..12 constraint,
 /// 12 level, 13..15 segmentation, 15 parallelism, 16 chroma, 17/18 depths.
-fn parse_hvcc_profile(payload: &[u8]) -> Result<HvcCProfile, String> {
+pub(crate) fn parse_hvcc_profile(payload: &[u8]) -> Result<HvcCProfile, String> {
     if payload.len() < 23 {
         return Err(invalid("hvcC record is shorter than its fixed prefix"));
     }

@@ -537,6 +537,15 @@ impl MovBox {
     pub(crate) fn end(&self) -> usize {
         self.offset + self.size
     }
+    pub(crate) fn payload_range(&self) -> std::ops::Range<usize> {
+        self.payload_offset()..self.end()
+    }
+    pub(crate) fn box_range(&self) -> std::ops::Range<usize> {
+        self.offset..self.end()
+    }
+    pub(crate) fn children(&self, data: &[u8]) -> Result<Vec<Self>, String> {
+        scan_boxes(data, self.payload_offset(), self.end())
+    }
 }
 
 pub(crate) fn scan_boxes(data: &[u8], start: usize, end: usize) -> Result<Vec<MovBox>, String> {
@@ -764,6 +773,9 @@ pub(crate) fn sample_pts_units(moov: &[u8], track: &MovBox) -> Result<Vec<i64>, 
     let mut offsets = vec![0i64; dts.len()];
     let tables = scan_boxes(moov, stbl.payload_offset(), stbl.end())?;
     if let Some(ctts) = tables.iter().find(|b| &b.kind == b"ctts") {
+        if ctts.payload_range().len() < 8 || moov[ctts.payload_offset()] > 1 {
+            return Err("truncated or unsupported ctts header".into());
+        }
         // iPhone QuickTime video (IMG_3715) stores signed composition
         // offsets even in ctts v0. Its cslg v0 explicitly declares a
         // negative leastDecodeToDisplayDelta. Ordinary ISO v0 stays unsigned.
@@ -773,9 +785,15 @@ pub(crate) fn sample_pts_units(moov: &[u8], track: &MovBox) -> Result<Vec<i64>, 
                     return false;
                 }
                 let payload = &moov[b.payload_offset()..b.end()];
-                payload.len() >= 12
-                    && payload[0] == 0
-                    && i32::from_be_bytes(payload[8..12].try_into().unwrap()) < 0
+                match payload.first() {
+                    Some(0) if payload.len() >= 12 => {
+                        i32::from_be_bytes(payload[8..12].try_into().unwrap()) < 0
+                    }
+                    Some(1) if payload.len() >= 20 => {
+                        i64::from_be_bytes(payload[12..20].try_into().unwrap()) < 0
+                    }
+                    _ => false,
+                }
             });
         let mut cursor = ctts.payload_offset() + 4;
         let entry_count = u32::from_be_bytes(moov[cursor..cursor + 4].try_into().unwrap()) as usize;
