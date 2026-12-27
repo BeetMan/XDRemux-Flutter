@@ -1,9 +1,4 @@
-// LocalSend device transfer sheet: Send and Receive tabs over the shared
-// adapter (TransferController). Mirrors the Flutter transfer page (#79):
-// pick a device and send without a fingerprint screen, subnet scan when
-// multicast is quiet, a renamable device name, keep-awake while a transfer
-// runs, inbox previews, Live Photo pairing (.pvt.zip unpack, loose HEIC + MOV),
-// and saving to the local gallery or the system Photos library.
+import { MovingFiles, MovingPhotoJob } from '../media/HarmonyMovingPhotoWriter';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences, uniformTypeDescriptor as utd } from '@kit.ArkData';
@@ -11,7 +6,7 @@ import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { connection, socket } from '@kit.NetworkKit';
 import { systemShare } from '@kit.ShareKit';
-import { LengthMetrics, window } from '@kit.ArkUI';
+import { window } from '@kit.ArkUI';
 import xdremuxNative from 'libentry.so';
 import { TransferController } from './TransferController';
 import type { TransferBridge, TransferLease } from './TransferController';
@@ -21,6 +16,8 @@ import type {
 } from './TransferModel';
 import {
   cleanTransferDeviceName,
+  isLiveEntry,
+  separateAssetSummary,
   groupTransferInbox,
   parseTransferAddress,
   transferScanTargets
@@ -89,6 +86,7 @@ const LISTEN_PORT: number = 53319;
 const LOOPBACK_BIND: string = '127.0.0.1:0';
 const PREFS_NAME: string = 'xdremux_transfer';
 const ALIAS_KEY: string = 'alias.v1';
+const MOVING_SAVED_KEY: string = 'movingSaved';
 const SCAN_BATCH: number = 64;
 
 @Component
@@ -111,16 +109,19 @@ export struct TransferPanel {
   /** Reports offers waiting for a decision, for the tab label. */
   onPendingOffers: (count: number) => void = (count: number): void => {};
   /** Copies a received photo into the app's local gallery. */
-  importToGallery: (path: string, name: string) => Promise<void> =
+  importToGallery: (path: string, name: string, stillOnly: boolean) => Promise<void> =
     async (path: string, name: string): Promise<void> => {};
   /** Adds a received photo (and optional paired Live Photo MOV) to the conversion queue. */
   addToQueue: (path: string, name: string, moviePath?: string, movieName?: string) => Promise<void> =
     async (path: string, name: string, moviePath?: string, movieName?: string): Promise<void> => {};
 
-  /** 0 = Send, 1 = Receive; owned by the host so its title-bar chips can switch it. */
   @Link tab: number;
-  /** The host draws the Send/Receive chips in its title bar (immersive chrome). */
-  @Prop chipsInTitleBar: boolean = false;
+  showMoving: (jobs: Array<MovingPhotoJob>) => void = () => {};
+  @State private selectedEntry: TransferInboxEntry | undefined = undefined;
+  @State private actionsVisible: boolean = false;
+  @State private movingSaved: Array<string> = [];
+  @State private connectionHelp: boolean = false;
+  private pendingMoving: Array<MovingPhotoJob> = [];
   @State private view: TransferView = EMPTY_VIEW;
   @State private busy: boolean = false;
   @State private status: string = '';
@@ -151,8 +152,6 @@ export struct TransferPanel {
   /** Service starts and stops run one at a time. */
   private serviceChain: Promise<void> = Promise.resolve();
   private discoveryTimer: number = -1;
-  private startedAt: number = 0;
-  private autoScanned: boolean = false;
   private keepingAwake: boolean = false;
   private previewing: Set<string> = new Set<string>();
   private alive: boolean = true;
@@ -165,7 +164,7 @@ export struct TransferPanel {
     this.controller = new TransferController(this.bridge(), (): void => {
       this.publish();
     });
-    void this.loadDeviceName().then((): void => {
+    void this.loadPreferences().then((): void => {
       this.onSendRequest();
       void this.ensureInbox();
     });
@@ -181,9 +180,9 @@ export struct TransferPanel {
     if (request.id === 0 || request.id === this.handledRequestId || request.sources.length === 0) return;
     this.handledRequestId = request.id;
     this.sendFiles = request.sources.slice();
+    this.scroller.scrollEdge(Edge.Top);
     this.sendLabel = request.label;
     this.status = '';
-    if (!this.lan) void this.start();
   }
 
   onVisibilityChange(): void {
@@ -271,12 +270,24 @@ export struct TransferPanel {
 
   // ---------- lifecycle ----------
 
-  private async loadDeviceName(): Promise<void> {
+  private async loadPreferences(): Promise<void> {
     try {
       const prefs: preferences.Preferences = await preferences.getPreferences(this.context(), PREFS_NAME);
       this.deviceName = cleanTransferDeviceName(prefs.getSync(ALIAS_KEY, '') as string);
+      this.movingSaved = prefs.getSync(MOVING_SAVED_KEY, []) as string[];
     } catch (error) {
       this.deviceName = '';
+    }
+  }
+
+  private async saveMovingReceipts(): Promise<void> {
+    try {
+      const prefs: preferences.Preferences = await preferences.getPreferences(this.context(), PREFS_NAME);
+      if (this.movingSaved.length === 0) prefs.deleteSync(MOVING_SAVED_KEY);
+      else prefs.putSync(MOVING_SAVED_KEY, this.movingSaved.slice());
+      await prefs.flush();
+    } catch (error) {
+      this.status = '收件箱保存记录更新失败，系统图库中的照片不受影响';
     }
   }
 
@@ -331,8 +342,6 @@ export struct TransferPanel {
           bind: '0.0.0.0:' + String(LISTEN_PORT)
         });
         this.lan = true;
-        this.startedAt = Date.now();
-        this.autoScanned = false;
         this.localAddresses = this.localIPv4s();
         await controller.refreshReceipts();
         this.swapping = false;
@@ -425,11 +434,6 @@ export struct TransferPanel {
     } catch (error) {
       // Discovery status is advisory; keep the last peer list.
     }
-    // Multicast is often blocked: after a few quiet seconds scan the subnet once.
-    if (!this.autoScanned && controller.session.peers.length === 0 && Date.now() - this.startedAt >= 3000) {
-      this.autoScanned = true;
-      void this.scanSubnet();
-    }
   }
 
   private async refreshDiscovery(): Promise<void> {
@@ -506,7 +510,6 @@ export struct TransferPanel {
 
   private async refreshPeers(): Promise<void> {
     await this.refreshDiscovery();
-    await this.scanSubnet();
   }
 
   private async connectManual(): Promise<void> {
@@ -557,7 +560,6 @@ export struct TransferPanel {
       this.sendFiles = [...this.sendFiles, ...added];
       // A mixed set no longer matches a single queue item's label.
       this.sendLabel = String(this.sendFiles.length) + ' 个文件';
-      if (!this.lan) void this.start();
     } catch (error) {
       this.status = '选择照片失败：' + this.errorText(error);
     }
@@ -645,41 +647,42 @@ export struct TransferPanel {
       String(Math.floor(Math.random() * 100000));
   }
 
-  private async unpackLiveZip(receipt: TransferReceipt): Promise<NamedFile[]> {
-    const directory: string = this.workDirectory('unpack');
+  private async removeWorkingFiles(directory: string): Promise<void> {
     try {
-      const zipPath: string = await this.copyReceipt(receipt, directory);
+      if (await fileIo.access(directory)) await fileIo.rmdir(directory);
+    } catch (error) {
+      console.warn('清理收件箱临时文件失败 ' + this.errorText(error));
+    }
+  }
+
+  /** Copy to a per-entry directory so two receipts can share an original filename. */
+  private async entryFiles(entry: TransferInboxEntry, directory: string, includeMovie: boolean = true): Promise<NamedFile[]> {
+    const path: string = await this.copyReceipt(entry.receipt, directory);
+    if (entry.kind === 'live-zip') {
       const out: string = directory + '/out';
       await this.ensureDirectory(out);
-      const parts: LivePhotoBundleParts = await unpackLivePhotoBundle(zipPath, receipt.name, out);
+      const parts: LivePhotoBundleParts = await unpackLivePhotoBundle(path, entry.receipt.name, out);
       const bundle: string = out + '/' + parts.directory;
-      await fileIo.unlink(zipPath);
       return [
         { path: bundle + '/' + parts.still, name: parts.still },
         { path: bundle + '/' + parts.movie, name: parts.movie }
       ];
-    } catch (error) {
-      try { await fileIo.rmdir(directory); } catch (cleanupError) {}
-      throw new Error(this.errorText(error));
     }
-  }
-
-  /** Files that make up an inbox row, copied out of the inbox: still first. */
-  private async entryFiles(entry: TransferInboxEntry): Promise<NamedFile[]> {
-    if (entry.kind === 'live-zip') return await this.unpackLiveZip(entry.receipt);
-    const directory: string = this.workDirectory('out');
-    const files: Array<NamedFile> = [{ path: await this.copyReceipt(entry.receipt, directory), name: entry.receipt.name }];
-    if (entry.movie !== undefined) {
+    const files: Array<NamedFile> = [{ path: path, name: entry.receipt.name }];
+    if (includeMovie && entry.movie !== undefined) {
       files.push({ path: await this.copyReceipt(entry.movie, directory), name: entry.movie.name });
     }
     return files;
   }
 
-  /** Photos and Live Photo pairs go to the queue; plain files cannot convert. */
   private async queueEntry(entry: TransferInboxEntry): Promise<void> {
-    const files: Array<NamedFile> = await this.entryFiles(entry);
-    const movie: NamedFile | undefined = files.length > 1 ? files[1] : undefined;
-    await this.addToQueue(files[0].path, files[0].name, movie?.path, movie?.name);
+    const directory: string = this.workDirectory('out');
+    try {
+      const files: Array<NamedFile> = await this.entryFiles(entry, directory);
+      await this.addToQueue(files[0].path, files[0].name, files[1]?.path, files[1]?.name);
+    } finally {
+      await this.removeWorkingFiles(directory);
+    }
   }
 
   private async queueAll(): Promise<string> {
@@ -694,47 +697,70 @@ export struct TransferPanel {
         failed += 1;
       }
     }
-    return '已加入转换队列 ' + String(added) + ' 张' + (failed > 0 ? '，' + String(failed) + ' 张未加入' : '');
+    return '已加入转换 ' + String(added) + ' 张 · 应用图库保留照片副本' +
+      (failed > 0 ? '，' + String(failed) + ' 张未完成，请检查转换列表' : '');
   }
 
   private async saveToGallery(entry: TransferInboxEntry): Promise<void> {
-    const files: Array<NamedFile> = await this.entryFiles(entry);
-    await this.importToGallery(files[0].path, files[0].name);
+    const directory: string = this.workDirectory('out');
+    try {
+      const files: Array<NamedFile> = await this.entryFiles(entry, directory, false);
+      await this.importToGallery(files[0].path, files[0].name, isLiveEntry(entry));
+    } finally {
+      await this.removeWorkingFiles(directory);
+    }
   }
 
-  /** System Photos via the creation dialog (no gallery permission); Live Photos as photo + video. */
-  private async saveToPhotos(entries: Array<TransferInboxEntry>): Promise<number> {
+  /** Separate photo and video assets use the system creation dialog. */
+  private async saveToPhotos(entries: Array<TransferInboxEntry>): Promise<void> {
+    const directory: string = this.workDirectory('save');
     const files: Array<NamedFile> = [];
-    for (const entry of entries) {
-      if (entry.kind === 'file') continue;
-      files.push(...await this.entryFiles(entry));
-    }
-    if (files.length === 0) return 0;
     const helper: photoAccessHelper.PhotoAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.context());
-    const configs: Array<photoAccessHelper.PhotoCreationConfig> = files.map((file: NamedFile):
-      photoAccessHelper.PhotoCreationConfig => {
-      const dot: number = file.name.lastIndexOf('.');
-      const extension: string = dot > 0 ? file.name.substring(dot + 1).toLowerCase() : 'jpg';
-      return {
-        title: dot > 0 ? file.name.substring(0, dot) : file.name,
-        fileNameExtension: extension,
-        photoType: extension === 'mov' || extension === 'mp4'
-          ? photoAccessHelper.PhotoType.VIDEO : photoAccessHelper.PhotoType.IMAGE
-      };
-    });
-    const targets: Array<string> = await this.withSystemUi(async (): Promise<Array<string>> =>
-      await helper.showAssetsCreationDialog(
-        files.map((file: NamedFile): string => fileUri.getUriFromPath(file.path)), configs));
-    if (targets.length !== files.length) throw new Error('已取消保存');
-    for (let i = 0; i < files.length; i += 1) {
-      const target: fileIo.File = await fileIo.open(targets[i], fileIo.OpenMode.WRITE_ONLY);
-      try {
-        await fileIo.copyFile(files[i].path, target.fd);
-      } finally {
-        await fileIo.close(target.fd);
+    try {
+      for (const entry of entries) {
+        files.push(...await this.entryFiles(entry, directory + '/' + String(files.length)));
       }
+      const configs: Array<photoAccessHelper.PhotoCreationConfig> = files.map((file: NamedFile):
+        photoAccessHelper.PhotoCreationConfig => {
+        const dot: number = file.name.lastIndexOf('.');
+        const extension: string = dot > 0 ? file.name.substring(dot + 1).toLowerCase() : 'jpg';
+        return {
+          title: dot > 0 ? file.name.substring(0, dot) : file.name,
+          fileNameExtension: extension,
+          photoType: extension === 'mov' || extension === 'mp4'
+            ? photoAccessHelper.PhotoType.VIDEO : photoAccessHelper.PhotoType.IMAGE
+        };
+      });
+      const targets: Array<string> = await this.withSystemUi(async (): Promise<Array<string>> =>
+        await helper.showAssetsCreationDialog(
+          files.map((file: NamedFile): string => fileUri.getUriFromPath(file.path)), configs));
+      if (targets.length !== files.length) throw new Error('已取消保存');
+      let saved: number = 0;
+      const failed: Array<string> = [];
+      for (let i = 0; i < files.length; i += 1) {
+        try {
+          const target: fileIo.File = await fileIo.open(targets[i], fileIo.OpenMode.WRITE_ONLY);
+          try {
+            await fileIo.copyFile(files[i].path, target.fd);
+          } finally {
+            await fileIo.close(target.fd);
+          }
+          saved++;
+        } catch (error) {
+          failed.push(files[i].name + ' · ' + this.errorText(error));
+        }
+      }
+      if (failed.length) {
+        throw new Error('已保存 ' + String(saved) + ' 个文件，' + String(failed.length) + ' 个未写入。' + failed.join('、'));
+      }
+    } finally {
+      try {
+        await helper.release();
+      } catch (error) {
+        console.warn('释放图库服务失败 ' + this.errorText(error));
+      }
+      await this.removeWorkingFiles(directory);
     }
-    return files.length;
   }
 
   private async share(entry: TransferInboxEntry): Promise<void> {
@@ -761,6 +787,11 @@ export struct TransferPanel {
     const controller: TransferController | undefined = this.controller;
     if (controller === undefined) return;
     await controller.deleteReceipt(entry.receipt.id);
+    await this.removeWorkingFiles(this.context().cacheDir + '/transfer-preview/' + entry.receipt.id);
+    if (this.movingSaved.includes(entry.receipt.id)) {
+      this.movingSaved = this.movingSaved.filter((id: string): boolean => id !== entry.receipt.id);
+      await this.saveMovingReceipts();
+    }
     if (entry.movie !== undefined) await controller.deleteReceipt(entry.movie.id);
   }
 
@@ -805,18 +836,28 @@ export struct TransferPanel {
       if (entry.kind === 'file' || this.previews[id] !== undefined || this.previewing.has(id)) continue;
       this.previewing.add(id);
       try {
-        const cached: string = this.context().cacheDir + '/transfer-preview/' + id + '/' + entry.receipt.name;
-        // Receipts are immutable, so a preview copied in an earlier run is still valid.
-        const path: string = entry.kind === 'live-zip'
-          ? (await this.unpackLiveZip(entry.receipt))[0].path
-          : (await fileIo.access(cached) ? cached
-            : await this.copyReceipt(entry.receipt, this.context().cacheDir + '/transfer-preview/' + id));
+        const folder: string = this.context().cacheDir + '/transfer-preview/' + id;
+        const cached: string = folder + '/' + (entry.kind === 'live-zip' ? 'still.photo' : entry.receipt.name);
+        if (!await fileIo.access(cached)) {
+          if (entry.kind === 'live-zip') {
+            const directory: string = this.workDirectory('unpack');
+            try {
+              const files: Array<NamedFile> = await this.entryFiles(entry, directory);
+              await this.ensureDirectory(folder);
+              await fileIo.rename(files[0].path, cached);
+            } finally {
+              await this.removeWorkingFiles(directory);
+            }
+          } else {
+            await this.copyReceipt(entry.receipt, folder);
+          }
+        }
         if (!this.alive) return;
         const next: Record<string, string> = {};
         Object.keys(this.previews).forEach((key: string): void => {
           next[key] = this.previews[key];
         });
-        next[id] = path;
+        next[id] = cached;
         this.previews = next;
       } catch (error) {
         // No preview; the row keeps its icon.
@@ -866,8 +907,8 @@ export struct TransferPanel {
     }
     .width('100%')
     .padding({ left: 14, right: 8, top: 10, bottom: 10 })
-    .backgroundColor($r('sys.color.background_secondary'))
-    .borderRadius(14)
+    .backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+    .borderRadius(18)
     .margin({ bottom: 12 });
   }
 
@@ -878,8 +919,9 @@ export struct TransferPanel {
       Image('file://' + params.preview)
         .width(64)
         .height(64)
-        .objectFit(ImageFit.Cover)
-        .borderRadius(11);
+        .objectFit(ImageFit.Cover).orientation(ImageRotateOrientation.AUTO)
+        .autoResize(true).dynamicRangeMode(DynamicRangeMode.STANDARD)
+        .borderRadius(13);
     } else {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph(params.symbol)
@@ -1000,11 +1042,13 @@ export struct TransferPanel {
   sendTab() {
     Column() {
       this.summaryCard({
-        title: this.sendFiles.length > 0 ? '要发送 ' + String(this.sendFiles.length) + ' 个文件' : '先添加要发送的文件',
+        title: this.sendFiles.length > 0 ? (this.sendLabel.startsWith('原片') ? '发送原片' :
+          this.sendLabel.startsWith('成品') ? '发送成品' : '待发送') + ' · ' + String(this.sendFiles.length) + ' 个文件' :
+          '选择要发送的照片',
         note: this.sendFiles.length > 0
           ? this.sendFiles.slice(0, 3).map((file: TransferSendSource): string => file.name).join('、') +
             (this.sendFiles.length > 3 ? ' 等' : '')
-          : '从相册选择，或在队列详情里选「发送到其他设备」',
+          : '从系统图库选择，或从单张详情发送原片和成品',
         action: 'pick'
       });
       if (this.sendFiles.length > 0) {
@@ -1045,12 +1089,12 @@ export struct TransferPanel {
         .margin({ top: 6, bottom: 8 });
         if (this.view.peers.length === 0) {
           Text(this.scanning ? '正在查找同一 Wi-Fi 下的设备…'
-            : '还没有发现设备。请确认对方打开了 LocalSend，并与本机连接同一 Wi-Fi；也可以在下面输入对方地址。')
+            : '请确认对方已打开 LocalSend，并连接同一 Wi-Fi。')
             .fontSize(12)
             .fontColor($r('sys.color.font_secondary'))
             .width('100%')
             .padding(11)
-            .backgroundColor($r('sys.color.background_secondary'))
+            .backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
             .borderRadius(12)
             .margin({ bottom: 12 });
         }
@@ -1077,27 +1121,36 @@ export struct TransferPanel {
           .borderRadius(20)
           .margin({ bottom: 12 });
         }, (peer: TransferPeer): string => peer.fingerprint + '@' + peer.address);
-        Row({ space: 8 }) {
-          TextInput({ placeholder: '输入对方 IP，如 192.168.1.20', text: this.manualAddress })
-            .layoutWeight(1)
-            .height(40)
-            .fontSize(14)
-            .onChange((value: string): void => {
-              this.manualAddress = value;
-            });
-          Button('连接')
-            .fontSize(13)
-            .height(40)
-            .enabled(!this.busy && this.manualAddress.trim().length > 0)
-            .onClick((): void => {
-              void this.connectManual();
-            });
+        Button(this.connectionHelp ? '收起连接选项' : '找不到设备？')
+          .buttonStyle(ButtonStyleMode.TEXTUAL).fontSize(14).onClick((): void => {
+            this.connectionHelp = !this.connectionHelp;
+          });
+        if (this.connectionHelp) {
+          Row({ space: 8 }) {
+            TextInput({ placeholder: '输入对方 IP，如 192.168.1.20', text: this.manualAddress })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .onChange((value: string): void => {
+                this.manualAddress = value;
+              });
+            Button('连接')
+              .fontSize(13)
+              .height(40)
+              .enabled(!this.busy && this.manualAddress.trim().length > 0)
+              .onClick((): void => {
+                void this.connectManual();
+              });
+          }
+          .width('100%')
+          .padding({ left: 14, right: 8, top: 8, bottom: 8 })
+          .backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+          .borderRadius(14)
+          .margin({ bottom: 12 });
+          Button(this.scanning ? '正在查找…' : '在当前局域网查找设备')
+            .buttonStyle(ButtonStyleMode.TEXTUAL).enabled(!this.scanning && !this.busy)
+            .onClick((): void => { void this.scanSubnet(); });
         }
-        .width('100%')
-        .padding({ left: 14, right: 8, top: 8, bottom: 8 })
-        .backgroundColor($r('sys.color.background_secondary'))
-        .borderRadius(14)
-        .margin({ bottom: 12 });
       }
       this.activityCards();
     }
@@ -1115,70 +1168,181 @@ export struct TransferPanel {
       });
   }
 
-  private inboxMenu(entry: TransferInboxEntry): Array<MenuElement> {
-    const items: Array<MenuElement> = [];
-    if (entry.kind !== 'file') {
-      items.push({
-        value: '存入图库',
-        action: (): void => {
-          void this.runAction(async (): Promise<string> => {
-            await this.saveToGallery(entry);
-            return '已存入图库：' + entry.receipt.name;
-          });
-        }
+  private openInboxEntry(entry: TransferInboxEntry): void {
+    if (this.busy) return;
+    this.selectedEntry = entry;
+    this.actionsVisible = true;
+  }
+
+  private movingJobs(entries: Array<TransferInboxEntry>): Array<MovingPhotoJob> {
+    return entries.filter((entry: TransferInboxEntry): boolean => isLiveEntry(entry))
+      .map((entry: TransferInboxEntry): MovingPhotoJob => {
+        const id: string = entry.receipt.id;
+        return {
+          id: id,
+          name: entry.receipt.name,
+          origin: '收件箱',
+          files: async (directory: string): Promise<MovingFiles> => {
+            const path: string = await this.copyReceipt(entry.receipt, directory);
+            if (entry.kind === 'live-zip') return { kind: 'bundle', path: path };
+            if (entry.movie === undefined) throw new Error('未收到配对视频');
+            const video: string = await this.copyReceipt(entry.movie, directory);
+            return { kind: 'apple', path: path, video: video };
+          },
+          onSaved: (): void => {
+            if (!this.movingSaved.includes(id)) {
+              this.movingSaved = [...this.movingSaved, id];
+              void this.saveMovingReceipts();
+            }
+            this.status = '已存入系统图库 · 动态照片';
+          }
+        };
       });
-      items.push({
-        value: entry.kind === 'photo' ? '存入相册' : '存入相册（照片 + 视频）',
-        action: (): void => {
-          void this.runAction(async (): Promise<string> => {
-            await this.saveToPhotos([entry]);
-            return entry.kind === 'photo' ? '已存入相册' : '已存入相册（照片 + 视频）';
-          });
-        }
+  }
+
+  private addEntry(entry: TransferInboxEntry): void {
+    this.actionsVisible = false;
+    void this.runAction(async (): Promise<string> => {
+      await this.queueEntry(entry);
+      return isLiveEntry(entry) ? '整组已加入转换 · 应用图库保留静帧' : '照片已加入转换和应用图库';
+    });
+  }
+
+  private saveSeparately(entries: Array<TransferInboxEntry>): void {
+    const selected: Array<TransferInboxEntry> = entries.filter((entry: TransferInboxEntry): boolean => entry.kind !== 'file');
+    this.actionsVisible = false;
+    if (!selected.length) return;
+    const summary: string = separateAssetSummary(selected);
+    const save = (): void => {
+      void this.runAction(async (): Promise<string> => {
+        await this.saveToPhotos(selected);
+        return '已存入系统图库 · ' + summary;
       });
+    };
+    if (selected.length === 1 && selected[0].kind === 'photo') {
+      save();
+      return;
     }
-    items.push({
-      value: '分享',
-      action: (): void => {
-        void this.runAction(async (): Promise<string> => {
-          await this.share(entry);
-          return '';
-        });
-      }
+    const split: boolean = selected.some((entry: TransferInboxEntry): boolean => isLiveEntry(entry));
+    this.getUIContext().showAlertDialog({
+      title: split ? '分开存入系统图库？' : '存入系统图库？',
+      message: summary + (split ? '。照片和视频将在图库中分别显示，无法长按播放。' : '。'),
+      primaryButton: { value: '取消', action: (): void => {} },
+      secondaryButton: { value: split ? '分开保存' : '继续', action: save }
     });
-    items.push({
-      value: '删除',
-      action: (): void => {
-        void this.runAction(async (): Promise<string> => {
-          await this.deleteEntry(entry);
-          return '';
-        });
-      }
-    });
-    return items;
   }
 
   private inboxBulkMenu(): Array<MenuElement> {
-    return [
-      {
-        value: '全部存入相册',
-        action: (): void => {
-          void this.runAction(async (): Promise<string> =>
-            '已存入相册 ' + String(await this.saveToPhotos(this.view.inbox)) + ' 个文件');
-        }
-      },
-      {
-        value: '清空收件箱',
-        action: (): void => {
-          this.confirmClearInbox();
-        }
+    const items: Array<MenuElement> = [];
+    const photos: Array<TransferInboxEntry> = this.view.inbox.filter((item: TransferInboxEntry): boolean => item.kind === 'photo');
+    const live: Array<TransferInboxEntry> = this.view.inbox.filter((item: TransferInboxEntry): boolean =>
+      isLiveEntry(item) && !this.movingSaved.includes(item.receipt.id));
+    if (live.length) {
+      items.push({
+        value: '存为动态照片 · ' + String(live.length) + ' 组',
+        action: (): void => this.showMoving(this.movingJobs(live))
+      });
+    }
+    if (photos.length) {
+      items.push({
+        value: '仅保存普通照片 · ' + String(photos.length) + ' 张',
+        action: (): void => this.saveSeparately(photos)
+      });
+    }
+    if (this.view.inbox.some((entry: TransferInboxEntry): boolean => isLiveEntry(entry))) {
+      items.push({
+        value: '全部分开存入系统图库',
+        action: (): void => this.saveSeparately(this.view.inbox.slice())
+      });
+    }
+    items.push({ value: '清空收件箱', action: (): void => this.confirmClearInbox() });
+    return items;
+  }
+
+  @Builder
+  private inboxChoice(icon: Resource, title: string, help: string, action: () => void) {
+    Row({ space: 12 }) {
+      SymbolGlyph(icon).fontSize(20).fontColor([$r('sys.color.font_primary')]);
+      Column({ space: 5 }) {
+        Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'));
+        Text(help).fontSize(13).fontColor($r('sys.color.font_secondary'));
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('sys.color.font_secondary')]);
+    }
+    .width('100%').constraintSize({ minHeight: 65 }).padding({ left: 8, right: 8, top: 8, bottom: 8 })
+    .accessibilityGroup(true).onClick(action);
+  }
+
+  @Builder
+  private entryChoices(entry: TransferInboxEntry) {
+    Column({ space: 4 }) {
+      Text(isLiveEntry(entry) ? '保存这组实况' : entry.kind === 'photo' ? '保存照片' : '文件操作')
+        .fontSize(21).fontWeight(FontWeight.Bold).width('100%').padding({ left: 6, right: 44 });
+      Text(entry.receipt.name).fontSize(14).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .ellipsisMode(EllipsisMode.CENTER).fontColor($r('sys.color.font_secondary'))
+        .width('100%').padding({ left: 6, right: 44, bottom: 8 });
+      if (isLiveEntry(entry)) {
+        this.inboxChoice($r('sys.symbol.livephoto'),
+          this.movingSaved.includes(entry.receipt.id) ? '再次存为系统动态照片' : '存为系统动态照片',
+          '校验配对，预览封面、视频和音轨', (): void => {
+          this.pendingMoving = this.movingJobs([entry]);
+          this.actionsVisible = false;
+        });
       }
-    ];
+      if (entry.kind !== 'file') {
+        this.inboxChoice($r('sys.symbol.picture'), isLiveEntry(entry) ? '仅将照片存入应用图库' : '存入应用图库',
+          isLiveEntry(entry) ? '复制 1 张静帧，视频留在收件箱' : '在 XDRemux 保留照片副本', (): void => {
+            this.actionsVisible = false;
+            void this.runAction(async (): Promise<string> => {
+              await this.saveToGallery(entry);
+              return isLiveEntry(entry) ? '已将静帧存入应用图库 · 视频保留在收件箱' : '已存入应用图库';
+            });
+          });
+        this.inboxChoice($r('sys.symbol.doc_plaintext'), isLiveEntry(entry) ? '分开存入系统图库' : '存入系统图库',
+          separateAssetSummary([entry]), (): void => this.saveSeparately([entry]));
+        this.inboxChoice($r('sys.symbol.plus'), isLiveEntry(entry) ? '整组加入转换' : '加入转换',
+          isLiveEntry(entry) ? '保留视频配对，应用图库保留静帧' : '应用图库保留一份副本',
+          (): void => this.addEntry(entry));
+      }
+      Divider().margin({ top: 5, bottom: 6 });
+      Row() {
+        Button('分享文件').buttonStyle(ButtonStyleMode.TEXTUAL).onClick((): void => {
+          this.actionsVisible = false;
+          void this.runAction(async (): Promise<string> => {
+            await this.share(entry);
+            return '';
+          });
+        });
+        Blank();
+        Button('删除').buttonStyle(ButtonStyleMode.TEXTUAL).fontColor($r('sys.color.ohos_id_color_alert'))
+          .onClick((): void => {
+            this.getUIContext().showAlertDialog({
+              title: '从收件箱删除？',
+              message: entry.receipt.name + (entry.movie ? ' 和配对视频将一并删除。' : ' 将从收件箱移除。'),
+              primaryButton: { value: '取消', action: (): void => {} },
+              secondaryButton: { value: '删除', fontColor: $r('sys.color.ohos_id_color_alert'), action: (): void => {
+                this.actionsVisible = false;
+                void this.runAction(async (): Promise<string> => {
+                  await this.deleteEntry(entry);
+                  return '已从收件箱删除';
+                });
+              } }
+            });
+          });
+      }.width('100%');
+    }.width('100%').padding({ left: 16, right: 16, top: 16, bottom: 18 });
+  }
+
+  @Builder
+  private entrySheet() {
+    if (this.selectedEntry !== undefined) {
+      this.entryChoices(this.selectedEntry);
+    }
   }
 
   @Builder
   inboxCard(entry: TransferInboxEntry) {
-    Row() {
+    Row({ space: 4 }) {
       this.tile({
         symbol: entry.kind === 'file' ? $r('sys.symbol.doc_plaintext')
           : (entry.kind === 'photo' ? $r('sys.symbol.picture') : $r('sys.symbol.livephoto')),
@@ -1186,31 +1350,17 @@ export struct TransferPanel {
       });
       this.cardText({
         title: entry.receipt.name,
-        accent: entry.kind === 'live' || entry.kind === 'live-zip' ? 'Live Photo' : '',
-        note: formatTransferBytes(entry.receipt.size + (entry.movie?.size ?? 0)) + ' · 点按查看更多操作',
+        accent: isLiveEntry(entry) ? '实况' : '',
+        note: this.movingSaved.includes(entry.receipt.id) ? '已存入系统图库 · 动态照片' :
+          formatTransferBytes(entry.receipt.size + (entry.movie?.size ?? 0)) +
+          (entry.kind === 'live' ? ' · 照片 + 视频' : entry.kind === 'live-zip' ? ' · 配对压缩包' : ''),
         error: false
       });
-      if (entry.kind !== 'file') {
-        this.roundAction({
-          symbol: $r('sys.symbol.plus'),
-          label: '加入转换队列',
-          enabled: !this.busy,
-          action: (): void => {
-            void this.runAction(async (): Promise<string> => {
-              await this.queueEntry(entry);
-              return '已加入转换队列：' + entry.receipt.name;
-            });
-          }
-        });
-      }
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('sys.color.font_secondary')]);
     }
-    .width('100%')
-    .padding(14)
-    .backgroundColor($r('sys.color.background_tertiary'))
-    .border({ width: 1, color: $r('sys.color.ohos_id_color_list_separator') })
-    .borderRadius(20)
-    .margin({ bottom: 12 })
-    .bindMenu(this.inboxMenu(entry));
+    .width('100%').padding(14).backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+    .borderRadius(20).margin({ bottom: 10 }).accessibilityGroup(true)
+    .onClick((): void => this.openInboxEntry(entry));
   }
 
   @Builder
@@ -1227,7 +1377,7 @@ export struct TransferPanel {
   @Builder
   queueAllButton() {
     Row({ space: 4 }) {
-      Button('全部加入队列')
+      Button('全部加入转换')
         .fontSize(13)
         .height(40)
         .enabled(!this.busy && this.view.inbox.some((entry: TransferInboxEntry): boolean => entry.kind !== 'file'))
@@ -1242,6 +1392,7 @@ export struct TransferPanel {
       .width(40)
       .height(40)
       .backgroundColor(Color.Transparent)
+      .enabled(!this.busy)
       .accessibilityText('更多收件箱操作')
       .bindMenu(this.inboxBulkMenu());
     }
@@ -1252,10 +1403,69 @@ export struct TransferPanel {
     Column() {
       this.summaryCard({
         title: this.lan ? (this.view.ready ? '可被发现' : '正在开启…') : (this.lanStarting ? '正在开启…' : '接收已关闭'),
-        note: this.lan ? '收到的文件需要你点接收后才会保存' : '开启后才能被发现和收文件；切到后台会停止',
+        note: this.lan ? '确认后才接收文件，进入后台自动停止' : '开启后附近设备可发现本机，进入后台自动停止',
         action: 'toggle'
       });
 
+      if (this.view.offers.length > 0) {
+        this.sectionLabel('等待你确认');
+        ForEach(this.view.offers, (offer: TransferOffer) => {
+          Column() {
+            Row() {
+              this.tile({ symbol: $r('sys.symbol.arrow_down'), preview: '' });
+              this.cardText({
+                title: (offer.alias.length > 0 ? offer.alias : '对方设备') + ' 想发送 ' +
+                  String(offer.files.length) + ' 个文件',
+                accent: formatTransferBytes(offer.files.reduce((sum: number, file: TransferOfferFile): number =>
+                  sum + file.size, 0)),
+                note: offer.files.slice(0, 4).map((file: TransferOfferFile): string => file.name).join('、') +
+                  (offer.files.length > 4 ? ' 等' : ''),
+                error: false
+              });
+            }
+            .width('100%');
+            Row({ space: 8 }) {
+              Button('拒绝')
+                .layoutWeight(1)
+                .height(40)
+                .fontSize(13)
+                .backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
+                .fontColor($r('sys.color.font_primary'))
+                .onClick((): void => {
+                  void this.decide(offer, false);
+                });
+              Button('接收全部')
+                .layoutWeight(1)
+                .height(40)
+                .fontSize(13)
+                .onClick((): void => {
+                  void this.decide(offer, true);
+                });
+            }
+            .width('100%')
+            .margin({ top: 12 });
+          }
+          .width('100%')
+          .padding(14)
+          .backgroundColor($r('sys.color.background_tertiary'))
+          .border({ width: 1, color: $r('sys.color.ohos_id_color_list_separator') })
+          .borderRadius(20)
+          .margin({ bottom: 12 });
+        }, (offer: TransferOffer): string => offer.sessionId);
+      }
+
+      if ((this.view.running || this.swapping) && this.view.inbox.length > 0) {
+        this.summaryCard({
+          title: '收件箱 ' + String(this.view.inbox.length) + ' 项',
+          note: '点开照片选择保存方式',
+          action: 'queue-all'
+        });
+        ForEach(this.view.inbox, (entry: TransferInboxEntry) => {
+          this.inboxCard(entry);
+        }, (entry: TransferInboxEntry): string =>
+          entry.receipt.id + entry.kind + (entry.movie?.id ?? '') + (this.previews[entry.receipt.id] ?? ''));
+      }
+      this.activityCards();
       Column() {
         if (this.editingName) {
           Row({ space: 8 }) {
@@ -1324,70 +1534,10 @@ export struct TransferPanel {
       }
       .width('100%')
       .padding({ left: 14, right: 8, top: 10, bottom: 10 })
-      .backgroundColor($r('sys.color.background_secondary'))
+      .backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
       .borderRadius(14)
       .margin({ bottom: 12 });
 
-      if (this.view.offers.length > 0) {
-        this.sectionLabel('等待你确认');
-        ForEach(this.view.offers, (offer: TransferOffer) => {
-          Column() {
-            Row() {
-              this.tile({ symbol: $r('sys.symbol.arrow_down'), preview: '' });
-              this.cardText({
-                title: (offer.alias.length > 0 ? offer.alias : '对方设备') + ' 想发送 ' +
-                  String(offer.files.length) + ' 个文件',
-                accent: formatTransferBytes(offer.files.reduce((sum: number, file: TransferOfferFile): number =>
-                  sum + file.size, 0)),
-                note: offer.files.slice(0, 4).map((file: TransferOfferFile): string => file.name).join('、') +
-                  (offer.files.length > 4 ? ' 等' : ''),
-                error: false
-              });
-            }
-            .width('100%');
-            Row({ space: 8 }) {
-              Button('拒绝')
-                .layoutWeight(1)
-                .height(40)
-                .fontSize(13)
-                .backgroundColor($r('sys.color.background_secondary'))
-                .fontColor($r('sys.color.font_primary'))
-                .onClick((): void => {
-                  void this.decide(offer, false);
-                });
-              Button('接收全部')
-                .layoutWeight(1)
-                .height(40)
-                .fontSize(13)
-                .onClick((): void => {
-                  void this.decide(offer, true);
-                });
-            }
-            .width('100%')
-            .margin({ top: 12 });
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor($r('sys.color.background_tertiary'))
-          .border({ width: 1, color: $r('sys.color.ohos_id_color_list_separator') })
-          .borderRadius(20)
-          .margin({ bottom: 12 });
-        }, (offer: TransferOffer): string => offer.sessionId);
-      }
-
-      this.activityCards();
-
-      if ((this.view.running || this.swapping) && this.view.inbox.length > 0) {
-        this.summaryCard({
-          title: '收件箱 ' + String(this.view.inbox.length) + ' 项',
-          note: '点按收到的文件查看更多操作',
-          action: 'queue-all'
-        });
-        ForEach(this.view.inbox, (entry: TransferInboxEntry) => {
-          this.inboxCard(entry);
-        }, (entry: TransferInboxEntry): string =>
-          entry.receipt.id + entry.kind + (entry.movie?.id ?? '') + (this.previews[entry.receipt.id] ?? ''));
-      }
     }
     .width('100%');
   }
@@ -1395,37 +1545,28 @@ export struct TransferPanel {
   build() {
     Scroll(this.scroller) {
       Column() {
-        if (!this.chipsInTitleBar) {
-          // Without the immersive title bar, the page draws its own title and chips.
-          Text('互传')
-            .fontSize(30)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('sys.color.font_primary'))
-            .width('100%')
-            .margin({ bottom: 6 });
-          Row({ space: 8 }) {
-            ForEach(['发送', '接收'], (label: string, index: number) => {
-              Text(index === 1 && this.view.offers.length > 0 ? label + ' ' + String(this.view.offers.length) : label)
-                .fontSize(14)
-                .fontColor(this.tab === index ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
-                .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                .backgroundColor(this.tab === index ? $r('sys.color.background_secondary') : Color.Transparent)
-                .borderRadius(16)
-                .onClick((): void => {
-                  this.tab = index;
-                });
-            }, (label: string): string => label);
-          }
-          .width('100%')
-          .margin({ bottom: 12 });
-        }
+        Row({ space: 4 }) {
+          Text(this.view.offers.length ? '接收 · ' + String(this.view.offers.length) + ' 待确认' :
+            this.view.inbox.length ? '收件箱 · ' + String(this.view.inbox.length) : '接收')
+            .fontSize(15).fontWeight(this.tab === 1 ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.tab === 1 ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+            .height(40).layoutWeight(1).textAlign(TextAlign.Center)
+            .backgroundColor(this.tab === 1 ? $r('sys.color.background_primary') : Color.Transparent)
+            .borderRadius(22).onClick((): void => { this.tab = 1; });
+          Text('发送').fontSize(15).fontWeight(this.tab === 0 ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.tab === 0 ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'))
+            .height(40).layoutWeight(1).textAlign(TextAlign.Center)
+            .backgroundColor(this.tab === 0 ? $r('sys.color.background_primary') : Color.Transparent)
+            .borderRadius(22).onClick((): void => { this.tab = 0; });
+        }.width('100%').padding(4).backgroundColor($r('sys.color.background_tertiary'))
+          .borderRadius(25).margin({ bottom: 14 });
         if (this.status.length > 0) {
           Text(this.status)
             .fontSize(12)
             .fontColor(this.status.includes('失败') ? $r('sys.color.ohos_id_color_alert') : $r('sys.color.font_secondary'))
             .width('100%')
             .padding(11)
-            .backgroundColor($r('sys.color.background_secondary'))
+            .backgroundColor($r('sys.color.ohos_id_color_list_card_bg'))
             .borderRadius(12)
             .margin({ bottom: 12 });
         }
@@ -1436,12 +1577,24 @@ export struct TransferPanel {
         }
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: this.topInset, bottom: this.bottomInset });
+      .constraintSize({ maxWidth: 620 })
+      .padding({ left: 14, right: 14, top: this.topInset, bottom: this.bottomInset });
     }
     .width('100%')
     .height('100%')
     .align(Alignment.Top)
     .scrollBar(BarState.Off)
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP]);
+    .bindSheet($$this.actionsVisible, this.entrySheet(), {
+      height: SheetSize.FIT_CONTENT,
+      showClose: true,
+      backgroundColor: $r('sys.color.background_primary'),
+      onDisappear: (): void => {
+        this.selectedEntry = undefined;
+        if (this.pendingMoving.length > 0) {
+          this.showMoving(this.pendingMoving);
+          this.pendingMoving = [];
+        }
+      }
+    });
   }
 }

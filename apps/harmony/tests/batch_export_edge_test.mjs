@@ -106,13 +106,11 @@ const testPlanFilteringAndDefensiveSnapshot = () => {
     failedWithoutResult
   ];
 
-  const plan = buildBatchExportPlan(sourceItems, 'P3/edge token');
-  assert.deepEqual(plan.map((item) => item.id), ['job-1', 'job-2', 'job-3']);
+  const plan = buildBatchExportPlan(sourceItems);
+  assert.deepEqual(plan.map((item) => item.id), ['job-1']);
   assert.equal(plan.every((item) => item.status === 'waiting' && item.targetUri === ''), true);
   assert.equal(plan.every((item) => item.copySucceeded === false && item.exported === false), true);
-  assert.equal(plan[0].fileName, 'xdremux-batch-job-1-oppo-P3_edge_token-1.heic');
-  assert.equal(plan[1].fileName, 'xdremux-batch-job-2-oppo-P3_edge_token-2.heic');
-  assert.equal(plan[2].fileName, 'xdremux-batch-job-3-oppo-P3_edge_token-3.heic');
+  assert.equal(plan[0].fileName, 'display-job-1.heic');
 
   plan[0].ownedPaths.push('/sandbox/outputs/mutated.heic');
   plan[0].status = 'failed';
@@ -495,10 +493,10 @@ const testJpegAndPvtZipBatchPlanExtensions = () => {
     queueItem('job-2', {
       result: result('job-2', { outputPath: '/sandbox/outputs/job-2.pvt.zip', modeKey: 'apple', appleLivePhotoMode: 'appleLivePhoto' })
     })
-  ], 'ext1');
+  ]);
   assert.equal(plan.length, 2);
-  assert.equal(plan[0].fileName, 'xdremux-batch-job-1-jpeg-ext1-1.jpg');
-  assert.equal(plan[1].fileName, 'xdremux-batch-job-2-apple-ext1-2.pvt.zip');
+  assert.equal(plan[0].fileName, 'display-job-1.jpg');
+  assert.equal(plan[1].fileName, 'display-job-2.pvt.zip');
 };
 
 for (const [mode, extension] of [['googleJpeg', '.jpg'], ['googleHeic', '.heic']]) {
@@ -508,7 +506,7 @@ for (const [mode, extension] of [['googleJpeg', '.jpg'], ['googleHeic', '.heic']
   assert.ok(published.endsWith('_MP' + extension));
   const [entry] = buildBatchExportPlan([queueItem('job-1', {
     result: result('job-1', { outputPath: '/sandbox/outputs/' + published, appleLivePhotoMode: mode })
-  })], 'motion');
+  })]);
   assert.ok(entry.fileName.endsWith('_MP' + extension));
 }
 assert.deepEqual(queueOutputNames('test', '.heic', 'appleLivePhoto'), ['test.pvt.zip.tmp', 'test.pvt.zip']);
@@ -527,3 +525,15 @@ await testBulkExternalLockIsAtomicAndOneJournalPerTransition();
 testUnstartedBatchFactsAreExplicit();
 
 console.log('Harmony batch export edge tests passed: plan/snapshot/uri-mapping/cardinality/alias/protection/serial-failure/stop/journal-failure/exported-facts/bulk-lock');
+
+const repeated = buildBatchExportPlan(['街角.HEIC', '街角.jpg', '街角 (2).heic', '街角_MP.heic'].map((name, i) =>
+  queueItem(String(i), { displayName: name, result: result(String(i), { outputPath: '/sandbox/a_MP.heic' }) })));
+assert.deepEqual(repeated.map(x => x.fileName),
+  ['街角_MP.heic', '街角 (2)_MP.heic', '街角 (2) (2)_MP.heic', '街角 (3)_MP.heic']);
+const destinations = repeated.map(x => saveUri(encodeURIComponent(x.fileName))).reverse();
+assert.deepEqual(attachBatchExportTargets(repeated, destinations).map(x => x.targetUri), destinations.reverse());
+
+const renamed = attachBatchExportTargets([repeated[0]], [saveUri(encodeURIComponent('街口_MP.heic'))]);
+assert.equal(renamed[0].fileName, '街口_MP.heic');
+assert.notEqual(renamed[0].fileName, repeated[0].fileName);
+assert.throws(() => attachBatchExportTargets([repeated[0]], [saveUri('%2F')]), /对应/);

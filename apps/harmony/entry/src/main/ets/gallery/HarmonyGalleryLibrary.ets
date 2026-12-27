@@ -139,7 +139,7 @@ export class HarmonyGalleryLibrary {
     return galleryItemPath(this.root, item);
   }
 
-  public async importPhoto(sourceUri: string, displayName: string): Promise<GalleryLibraryItem> {
+  public async importPhoto(sourceUri: string, displayName: string, stillOnly: boolean = false): Promise<GalleryLibraryItem> {
     if (!this.loaded) throw new Error('本地图库尚未加载');
     if (sourceUri.length === 0) throw new Error('所选照片地址为空');
     await this.ensureDirectories();
@@ -149,6 +149,7 @@ export class HarmonyGalleryLibrary {
     const item: GalleryLibraryItem = {
       id: id,
       displayName: displayName.length > 0 ? displayName : '导入照片' + extension,
+      stillOnly: stillOnly || undefined,
       extension: extension,
       mimeType: galleryMimeTypeForExtension(extension),
       size: 0,
@@ -327,6 +328,7 @@ export class HarmonyGalleryLibrary {
     return {
       id: item.id,
       displayName: item.displayName,
+      stillOnly: item.stillOnly,
       extension: item.extension,
       mimeType: item.mimeType,
       size: item.size,

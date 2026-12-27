@@ -38,11 +38,12 @@ function item(id, status = 'succeeded', outputPath = `/sandbox/outputs/${id}.hei
 
 const planned = buildBatchExportPlan([
   item('job-1'),
-  item('job-2', 'failed'),
+  item('job-2'),
+  item('old-result', 'failed'),
   { ...item('job-3'), exportedUri: 'file://already/exported.heic' },
   { ...item('job-4'), externalBusy: true },
   { ...item('job-5'), cleanupStatus: 'failed' }
-], 'p3');
+]);
 assert.equal(planned.length, 2);
 assert.notEqual(planned[0].fileName, planned[1].fileName);
 const shuffled = attachBatchExportTargets(

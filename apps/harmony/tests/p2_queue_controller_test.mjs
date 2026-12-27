@@ -304,9 +304,11 @@ async function testExportFollowsPublishedResult() {
     controller.markExported(photo.id, uri);
     controller.endExternal(photo.id);
   };
-  const candidates = () => buildBatchExportPlan(controller.items(), 'batch').map(entry => entry.outputPath);
+  const candidates = () => buildBatchExportPlan(controller.items()).map(entry => entry.outputPath);
 
   await controller.startSingle(photo.id);
+  controller.markMovingPhotoSaved(photo.id, false);
+  assert.deepEqual(candidates(), [photo.result.outputPath]);
   exportCurrent('file:///exports/original.heic');
   controller.setModeOverride(photo.id, mode('apple'));
   controller.reconvert(photo.id);
@@ -315,11 +317,13 @@ async function testExportFollowsPublishedResult() {
   assert.equal(photo.status, 'failed');
   assert.equal(photo.result.modeKey, 'oppo');
   assert.equal(photo.exportedUri, 'file:///exports/original.heic');
+  assert.equal(photo.result.savedAsMovingPhoto, true);
   exportCurrent('file:///exports/second-copy.heic');
   controller.retry(photo.id);
   await controller.startSingle(photo.id);
   assert.equal(photo.result.modeKey, 'apple');
   assert.equal(photo.exportedUri, '');
+  assert.equal(photo.result.savedAsMovingPhoto, undefined);
   assert.deepEqual(candidates(), [photo.result.outputPath]);
 }
 
@@ -376,6 +380,25 @@ async function testRetryReconvertAndRemoveBoundaries() {
   await assert.rejects(controller.remove(active.id), /active item/);
   controller.endExternal(active.id);
   await controller.remove(active.id);
+}
+
+{
+  const calls = [];
+  const controller = makeController(async (photo, captured) => {
+    calls.push(captured.modeKey);
+    return successfulResult(photo, captured);
+  });
+  const a = controller.add(item('pending'));
+  const b = controller.add(item('retry'));
+  controller.setModeOverride(b.id, mode('apple'));
+  controller.setAppleLivePhotoMode(b.id, 'googleJpeg');
+  controller.setModeOverride(b.id, undefined);
+  controller.setAppleLivePhotoMode(b.id, undefined);
+  await controller.start([b.id]);
+  assert.deepEqual(calls, ['oppo']);
+  assert.equal(a.status, 'pending');
+  assert.equal(controller.get(b.id).appleLivePhotoMode, undefined);
+  assert.equal(controller.get(b.id).modeOverride, undefined);
 }
 
 await testEmptyStartAddStart();

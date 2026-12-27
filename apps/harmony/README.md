@@ -1,6 +1,6 @@
 # XDRemux 鸿蒙原生版
 
-**当前版本：0.5.5** · 需要 HarmonyOS 7（API 26）及以上
+**已发布版本 0.5.5** · 需要 HarmonyOS 7（API 26）及以上
 
 [下载鸿蒙原生版 0.5.5](https://github.com/BeetMan/XDRemux-Flutter/releases/tag/harmony-v0.5.5) · Flutter 跨平台版：[最新版本](https://github.com/BeetMan/XDRemux-Flutter/releases/latest)
 
@@ -12,75 +12,65 @@ XDRemux 鸿蒙原生版是一款面向 HarmonyOS 的照片格式转换工具，�
 
 它支持将 OPPO、一加、realme 拍摄的 ProXDR 照片转换为标准 HDR HEIC，并根据后续使用场景选择「OPPO 兼容」或「Apple 标准」输出。原生版还提供了华为照片识别、符合条件的华为人像转换、Apple 摄影风格数据写入，以及动态照片拆分和 Live Photo 配对等能力，让不同设备拍摄的照片拥有更多跨平台使用方式。
 
-<img width="1320" height="2232" alt="image" src="https://github.com/user-attachments/assets/12e107f2-1c13-4bd3-a8dc-77277cb77919" />
+## 开发版
 
-应用围绕 **图库、队列、互传、设置** 四个 Tab 展开：在图库中浏览和处理单张照片，在队列中管理批量任务，在互传中与同一 Wi-Fi 下的设备收发照片，在设置中调整默认转换选项。界面采用鸿蒙原生组件，并在支持的系统上呈现沉浸式导航与材质效果。
+打开应用直接进入「转换」。顶部可以切换到「应用图库」和「互传」，右上角「…」里有设置、任务与存储、使用帮助与关于。宽屏空间足够时，左侧显示转换列表，右侧显示选中的照片。
 
-> 原生版的功能和设备兼容性仍在持续完善。Apple 摄影风格、人像及 Live Photo 等能力包含实验性实现，实际效果以照片结构、系统版本和目标设备为准。
+[原生 0.5.5 更新说明](RELEASE_NOTES_v0.5.5.md)记录已发布版本的功能。其他平台可使用共享 Rust 引擎的 [Flutter 版](https://github.com/BeetMan/XDRemux-Flutter/releases/latest)。
 
-## Flutter 版：共享转换核心的跨平台版本
+## 转换
 
-除鸿蒙原生版外，XDRemux 的 Flutter 跨平台版本见[最新发布](https://github.com/BeetMan/XDRemux-Flutter/releases/latest)，覆盖 Windows、macOS、Android、iOS 和 HarmonyOS（Flutter 引擎）。
+从系统图库选照片，或从文件选择照片、同名视频和 `.pvt.zip`。已有任务时点右下角「＋」继续添加。系统分享支持 HEIC、HEIF 和 JPEG。要保留 iPhone 实况，请同时选择同名的照片和 MOV，或导入完整的 `.pvt.zip`。同名视频有多个时可手动选择。配对失败时，在详情中重新配对或明确选择「仅用静帧」。
 
-原生 0.5.5 使用与 Flutter 0.4.8 相同的 Rust 0.4.8 转换核心，包含统一 ISO `62/142` 字节 `tmap`、为已转换 ISO HDR HEIC / 风格 2 照片追加风格、鸿蒙全模式 4:2:0 增益图编码、OPPO / ColorOS 17.24 人像与水印边框还原、Live Photo 事务式发布以及基于 `xdremux_core` 的核心能力。本轮原生端带来图标更新、HarmonyOS 7（API 26）基线、全图按住对比 SDR（隐藏 HDR 涂层）、图库缩略图缓存与背景转暗过渡、局域网互传收件箱首开刷新、以及队列写入与图库并发的多项修复；并保留了与 Flutter 版共用的局域网互传（LocalSend）。两端的界面、预览和导出接入独立；Flutter 的 macOS / iOS VideoToolbox、iOS PhotoKit 保存、编解码诊断 UI，以及可选 libheif 解码扩展不等同于鸿蒙原生版已接入。
+点列表中的照片打开单张详情。点预览进入全屏，左右滑动或点底片条切换，双击或双指缩放，上滑查看信息。按住照片对比 SDR，松开恢复 HDR。实况有独立播放键。退出全屏后，详情和操作跟随最后查看的照片。
 
-在 HarmonyOS 上可选择 ArkUI 原生交互；需要在桌面或其他移动平台处理照片时，可选择 Flutter 版。[原生 0.5.5 更新说明](RELEASE_NOTES_v0.5.5.md)列出了本轮变化和使用范围。
+点列表上方的默认输出调整整批设置。详情中点「照片输出」或「实况输出」可预览文件名、组成和画质，点「应用到这张」只修改当前照片。「恢复跟随默认」同时清除单张参数和实况选择。「转换这张」只处理当前照片。
 
-## 图库：从浏览照片开始
+| 实况输出 | 文件 | 内容 |
+|---|---|---|
+| Apple 实况 | `IMG_3672.pvt.zip` | 照片、视频和配对信息 |
+| Google 动态 HEIC | `IMG_3672_MP.heic` | HEIC 内嵌视频 |
+| Google 动态 JPEG | `IMG_3672_MP.jpg` | HDR JPEG 内嵌视频，主图质量可调 |
+| 仅静帧 | `IMG_3672.heic` 或 `IMG_3672.jpg` | 成品只含照片，输入配对仍保留 |
 
-图库是应用的主要入口。通过系统照片选择器导入照片后，应用会将所选原图复制到本地私有存储，并以三列网格展示。已导入的照片可以在应用重启后继续浏览，无需每次重新选择。
+点照片数按「全部」「待转换」「已生成」「需处理」筛选。底栏按当前列表分别显示可转换、可导出的数量。转换按顺序执行，单项失败后继续处理下一张。「停止」请求取消当前项，尚未开始的照片仍待转换。应用退到后台后，当前项结束时暂停。回到前台或重新启动后手动继续。
 
-点击照片即可进入大图详情。详情页支持左右切换照片、双指缩放和双击放大，方便查看画面细节；在支持的照片和设备上，还可以按住照片查看 SDR 画面，松开后恢复 HDR 显示，直观比较高光与亮度表现。
+### 导出文件
 
-<img width="1320" height="2232" alt="image" src="https://github.com/user-attachments/assets/180a5c9b-f275-4025-a3a3-138cc04d8e07" />
+「导出文件」打开系统文件选择器。返回详情可查看实际文件名和保存位置。取消选择会保留待导出状态。批量导出只包含当前列表中本次转换成功且尚未导出的成品。同名结果会自动编号，例如 `IMG_3672 (2)_MP.jpg`。
 
-照片信息与转换操作集中在可展开的底部面板中。你可以查看文件格式、图像尺寸、HDR 类型，以及照片中已有的相机型号、拍摄时间、曝光、光圈、ISO、焦距等信息，了解这张照片的来源和可用能力。
+已生成的照片点「重新设置」，确认「重新转换这张」才开始处理。重转期间保留上次成品和导出位置。重转失败时可「导出上次成品」，新成品生成后会重新计入待导出数量。文件已写入而队列记录保存失败时，点「重试保存」可补存记录。右上角「…」里的「任务与存储」显示最近一批的具体结果。
 
-<img width="1320" height="2232" alt="image" src="https://github.com/user-attachments/assets/bfc6b893-6351-4b8e-aafd-731aba192e5e" />
+### 存入系统图库
 
-**每张照片都可以拥有独立的转换设置。** 应用会根据照片识别结果显示可用的输出模式与功能选项。你可以直接转换当前照片，也可以先加入队列，稍后统一处理；单张照片的设置会随对应任务保存，方便在同一批照片中采用不同的处理方式。
+在单张详情的「…」里可将符合条件的原片或成品保存为系统动态照片。列表右上角「…」可批量保存。应用检查照片和视频的配对关系，准备 MP4，显示封面、时长和音轨。单张可先播放预览，再点系统「保存至图库」。系统图库、导出文件和互传各自记录结果。
 
-顶栏会显示拍摄设备型号与识别到的模式，支持识别 OPPO 拍摄的各种模式、华为人像模式、本软件转换后的模式等。
+「实况配对与拆分工具」可查看内嵌视频信息、分别导出照片和视频，或为符合条件的 Apple HEIC 成品生成配对文件。HEIC 和 MOV 可以成对导出，也可打包为 `.pvt.zip` 分享。
 
-<img width="3645" height="1327" alt="image" src="https://github.com/user-attachments/assets/d441806d-02f7-4a47-b9a8-774fde7d0eba" />
+## 应用图库
 
-图库中的转换会生成新文件并保留原图。转换结果保存在应用本地图库，可通过详情页分享按钮分享文件；队列中的转换结果可通过导出选择保存位置。
+应用图库保存 XDRemux 的本地副本。通过系统选择器导入的照片在重启后仍可浏览。点照片放大，展开信息查看设备、拍摄参数、HDR 和厂商数据。普通照片选「另存到应用图库」会生成新图并保留原片。选「加入转换」进入转换详情。需要配对处理的动态照片可以「加入并转换」。
 
-## 队列：集中管理批量转换
+## 互传
 
-队列用于管理多张照片的转换任务。你可以从文件选择器添加照片，从图库中加入单张或全部照片，也可以通过系统分享将支持的 HEIC、HEIF、JPEG 图片交给 XDRemux 处理。
+同一 Wi-Fi 下可与 XDRemux 或 LocalSend 设备直接收发文件。打开接收后，逐次确认传入请求。切换页签可以继续接收，应用进入后台后停止。发送时从系统图库选择文件，或从转换详情发送原片或成品。确认文件组成后选择设备。点「找不到设备？」可以手动输入 IP 或发起网段扫描。
 
-<img width="1320" height="2232" alt="image" src="https://github.com/user-attachments/assets/21f80d19-7794-4ee2-98ed-c159c579bb4a" />
+收件箱将同一次传输中的同名照片和 MOV 显示为一组，也支持 `.pvt.zip`。
 
-队列按「全部」「待处理」「已完成」「失败」分类展示任务。每个项目会显示处理状态、使用的转换模式和运行进度，便于快速找到尚未处理的照片、查看转换结果，或定位失败原因。
+| 操作 | 结果 |
+|---|---|
+| 存为系统动态照片 | 将照片和视频合成系统图库中的一项 |
+| 仅将照片存入应用图库 | 保留静帧副本，视频留在收件箱 |
+| 分开存入系统图库 | 分别保存一张照片和一段视频 |
+| 整组加入转换 | 在转换列表中保留配对，另在应用图库中保存静帧副本 |
 
-批量转换采用串行处理。一张照片转换失败后，后续待处理任务仍可继续；失败项目可以重新加入处理，已完成项目也可以调整设置后重新转换。如果重新转换失败，应用会保留上一次成功结果，便于继续导出。
+## 已知限制
 
-应用会在本地保存每张照片的输出设置、实况配对和上次成功的结果。点击「停止/取消」会请求取消当前转换，后面的照片保持待处理。取消的照片可以单独重试。切到后台后，当前转换结束时队列暂停，回到前台或重启后需要手动继续。
-
-同时选入同名的 HEIC 和 MOV，或导入 `.pvt.zip`，即可在队列详情中选择保留 Apple 实况、转为 Google 动态照片（HEIC 或 JPEG），或只转换静帧。配对通过校验后，Google HEIC 可以直接封装原有的 ISO HEIC。Google JPEG 和静态 ISO HDR JPEG 都需要有效的 HDR 增益图。
-
-完成的照片支持单独导出，也可以批量导出尚未导出的结果。队列管理区域还提供存储查看、缓存清理与最近批量导出记录，方便管理应用内的处理文件。
-
-对于识别为 Motion Photo 的照片，队列详情还提供动态照片处理入口：
-
-- 查看可读取的视频尺寸、时长、编码和音轨信息。
-- 拆分静态照片与视频资源，并分别导出。
-- 对符合条件的照片生成 Live Photo 配对文件，成对导出 HEIC 与 MOV，或导出 / 分享为 `.pvt` 包（`<名称>.pvt.zip`，在 Mac 上解压后「照片」可导入为一张 Live Photo）。在图库对动态照片点「转换单张」会在队列中单独转换并直接进入这些操作。
-
-Live Photo 的实际导入、播放和声音表现仍需在目标设备上验证。
-
-## 互传：在局域网内收发照片
-
-「互传」与 LocalSend 协议兼容，可以和同一 Wi-Fi 下运行 LocalSend 或 XDRemux 的手机、电脑直接互传，不经过云端。
-
-- **发送**：点选附近设备即可发送；可以从相册选择照片，也可以在队列详情里把转换结果「发送到其他设备」。找不到设备时会自动扫描网段，也可以手动输入对方 IP。
-- **接收**：手动打开「可被发现」后才会接收，每次有人发来文件都需要你确认。打开「互传」页就能看到收件箱；收件箱显示预览，iPhone 发来的实况照片（同名照片 + MOV）和 `.pvt.zip` 显示为一张实况照片，可以直接加入转换队列，或存入图库、存入相册、分享。
-- 接收开启后可以切到其他页面继续接收；应用切到后台时停止。传输过程中屏幕保持常亮。
+系统动态照片的视频最长 10 秒。只有 ISO `tmap`、缺少 Apple 辅助增益图的 HEIC 暂不直接写入系统动态照片，可保留原始配对或选择 HDR JPEG。JPEG 在系统图库中的实际提亮仍需真机确认。摄影风格、人像和实况播放取决于照片结构及目标设备。
 
 ## 设置：选择照片的输出方式
 
-设置页用于调整后续任务默认使用的转换选项。你可以先编辑设置，再明确保存，也可以取消修改或恢复默认值。保存后的设置会在应用重启后保留；正在转换的任务继续使用启动时的参数。
+从右上角「…」打开设置。编辑默认输出或默认实况输出后，点「应用默认设置」保存。新设置在重启后保留，已生成的成品继续显示实际格式。
 
 应用支持三种输出目标。
 
@@ -100,16 +90,9 @@ Apple 相关选项包括：
 
 原生版也提供了符合条件的华为人像照片向 Apple 人像转换的路径，并支持在该路径上追加摄影风格。对于已兼容 Apple 的华为 HDR 照片，可保存独立静帧或按条件附加风格数据。
 
-## 开始使用
+## 安装
 
-1. 在「图库」中导入照片，或通过文件选择、系统分享添加到「队列」。
-2. 查看照片信息，选择输出模式及需要的功能。
-3. 直接转换单张照片，或在队列中开始批量转换。
-4. 转换完成后导出结果；动态照片可按条件拆分资源或导出 Live Photo 配对文件。
-
-当前发布包为未签名 HAP，需要通过 DevEco Studio 等方式完成本地签名与安装。建议保留原始照片，并先用少量样本确认目标设备上的 HDR、摄影风格、人像和实况照片效果。
-
-欢迎反馈使用问题，并附上设备型号、系统版本、转换选项与可供复现的原始样本，帮助原生版逐步完善。
+发布包为未签名 HAP，需通过 DevEco Studio 等方式完成本地签名与安装。建议保留原片，先用少量样本确认目标设备上的效果。
 
 ## 开发与技术文档
 
@@ -124,7 +107,9 @@ Apple 相关选项包括：
 
 ## Development notes
 
-This is the HarmonyOS native app for the existing Rust bridge. Its Gallery tab is a three-column XDRemux local library: users import selected photos through PhotoViewPicker, the app physically copies originals into persistent private storage, and tapping a tile opens the oversized detail card with format, dimensions, EXIF information, classification, and conversion controls. The app does not request `ohos.permission.READ_IMAGEVIDEO` or enumerate the device library. Gallery and queue imports both copy each selected URI into the app sandbox before Rust reads it; the queue retains its API 26 CURRENT-original and high-resolution HEIC options. The top navigation keeps Gallery, Queue, and Settings on the left and places Gallery's Import action on the right. The app uses a transparent immersive status bar and HDS Navigation detail title bar with adaptive material. It also receives supported HEIC/JPEG shares into sandbox files, runs a bounded foreground conversion queue, exports completed results through one serial multi-file save session, and can inspect and split Motion Photos, create eligible Live Photo pairs, and export paired HEIC/MOV files. Settings and queue recovery stay in same-page panels so opening them does not destroy the queue session.
+The native ArkUI app opens on 转换 with 应用图库 and 互传 alongside it. The same photo ID drives the phone detail, wide layout and full-screen viewer. The queue snapshots IDs for each run. The output editor uses the Rust planner's admission options, and conversion checks the effective request for that photo. Picker imports use app-owned copies. The app does not enumerate the system photo library.
+
+Moving photos use a visible ArkUI SaveButton. Before authorization, the app verifies the still and companion identifiers or splits a single embedded source, then prepares the MP4 in its cache. After authorization, MediaAssetChangeRequest adds the two resources to one MOVING_PHOTO asset. A system gallery save is tracked separately for the original and the current product. A file export only marks the exact published product. Replacing it clears its export location and gallery save state together.
 
 ## Native 0.5.5 release (2026-11-28)
 
@@ -136,13 +121,11 @@ The native branch merges main `ce35efd`, so the shared Rust core is `0.4.7` (sam
 
 ## LocalSend device transfer (experimental)
 
-互传 is the third main tab (图库 / 队列 / 互传 / 设置), styled like the queue page: Send/Receive chips in the title bar, summary cards and queue-style item cards. It runs on the shared LocalSend adapter (`crates/xdremux-transfer*`, vendored LocalSend protocol, Apache-2.0; see `crates/xdremux-transfer/UPSTREAM.md`). `transfer_bridge.cpp` exposes the poll-only C ABI 1.3; `ets/transfer/TransferModel.ts` applies poll records, `TransferController.ts` correlates results, `TransferInbox.ts` holds inbox grouping, `.pvt.zip` validation, naming and subnet-scan rules (host tests: `tests/transfer_*_test.mjs`), and `TransferPanel.ets` is the tab.
+The transfer tab uses the shared LocalSend adapter (`crates/xdremux-transfer*`, Apache-2.0). The foreground service lists the inbox over loopback until the user starts LAN discovery or reception. Each offer needs confirmation. Switching tabs retains reception. Backgrounding the app stops it. The app uses `ohos.permission.INTERNET` and `GET_NETWORK_INFO`.
 
-- Receiving (port 53319) starts only from the toggle and keeps running across tabs; sending to a queue item's 发送到其他设备 or picked photos starts it too. Moving the app to the background stops it (pickers and share sheets opened by the tab do not). Pending offers show on the tab label and the Receive chip.
-- Send: tap a device to send (no fingerprint screen), pick photos, or connect to a typed IP; when multicast stays quiet for 3 s the /24 is scanned on 53319/53317. A cached Live Photo pair goes out as HEIC + MOV under the original name.
-- Receive: offers wait for 接收全部 / 拒绝; this device's name is editable and its addresses are listed under 对方找不到本机？. The inbox shows previews, groups a same-session HEIC + MOV as one Live Photo and unpacks `.pvt.zip`. The round + adds a photo to the conversion queue (through a local-gallery copy); the card menu offers 存入图库, 存入相册 (photo + video for Live Photos), 分享 and 删除. The screen stays on while a transfer runs.
+The Send tab displays the selected files before choosing a peer. Manual address entry and subnet scanning are available under 找不到设备？. The inbox groups loose HEIC and MOV receipts from the same session and unpacks `.pvt.zip`. Its actions distinguish a verified moving photo, a still-only library copy, separate system assets and a paired conversion task.
 
-Verified on a Pura X View (HarmonyOS 7.0.0.111) against LocalSend 1.18.2 on macOS and the crate's test client: discovery, receive with Live Photo grouping and previews, queue import, manual IP connect and send. Not yet verified on a device: 存入相册, 分享, picking photos, and subnet-scan discovery. The app requests `ohos.permission.INTERNET` and `GET_NETWORK_INFO`.
+Earlier device tests on Pura X View with LocalSend 1.18.2 on macOS covered discovery, receipt grouping and previews, queue import, manual IP connection and sending.
 
 ## Native 0.5.3 release (2026-10-31)
 
@@ -222,17 +205,17 @@ The queue journal is `filesDir/queue.json`; writes go to a sibling `.tmp`, verif
 
 On startup the app validates the schema, stable IDs, decimal-string `u64` values, mode/config snapshots, input/result ownership, and sandbox file status before restoring the queue. A running or cleanup-pending item never resumes native work automatically: it becomes a visible manual-retry or cleanup record. A pending item whose sandbox input is missing becomes a visible failed item that must be re-imported. A malformed or unsafe journal is retained for an explicit quarantine/recovery action, and no orphan cleanup runs while recovery is required. The journal is sized for the bounded picker selection rather than split across Preferences keys.
 
-The UI offers OPPO HEIC, Apple HEIC and ISO HDR JPEG output modes plus the Rust-backed OPPO compatibility, camera-tail, strict ISO, Apple Photographic Styles, Apple Photographic Styles 3, and Apple Portrait data options. Gallery and queue details request an output plan for the selected photo. Queue records preserve the output settings and validated Live Photo pairing through restart and reconversion. “Convert single” runs only that photo and leaves other pending queue items untouched, while “Add to queue” stores it without starting the queue. Photographic Styles 3 automatically enables the 2023 styles graph and uses a stable per-input seed for its texture metadata; switching back to OPPO clears all Apple feature flags. The values are captured as the exact five `ConvertConfig` bytes plus a separate bridge-only PS3 option for each item. Apple output and any Apple feature use `oppoCompat=0` and `oppoCameraTail=0`; the default OPPO output uses `oppoCompat=2` and `oppoCameraTail=255`. Each item receives a stable ID and moves through pending, running, succeeded, or failed states. Conversion is serial. A failed item does not block later pending items. Stopping the queue requests cancellation of the active conversion and leaves later items pending. Retry of an import failure repeats URI materialization, details, and classification before conversion. Queue items without a photo-specific override capture the current committed settings when conversion starts; all reconversions retain the last successful result if a Rust or PS3 post-process attempt fails.
+The UI offers OPPO HEIC, Apple HEIC and ISO HDR JPEG output modes plus the Rust-backed OPPO compatibility, camera-tail, Apple Photographic Styles, Apple Photographic Styles 3, and Apple Portrait data options. Gallery and queue details request an output plan for the selected photo. Queue records preserve the output settings and validated Live Photo pairing through restart and reconversion. “Convert single” runs only that photo and leaves other pending queue items untouched, while “Add to queue” stores it without starting the queue. Photographic Styles 3 automatically enables the 2023 styles graph and uses a stable per-input seed for its texture metadata; switching back to OPPO clears all Apple feature flags. The values are captured as the exact five `ConvertConfig` bytes plus a separate bridge-only PS3 option for each item. Apple output and any Apple feature use `oppoCompat=0` and `oppoCameraTail=0`; the default OPPO output uses `oppoCompat=2` and `oppoCameraTail=255`. Each item receives a stable ID and moves through pending, running, succeeded, or failed states. Conversion is serial. A failed item does not block later pending items. Stopping the queue requests cancellation of the active conversion and leaves later items pending. Retry of an import failure repeats URI materialization, details, and classification before conversion. Queue items without a photo-specific override capture the current committed settings when conversion starts; all reconversions retain the last successful result if a Rust or PS3 post-process attempt fails.
 
 The restored session is foreground-only. `onPageHide` detaches the UI and requests stop-after-current; `onPageShow` reattaches without automatically resuming. Queue records are not background work and are not automatically resumed after process restart. Removing an item persists deletion intent before cleaning its owned sandbox paths, then removes the record only after cleanup succeeds. Cleanup covers old outputs and temporary files from previous attempts, never the picker source URI or a successfully exported destination. A cleanup failure remains a retryable removal record. The explicit cache maintenance action validates the root and `inputs`/`outputs` directories, refuses symlinks or unsafe paths, and deletes only recognized unreferenced app artifacts; it is disabled during any import, conversion, export, settings save, recovery, or journal write.
 
-Batch export snapshots only usable, unexported results and locks those queue items for the picker and serial FD copies. The selected target URIs are matched by their unique final filename, regardless of returned array order; every queue source and sandbox path is protected from becoming a target. API18 may pre-create empty targets, so a non-empty target is rejected and no document-provider URI is deleted on failure. A successful FD copy is recorded separately from the later queue journal checkpoint; a journal failure stops later copies while retaining the physical-export fact and sandbox result. Picker cancellation and foreground teardown leave later items explicitly canceled, and the batch is never resumed automatically after restart.
+Batch export snapshots successful, unexported results in the current filter and locks them for the picker and serial FD copies. A single target may be renamed. Multiple target URIs are matched by unique final filename regardless of return order, and every queue source and sandbox path is protected from becoming a target. The picker may pre-create empty targets, so a non-empty target is rejected and no document-provider URI is deleted on failure. A successful FD copy is recorded separately from the later queue journal checkpoint; a journal failure stops later copies while retaining the physical-export fact and sandbox result. Picker cancellation and foreground teardown leave later items explicitly canceled, and the batch is never resumed automatically after restart.
 
 Motion Photo inspection is an explicit action for the currently selected, already imported photo. The panel reports an ordinary photo or unsupported structure, recognized Motion Photo ranges and available video/audio information, or a clear inspection error. Recognized Motion Photos can be split into still/video resources or paired with an Apple HEIC conversion from the same imported source. Inspection, split, and pair-generation caches are session-only.
 
 ## Persistent settings
 
-`SettingsStore` uses the documented `@kit.ArkData` Preferences API with one JSON record (`schema=1`) under the native app's sandbox. The record stores the output mode, Rust OPPO compatibility value, camera-tail value, strict ISO flag, all three Apple feature flags, output container, JPEG quality and default Live Photo policy. A schema 1 record from before Photographic Styles 3 may omit that field; it migrates to `false`, while a present non-boolean value is rejected. Missing data uses the documented defaults: OPPO compatibility `2`, camera tail `255`, and all three flags `false`. Stored schema, enum ranges, and boolean types are checked before any value reaches N-API. Malformed data produces a visible warning and leaves the original record untouched.
+`SettingsStore` uses the documented `@kit.ArkData` Preferences API with one JSON record (`schema=1`) under the native app's sandbox. The record stores the output mode, Rust OPPO compatibility value, camera-tail value, all three Apple feature flags, output container, JPEG quality and default Live Photo policy. A schema 1 record from before Photographic Styles 3 may omit that field; it migrates to `false`, while a present non-boolean value is rejected. Missing data uses the documented defaults: OPPO compatibility `2`, camera tail `255`, and all three flags `false`. Stored schema, enum ranges, and boolean types are checked before any value reaches N-API. Malformed data produces a visible warning and leaves the original record untouched.
 
 Settings are edited as a draft. A successful `flush()` publishes the committed snapshot used by future queue items; failed saves restore the previous raw Preferences value, retain the draft for retry, and leave running items unchanged. Writes are serialized so an older asynchronous save cannot finish after a newer save. Restore defaults changes the draft and requires an explicit save. Each conversion retains its mode/config summary, so later settings changes cannot relabel an old result.
 
@@ -247,21 +230,8 @@ The N-API bridge declarations mirror `xdremux/rust/src/lib.rs`: `xdremux_version
 The controller tests exercise serialization, same-tick and double-start guards, single-item execution, photo-specific mode overrides, failure continuation, stop-after-current, defensive mode snapshots, retry/reconversion, missing-input rematerialization, detach/resume, cleanup failure boundaries, and remove/export locks. The persistence regression tests also cover photo-specific mode snapshots, immutable records, first-write failure latching and explicit retry, native-result retention when a result checkpoint fails, deletion intent ordering, progress-only updates, and restore waiting for an in-flight write. Run them from the repository root with Node 24 or newer:
 
 ```powershell
-node --experimental-strip-types apps/harmony/tests/plan_admission_test.mjs
-node --experimental-strip-types apps/harmony/tests/p2_queue_controller_test.mjs
-node --experimental-strip-types apps/harmony/tests/p2_queue_controller_persistence_test.mjs
-node --experimental-strip-types apps/harmony/tests/queue_persistence_test.mjs
-node --experimental-strip-types apps/harmony/tests/queue_sandbox_test.mjs
-node --experimental-strip-types apps/harmony/tests/settings_model_test.mjs
-node --experimental-strip-types apps/harmony/tests/batch_export_edge_test.mjs
-node --experimental-strip-types apps/harmony/tests/p3_batch_export_test.mjs
-node --experimental-strip-types apps/harmony/tests/p3_motion_photo_model_test.mjs
-node --experimental-strip-types apps/harmony/tests/motion_inspect_edge_test.mjs
-node --experimental-strip-types apps/harmony/tests/motion_split_model_test.mjs
-node --experimental-strip-types apps/harmony/tests/motion_split_edge_test.mjs
-node --experimental-strip-types apps/harmony/tests/p3_styles3_model_test.mjs
-node --experimental-strip-types apps/harmony/tests/p3_live_photo_pair_test.mjs
-node --experimental-strip-types apps/harmony/tests/share_import_model_test.mjs
+node --test apps/harmony/tests/*.mjs
+python -m unittest apps.harmony.tests.hap_verifier_test
 ```
 
 The persistence and sandbox tests exercise the production queue codec/store and path policy through fake IO adapters, including malformed-record preservation, missing-file recovery, ownership isolation, symlink refusal, orphan cleanup, schema validation, exact Rust mappings, serial writes, and flush failure recovery. These tests do not prove Harmony picker, N-API, codec, Preferences framework integration, or device export behavior. Those require the signed-device checklist above.
