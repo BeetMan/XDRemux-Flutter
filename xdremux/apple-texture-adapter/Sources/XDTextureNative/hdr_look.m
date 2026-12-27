@@ -178,8 +178,7 @@ static NSDictionary *DeltmEncoding(NSDictionary *stored) {
     return encoding;
 }
 
-static NSDictionary *Decode(NSString *inputPath, NSString *dir) {
-    NSData *plist = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"styles.plist"]];
+static NSDictionary *ReadStyles(NSData *plist) {
     Require(plist != nil, @"Missing styles.plist");
     NSError *error = nil;
     NSDictionary *stored = [NSPropertyListSerialization propertyListWithData:plist
@@ -189,6 +188,13 @@ static NSDictionary *Decode(NSString *inputPath, NSString *dir) {
     Require([stored isKindOfClass:NSDictionary.class], error.description ?: @"Invalid Styles property list");
     Require([@[ @8, @9, @15, @16 ] containsObject:stored[@"0"]],
             [NSString stringWithFormat:@"Unsupported Styles metadata version 0.%@", stored[@"0"]]);
+    return stored;
+}
+
+static NSDictionary *Decode(NSString *inputPath, NSString *dir) {
+    NSData *plist = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"styles.plist"]];
+    NSDictionary *stored = ReadStyles(plist);
+    NSError *error = nil;
     NSDictionary *deltmEncoding = DeltmEncoding(stored);
     NSData *coeff = stored[@"1"];
     Require([coeff isKindOfClass:NSData.class] && coeff.length > 0, @"Missing Styles coefficients");
@@ -331,6 +337,52 @@ int xdremux_hdr_look_decode(const char *input, const char *directory) {
             return 0;
         } @catch (NSException *error) {
             fprintf(stderr, "De-LTM: %s\n", error.reason.UTF8String);
+            return 1;
+        }
+    }
+}
+
+// Compare in storage coordinates. The MOV track matrix rotates both images
+// for display only after the still and its cover frame have been registered.
+static NSDictionary *ReadAnchor(NSString *path, NSString *dir, CGSize size) {
+    CGColorSpaceRef linear = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+    @try {
+        CIContext *context = Context(linear);
+        RenderRows(Canvas(Image(path), size), context, linear,
+                   [dir stringByAppendingPathComponent:@"published_sdr.f32"], 128);
+        [context clearCaches];
+        CIImage *hdr = [CIImage imageWithContentsOfURL:[NSURL fileURLWithPath:path]
+                                              options:@{ kCIImageApplyOrientationProperty : @NO,
+                                                         kCIImageExpandToHDR : @YES }];
+        Require(hdr && isfinite(hdr.contentHeadroom) && hdr.contentHeadroom > 1,
+                @"Cannot expand the paired HDR still");
+        RenderRows(Canvas(hdr, size), context, linear,
+                   [dir stringByAppendingPathComponent:@"published_hdr.f32"], 128);
+        NSMutableDictionary *facts = [@{ @"hdr_content_headroom" : @(hdr.contentHeadroom) } mutableCopy];
+        NSString *thumbnail = [dir stringByAppendingPathComponent:@"linear.heic"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:thumbnail]) {
+            NSData *plist = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"styles.plist"]];
+            facts[@"linear_thumbnail_encoding"] = DeltmEncoding(ReadStyles(plist));
+            facts[@"thumbnail"] = RenderRows(RawImage(thumbnail), Context(NULL), NULL,
+                                             [dir stringByAppendingPathComponent:@"thumbnail_codes.f32"], 128);
+        }
+        return facts;
+    } @finally {
+        CGColorSpaceRelease(linear);
+    }
+}
+
+int xdremux_hdr_look_anchor(const char *input, const char *directory, uint32_t width, uint32_t height) {
+    @autoreleasepool {
+        @try {
+            NSDictionary *facts = ReadAnchor([NSString stringWithUTF8String:input],
+                                             [NSString stringWithUTF8String:directory], CGSizeMake(width, height));
+            NSData *json = [NSJSONSerialization dataWithJSONObject:facts options:0 error:NULL];
+            Require(json != nil, @"Cannot encode the Live Photo anchor");
+            [NSFileHandle.fileHandleWithStandardOutput writeData:json];
+            return 0;
+        } @catch (NSException *error) {
+            fprintf(stderr, "HDR anchor: %s\n", error.reason.UTF8String);
             return 1;
         }
     }
