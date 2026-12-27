@@ -11,6 +11,7 @@ import 'package:xdremux/ui/primitives/coloros_sidebar_item.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
+import 'package:xdremux/apple_oppo_workflow_page.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/widgets/photo_library.dart';
 
@@ -228,6 +229,33 @@ void main() {
       expect(tile('人像模式').value, isTrue);
     }
   });
+
+  testWidgets(
+    'round trip places export and return side by side on a wide display',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(const MaterialApp(home: AppleOppoWorkflowPage()));
+      await tester.pumpAndSettle();
+      Rect step(int n) => tester.getRect(find.byKey(ValueKey('round-trip-$n')));
+      expect(step(1).left, step(2).left);
+      expect(step(1).right, lessThan(step(3).left));
+      expect(step(1).top, step(3).top);
+      expect(step(3).left, step(4).left);
+      expect(
+        tester
+            .widget<ColorOsButton>(find.widgetWithText(ColorOsButton, '生成最终输出'))
+            .onPressed,
+        isNull,
+      );
+      tester.view.physicalSize = const Size(480, 1100);
+      await tester.pumpAndSettle();
+      expect(step(1).left, step(3).left);
+      expect(step(3).top, greaterThan(step(2).bottom));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'wide settings retain changes across sections and a compact resize',

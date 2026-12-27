@@ -42,7 +42,11 @@ Future<void> _runScan(WidgetTester tester, bool Function() done) async {
 /// File names shown on each mode group card, keyed by the card title.
 Map<String, List<String>> _renderedGroups() {
   final groups = <String, List<String>>{};
-  for (final card in find.byType(Card).evaluate()) {
+  final cards = find.descendant(
+    of: find.byKey(const Key('organize-groups')),
+    matching: find.byType(Card),
+  );
+  for (final card in cards.evaluate()) {
     final texts = find
         .descendant(of: find.byWidget(card.widget), matching: find.byType(Text))
         .evaluate()
@@ -152,6 +156,11 @@ void main() {
       await _runScan(tester, () => summary.evaluate().isNotEmpty);
 
       expect(summary, findsOneWidget);
+      final controls = tester.getRect(
+        find.byKey(const Key('organize-controls')),
+      );
+      final results = tester.getRect(find.byKey(const Key('organize-groups')));
+      expect(controls.right, lessThanOrEqualTo(results.left));
       expect(_renderedGroups(), expected);
       expect(BackgroundFfi.rootIsolateOnly, isFalse);
     });
