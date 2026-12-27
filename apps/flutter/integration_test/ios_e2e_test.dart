@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Key;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
@@ -103,7 +104,9 @@ void main() {
     await tester.pumpWidget(const XdRemuxApp());
     await tester.pump();
     // Let _initAsync finish in real time.
-    await tester.runAsync(() => Future<void>.delayed(const Duration(seconds: 3)));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(seconds: 3)),
+    );
     // Dismiss a leftover resume dialog so the queue starts empty.
     final discard = find.text(t('放弃', 'Discard'));
     if (discard.evaluate().isNotEmpty) {
@@ -114,7 +117,10 @@ void main() {
 
     await tester.tap(find.byTooltip(t('设置', 'Settings')));
     await tester.pumpAndSettle();
-    expect(find.text(t('默认转换设置', 'Default conversion settings')), findsOneWidget);
+    expect(
+      find.text(t('默认转换设置', 'Default conversion settings')),
+      findsOneWidget,
+    );
 
     await tester.tap(find.byType(ColorOsDropdown<AppLanguage>));
     await tester.pumpAndSettle();
@@ -123,6 +129,14 @@ void main() {
 
     expect(uiLanguage, AppLanguage.english);
     expect(find.text('Default conversion settings'), findsOneWidget);
-    expect(find.text('General'), findsOneWidget);
+    final general = find.byKey(const Key('settings-general'));
+    if (tester.any(general)) {
+      expect(
+        find.descendant(of: general, matching: find.text('General')),
+        findsOneWidget,
+      );
+    } else {
+      expect(find.text('General'), findsOneWidget);
+    }
   });
 }

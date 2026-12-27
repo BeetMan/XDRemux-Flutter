@@ -151,13 +151,13 @@ void main() {
           entries.map((e) => e['name']).toSet(),
         );
         await tester.pump();
-        final accept = find.widgetWithText(FilledButton, '接收全部');
+        final accept = find.widgetWithText(ColorOsButton, '接收全部');
         await tester.scrollUntilVisible(
           accept,
           250,
           scrollable: _sendScroll,
         );
-        tester.widget<FilledButton>(accept).onPressed!();
+        tester.widget<ColorOsButton>(accept).onPressed!();
         await until<bool>(() async {
           await controller.refresh();
           return controller.inbox.length == entries.length ? true : null;

@@ -139,7 +139,15 @@ void main() {
     // After selecting English the global language flips and the sheet follows.
     expect(uiLanguage, AppLanguage.english);
     expect(find.text('Default conversion settings'), findsOneWidget);
-    expect(find.text('General'), findsOneWidget);
+    final general = find.byKey(const Key('settings-general'));
+    if (tester.any(general)) {
+      expect(
+        find.descendant(of: general, matching: find.text('General')),
+        findsOneWidget,
+      );
+    } else {
+      expect(find.text('General'), findsOneWidget);
+    }
 
     await tester.tap(find.byIcon(Icons.close).last);
     await tester.pumpAndSettle();

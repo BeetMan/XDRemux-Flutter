@@ -140,7 +140,15 @@ void main() {
 
   Future<void> tapOutputTarget(WidgetTester tester, OutputTarget target) async {
     final choices = find.byKey(const Key('photo-output-targets'));
-    expect(choices, findsOneWidget);
+    if (!tester.any(choices)) {
+      final dropdown = find.byType(ColorOsDropdown<OutputTarget>);
+      expect(
+        tester.widget<ColorOsDropdown<OutputTarget>>(dropdown).onChanged,
+        isNotNull,
+      );
+      await chooseDropdownItem(tester, dropdown, target.appTitle);
+      return;
+    }
     await tester.ensureVisible(choices);
     await tester.pumpAndSettle();
     final choice = find.byKey(ValueKey(target));

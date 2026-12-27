@@ -123,7 +123,7 @@ void main() {
           scrollable: _sendScroll,
         );
         tester
-            .widget<OutlinedButton>(find.byKey(const ValueKey('connect-peer')))
+            .widget<ColorOsButton>(find.byKey(const ValueKey('connect-peer')))
             .onPressed!();
         await waitFor<bool>(() async {
           await tester.pump();
@@ -134,7 +134,9 @@ void main() {
             );
           }
           return tester
-                      .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
+                      .widget<ColorOsButton>(
+                        find.byKey(const ValueKey('send-files')),
+                      )
                       .onPressed !=
                   null
               ? true
@@ -184,8 +186,8 @@ void main() {
           expect(find.text('接收全部').hitTestable(), findsOneWidget);
           // Exercise the production confirmation callback. Desktop tests may run
           // occluded; native input delivery is covered separately by widget tests.
-          final accept = tester.widget<FilledButton>(
-            find.widgetWithText(FilledButton, '接收全部'),
+          final accept = tester.widget<ColorOsButton>(
+            find.widgetWithText(ColorOsButton, '接收全部'),
           );
           expect(accept.onPressed, isNotNull);
           accept.onPressed!();

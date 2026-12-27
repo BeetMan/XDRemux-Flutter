@@ -23,7 +23,6 @@ import '../ui/primitives/coloros_group_card.dart';
 import '../ui/primitives/coloros_icon_circle.dart';
 import '../ui/primitives/smooth_rounded_border.dart';
 import '../ui/theme/coloros_text.dart';
-import '../ui/theme/coloros_theme.dart';
 import 'photo_conversion_options.dart';
 import 'photo_details_route.dart';
 import 'photo_details_section.dart';
@@ -703,8 +702,9 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
   void _activate(QueueItem item) {
     if (!mounted ||
         item.id == _itemId ||
-        widget.host.queueItemById(item.id) == null)
+        widget.host.queueItemById(item.id) == null) {
       return;
+    }
     setState(() => _selectPhoto(item.id));
     widget.onPhotoChanged?.call(item);
   }

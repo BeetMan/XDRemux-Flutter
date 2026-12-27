@@ -144,16 +144,14 @@ void main() {
           await stage('discovered', {'peerCount': controller.peers.length});
           await tester.pump();
           final tile = find.byKey(ValueKey('peer-${expected['fingerprint']}'));
-          await tester.scrollUntilVisible(
-            tile,
-            -250,
-            scrollable: _sendScroll,
-          );
+          await tester.scrollUntilVisible(tile, -250, scrollable: _sendScroll);
           tester.widget<ListTile>(tile).onTap!();
           await until<bool>(() async {
             await tester.pump();
             return tester
-                        .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
+                        .widget<ColorOsButton>(
+                          find.byKey(const ValueKey('send-files')),
+                        )
                         .onPressed !=
                     null
                 ? true
@@ -193,7 +191,7 @@ void main() {
               await tester.pump(const Duration(milliseconds: 400));
               expect(find.textContaining('回执丢失'), findsOneWidget);
               tester
-                  .widget<FilledButton>(
+                  .widget<ColorOsButton>(
                     find.byKey(const ValueKey('confirm-retry')),
                   )
                   .onPressed!();
@@ -232,8 +230,8 @@ void main() {
                     )['id']
                     as String;
             tester
-                .widget<OutlinedButton>(
-                  find.widgetWithText(OutlinedButton, label),
+                .widget<ColorOsButton>(
+                  find.widgetWithText(ColorOsButton, label),
                 )
                 .onPressed!();
             await until<bool>(() async {
@@ -246,7 +244,7 @@ void main() {
             return;
           }
           tester
-              .widget<FilledButton>(find.widgetWithText(FilledButton, label))
+              .widget<ColorOsButton>(find.widgetWithText(ColorOsButton, label))
               .onPressed!();
           await until<bool>(() async {
             await controller.refresh();

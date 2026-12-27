@@ -154,6 +154,12 @@ void main() {
     await tester.tap(stylesToggle);
     await tester.pumpAndSettle();
     expect(tester.widget<ColorOsSwitchRow>(stylesToggle).value, true);
+    final diagnostics = find.byKey(const Key('settings-diagnostics'));
+    if (tester.any(diagnostics)) {
+      await tester.ensureVisible(diagnostics);
+      await tester.tap(diagnostics);
+      await tester.pumpAndSettle();
+    }
     await tester.ensureVisible(find.text('Codec 能力与诊断'));
     await tester.tap(find.text('Codec 能力与诊断'));
     await tester.pumpAndSettle();
