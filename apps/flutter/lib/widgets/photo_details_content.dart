@@ -30,6 +30,7 @@ import 'photo_details_section.dart';
 import 'photo_output_summary.dart';
 import 'photo_preview.dart';
 import 'photo_settings_motion.dart';
+import 'photo_sidebar.dart';
 import 'photo_viewer.dart';
 import 'queue_photo_labels.dart';
 
@@ -108,15 +109,6 @@ Widget photoDetailRow(
       },
     ),
   );
-}
-
-Color photoStatusColor(ThemeData theme, QueueItemStatus status) {
-  return switch (status) {
-    QueueItemStatus.running => theme.colorScheme.primary,
-    QueueItemStatus.converted => ColorOsTokens.of(theme).success,
-    QueueItemStatus.failed => theme.colorScheme.error,
-    _ => theme.colorScheme.onSurfaceVariant,
-  };
 }
 
 class PhotoDetailsMetadataSections extends StatelessWidget {
@@ -617,6 +609,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
   String? _metadataError;
   int _loadGeneration = 0;
   bool? _openedNarrow;
+  bool _sidebarHidden = false;
 
   PhotoDetailsModel get _resolvedDetails =>
       _details ?? const PhotoDetailsModel(success: true);
@@ -707,6 +700,15 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
     );
   }
 
+  void _activate(QueueItem item) {
+    if (!mounted ||
+        item.id == _itemId ||
+        widget.host.queueItemById(item.id) == null)
+      return;
+    setState(() => _selectPhoto(item.id));
+    widget.onPhotoChanged?.call(item);
+  }
+
   Future<void> _openViewer() async {
     if (_viewerItems != null) return;
     final items = widget.host.queueItems;
@@ -724,11 +726,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
         items: items,
         initialIndex: index,
         preview: _preview,
-        onChanged: (item) {
-          if (!mounted || widget.host.queueItemById(item.id) == null) return;
-          setState(() => _selectPhoto(item.id));
-          widget.onPhotoChanged?.call(item);
-        },
+        onChanged: _activate,
       ),
       transitionsBuilder: (context, animation, secondary, child) =>
           FadeTransition(opacity: animation, child: child),
@@ -904,9 +902,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
               alignment: Alignment.centerLeft,
               widthFactor: 1,
               child: Padding(
-                padding: narrow
-                    ? const EdgeInsets.only(bottom: 6)
-                    : const EdgeInsets.only(right: 8),
+                padding: const EdgeInsets.only(bottom: 6),
                 child: ColorOsChip(
                   t('自定义', 'Custom'),
                   color: theme.colorScheme.primary,
@@ -950,14 +946,19 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
         ? item.admissionIssue!.message
         : null;
 
-    final contentWidth = narrow
-        ? screenSize.width - MediaQuery.paddingOf(context).horizontal
-        : (screenSize.width - 48).clamp(520.0, 1080.0);
-    final contentHeight = narrow
-        ? screenSize.height
-        : (screenSize.height - 48).clamp(420.0, 820.0);
-    // Short landscape windows keep the action in the settings column so
-    // neither dialog margins nor a full-width footer squeeze the photo.
+    final insets = MediaQuery.paddingOf(context);
+    final usableWidth = screenSize.width - insets.horizontal;
+    final usableHeight = screenSize.height - insets.vertical;
+    final frameWidth = (usableWidth - 32).clamp(0.0, 1580.0);
+    final frameHeight = (usableHeight - 32).clamp(0.0, 1080.0);
+    final canSplit = !narrow && frameWidth >= 744 && scaler.scale(16) <= 24;
+    final items = canSplit ? widget.host.queueItems : const <QueueItem>[];
+    final hasSidebar = items.length > 1;
+    final showSidebar = hasSidebar && !_sidebarHidden;
+    final sidebarWidth = showSidebar
+        ? (frameWidth * .25).clamp(252.0, 312.0)
+        : 0.0;
+    final contentWidth = narrow ? usableWidth : frameWidth - sidebarWidth;
     final compactLandscape =
         narrow &&
         screenSize.height < 500 &&
@@ -965,10 +966,10 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
         scaler.scale(16) <= 24;
     final twoColumn =
         compactLandscape ||
-        (!narrow && contentWidth >= 800 && scaler.scale(16) <= 24);
+        (!narrow && contentWidth >= 720 && scaler.scale(16) <= 24);
     final rightPaneWidth = compactLandscape
         ? (contentWidth * .46).clamp(312.0, 390.0)
-        : (contentWidth * .42).clamp(370.0, 410.0);
+        : (contentWidth * .43).clamp(332.0, 412.0);
 
     Widget conversionSection() {
       return PhotoDetailsSection(
@@ -1631,7 +1632,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
         style: theme.textTheme.titleMedium,
       ),
     );
-    Widget mobileAction() => Padding(
+    Widget actionBar() => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1659,6 +1660,24 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ),
+              if (hasSidebar) ...[
+                ColorOsIconCircle(
+                  child: IconButton(
+                    key: const Key('photo-sidebar-toggle'),
+                    tooltip: showSidebar
+                        ? t('收起照片列表', 'Hide photo list')
+                        : t('展开照片列表', 'Show photo list'),
+                    onPressed: () =>
+                        setState(() => _sidebarHidden = !_sidebarHidden),
+                    icon: Icon(
+                      showSidebar
+                          ? Icons.first_page_rounded
+                          : Icons.view_sidebar_outlined,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
               Expanded(child: title),
               if (!narrow && scaler.scale(16) <= 24) ...[
                 const SizedBox(width: 8),
@@ -1667,13 +1686,15 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
                   color: photoStatusColor(theme, item.status),
                 ),
               ],
-              if (narrow) ColorOsIconCircle(child: menu) else menu,
+              ColorOsIconCircle(child: menu),
               if (!narrow)
-                IconButton(
-                  key: closeKey,
-                  tooltip: t('关闭', 'Close'),
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close),
+                ColorOsIconCircle(
+                  child: IconButton(
+                    key: closeKey,
+                    tooltip: t('关闭', 'Close'),
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
                 ),
             ],
           ),
@@ -1687,39 +1708,40 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
                     const VerticalDivider(width: 1),
                     SizedBox(
                       width: rightPaneWidth,
-                      child: compactLandscape
-                          ? Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(child: rightPane()),
-                                const Divider(height: 1),
-                                mobileAction(),
-                              ],
-                            )
-                          : rightPane(),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: rightPane()),
+                          actionBar(),
+                        ],
+                      ),
                     ),
                   ],
                 )
               : verticalBody(),
         ),
-        if (!compactLandscape) const Divider(height: 1),
-        if (!narrow)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              children: [
-                customBadge,
-                const Spacer(),
-                SizedBox(width: 220, child: primaryAction()),
-              ],
-            ),
-          ),
+        if (!twoColumn && !narrow) actionBar(),
       ],
     );
 
     return Focus(
       autofocus: true,
       onKeyEvent: (node, event) {
+        if (showSidebar &&
+            (node.hasPrimaryFocus ||
+                FocusManager.instance.primaryFocus?.context
+                        ?.findAncestorWidgetOfExactType<PhotoSidebar>() !=
+                    null) &&
+            (event is KeyDownEvent || event is KeyRepeatEvent) &&
+            (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+                event.logicalKey == LogicalKeyboardKey.arrowUp)) {
+          final index = items.indexWhere((item) => item.id == _itemId);
+          final delta = event.logicalKey == LogicalKeyboardKey.arrowDown
+              ? 1
+              : -1;
+          _activate(items[(index + delta).clamp(0, items.length - 1)]);
+          return KeyEventResult.handled;
+        }
         if (event is KeyDownEvent &&
             event.logicalKey == LogicalKeyboardKey.escape) {
           if (ModalRoute.of(context)?.isCurrent != true) {
@@ -1738,12 +1760,12 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
                 body: SafeArea(bottom: compactLandscape, child: content),
                 bottomNavigationBar: compactLandscape
                     ? null
-                    : SafeArea(top: false, child: mobileAction()),
+                    : SafeArea(top: false, child: actionBar()),
               )
             : SafeArea(
                 child: Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.all(16),
                     child: Material(
                       key: widget.flight?.surfaceKey,
                       color: theme.scaffoldBackgroundColor,
@@ -1752,9 +1774,24 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
                       shape: const SmoothRoundedBorder.card(),
                       clipBehavior: Clip.antiAlias,
                       child: SizedBox(
-                        width: contentWidth,
-                        height: contentHeight,
-                        child: content,
+                        width: frameWidth,
+                        height: frameHeight,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (showSidebar)
+                              SizedBox(
+                                width: sidebarWidth,
+                                child: PhotoSidebar(
+                                  key: const Key('photo-sidebar'),
+                                  items: items,
+                                  selectedId: _itemId,
+                                  onSelect: _activate,
+                                ),
+                              ),
+                            Expanded(child: content),
+                          ],
+                        ),
                       ),
                     ),
                   ),

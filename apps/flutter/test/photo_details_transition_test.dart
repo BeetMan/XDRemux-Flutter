@@ -13,7 +13,9 @@ import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/photo_details_service.dart';
 import 'package:xdremux/services/xdremux_service.dart';
 import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/ui/primitives/coloros_sidebar_item.dart';
 import 'package:xdremux/widgets/photo_details_route.dart';
+import 'package:xdremux/widgets/photo_preview.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 import 'package:xdremux/widgets/queue_progress_bar.dart';
 
@@ -1364,6 +1366,116 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'wide photo list follows detail edits, viewer paging and resizes',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-photo-list-');
+      addTearDown(() => temp.delete(recursive: true));
+      const size = Size(1200, 820);
+      final items = await seedQueue(tester, temp, size: size);
+      await openCard(tester, items.first);
+      await tester.pumpAndSettle();
+      final sidebar = find.byKey(const Key('photo-sidebar'));
+      final toggle = find.byKey(const Key('photo-sidebar-toggle'));
+      Finder row(int index) =>
+          find.byKey(ValueKey('sidebar-photo-${items[index].id}'));
+      String previewId() => tester
+          .widget<PhotoPreviewCard>(find.byType(PhotoPreviewCard))
+          .item
+          .id;
+
+      expect(tester.widget<ColorOsSidebarItem>(row(0)).selected, isTrue);
+      expect(
+        tester.getRect(sidebar).right,
+        lessThanOrEqualTo(tester.getRect(find.byType(PhotoPreviewCard)).left),
+      );
+      await tester.tap(row(1));
+      await tester.pumpAndSettle();
+      expect(previewId(), items[1].id);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(previewId(), items[2].id);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      final session = find.byType(PhotoDetailsSession);
+      final dropdown = find.descendant(
+        of: session,
+        matching: find.byType(ColorOsDropdown<OutputTarget>),
+      );
+      if (tester.any(dropdown)) {
+        await tester.tap(dropdown);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('ISO HDR JPEG').last);
+      await tester.pumpAndSettle();
+      expect(items[1].hasCustomPhotoSettings, isTrue);
+      expect(items[0].hasCustomPhotoSettings, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      expect(previewId(), items[1].id);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(480, 780);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      expect(previewId(), items[1].id);
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(tester.widget<ColorOsSidebarItem>(row(1)).selected, isTrue);
+      await tester.tap(find.byKey(const Key('photo-preview-open')));
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('photo-viewer')),
+        const Offset(-850, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(previewId(), items[2].id);
+      expect(tester.widget<ColorOsSidebarItem>(row(2)).selected, isTrue);
+      expect(items[2].hasCustomPhotoSettings, isFalse);
+      await closeDetails(tester);
+    },
+  );
+
+  testWidgets(
+    'selecting an offscreen photo brings its grid card and focus back',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-photo-list-scroll-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 8,
+        size: const Size(880, 600),
+      );
+      await openCard(tester, items.first);
+      await tester.pumpAndSettle();
+      final last = items.last;
+      final row = find.byKey(ValueKey('sidebar-photo-${last.id}'));
+      await tester.drag(
+        find.byKey(const Key('photo-sidebar')),
+        const Offset(0, -350),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      await closeDetails(tester);
+      await tester.pumpAndSettle();
+      expect(card(last).hitTestable(), findsOneWidget);
+      final focus = tester.widget<FocusableActionDetector>(
+        find
+            .ancestor(
+              of: card(last),
+              matching: find.byType(FocusableActionDetector),
+            )
+            .first,
+      );
+      expect(focus.focusNode?.hasFocus, isTrue);
+    },
+  );
 
   testWidgets(
     'leaving the viewer keeps the new detail and returns focus to that card',

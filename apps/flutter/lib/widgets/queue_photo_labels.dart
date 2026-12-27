@@ -1,10 +1,20 @@
 import 'package:flutter/material.dart';
 
 import '../ui/primitives/coloros_chip.dart';
+import '../ui/theme/coloros_theme.dart';
 import '../ui/primitives/coloros_dropdown.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../services/photo_execution.dart';
+
+Color photoStatusColor(ThemeData theme, QueueItemStatus status) {
+  return switch (status) {
+    QueueItemStatus.running => theme.colorScheme.primary,
+    QueueItemStatus.converted => ColorOsTokens.of(theme).success,
+    QueueItemStatus.failed => theme.colorScheme.error,
+    _ => theme.colorScheme.onSurfaceVariant,
+  };
+}
 
 /// The badges describe the input even after the user changes the output.
 class QueueSourceLabels extends StatelessWidget {

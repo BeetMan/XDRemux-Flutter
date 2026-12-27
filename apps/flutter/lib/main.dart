@@ -586,6 +586,9 @@ class HomePageState extends State<HomePage>
 
   final List<QueueItem> _queue = [];
   PageStorageBucket _queueScroll = PageStorageBucket();
+  final _gridScroll = ScrollController();
+  int _gridColumns = 0;
+  double _gridStride = 0;
   ConversionConfig _config = ConversionConfig();
   String _statusText = t('就绪', 'Ready');
   String _intakeMessage = '';
@@ -1141,6 +1144,7 @@ class HomePageState extends State<HomePage>
     _configSaveTimer?.cancel();
     _progressTimer?.cancel();
     _shareSubscription?.cancel();
+    _gridScroll.dispose();
     _captureFocusNode.dispose();
     _queueRevision.dispose();
     _progressUpdates.dispose();
@@ -6849,21 +6853,25 @@ class HomePageState extends State<HomePage>
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final crossAxisCount = constraints.maxWidth >= 1500
-            ? 5
+        _gridColumns = constraints.maxWidth >= 1500
+            ? constraints.maxWidth ~/ 300
             : constraints.maxWidth >= 1120
             ? 4
             : constraints.maxWidth >= 800
             ? 3
             : 2;
+        final width = (constraints.maxWidth - 16) / _gridColumns - 16;
+        final height = width / .9;
+        _gridStride = height + 16;
         return GridView.builder(
+          controller: _gridScroll,
           key: const PageStorageKey('photo-queue-grid'),
           padding: EdgeInsets.fromLTRB(16, 16, 16, _queueBottomPadding),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
+            crossAxisCount: _gridColumns,
             crossAxisSpacing: 16,
             mainAxisSpacing: 16,
-            childAspectRatio: 0.9,
+            mainAxisExtent: height,
           ),
           itemCount: _queue.length,
           findChildIndexCallback: _cardIndex,
@@ -6915,6 +6923,21 @@ class HomePageState extends State<HomePage>
     );
   }
 
+  // A sidebar choice can be many rows beyond the mounted grid children.
+  // Bring that row into view before the return flight looks up its endpoint.
+  void _revealGridPhoto(QueueItem photo) {
+    if (!_gridScroll.hasClients) return;
+    final index = _queue.indexWhere((item) => item.id == photo.id);
+    if (index < 0) return;
+    final position = _gridScroll.position;
+    final top = _gridStride * (index ~/ _gridColumns);
+    final bottom = top + _gridStride - position.viewportDimension;
+    final target = position.pixels.clamp(bottom.clamp(0.0, top), top);
+    if (target != position.pixels) {
+      _gridScroll.jumpTo(target.clamp(0.0, position.maxScrollExtent));
+    }
+  }
+
   void _preparePhotoFlight(QueueItem item, {required bool hideEndpoints}) {
     _photoDetailsReturnFocusId = item.id;
     final previewPath = previewOutputPath(item);
@@ -6959,6 +6982,7 @@ class HomePageState extends State<HomePage>
         flight: _photoDetailsFlight,
         onPhotoChanged: (photo) {
           _selectPhotoCard(photo);
+          _revealGridPhoto(photo);
           _preparePhotoFlight(photo, hideEndpoints: false);
         },
       ),
