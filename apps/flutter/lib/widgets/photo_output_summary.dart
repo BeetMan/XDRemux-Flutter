@@ -68,10 +68,25 @@ String photoOutputSummaryText(
             : t('Apple 实况（HEIC + MOV）', 'Apple Live Photo (HEIC + MOV)'),
       MotionPhotoMode.stillAndVideo =>
         '${outputContainer == OutputContainer.jpeg ? 'JPEG' : 'HEIC'} + ${t('视频（MP4）', 'Video (MP4)')}',
+      MotionPhotoMode.android => motionMode.displayName,
       MotionPhotoMode.still => target.appTitle,
     };
   } else {
     base = target.appTitle;
+  }
+
+  if (!item.hasAppleLivePair &&
+      item.motionPhoto != null &&
+      motionMode == MotionPhotoMode.android) {
+    final receipt = actualResult
+        ? item.completedAndroidMotion
+        : resolution.androidMotionPlan;
+    return receipt?.summary(
+          plannedQuality: actualResult
+              ? null
+              : resolution.editConfig.jpegQuality,
+        ) ??
+        base;
   }
 
   final allowsAppleEditing = actualResult
@@ -221,6 +236,15 @@ PhotoOutputDescription describePhotoOutput(
             '按策略不转换，文件操作使用原始照片。',
             'Skipped by policy; file actions use the original photo.',
           );
+  } else if (!item.hasAppleLivePair &&
+      item.motionPhoto != null &&
+      describedMotionMode == MotionPhotoMode.android) {
+    detail =
+        (actualResult
+                ? item.completedAndroidMotion
+                : plan.resolution.androidMotionPlan)
+            ?.detail ??
+        t('需通过动态照片检查。', 'Motion Photo inspection required.');
   } else if (item.hasAppleLivePair &&
       describedAppleLiveMode == AppleLivePhotoMode.googleJpeg) {
     detail = t('单文件，内含动态视频。', 'Single file with the motion video embedded.');
@@ -274,6 +298,7 @@ PhotoOutputDescription describePhotoOutput(
           '合成 Apple 实况',
           'Compose Apple Live Photo',
         ),
+        MotionPhotoMode.android => MotionPhotoMode.android.displayName,
         MotionPhotoMode.still => t('仅静帧', 'Still only'),
         MotionPhotoMode.stillAndVideo => t('拆分静帧和视频', 'Split still and video'),
       };
@@ -282,6 +307,7 @@ PhotoOutputDescription describePhotoOutput(
           '合成 Apple 实况',
           'Compose Apple Live Photo',
         ),
+        MotionPhotoMode.android => MotionPhotoMode.android.displayName,
         MotionPhotoMode.still => t('仅静帧', 'Still only'),
         MotionPhotoMode.stillAndVideo => t('拆分静帧和视频', 'Split still and video'),
       };

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -128,6 +129,81 @@ void main() {
 
   final still = File('../../../test-media/p0-2-verify/IMG_3715.HEIC');
   final movie = File('../../../test-media/p0-2-verify/IMG_3715.mov');
+  testWidgets(
+    'gallery grants keep same-name photos distinct and checkpoint only usable picks',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('xdremux-gallery-');
+      final previous = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _PickerPaths(temp);
+      SharedPreferences.setMockInitialValues({
+        'skipExisting': false,
+        'outputDirectory': '${temp.path}/out',
+      });
+      await tester.runAsync(() async => CheckpointService.resetForTesting());
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const copies = MethodChannel('xdremux/file-import');
+      final requested = <String>[];
+      messenger.setMockMethodCallHandler(copies, (call) async {
+        expect(call.method, 'copyPhoto');
+        final uri = call.arguments['uri'] as String;
+        requested.add(uri);
+        if (uri.endsWith('/3')) return null;
+        final path = call.arguments['destPath'] as String;
+        await still.copy(path);
+        return path;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(copies, null);
+        PathProviderPlatform.instance = previous;
+        CheckpointService.resetForTesting();
+        temp.deleteSync(recursive: true);
+      });
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpAndSettle();
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      PickedItem pick(int id, [String name = 'same.HEIC']) => (
+        name: name,
+        path: null,
+        uri: Uri.parse('content://media/picker/$id'),
+        readBytes: null,
+      );
+      await tester.runAsync(() async {
+        await state.ingestPickedFiles([
+          pick(1),
+          pick(4, 'screenshot.png'),
+          pick(3),
+          pick(2),
+        ], source: 'photo_picker');
+        expect(
+          requested,
+          unorderedEquals([
+            'content://media/picker/1',
+            'content://media/picker/2',
+            'content://media/picker/3',
+          ]),
+        );
+        final paths = state.queueItems.map((item) => item.inputPath).toList();
+        expect(paths, hasLength(2));
+        expect(paths.map(pickedInputBucket).toSet(), hasLength(2));
+        expect(
+          state.queueItems.map((item) => item.fileName),
+          everyElement('same.HEIC'),
+        );
+        await CheckpointService.pendingWritesForTesting.timeout(
+          const Duration(seconds: 5),
+        );
+        final saved = await CheckpointService.load();
+        expect(saved!.items.map((item) => item.inputPath), paths);
+        await state.ingestPickedFiles([pick(2)], source: 'photo_picker');
+        await TransferQueue.withInputAccess(() async {});
+        expect(state.queueItems.map((item) => item.inputPath), paths);
+        expect(paths.every((path) => File(path).existsSync()), isTrue);
+      });
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    skip: !still.existsSync(),
+  );
+
   testWidgets(
     'picking a queued document with its MOV completes while input access is busy',
     (tester) async {

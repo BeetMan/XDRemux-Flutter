@@ -7,6 +7,9 @@ import 'package:flutter/material.dart';
 import '../ffi/xdremux_ffi.dart';
 import '../l10n/l10n.dart';
 import '../models/styles3_options.dart';
+import '../services/plan_admission.dart';
+import '../ui/primitives/coloros_button.dart';
+import '../ui/primitives/coloros_dropdown.dart';
 
 Future<Map<String, dynamic>> _verifyModels(Styles3Options options) =>
     Isolate.run(() => XdRemuxFFI.verifyStyles3Models(options));
@@ -33,8 +36,9 @@ class _Styles3OptionsFieldState extends State<Styles3OptionsField> {
   }
 
   Future<void> _chooseFolder() async {
+    final options = widget.value;
     final dir = await FilePicker.getDirectoryPath();
-    if (mounted && dir != null) {
+    if (mounted && dir != null && widget.value == options) {
       widget.onChanged?.call(widget.value.copyWith(modelsDir: dir));
     }
   }
@@ -57,7 +61,7 @@ class _Styles3OptionsFieldState extends State<Styles3OptionsField> {
           ? t('模型和运行库可用\n$runtime', 'Models and runtime ready\n$runtime')
           : missing.isNotEmpty
           ? t('缺少模型 $roles', 'Missing models $roles')
-          : report['errorMessage']?.toString() ??
+          : portableModelError(report['errorMessage']?.toString()) ??
                 t('模型验证失败', 'Model verification failed');
     } catch (error) {
       if (!mounted || options != widget.value) return;
@@ -101,59 +105,34 @@ class _Styles3OptionsFieldState extends State<Styles3OptionsField> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DropdownButtonFormField<Styles3Backend>(
+        ColorOsDropdown<Styles3Backend>(
           key: const ValueKey('styles3-backend'),
-          initialValue: options.backend,
-          isExpanded: true,
-          isDense: false,
-          decoration: InputDecoration(
-            labelText: t('摄影风格 3 推理方式', 'Styles 3 inference'),
-          ),
-          items: [
-            for (final value in values.entries)
-              DropdownMenuItem(
-                value: value.key,
-                child: Text(value.value, overflow: TextOverflow.ellipsis),
-              ),
-          ],
+          title: t('摄影风格 3 推理方式', 'Styles 3 inference'),
+          value: options.backend,
+          options: values,
           onChanged: onChanged == null
               ? null
-              : (backend) {
-                  if (backend != null) {
-                    onChanged(options.copyWith(backend: backend));
-                  }
-                },
+              : (backend) => onChanged(options.copyWith(backend: backend)),
         ),
-        const SizedBox(height: 6),
         Text(hint, style: theme.textTheme.bodySmall),
         if (options.portable) ...[
-          const SizedBox(height: 10),
-          DropdownButtonFormField<String>(
+          ColorOsDropdown<String>(
             key: const ValueKey('styles3-profile'),
-            initialValue: options.modelProfile,
-            isExpanded: true,
-            isDense: false,
-            decoration: InputDecoration(labelText: t('模型档位', 'Model profile')),
-            items: [
+            title: t('模型档位', 'Model profile'),
+            value: options.modelProfile,
+            options: {
               for (final name in {
                 'standard',
                 'high-quality',
                 options.modelProfile,
               })
-                DropdownMenuItem(
-                  value: name,
-                  child: Text(name, overflow: TextOverflow.ellipsis),
-                ),
-            ],
+                name: name,
+            },
             onChanged: onChanged == null
                 ? null
-                : (profile) {
-                    if (profile != null) {
-                      onChanged(options.copyWith(modelProfile: profile));
-                    }
-                  },
+                : (profile) =>
+                      onChanged(options.copyWith(modelProfile: profile)),
           ),
-          const SizedBox(height: 8),
           SelectableText(
             options.modelsDir.isEmpty
                 ? t(
@@ -163,19 +142,30 @@ class _Styles3OptionsFieldState extends State<Styles3OptionsField> {
                 : options.modelsDir,
             style: theme.textTheme.bodySmall,
           ),
-          Wrap(
-            spacing: 8,
+          const SizedBox(height: 8),
+          ColorOsButtonGroup(
             children: [
-              TextButton(
+              ColorOsButton(
+                label: t('选择模型目录', 'Model folder'),
+                tone: ColorOsButtonTone.secondary,
                 onPressed: onChanged == null || _busy ? null : _chooseFolder,
-                child: Text(t('选择模型目录', 'Model folder')),
               ),
-              TextButton(
-                key: const ValueKey('styles3-verify'),
-                onPressed: onChanged == null || _busy ? null : _verify,
-                child: Text(
-                  _busy ? t('正在验证…', 'Verifying…') : t('验证模型', 'Verify models'),
+              if (options.modelsDir.isNotEmpty)
+                ColorOsButton(
+                  key: const ValueKey('styles3-reset-dir'),
+                  label: t('清除目录设置', 'Clear selection'),
+                  tone: ColorOsButtonTone.secondary,
+                  onPressed: onChanged == null || _busy
+                      ? null
+                      : () => onChanged(options.copyWith(modelsDir: '')),
                 ),
+              ColorOsButton(
+                key: const ValueKey('styles3-verify'),
+                label: _busy
+                    ? t('正在验证…', 'Verifying…')
+                    : t('验证模型', 'Verify models'),
+                busy: _busy,
+                onPressed: onChanged == null || _busy ? null : _verify,
               ),
             ],
           ),

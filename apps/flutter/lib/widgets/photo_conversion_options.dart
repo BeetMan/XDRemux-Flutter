@@ -1,15 +1,14 @@
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
+import '../ui/primitives/coloros_chip.dart';
+import '../ui/primitives/coloros_dropdown.dart';
+import '../ui/primitives/coloros_switch.dart';
+import '../ui/theme/coloros_text.dart';
 import 'photo_settings_motion.dart';
 import 'styles3_options_field.dart';
 import '../platform_x.dart';
-
-Text _selectedDropdownLabel(String label) =>
-    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false);
 
 class PhotoOutputTargetField extends StatelessWidget {
   final OutputTarget value;
@@ -29,29 +28,16 @@ class PhotoOutputTargetField extends StatelessWidget {
     final scaler = MediaQuery.textScalerOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final useDropdown = constraints.maxWidth < 560 || scaler.scale(16) > 24;
+        // The detail sidebar has room for two chips per row at normal size.
+        final useDropdown = constraints.maxWidth < 340 || scaler.scale(16) > 24;
         if (useDropdown) {
-          return DropdownButtonFormField<OutputTarget>(
-            initialValue: value,
-            isExpanded: true,
-            isDense: false,
-            selectedItemBuilder: (_) => [
-              for (final target in OutputTarget.values)
-                _selectedDropdownLabel(target.appTitle),
-            ],
-            decoration: InputDecoration(
-              labelText: t('输出目标', 'Output target'),
-              border: const OutlineInputBorder(),
-            ),
-            items: [
-              for (final target in OutputTarget.values)
-                DropdownMenuItem(value: target, child: Text(target.appTitle)),
-            ],
-            onChanged: !enabled || onChanged == null
-                ? null
-                : (target) {
-                    if (target != null) onChanged!(target);
-                  },
+          return ColorOsDropdown<OutputTarget>(
+            title: t('输出目标', 'Output target'),
+            value: value,
+            options: {
+              for (final target in OutputTarget.values) target: target.appTitle,
+            },
+            onChanged: enabled ? onChanged : null,
           );
         }
         return Column(
@@ -59,22 +45,12 @@ class PhotoOutputTargetField extends StatelessWidget {
           children: [
             Text(t('输出目标', 'Output target'), style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<OutputTarget>(
-                showSelectedIcon: false,
-                segments: [
-                  for (final target in OutputTarget.values)
-                    ButtonSegment<OutputTarget>(
-                      value: target,
-                      label: Text(target.appTitle, textAlign: TextAlign.center),
-                    ),
-                ],
-                selected: {value},
-                onSelectionChanged: !enabled || onChanged == null
-                    ? null
-                    : (selection) => onChanged!(selection.first),
-              ),
+            ColorOsChoiceGroup<OutputTarget>(
+              key: const Key('photo-output-targets'),
+              values: OutputTarget.values,
+              label: (target) => target.appTitle,
+              value: value,
+              onChanged: enabled ? onChanged : null,
             ),
           ],
         );
@@ -83,10 +59,53 @@ class PhotoOutputTargetField extends StatelessWidget {
   }
 }
 
+/// Give long policy names the full row at large text scales.
+class PhotoPolicyField<T extends Enum> extends StatelessWidget {
+  const PhotoPolicyField({
+    super.key,
+    required this.title,
+    required this.description,
+    required this.value,
+    required this.options,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String description;
+  final T value;
+  final List<T> options;
+  final String Function(T) label;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ColorOsDropdown<T>(
+          title: title,
+          value: value,
+          options: {for (final option in options) option: label(option)},
+          onChanged: onChanged,
+        ),
+        Text(
+          description,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class PhotoQualitySlider extends StatefulWidget {
   final int value;
   final bool enabled;
   final bool commitContinuously;
+  final String? description;
   final ValueChanged<int>? onChanged;
 
   const PhotoQualitySlider({
@@ -94,6 +113,7 @@ class PhotoQualitySlider extends StatefulWidget {
     required this.value,
     this.enabled = true,
     this.commitContinuously = false,
+    this.description,
     this.onChanged,
   });
 
@@ -129,7 +149,7 @@ class _PhotoQualitySliderState extends State<PhotoQualitySlider> {
             Text(
               '$shown',
               style: theme.textTheme.titleSmall?.copyWith(
-                fontFeatures: const [ui.FontFeature.tabularFigures()],
+                fontFeatures: ColorOsText.counterFeatures,
                 color: theme.colorScheme.primary,
               ),
             ),
@@ -166,10 +186,11 @@ class _PhotoQualitySliderState extends State<PhotoQualitySlider> {
                 },
         ),
         Text(
-          t(
-            '控制主图 JPEG 压缩质量（默认 95）；主图是有损压缩，增益映射保持高质量以防高光色带。',
-            'Controls primary JPEG quality (default 95). The primary image is lossy; the gain map stays high quality to prevent highlight banding.',
-          ),
+          widget.description ??
+              t(
+                '控制主图 JPEG 压缩质量（默认 95）；主图是有损压缩，增益映射保持高质量以防高光色带。',
+                'Controls primary JPEG quality (default 95). The primary image is lossy; the gain map stays high quality to prevent highlight banding.',
+              ),
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -267,8 +288,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
         ],
         if (showGainMap444) ...[
           const SizedBox(height: 8),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(
               t(
                 '新建三通道增益图时使用 4:4:4',
@@ -319,8 +339,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(t('摄影风格 2', 'Photographic Styles 2')),
             subtitle: Text(
               applePhotographicStyles3
@@ -338,8 +357,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
                 ? null
                 : onStyles2Changed,
           ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(t('摄影风格 3', 'Photographic Styles 3')),
             subtitle: Text(
               t(
@@ -357,8 +375,7 @@ class PhotoConversionOptionsEditor extends StatelessWidget {
               value: styles3Options,
               onChanged: appleEnabled ? onStyles3OptionsChanged : null,
             ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
+          ColorOsSwitchRow(
             title: Text(t('人像模式', 'Portrait Mode')),
             subtitle: Text(
               t(
@@ -453,21 +470,10 @@ class PhotoAppleLiveModeField extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        DropdownButtonFormField<String>(
-          initialValue: value,
-          isExpanded: true,
-          isDense: false,
-          selectedItemBuilder: (_) => [
-            for (final (_, label, _) in entries) _selectedDropdownLabel(label),
-          ],
-          decoration: InputDecoration(
-            labelText: t('实况处理', 'Live Photo handling'),
-            border: const OutlineInputBorder(),
-          ),
-          items: [
-            for (final (entryValue, label, _) in entries)
-              DropdownMenuItem(value: entryValue, child: Text(label)),
-          ],
+        ColorOsDropdown<String>(
+          title: t('实况处理', 'Live Photo handling'),
+          value: value,
+          options: {for (final (key, title, _) in entries) key: title},
           onChanged: !enabled
               ? null
               : (selection) {
@@ -492,6 +498,81 @@ class PhotoAppleLiveModeField extends StatelessWidget {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class AndroidMotionFields extends StatelessWidget {
+  final AndroidMotionOptions options;
+  final AndroidMotionReceipt? plan;
+  final ValueChanged<AndroidMotionOptions>? onChanged;
+
+  const AndroidMotionFields({
+    super.key,
+    required this.options,
+    this.plan,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ColorOsDropdown<AndroidMotionTarget>(
+          title: t('目标相册', 'Target gallery'),
+          value: options.target,
+          options: {
+            for (final target in AndroidMotionTarget.values)
+              target: target.label,
+          },
+          onChanged: onChanged == null
+              ? null
+              : (value) => onChanged!(
+                  AndroidMotionOptions(target: value, format: options.format),
+                ),
+        ),
+        ColorOsDropdown<MotionFormat>(
+          title: t('动态照片格式', 'Motion Photo format'),
+          value: options.format,
+          options: {
+            for (final format in MotionFormat.values) format: format.label,
+          },
+          onChanged: onChanged == null
+              ? null
+              : (value) => onChanged!(
+                  AndroidMotionOptions(target: options.target, format: value),
+                ),
+        ),
+        Text(
+          switch (options.format) {
+            MotionFormat.jpeg when plan?.lossy == true => t(
+              '保留主视频。转换前需确认将 HEIC 静帧转为 SDR JPEG。',
+              'The main video stays intact. Confirm before converting the HEIC still to SDR JPEG.',
+            ),
+            _ when plan?.container == MotionFormat.jpeg => t(
+              '保留原 JPEG 和主视频，无需重编码。重名时自动编号。',
+              'Keeps the original JPEG and main video without re-encoding. Duplicate names get a number.',
+            ),
+            MotionFormat.source => t(
+              '静帧和主视频原样封装为一个文件，重名时自动编号。HEIC 使用 Android 通用格式。',
+              'Keep the still and main video in one file without re-encoding. Duplicate names get a number. HEIC uses the standard Android layout.',
+            ),
+            MotionFormat.jpeg => t(
+              '保留主视频和原有 JPEG。HEIC 转为 SDR JPEG 会丢失 HDR，转换前需确认。',
+              'Keeps the main video and existing JPEGs. Converting HEIC to SDR JPEG removes HDR and requires confirmation.',
+            ),
+            MotionFormat.heic => t(
+              '仅支持 HEIC 原片，所有相册都使用 Android 通用格式。JPEG 原片请选择「沿用原格式」。',
+              'HEIC originals only. All galleries use the standard Android layout. For JPEGs, choose Keep original.',
+            ),
+          },
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
       ],
@@ -543,6 +624,7 @@ class PhotoMotionModeField extends StatelessWidget {
               'Compose Apple Live Photo',
             ),
             MotionPhotoMode.still => t('仅静帧', 'Still only'),
+            MotionPhotoMode.android => mode.displayName,
             MotionPhotoMode.stillAndVideo => t(
               '拆分静帧和视频',
               'Split still and video',
@@ -554,21 +636,10 @@ class PhotoMotionModeField extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        DropdownButtonFormField<String>(
-          initialValue: value,
-          isExpanded: true,
-          isDense: false,
-          selectedItemBuilder: (_) => [
-            for (final (_, label, _) in entries) _selectedDropdownLabel(label),
-          ],
-          decoration: InputDecoration(
-            labelText: t('动态照片处理', 'Motion Photo handling'),
-            border: const OutlineInputBorder(),
-          ),
-          items: [
-            for (final (entryValue, label, _) in entries)
-              DropdownMenuItem(value: entryValue, child: Text(label)),
-          ],
+        ColorOsDropdown<String>(
+          title: t('动态照片处理', 'Motion Photo handling'),
+          value: value,
+          options: {for (final (key, title, _) in entries) key: title},
           onChanged: !enabled
               ? null
               : (selection) {

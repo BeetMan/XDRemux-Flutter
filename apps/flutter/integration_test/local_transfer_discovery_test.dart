@@ -8,6 +8,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:xdremux/services/transfer/transfer_controller.dart';
 import 'package:xdremux/transfer_page.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'local_transfer_test.dart' show hash;
 
 Future<T> until<T>(Future<T?> Function() action) async {
@@ -143,16 +144,14 @@ void main() {
           await stage('discovered', {'peerCount': controller.peers.length});
           await tester.pump();
           final tile = find.byKey(ValueKey('peer-${expected['fingerprint']}'));
-          await tester.scrollUntilVisible(
-            tile,
-            -250,
-            scrollable: _sendScroll,
-          );
+          await tester.scrollUntilVisible(tile, -250, scrollable: _sendScroll);
           tester.widget<ListTile>(tile).onTap!();
           await until<bool>(() async {
             await tester.pump();
             return tester
-                        .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+                        .widget<ColorOsButton>(
+                          find.byKey(const ValueKey('send-files')),
+                        )
                         .onPressed !=
                     null
                 ? true
@@ -165,7 +164,7 @@ void main() {
             scrollable: _sendScroll,
           );
           tester
-              .widget<FilledButton>(find.byKey(const ValueKey('send-files')))
+              .widget<ColorOsButton>(find.byKey(const ValueKey('send-files')))
               .onPressed!();
           String? failedId;
           await until<bool>(() async {
@@ -192,7 +191,7 @@ void main() {
               await tester.pump(const Duration(milliseconds: 400));
               expect(find.textContaining('回执丢失'), findsOneWidget);
               tester
-                  .widget<FilledButton>(
+                  .widget<ColorOsButton>(
                     find.byKey(const ValueKey('confirm-retry')),
                   )
                   .onPressed!();
@@ -231,8 +230,8 @@ void main() {
                     )['id']
                     as String;
             tester
-                .widget<OutlinedButton>(
-                  find.widgetWithText(OutlinedButton, label),
+                .widget<ColorOsButton>(
+                  find.widgetWithText(ColorOsButton, label),
                 )
                 .onPressed!();
             await until<bool>(() async {
@@ -245,7 +244,7 @@ void main() {
             return;
           }
           tester
-              .widget<FilledButton>(find.widgetWithText(FilledButton, label))
+              .widget<ColorOsButton>(find.widgetWithText(ColorOsButton, label))
               .onPressed!();
           await until<bool>(() async {
             await controller.refresh();

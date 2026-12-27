@@ -12,7 +12,11 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/photo_details_service.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/ui/primitives/coloros_sidebar_item.dart';
 import 'package:xdremux/widgets/photo_details_route.dart';
+import 'package:xdremux/widgets/photo_preview.dart';
+import 'package:xdremux/widgets/queue_photo_labels.dart';
 import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 import 'package:xdremux/widgets/queue_progress_bar.dart';
 
@@ -344,12 +348,22 @@ void main() {
     matching: find.byType(QueuePhotoThumbnail),
   );
 
+  BoxDecoration cardDecoration(WidgetTester tester, QueueItem item) {
+    final box = tester.widget<DecoratedBox>(
+      find.ancestor(of: card(item), matching: find.byType(DecoratedBox)).first,
+    );
+    return box.decoration as BoxDecoration;
+  }
+
   Future<void> openCard(
     WidgetTester tester,
     QueueItem item, {
     bool settle = true,
   }) async {
-    final name = find.text(item.fileName);
+    final name = find.descendant(
+      of: card(item),
+      matching: find.text(item.fileName),
+    );
     await tester.ensureVisible(name.last);
     await tester.tap(name.last);
     await tester.pump();
@@ -373,7 +387,7 @@ void main() {
         find
             .descendant(
               of: find.byType(PhotoDetailsSession),
-              matching: find.byIcon(Icons.close),
+              matching: find.byKey(const Key('photo-details-close')),
             )
             .first,
       );
@@ -419,6 +433,11 @@ void main() {
       final items = await seedQueue(tester, temp, count: 8);
       final target = items[4];
       await tester.scrollUntilVisible(card(target), 80);
+      // Start below the preview so this exercises upward travel at any row height.
+      await Scrollable.ensureVisible(
+        tester.element(card(target)),
+        alignment: 0.75,
+      );
       await tester.pump();
       final scrollable = tester.state<ScrollableState>(
         find.byType(Scrollable).first,
@@ -465,7 +484,7 @@ void main() {
         find
             .descendant(
               of: find.byType(PhotoDetailsSession),
-              matching: find.byIcon(Icons.close),
+              matching: find.byKey(const Key('photo-details-close')),
             )
             .first,
       );
@@ -833,10 +852,10 @@ void main() {
     expect(find.text('转换这张'), findsOneWidget);
     await tester.tap(find.text('转换这张'));
     await tester.pump();
-    final confirm = find.byType(AlertDialog);
+    final confirm = find.byKey(const Key('preflight-dialog'));
     if (tester.any(confirm)) {
       await tester.tap(
-        find.descendant(of: confirm, matching: find.byType(FilledButton)),
+        find.descendant(of: confirm, matching: find.byKey(const Key('preflight-confirm'))),
       );
       await tester.pump();
     }
@@ -845,6 +864,9 @@ void main() {
       homeState(tester).isProcessing || item.status == QueueItemStatus.running,
       isTrue,
     );
+    expect(find.byKey(const Key('batch-progress')), findsOneWidget);
+    expect(find.text('0/1'), findsOneWidget);
+    expect(find.text('取消转换'), findsWidgets);
     // One real timer tick updates the running card, not the entire list.
     final idle = find.descendant(
       of: card(sibling),
@@ -1016,6 +1038,12 @@ void main() {
                 }),
         isTrue,
       );
+      final row = cardDecoration(tester, items.first);
+      expect(row.border, isNull);
+      expect(
+        row.borderRadius,
+        const BorderRadius.vertical(top: Radius.circular(22)),
+      );
     },
   );
 
@@ -1035,10 +1063,10 @@ void main() {
       await pumpReal(tester);
       final beforeCustom = item.hasCustomPhotoSettings;
       expect(beforeCustom, isFalse);
-      final segmented = find.byType(SegmentedButton<OutputTarget>);
-      final dropdown = find.byType(DropdownButtonFormField<OutputTarget>);
-      expect(tester.any(segmented) || tester.any(dropdown), isTrue);
-      if (tester.any(segmented)) {
+      final choices = find.byKey(const Key('photo-output-targets'));
+      final dropdown = find.byType(ColorOsDropdown<OutputTarget>);
+      expect(tester.any(choices) || tester.any(dropdown), isTrue);
+      if (tester.any(choices)) {
         await tester.tap(find.text('ISO HDR JPEG').first);
         await tester.pump();
       } else {
@@ -1131,10 +1159,10 @@ void main() {
       await tester.pump();
       expect(item.status, QueueItemStatus.pending);
       expect(homeState(tester).isProcessing, isFalse);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byKey(const Key('preflight-dialog')), findsNothing);
       final close = find.descendant(
         of: find.byType(PhotoDetailsSession),
-        matching: find.byIcon(Icons.close),
+        matching: find.byKey(const Key('photo-details-close')),
       );
       await tester.tap(close.first, warnIfMissed: false);
       await tester.pump();
@@ -1142,7 +1170,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 320));
       await tester.tap(find.text('转换这张'));
       await tester.pump();
-      final confirm = find.byType(AlertDialog);
+      final confirm = find.byKey(const Key('preflight-dialog'));
       if (tester.any(confirm)) {
         await tester.tap(find.text('取消').last);
         await tester.pump();
@@ -1322,10 +1350,10 @@ void main() {
     expect(find.byTooltip('重新尝试'), findsWidgets);
     await tester.tap(find.byTooltip('重新尝试').first);
     await tester.pump();
-    final confirm = find.byType(AlertDialog);
+    final confirm = find.byKey(const Key('preflight-dialog'));
     if (tester.any(confirm)) {
       await tester.tap(
-        find.descendant(of: confirm, matching: find.byType(FilledButton)),
+        find.descendant(of: confirm, matching: find.byKey(const Key('preflight-confirm'))),
       );
       await tester.pump();
     }
@@ -1339,6 +1367,282 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'desktop grid keeps badges outside the thumbnail and actions reachable',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-grid-card-');
+      addTearDown(() => temp.delete(recursive: true));
+      final item = (await seedQueue(
+        tester,
+        temp,
+        count: 1,
+        size: const Size(1200, 820),
+      )).single;
+      await tester.pumpAndSettle();
+      for (final size in [
+        const Size(1200, 820),
+        const Size(800, 750),
+        const Size(600, 840),
+      ]) {
+        tester.view.physicalSize = size;
+        tester.platformDispatcher.textScaleFactorTestValue = size.width == 600
+            ? 2
+            : 1;
+        await tester.pumpAndSettle();
+        final photo = tester.getRect(cardImage(item));
+        final badges = tester.getRect(find.byType(QueueSourceLabels));
+        expect(badges.top, greaterThan(photo.bottom));
+        expect(
+          tester.getSize(find.byTooltip('移出队列')).shortestSide,
+          greaterThanOrEqualTo(36),
+        );
+        expect(find.byTooltip('照片详情').hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(const Key('library-add')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'wide photo list follows detail edits, viewer paging and resizes',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-photo-list-');
+      addTearDown(() => temp.delete(recursive: true));
+      const size = Size(1200, 820);
+      final items = await seedQueue(tester, temp, size: size);
+      await openCard(tester, items.first);
+      await tester.pumpAndSettle();
+      final sidebar = find.byKey(const Key('photo-sidebar'));
+      final toggle = find.byKey(const Key('photo-sidebar-toggle'));
+      Finder row(int index) =>
+          find.byKey(ValueKey('sidebar-photo-${items[index].id}'));
+      String previewId() => tester
+          .widget<PhotoPreviewCard>(find.byType(PhotoPreviewCard))
+          .item
+          .id;
+
+      expect(tester.widget<ColorOsSidebarItem>(row(0)).selected, isTrue);
+      expect(
+        tester.getRect(sidebar).right,
+        lessThanOrEqualTo(tester.getRect(find.byType(PhotoPreviewCard)).left),
+      );
+      tester.view.physicalSize = const Size(1032, 1376);
+      await tester.pumpAndSettle();
+      final labels = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byType(QueueSourceLabels),
+      );
+      expect(
+        tester.getRect(labels).top -
+            tester.getRect(find.byType(PreviewCaption)).bottom,
+        closeTo(10, 1),
+      );
+      expect(find.text('完整路径'), findsNothing);
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      await tester.tap(row(1));
+      await tester.pumpAndSettle();
+      expect(previewId(), items[1].id);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(previewId(), items[2].id);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      final session = find.byType(PhotoDetailsSession);
+      final dropdown = find.descendant(
+        of: session,
+        matching: find.byType(ColorOsDropdown<OutputTarget>),
+      );
+      if (tester.any(dropdown)) {
+        await tester.tap(dropdown);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('ISO HDR JPEG').last);
+      await tester.pumpAndSettle();
+      expect(items[1].hasCustomPhotoSettings, isTrue);
+      expect(items[0].hasCustomPhotoSettings, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      expect(previewId(), items[1].id);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(480, 780);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      expect(previewId(), items[1].id);
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(tester.widget<ColorOsSidebarItem>(row(1)).selected, isTrue);
+      await tester.tap(find.byKey(const Key('photo-preview-open')));
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('photo-viewer')),
+        const Offset(-850, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(previewId(), items[2].id);
+      expect(tester.widget<ColorOsSidebarItem>(row(2)).selected, isTrue);
+      expect(items[2].hasCustomPhotoSettings, isFalse);
+      await closeDetails(tester);
+    },
+    variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}),
+  );
+
+  testWidgets(
+    'sidebar keeps Android motion and Portable edits on their own photos',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-sidebar-settings-');
+      addTearDown(() => temp.delete(recursive: true));
+      final still = await writeJpeg(tester, '${temp.path}/in/still.jpg');
+      final motion = await tester.runAsync(
+        () => motionSample().copy('${temp.path}/in/motion.jpg'),
+      );
+      QueuePhotoThumbnail.cache[motion!.path] = _pngB;
+      await pumpApp(
+        tester,
+        temp,
+        size: const Size(1320, 880),
+        prefs: const {'applePhotographicStyles3': true},
+      );
+      await dropFiles(tester, [motion.path, still.path], 2);
+      final queue = homeState(tester).queueItems;
+      final clip = queue.singleWhere((e) => e.motionPhoto != null);
+      final photo = queue.singleWhere((e) => e.motionPhoto == null);
+      await openCard(tester, clip);
+      await tester.pumpAndSettle();
+
+      Future<void> select(QueueItem item) async {
+        await tester.tap(find.byKey(ValueKey('sidebar-photo-${item.id}')));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> change(Finder field, String option) async {
+        await tester.ensureVisible(field);
+        await tester.pumpAndSettle();
+        await tester.tap(field);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('coloros-options')),
+            matching: find.text(option),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await change(find.byType(ColorOsDropdown<String>).first, 'Android 动态照片');
+      await change(find.byType(ColorOsDropdown<AndroidMotionTarget>), '小米');
+      await select(photo);
+      expect(find.byType(ColorOsDropdown<MotionFormat>), findsNothing);
+      await change(find.byKey(const Key('styles3-backend')), 'Portable');
+      await change(find.byKey(const Key('styles3-profile')), 'high-quality');
+      await select(clip);
+      expect(find.text('小米'), findsWidgets);
+      expect(find.byKey(const Key('styles3-backend')), findsNothing);
+      await select(photo);
+      expect(find.text('high-quality'), findsWidgets);
+      expect(clip.androidMotionOverride?.target, AndroidMotionTarget.xiaomi);
+      expect(clip.photoOptions, isNull);
+      expect(photo.androidMotionOverride, isNull);
+      expect(
+        photo.photoOptions?.styles3Options.backend,
+        Styles3Backend.portable,
+      );
+      expect(photo.photoOptions?.styles3Options.modelProfile, 'high-quality');
+      await closeDetails(tester);
+    },
+  );
+
+  testWidgets(
+    'selecting an offscreen photo brings its grid card and focus back',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-photo-list-scroll-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 8,
+        size: const Size(880, 600),
+      );
+      await openCard(tester, items.first);
+      await tester.pumpAndSettle();
+      final last = items.last;
+      final row = find.byKey(ValueKey('sidebar-photo-${last.id}'));
+      await tester.drag(
+        find.byKey(const Key('photo-sidebar')),
+        const Offset(0, -350),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      await closeDetails(tester);
+      await tester.pumpAndSettle();
+      expect(card(last).hitTestable(), findsOneWidget);
+      final focus = tester.widget<FocusableActionDetector>(
+        find
+            .ancestor(
+              of: card(last),
+              matching: find.byType(FocusableActionDetector),
+            )
+            .first,
+      );
+      expect(focus.focusNode?.hasFocus, isTrue);
+    },
+    variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}),
+  );
+
+  testWidgets(
+    'leaving the viewer keeps the new detail and returns focus to that card',
+    (tester) async {
+      final temp = await makeTemp(tester, 'xdremux-viewer-focus-');
+      addTearDown(() => temp.delete(recursive: true));
+      final items = await seedQueue(
+        tester,
+        temp,
+        count: 3,
+        size: const Size(390, 844),
+      );
+      await openCard(tester, items.first);
+      await tester.tap(find.byKey(const Key('photo-preview-open')));
+      await tester.pumpAndSettle();
+      final viewer = find.byKey(const Key('photo-viewer'));
+      await tester.drag(viewer, const Offset(-235, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      final session = find.byType(PhotoDetailsSession);
+      final selected = items[1];
+      expect(
+        find.descendant(of: session, matching: find.text(selected.fileName)),
+        findsOneWidget,
+      );
+      final thumb = tester.widget<QueuePhotoThumbnail>(
+        find.descendant(
+          of: session,
+          matching: find.byType(QueuePhotoThumbnail),
+        ),
+      );
+      expect(thumb.inputPath, selected.inputPath);
+      await closeDetails(tester);
+      final focus = tester.widget<FocusableActionDetector>(
+        find
+            .ancestor(
+              of: card(selected),
+              matching: find.byType(FocusableActionDetector),
+            )
+            .first,
+      );
+      expect(focus.focusNode?.hasFocus, isTrue);
+    },
+  );
 
   testWidgets(
     'source toggle updates card bytes, takeoff, return thumbnail, and redo',
@@ -1559,10 +1863,14 @@ void main() {
       expect(card(items.last), findsNothing);
       expect(cardOpacity(tester, items.first), 1);
       final list = find
-          .ancestor(of: card(items.first), matching: find.byType(Scrollable))
+          .descendant(
+            of: find.byKey(const PageStorageKey('photo-queue-list')),
+            matching: find.byType(Scrollable),
+          )
           .first;
       final scroll = tester.state<ScrollableState>(list).position;
-      scroll.jumpTo(scroll.maxScrollExtent);
+      // The lazy list updates its extent while newly imported rows are built.
+      await tester.scrollUntilVisible(card(items.last), 320, scrollable: list);
       await tester.pump();
       expect(card(items.first), findsNothing);
       expect(cardOpacity(tester, items.last), 1);
@@ -1583,14 +1891,8 @@ void main() {
         size: const Size(1024, 800),
       );
       await tester.pumpAndSettle();
-      Border? outline(QueueItem item) {
-        final box = tester.widget<DecoratedBox>(
-          find
-              .ancestor(of: card(item), matching: find.byType(DecoratedBox))
-              .first,
-        );
-        return (box.decoration as BoxDecoration).border as Border?;
-      }
+      Border? outline(QueueItem item) =>
+          cardDecoration(tester, item).border as Border?;
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer();
@@ -1709,6 +2011,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(focus.hasPrimaryFocus, isTrue);
       expect(card(items.first), findsOneWidget);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('清除已完成'));
       await tester.pump();
       await tester.pumpAndSettle();

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'queue_card_motion.dart';
+import '../ui/motion/reduce_motion.dart';
 
 /// Per-file progress for a running queue item.
 ///
@@ -43,7 +43,7 @@ class _QueueProgressBarState extends State<QueueProgressBar>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (reduceQueueMotion(context)) _controller.value = widget.fraction ?? 0;
+    if (reduceMotionOf(context)) _controller.value = widget.fraction ?? 0;
   }
 
   @override
@@ -57,7 +57,7 @@ class _QueueProgressBarState extends State<QueueProgressBar>
         before == null ||
         next == null ||
         next < before ||
-        reduceQueueMotion(context)) {
+        reduceMotionOf(context)) {
       _controller.value = next ?? 0;
     } else if (next != before) {
       _controller.animateTo(next, duration: _controller.duration);
@@ -72,8 +72,7 @@ class _QueueProgressBarState extends State<QueueProgressBar>
 
   @override
   Widget build(BuildContext context) {
-    final indeterminate =
-        widget.fraction == null && !reduceQueueMotion(context);
+    final indeterminate = widget.fraction == null && !reduceMotionOf(context);
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) => LinearProgressIndicator(

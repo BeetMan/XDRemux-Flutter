@@ -1,18 +1,6 @@
 import 'package:flutter/material.dart';
 
-// Flutter OHOS 3.41 exposes reduceMotion only on AccessibilityFeatures.
-// On newer SDKs the MediaQueryData member takes precedence over this getter.
-extension OhosMediaQueryMotion on MediaQueryData {
-  bool get reduceMotion {
-    final dispatcher = WidgetsBinding.instance.platformDispatcher;
-    return dispatcher.accessibilityFeatures.reduceMotion;
-  }
-}
-
-bool reduceQueueMotion(BuildContext context) {
-  final media = MediaQuery.of(context);
-  return media.disableAnimations || media.reduceMotion;
-}
+import '../ui/motion/reduce_motion.dart';
 
 /// The sliver keeps this state with the photo when an earlier item is removed.
 class QueueCardMotion extends StatefulWidget {
@@ -23,7 +11,7 @@ class QueueCardMotion extends StatefulWidget {
     required this.shift,
     required this.focusNode,
     required this.onActivate,
-    required this.narrow,
+    this.rowRadius,
     required this.child,
   });
 
@@ -32,8 +20,10 @@ class QueueCardMotion extends StatefulWidget {
   final Offset shift;
   final FocusNode focusNode;
   final VoidCallback onActivate;
-  final bool narrow;
+  final BorderRadius? rowRadius;
   final Widget child;
+
+  bool get narrow => rowRadius != null;
 
   @override
   State<QueueCardMotion> createState() => QueueCardMotionState();
@@ -52,14 +42,14 @@ class QueueCardMotionState extends State<QueueCardMotion>
   );
 
   bool _hovered = false;
-  bool _focused = false;
+  bool _showFocus = false;
   bool _fade = false;
   Offset _from = Offset.zero;
 
   // Only the card's own InkWell reports presses. Nested actions keep their
   // separate gesture arenas and cannot shrink the entire card.
   void highlight(bool pressed) {
-    if (reduceQueueMotion(context)) return;
+    if (reduceMotionOf(context)) return;
     if (pressed) {
       _press.forward();
     } else {
@@ -68,6 +58,13 @@ class QueueCardMotionState extends State<QueueCardMotion>
   }
 
   void hover(bool value) => setState(() => _hovered = value);
+
+  void _syncFocus(bool _) {
+    final node = widget.focusNode;
+    final show =
+        node.hasFocus && node.highlightMode == FocusHighlightMode.traditional;
+    if (show != _showFocus) setState(() => _showFocus = show);
+  }
 
   @override
   void initState() {
@@ -81,7 +78,7 @@ class QueueCardMotionState extends State<QueueCardMotion>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (reduceQueueMotion(context)) {
+    if (reduceMotionOf(context)) {
       _motion.value = 1;
       _press.value = 0;
     }
@@ -93,7 +90,7 @@ class QueueCardMotionState extends State<QueueCardMotion>
     if (oldWidget.index == widget.index && widget.shift == Offset.zero) return;
     _fade = false;
     _from = widget.shift;
-    if (_from == Offset.zero || reduceQueueMotion(context)) {
+    if (_from == Offset.zero || reduceMotionOf(context)) {
       _motion.value = 1;
     } else {
       _motion.forward(from: 0);
@@ -127,7 +124,8 @@ class QueueCardMotionState extends State<QueueCardMotion>
       },
       child: FocusableActionDetector(
         focusNode: widget.focusNode,
-        onFocusChange: (value) => setState(() => _focused = value),
+        onFocusChange: _syncFocus,
+        onShowFocusHighlight: _syncFocus,
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) {
@@ -139,11 +137,11 @@ class QueueCardMotionState extends State<QueueCardMotion>
         child: DecoratedBox(
           position: DecorationPosition.foreground,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(widget.narrow ? 18 : 12),
-            border: _focused || _hovered
+            borderRadius: widget.rowRadius ?? BorderRadius.circular(24),
+            border: _showFocus || _hovered
                 ? Border.all(
-                    color: _focused ? color : color.withAlpha(135),
-                    width: _focused ? 2 : 1,
+                    color: _showFocus ? color : color.withAlpha(135),
+                    width: _showFocus ? 2 : 1,
                   )
                 : null,
           ),

@@ -8,6 +8,7 @@ import 'services/conversion_backend.dart';
 import 'services/file_action_service.dart';
 import 'services/xdremux_service.dart';
 import 'l10n/l10n.dart';
+import 'ui/primitives/coloros_button.dart';
 
 /// Portable Rust Apple Portrait workflow for Windows/Android and other
 /// platforms where Apple-native research APIs are unavailable.
@@ -261,20 +262,13 @@ class _RustPortraitPageState extends State<RustPortraitPage> {
                     label: Text(t('选择输出目录', 'Choose output directory')),
                   ),
                   const SizedBox(height: 18),
-                  FilledButton.icon(
+                  ColorOsButton(
                     onPressed: _running || _inputs.isEmpty ? null : _run,
-                    icon: _running
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.auto_awesome),
-                    label: Text(
-                      _running
-                          ? t('处理中…', 'Processing…')
-                          : t('诊断并生成 Rust 人像输出', 'Diagnose & generate Rust portrait output'),
-                    ),
+                    busy: _running,
+                    icon: Icons.auto_awesome,
+                    label: _running
+                        ? t('处理中…', 'Processing…')
+                        : t('诊断并生成 Rust 人像输出', 'Diagnose & generate Rust portrait output'),
                   ),
                   const SizedBox(height: 10),
                   Text(_status, style: theme.textTheme.bodySmall),

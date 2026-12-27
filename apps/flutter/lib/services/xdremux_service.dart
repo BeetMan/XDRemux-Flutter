@@ -587,6 +587,8 @@ class XdRemuxService {
   static const _keyFileNameSuffix = 'fileNameSuffix';
   static const _keyCategorizeOutputByMode = 'categorizeOutputByMode';
   static const _keyHardwareEncode = 'hardwareEncode';
+  static const _keyAndroidMotionTarget = 'androidMotionTarget';
+  static const _keyMotionFormat = 'motionFormat';
   static const _keyMotionPhotoDefaultMode = 'motionPhotoDefaultMode';
   static const _keyAppleLivePhotoDefaultPolicy = 'appleLivePhotoDefaultPolicy';
   static const _keyLivePhotoBundle = 'livePhotoBundle';
@@ -638,6 +640,10 @@ class XdRemuxService {
       categorizeOutputByMode:
           prefs.getBool(_keyCategorizeOutputByMode) ?? false,
       hardwareEncode: prefs.getBool(_keyHardwareEncode) ?? false,
+      androidMotion: AndroidMotionOptions.fromJson({
+        _keyAndroidMotionTarget: prefs.getString(_keyAndroidMotionTarget),
+        _keyMotionFormat: prefs.getString(_keyMotionFormat),
+      }),
       motionPhotoDefaultMode: MotionPhotoMode.values.firstWhere(
         (e) => e.name == prefs.getString(_keyMotionPhotoDefaultMode),
         orElse: () => MotionPhotoMode.livePhotoPair,
@@ -697,6 +703,11 @@ class XdRemuxService {
       _keyAppleLivePhotoDefaultPolicy,
       config.appleLivePhotoDefaultPolicy.name,
     );
+    await prefs.setString(
+      _keyAndroidMotionTarget,
+      config.androidMotion.target.wire,
+    );
+    await prefs.setString(_keyMotionFormat, config.androidMotion.format.name);
     await prefs.setBool(_keyLivePhotoBundle, config.livePhotoBundle);
   }
 }

@@ -10,6 +10,8 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/models/checkpoint_model.dart';
 import 'package:xdremux/services/checkpoint_service.dart';
 import 'package:xdremux/services/output_export_service.dart';
+import 'package:xdremux/services/photo_preview.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 
 class RecordedGalleryBatchSave {
   final List<String> itemIds;
@@ -43,6 +45,7 @@ class RecordingGalleryDestination implements OutputExportDestination {
   final String operatingSystem = 'android';
   final calls = <String>[];
   final savedPaths = <String>[];
+  final sharedFiles = <List<String>>[];
   final savedSizes = <int>[];
   final albums = <String?>[];
   bool failWrites = false;
@@ -94,6 +97,7 @@ class RecordingGalleryDestination implements OutputExportDestination {
   @override
   Future<void> share(List<String> paths, {required bool originals}) async {
     calls.add('share');
+    sharedFiles.add(paths);
   }
 }
 
@@ -359,11 +363,11 @@ void main() {
   }
 
   Future<void> confirmPreflightIfShown(WidgetTester tester) async {
-    final dialog = find.byType(AlertDialog);
+    final dialog = find.byKey(const Key('preflight-dialog'));
     if (!tester.any(dialog)) return;
     final confirm = find.descendant(
       of: dialog,
-      matching: find.byType(FilledButton),
+      matching: find.byKey(const Key('preflight-confirm')),
     );
     if (tester.any(confirm)) {
       await tester.tap(confirm);
@@ -422,10 +426,10 @@ void main() {
         final beforeAdmission = item.admissionIssue;
 
         unawaited(state.startBatchConversion());
-        for (var i = 0; i < 50 && !tester.any(find.byType(AlertDialog)); i++) {
+        for (var i = 0; i < 50 && !tester.any(find.byKey(const Key('preflight-dialog'))); i++) {
           await pumpReal(tester);
         }
-        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.byKey(const Key('preflight-dialog')), findsOneWidget);
         expect(find.textContaining('覆盖'), findsWidgets);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
@@ -619,10 +623,23 @@ void main() {
           () => File(c.outputPath).readAsBytes(),
         );
         final checkpointFile = File('${temp.path}/xdremux_checkpoint.jsonl');
-        for (var i = 0; i < 50 && !checkpointFile.existsSync(); i++) {
+        // The file may still describe the start of the round. Restart after
+        // the scheduler's final save, including the single published result.
+        var saved = false;
+        CheckpointService.pendingWritesForTesting.then((_) => saved = true);
+        for (var i = 0; i < 100 && !saved; i++) {
           await pumpReal(tester);
         }
-        expect(checkpointFile.existsSync(), isTrue);
+        expect(saved, isTrue, reason: 'checkpoint writes still pending');
+        final persisted = Checkpoint.fromJsonl(
+          checkpointFile.readAsStringSync(),
+        );
+        expect(
+          persisted?.items
+              .singleWhere((i) => i.inputPath == c.inputPath)
+              .status,
+          CheckpointItemStatus.converted,
+        );
 
         // Restart the app in-place. The queue-shaped checkpoint must restore
         // unselected A/B while retaining C as a completed Google single file.
@@ -781,7 +798,7 @@ void main() {
             AppleLivePhotoDefaultPolicy.appleLivePhoto;
 
         unawaited(state.startBatchConversion());
-        for (var i = 0; i < 80 && !tester.any(find.byType(AlertDialog)); i++) {
+        for (var i = 0; i < 80 && !tester.any(find.byKey(const Key('preflight-dialog'))); i++) {
           await pumpReal(tester);
         }
         if (tester.any(find.text('取消'))) {
@@ -865,11 +882,14 @@ void main() {
       for (var i = 0; i < 80 && !tester.any(find.text('恢复')); i++) {
         await pumpReal(tester);
       }
+      expect(find.text('恢复上次的队列？'), findsOneWidget);
+      expect(find.text('待处理 1'), findsOneWidget);
       await tester.tap(find.text('恢复'));
       await tester.pump();
       final state = homeState(tester);
       await waitForTerminal(tester, () => state.queueItems.isNotEmpty);
       final restored = state.queueItems.single;
+      expect(restored.status, QueueItemStatus.pending);
       expect(restored.motionPhoto!.videoBytes, greaterThan(1));
       expect(restored.motionPhoto!.hasSeparatePrimaryVideo, isFalse);
       expect(restored.motionPhotoModeOverride, MotionPhotoMode.stillAndVideo);
@@ -882,12 +902,13 @@ void main() {
   Future<bool> waitForDialog(
     WidgetTester tester, {
     int tenthsOfSecond = 100,
+    Key key = const Key('preflight-dialog'),
   }) async {
     for (var i = 0; i < tenthsOfSecond; i++) {
       await pumpReal(tester);
-      if (tester.any(find.byType(AlertDialog))) return true;
+      if (tester.any(find.byKey(key))) return true;
     }
-    return tester.any(find.byType(AlertDialog));
+    return tester.any(find.byKey(key));
   }
 
   Future<void> cancelDialog(WidgetTester tester) async {
@@ -896,10 +917,10 @@ void main() {
   }
 
   Future<void> confirmDialog(WidgetTester tester) async {
-    final dialog = find.byType(AlertDialog);
+    final dialog = find.byKey(const Key('preflight-dialog'));
     final confirm = find.descendant(
       of: dialog,
-      matching: find.byType(FilledButton),
+      matching: find.byKey(const Key('preflight-confirm')),
     );
     await tester.tap(confirm);
     await tester.pump();
@@ -1304,6 +1325,288 @@ void main() {
       }
     },
     skip: !oppoStill.existsSync(),
+  );
+
+  final androidFixtures =
+      Platform.environment['XDREMUX_ANDROID_MOTION_FIXTURES'];
+  testWidgets(
+    'batch counts lossy motion separately beyond the twelve overwrite rows',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('xdremux-confirm-');
+      final output = Directory('${temp.path}/out')..createSync();
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': output.path,
+        'outputMode': 'apple',
+        'motionPhotoDefaultMode': 'android',
+        'motionFormat': 'jpeg',
+        'skipExisting': true,
+      });
+      try {
+        final inputs = [
+          for (var i = 0; i < 12; i++)
+            oppoStill.copySync('${temp.path}/still-$i.heic').path,
+          File(
+            '$androidFixtures/samsung/heif-ultrahdr-01.heic',
+          ).copySync('${temp.path}/z-motion.heic').path,
+        ];
+        await pumpApp(tester, temp);
+        await dropFiles(tester, inputs, 13);
+        final state = homeState(tester);
+        final old = [
+          for (final item in state.queueItems)
+            if (item.motionPhoto == null)
+              File(item.outputPath)..writeAsStringSync('KEEP'),
+        ];
+        expect(old, hasLength(12));
+        unawaited(state.startBatchConversion());
+        expect(await waitForDialog(tester), isTrue);
+        expect(find.textContaining('确认后将覆盖 12 项已有输出'), findsOneWidget);
+        expect(find.textContaining('有损转换 1 张动态照片'), findsOneWidget);
+        expect(find.textContaining('8 位 SDR JPEG'), findsOneWidget);
+        await cancelDialog(tester);
+        expect(state.lastCompletedRound, isNull);
+        expect(output.listSync(), hasLength(12));
+        expect(
+          old.map((file) => file.readAsStringSync()),
+          everyElement('KEEP'),
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        temp.deleteSync(recursive: true);
+      }
+    },
+    skip: androidFixtures == null || !oppoStill.existsSync(),
+  );
+
+  testWidgets(
+    'Android motion recovers from an OPPO import refusal as a first conversion',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('xdremux-admission-');
+      final source = File(
+        '$androidFixtures/samsung/heif-ultrahdr-01.heic',
+      ).copySync('${temp.path}/samsung.heic');
+      SharedPreferences.setMockInitialValues({
+        'outputMode': 'oppo',
+        'skipExisting': true,
+      });
+      try {
+        await pumpApp(tester, temp);
+        final drop = tester.widget<DragTarget<List<String>>>(
+          find.byType(DragTarget<List<String>>),
+        );
+        drop.onAcceptWithDetails!(
+          DragTargetDetails(data: [source.path], offset: Offset.zero),
+        );
+        const dialog = Key('import-issues');
+        expect(await waitForDialog(tester, key: dialog), isTrue);
+        final message = tester
+            .widget<Text>(
+              find.descendant(
+                of: find.byKey(dialog),
+                matching: find.textContaining('samsung.heic'),
+              ),
+            )
+            .data!;
+        expect('当前设置无法应用于这张照片'.allMatches(message), hasLength(1));
+        expect(message, contains('Android 动态照片'));
+        expect(message, isNot(contains('mdat')));
+        await tester.tap(find.text('知道了'));
+        final state = homeState(tester);
+        await waitForTerminal(tester, () => state.canEditQueue);
+        final item = state.queueItems.single;
+        expect(item.status, QueueItemStatus.failed);
+        expect(
+          state.setMotionPhotoModeForItem(item.id, MotionPhotoMode.android),
+          isTrue,
+        );
+        await waitForTerminal(tester, () => !item.admissionCheckInProgress);
+        expect(item.status, QueueItemStatus.pending);
+        expect(item.admissionIssue, isNull);
+        expect(item.redoPending, isFalse);
+        expect(state.photoExecutionPlanForItem(item.id)?.forceRerun, isFalse);
+        expect(item.outputPath, endsWith('samsung_MP.heic'));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        temp.deleteSync(recursive: true);
+      }
+    },
+    skip: androidFixtures == null,
+  );
+
+  testWidgets(
+    'Android motion queue remuxes a dual stream and gates HEIC to SDR JPEG',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('android-motion-');
+      final output = Directory('${temp.path}/out')..createSync();
+      final original = File('${output.path}/oppo_MP.jpg')
+        ..writeAsStringSync('KEEP');
+      final oppo = File(
+        '$androidFixtures/oppo/coloros16-dualstream-ultrahdr-02.jpg',
+      ).copySync('${temp.path}/oppo.jpg');
+      final samsung = File(
+        '$androidFixtures/samsung/heif-ultrahdr-01.heic',
+      ).copySync('${temp.path}/samsung.heic');
+      SharedPreferences.setMockInitialValues({
+        'outputDirectory': output.path,
+        'outputMode': 'apple',
+        'applePhotographicStyles3': true,
+        'applePortrait': true,
+        'motionPhotoDefaultMode': 'android',
+        'androidMotionTarget': 'oppo',
+        'jpegQuality': 89,
+        'maxConcurrentJobs': 1,
+      });
+      try {
+        await pumpApp(tester, temp);
+        await dropFiles(tester, [oppo.path, samsung.path], 2);
+        final state = homeState(tester);
+        final dual = byStem(state)['oppo.jpg']!;
+        final heic = byStem(state)['samsung.heic']!;
+        expect(dual.status, QueueItemStatus.pending, reason: dual.errorMessage);
+        expect(heic.status, QueueItemStatus.pending, reason: heic.errorMessage);
+        expect(
+          dual.androidMotionPlan?.omittedResources,
+          contains('oppoPreviewVideo'),
+        );
+        expect(dual.outputPath, '${output.path}/oppo (2)_MP.jpg');
+        expect(
+          heic.androidMotionPlan?.effectiveTarget,
+          AndroidMotionTarget.standard,
+        );
+        expect(heic.outputPath, '${output.path}/samsung_MP.heic');
+        expect(heic.hasCustomPhotoSettings, isFalse);
+        expect(find.text('Android 通用 动态照片 HEIC'), findsOneWidget);
+        expect(find.text('OPPO 动态照片 JPEG'), findsOneWidget);
+
+        state.setAndroidMotionOptionsForItem(
+          dual.id,
+          const AndroidMotionOptions(format: MotionFormat.heic),
+        );
+        await waitForTerminal(tester, () => !dual.admissionCheckInProgress);
+        expect(dual.status, QueueItemStatus.failed);
+        expect(dual.admissionIssue?.message, contains('JPEG'));
+        expect(state.photoExecutionPlanForItem(dual.id)?.blockers, isNotEmpty);
+        state.clearMotionPhotoModeOverrideForItem(dual.id);
+        state.setAndroidMotionOptionsForItem(
+          heic.id,
+          const AndroidMotionOptions(
+            target: AndroidMotionTarget.xiaomi,
+            format: MotionFormat.jpeg,
+          ),
+        );
+        await waitForTerminal(
+          tester,
+          () =>
+              !dual.admissionCheckInProgress && !heic.admissionCheckInProgress,
+        );
+        expect(dual.status, QueueItemStatus.pending);
+        expect(dual.redoPending, isFalse);
+        expect(dual.hasRedoResult, isFalse);
+        expect(heic.androidMotionPlan?.lossy, isTrue);
+        expect(heic.outputPath, '${output.path}/samsung_MP.jpg');
+        expect(find.text('小米 动态照片 JPEG · SDR · 质量 89'), findsOneWidget);
+        unawaited(state.startBatchConversion());
+        expect(await waitForDialog(tester), isTrue);
+        expect(find.textContaining('有损转换 1 张动态照片'), findsOneWidget);
+        expect(find.textContaining('8 位 SDR JPEG'), findsOneWidget);
+        expect(find.textContaining('确认后将覆盖'), findsNothing);
+        await cancelDialog(tester);
+        expect(output.listSync(), hasLength(1));
+        expect(heic.status, QueueItemStatus.pending);
+
+        unawaited(state.startBatchConversion());
+        expect(await waitForDialog(tester), isTrue);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state);
+        expect(
+          heic.status,
+          QueueItemStatus.converted,
+          reason: heic.errorMessage,
+        );
+        expect(
+          dual.status,
+          QueueItemStatus.converted,
+          reason: dual.errorMessage,
+        );
+        expect(original.readAsStringSync(), 'KEEP');
+        expect(output.listSync(), hasLength(3));
+        expect(
+          dual.completedAndroidMotion?.effectiveTarget,
+          AndroidMotionTarget.oppo,
+        );
+        expect(dual.completedAndroidMotion?.lossy, isFalse);
+        expect(dual.completedAndroidMotion?.jpegQuality, isNull);
+        expect(
+          heic.completedAndroidMotion?.effectiveTarget,
+          AndroidMotionTarget.xiaomi,
+        );
+        expect(heic.completedAndroidMotion?.jpegQuality, 89);
+        expect(heic.completedTarget, isNull);
+        expect(heic.completedPhotoOptions, isNull);
+        expect(heic.completedAndroidMotion?.lossy, isTrue);
+        await tester.pumpAndSettle();
+        expect(find.text('原片 · ISO HDR HEIC'), findsOneWidget);
+        expect(find.textContaining('小米 动态照片 JPEG'), findsOneWidget);
+        expect(find.textContaining('OPPO 动态照片 JPEG'), findsOneWidget);
+        final destination = RecordingGalleryDestination();
+        final exports = OutputExportService(destination: destination);
+        for (final item in [dual, heic]) {
+          expect(hasLivePhotoOutput(item), isFalse);
+          expect(currentOutputFilePaths(item), [item.outputPath]);
+          expect(item.publishedOutputPaths, [item.outputPath]);
+          await tester.runAsync(() async {
+            expect(await exports.filesFor(item), [item.outputPath]);
+            await exports.share(item);
+            await exports.save(item);
+          });
+        }
+        expect(destination.savedPaths, [dual.outputPath, heic.outputPath]);
+        expect(destination.sharedFiles, [
+          [dual.outputPath],
+          [heic.outputPath],
+        ]);
+        expect(destination.calls, isNot(contains('video')));
+        expect(destination.calls, isNot(contains('live')));
+
+        final previous = heic.outputPath;
+        final oldBytes = File(previous).readAsBytesSync();
+        state.setAndroidMotionOptionsForItem(
+          heic.id,
+          const AndroidMotionOptions(
+            target: AndroidMotionTarget.oppo,
+            format: MotionFormat.jpeg,
+          ),
+        );
+        await waitForTerminal(tester, () => !heic.admissionCheckInProgress);
+        expect(heic.outputPath, '${output.path}/samsung (2)_MP.jpg');
+        expect(resultOutputPathFor(heic), previous);
+        expect(currentOutputFilePaths(heic), [previous]);
+        expect(previewOutputPath(heic), previous);
+        expect(previewRequestFor(heic).previous, isTrue);
+        unawaited(state.convertQueueItem(heic.id));
+        expect(await waitForDialog(tester), isTrue);
+        await confirmDialog(tester);
+        await waitRoundDone(tester, state, itemId: heic.id);
+        expect(
+          heic.status,
+          QueueItemStatus.converted,
+          reason: heic.errorMessage,
+        );
+        expect(
+          heic.completedAndroidMotion?.effectiveTarget,
+          AndroidMotionTarget.oppo,
+        );
+        expect(currentOutputFilePaths(heic), [heic.outputPath]);
+        expect(previewOutputPath(heic), heic.outputPath);
+        expect(previewRequestFor(heic).previous, isFalse);
+        expect(heic.publishedOutputPaths, [previous, heic.outputPath]);
+        expect(File(previous).readAsBytesSync(), oldBytes);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        temp.deleteSync(recursive: true);
+      }
+    },
+    skip: androidFixtures == null,
   );
 
   testWidgets(
@@ -3278,15 +3581,28 @@ void main() {
         tester.view.physicalSize = const Size(400, 800);
         addTearDown(tester.view.reset);
         await tester.pump();
+        final primary = find.byKey(const Key('batch-primary'));
+        expect(
+          find.descendant(of: primary, matching: find.text('全部转换（1）')),
+          findsOneWidget,
+        );
         final saveAll = find.byTooltip('全部保存到相册');
-        expect(saveAll, findsWidgets);
-        await tester.tap(saveAll.first);
+        expect(saveAll.hitTestable(), findsOneWidget);
+        await tester.tap(saveAll);
         await waitForTerminal(
           tester,
           () => imageWrites >= 2,
           tenthsOfSecond: 100,
         );
 
+        expect(
+          tester
+              .widget<IconButton>(
+                find.ancestor(of: saveAll, matching: find.byType(IconButton)),
+              )
+              .onPressed,
+          isNull,
+        );
         final firstName = 'first_iso.heic';
         final secondName = 'second_iso.heic';
         final scratches = galleryScratchDirs('${temp.path}/out');
@@ -3320,6 +3636,19 @@ void main() {
           items[1].outputPath,
         ]);
         expect(galleryScratchDirs('${temp.path}/out'), isEmpty);
+
+        state.removeQueueItem(
+          state.queueItems
+              .singleWhere((item) => item.status == QueueItemStatus.pending)
+              .id,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(of: primary, matching: find.text('全部保存到相册')),
+          findsOneWidget,
+        );
+        expect(tester.widget<ColorOsButton>(primary).onPressed, isNotNull);
+        expect(saveAll, findsNothing);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(

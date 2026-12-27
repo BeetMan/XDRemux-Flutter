@@ -4,6 +4,8 @@ import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
 import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/photo_execution.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/widgets/queue_photo_thumbnail.dart';
 
 void main() {
   testWidgets(
@@ -81,6 +83,39 @@ void main() {
       expect(outputActionTaps, 1);
     },
   );
+
+  testWidgets('a static queue card shows its planned output once', (
+    tester,
+  ) async {
+    final config = ConversionConfig()..outputTarget = OutputTarget.oppoHeic;
+    final item = QueueItem(
+      id: 'static',
+      inputPath: '/missing/static.heic',
+      outputPath: '/out/static.heic',
+    );
+    final plan = buildPhotoQueuePlanSnapshot([item], config).byItemId[item.id]!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            child: MobileQueueCard(
+              item: item,
+              plan: plan,
+              isSelected: false,
+              onTap: () {},
+              onRetry: () {},
+              onRemove: () {},
+              onMotionModeChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('OPPO 兼容 HEIC'), findsOneWidget);
+    expect(find.byTooltip('选择输出方式'), findsNothing);
+  });
 
   testWidgets('redo-pending card keeps output and re-convert actions', (
     tester,
@@ -222,15 +257,22 @@ void main() {
               await tester.pump();
               expect(tester.takeException(), isNull);
               expect(find.textContaining('1728'), findsNothing);
-              final dual = find.text(
+              final dual = find.textContaining(
                 language == AppLanguage.chinese ? '双码流' : 'Dual stream',
               );
               expect(dual, findsOneWidget);
               final menu = find.byWidgetPredicate(
-                (widget) => widget is PopupMenuButton<MotionPhotoMode>,
+                (widget) => widget is ColorOsDropdown<MotionPhotoMode>,
               );
               final cardRect = tester.getRect(find.byType(MobileQueueCard));
               final menuRect = tester.getRect(menu);
+              if (scale == 2 && width == 320) {
+                final thumbnail = tester.getRect(
+                  find.byType(QueuePhotoThumbnail),
+                );
+                expect(menuRect.top, greaterThanOrEqualTo(thumbnail.bottom));
+                expect(menuRect.width, greaterThan(width / 2));
+              }
               final nextRect = tester.getRect(
                 find.byKey(const ValueKey('following-item')),
               );
@@ -243,11 +285,9 @@ void main() {
                 await tester.tap(menu);
                 await tester.pumpAndSettle();
                 expect(tester.takeException(), isNull);
-                final firstOption = find
-                    .byWidgetPredicate(
-                      (widget) => widget is PopupMenuItem<MotionPhotoMode>,
-                    )
-                    .first;
+                final firstOption = find.byKey(
+                  ValueKey(MotionPhotoMode.values.first),
+                );
                 popupRect ??= tester.getRect(firstOption);
                 expect(
                   tester.getRect(firstOption),
@@ -255,12 +295,7 @@ void main() {
                   reason:
                       'Popup must open at the same position for every selection',
                 );
-                await tester.tap(
-                  find.byWidgetPredicate(
-                    (w) =>
-                        w is PopupMenuItem<MotionPhotoMode> && w.value == next,
-                  ),
-                );
+                await tester.tap(find.byKey(ValueKey(next)));
                 await tester.pumpAndSettle();
                 expect(selected, next);
                 expect(item.motionPhotoMode, next);

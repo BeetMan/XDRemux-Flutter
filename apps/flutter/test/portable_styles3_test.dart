@@ -9,7 +9,10 @@ import 'package:xdremux/models/app_models.dart';
 import 'package:xdremux/services/conversion_backend.dart';
 import 'package:xdremux/services/import_probe.dart';
 import 'package:xdremux/services/xdremux_service.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
+import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
 import 'package:xdremux/widgets/photo_conversion_options.dart';
+import 'package:xdremux/widgets/styles3_options_field.dart';
 
 void main() {
   const portable = Styles3Options(
@@ -98,7 +101,9 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(picker);
         await tester.pumpAndSettle();
-        await tester.tap(find.text(label).last);
+        final menu = find.byKey(const Key('coloros-options'));
+        expect(menu, findsOneWidget);
+        await tester.tap(find.descendant(of: menu, matching: find.text(label)));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
@@ -110,6 +115,50 @@ void main() {
       expect(find.byKey(const ValueKey('styles3-verify')), findsOneWidget);
     },
   );
+
+  testWidgets('folder reset preserves profile and follows the selected photo', (
+    tester,
+  ) async {
+    var value = portable;
+    Future<void> show({required bool editable}) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, update) => Styles3OptionsField(
+              value: value,
+              onChanged: editable ? (next) => update(() => value = next) : null,
+            ),
+          ),
+        ),
+      ),
+    );
+    final reset = find.byKey(const ValueKey('styles3-reset-dir'));
+    final backend = find.byKey(const ValueKey('styles3-backend'));
+    final profile = find.byKey(const ValueKey('styles3-profile'));
+    await show(editable: false);
+    expect(
+      tester.widget<ColorOsDropdown<Styles3Backend>>(backend).onChanged,
+      isNull,
+    );
+    expect(tester.widget<ColorOsButton>(reset).onPressed, isNull);
+    expect(tester.widget<ColorOsDropdown<String>>(profile).onChanged, isNull);
+    await show(editable: true);
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(value, portable.copyWith(modelsDir: ''));
+    expect(reset, findsNothing);
+    value = const Styles3Options(backend: Styles3Backend.standard);
+    await show(editable: true);
+    expect(
+      tester.widget<ColorOsDropdown<Styles3Backend>>(backend).value,
+      Styles3Backend.standard,
+    );
+    expect(profile, findsNothing);
+    value = portable.copyWith(modelProfile: 'studio');
+    await show(editable: true);
+    expect(tester.widget<ColorOsDropdown<String>>(profile).value, 'studio');
+    expect(find.text(portable.modelsDir), findsOneWidget);
+  });
 
   final root = Platform.environment['XDREMUX_PORTABLE_MEDIA_ROOT'];
   final models = Platform.environment['XDREMUX_PORTABLE_MODELS_DIR'];

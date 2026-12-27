@@ -77,6 +77,7 @@
 | 文档 | 内容 |
 |---|---|
 | [research/README.md](research/README.md) | research 目录说明：研究/反向工程记录的边界与文档类型 |
+| [ColorOS 17 风格控件与 Flutter 落地路线](research/coloros17-flutter-ui-20261226.md) | 固件尺寸、六端原型与 1.5 界面重设计的分阶段依据 |
 | [local-transfer-poc.md](research/local-transfer-poc.md) | 内置传输 P0：固定 LocalSend Rust 核心、Windows/Android 双向保真及平台边界 |
 | [harmonyos-support.md](research/harmonyos-support.md) | 鸿蒙支持研究全记录（已落地为正式平台） |
 | [motion-photo-parser-differential.md](research/motion-photo-parser-differential.md) | Motion Photo 解析器 Swift/Python/Rust 三方差分（12/12） |
@@ -103,6 +104,10 @@
 | [upstream-20261212.md](research/upstream-20261212.md) | 上游 v1.5 发布准备与 #121 portable inference 复查（2026-12-12）：Draft Release 状态、#120/#121 范围分叉、当前 CI、GPL/release 工程、`cdsc`/`auxl` 与 portable inference 跟进建议 |
 
 ## 路线图
+
+- [XDRemux 1.5 · 全平台开发与发布计划](plans/v1.5.0-release.md)
+- [1.5 · Flutter 照片库与单张详情布局](plans/v1.5.0-flutter-layout.md)
+- [1.5 · Flutter 界面重设计 P0 验证](validation/v1.5.0-f-coloros17.md)
 
 0.5.0 合并 HDR 无损重封装、静态和实况导出、摄影风格三部分工作。原 0.4.9 的 P0 纳入本轮，保留原计划文件名用于追溯验收记录。
 

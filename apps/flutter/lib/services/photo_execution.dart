@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import 'import_probe.dart';
 import 'output_export_service.dart';
@@ -139,6 +140,8 @@ class PhotoItemPlan {
     appleLivePhotoMode.name,
     resolution.motionPhotoMode.name,
     motionPhotoMode.name,
+    if (resolution.androidMotionPlan case final receipt?)
+      jsonEncode(receipt.toJson()),
     outputPath,
     forceRerun,
     outputExists,
@@ -405,17 +408,6 @@ PhotoItemPlan buildPhotoItemPlan(
   bool preserveTerminalOutput = true,
 }) {
   final resolution = PhotoSettingsResolver.resolveForItem(globalConfig, item);
-  var outputPath = resolution.effectiveConfig.outputPathFor(
-    item.inputPath,
-    fallbackDir: fallbackDir,
-    captureModeFolderName: item.captureModeFolderName,
-    appleLivePhotoMode: resolution.appleLivePhotoMode,
-    hasAppleLiveMovie: item.hasAppleLivePair,
-    managedTransferLivePhoto: isTransferLivePhotoInput(
-      item.inputPath,
-      item.appleLiveMoviePath,
-    ),
-  );
   final terminalOutput =
       preserveTerminalOutput &&
       (item.status == QueueItemStatus.converted ||
@@ -423,7 +415,20 @@ PhotoItemPlan buildPhotoItemPlan(
           item.status == QueueItemStatus.skippedPolicy) &&
       !forceRerun &&
       !item.redoPending;
-  if (terminalOutput) outputPath = item.outputPath;
+  final outputPath = terminalOutput
+      ? item.outputPath
+      : resolution.effectiveConfig.outputPathFor(
+          item.inputPath,
+          fallbackDir: fallbackDir,
+          captureModeFolderName: item.captureModeFolderName,
+          appleLivePhotoMode: resolution.appleLivePhotoMode,
+          androidMotionFormat: resolution.androidMotionFormat,
+          hasAppleLiveMovie: item.hasAppleLivePair,
+          managedTransferLivePhoto: isTransferLivePhotoInput(
+            item.inputPath,
+            item.appleLiveMoviePath,
+          ),
+        );
 
   final effectiveItem = item;
   final artifacts = terminalOutput
@@ -462,6 +467,33 @@ PhotoItemPlan buildPhotoItemPlan(
         item.admissionIssue!.message,
       ),
     );
+  }
+
+  if (!terminalOutput && resolution.exportsAndroidMotionPhoto) {
+    if (resolution.androidMotionPlan == null &&
+        !item.admissionCheckInProgress &&
+        item.admissionIssue == null) {
+      blockers.add(
+        PhotoPlanBlock(
+          PhotoPlanBlockKind.admissionChecking,
+          t('正在检查动态照片', 'Checking Motion Photo'),
+        ),
+      );
+    }
+    if (File(outputPath).parent.uri.pathSegments.any(
+      (part) => part.toLowerCase().endsWith('.pvt'),
+    )) {
+      blockers.add(
+        PhotoPlanBlock(
+          PhotoPlanBlockKind.admissionBlocked,
+          t(
+            '请选择 .pvt 实况照片包之外的输出目录。',
+            'Choose a folder outside the .pvt Live Photo package.',
+          ),
+          path: outputPath,
+        ),
+      );
+    }
   }
 
   final inputs = <String>[

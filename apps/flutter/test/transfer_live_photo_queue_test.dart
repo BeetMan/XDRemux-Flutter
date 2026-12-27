@@ -52,7 +52,8 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
 
       final row = find.byType(QueueOutputRow);
-      QueueItem queueItem() => tester.widget<QueueOutputRow>(row).item;
+      QueueItem queueItem() =>
+          tester.state<HomePageState>(find.byType(HomePage)).queueItems.single;
       Future<void> until(bool Function() finished) async {
         for (var i = 0; i < 160 && !finished(); i++) {
           await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -62,20 +63,17 @@ void main() {
       }
 
       Future<void> export() async {
-        tester
-            .widgetList<FloatingActionButton>(find.byType(FloatingActionButton))
-            .singleWhere((b) => b.heroTag == 'duo-primary-action')
-            .onPressed!();
+        await tester.tap(find.byKey(const Key('batch-primary')));
         for (var i = 0; i < 400 && !queueItem().status.isTerminal; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 100));
           await tester.pump();
           // A redo over existing output is an overwrite request that the
           // preflight dialog must confirm before the round starts.
-          final dialog = find.byType(AlertDialog);
+          final dialog = find.byKey(const Key('preflight-dialog'));
           if (tester.any(dialog)) {
             final confirm = find.descendant(
               of: dialog,
-              matching: find.byType(FilledButton),
+              matching: find.byKey(const Key('preflight-confirm')),
             );
             if (tester.any(confirm)) {
               await tester.tap(confirm);
@@ -88,6 +86,8 @@ void main() {
           QueueItemStatus.converted,
           reason: queueItem().errorMessage,
         );
+        await tester.pump();
+        expect(row, findsNothing);
       }
 
       Future<void> choose(AppleLivePhotoMode mode) async {

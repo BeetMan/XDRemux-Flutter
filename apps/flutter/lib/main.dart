@@ -43,14 +43,33 @@ import 'services/import_probe.dart';
 import 'services/plan_admission.dart';
 import 'services/background_ffi.dart';
 import 'services/photo_execution.dart';
+import 'services/photo_preview.dart';
 import 'services/conversion_backend.dart';
 import 'platform_x.dart';
 import 'services/drop_file_service.dart';
 import 'ffi/transfer_ffi.dart';
 import 'ffi/xdremux_ffi.dart';
+import 'ui/material/coloros_shaders.dart';
+import 'ui/material/frosted_surface.dart';
+import 'ui/motion/elastic_surface.dart';
+import 'ui/motion/reduce_motion.dart';
+import 'ui/primitives/coloros_button.dart';
+import 'ui/primitives/coloros_chip.dart';
+import 'ui/primitives/coloros_confirm_dialog.dart';
+import 'ui/primitives/coloros_dropdown.dart';
+import 'ui/primitives/coloros_floating_bar.dart';
+import 'ui/primitives/coloros_floating_menu.dart';
+import 'ui/primitives/coloros_group_card.dart';
+import 'ui/primitives/coloros_icon_circle.dart';
+import 'ui/primitives/coloros_sidebar_item.dart';
+import 'ui/primitives/coloros_switch.dart';
+import 'ui/primitives/smooth_rounded_border.dart';
+import 'ui/theme/coloros_text.dart';
+import 'ui/theme/coloros_theme.dart';
 import 'widgets/photo_conversion_options.dart';
 import 'widgets/photo_details_content.dart';
 import 'widgets/photo_details_route.dart';
+import 'widgets/photo_library.dart';
 import 'widgets/photo_output_summary.dart';
 import 'widgets/photo_settings_motion.dart';
 import 'widgets/queue_card_motion.dart';
@@ -320,6 +339,44 @@ Future<Map<String, dynamic>> _planOutputOnBackground(
   label: 'photo-admission-plan',
 );
 
+Future<Map<String, dynamic>> _planAndroidMotionOnBackground(
+  String input,
+  AndroidMotionOptions options,
+) => BackgroundFfi.run(
+  () => XdRemuxFFI.planOutput(
+    input,
+    outputMode: 'oppo',
+    oppoCompatibility: 'off',
+    oppoCameraTail: 'off',
+    androidMotion: options,
+    // Read-only inspection asks whether JPEG would require consent. The
+    // actual encoder receives that permission only after round confirmation.
+    allowLossy: options.format == MotionFormat.jpeg,
+  ),
+  label: 'android-motion-plan',
+);
+
+Future<Map<String, dynamic>> _exportAndroidMotionOnBackground(
+  String input,
+  String output,
+  AndroidMotionReceipt plan,
+  int quality,
+  int progressHandle,
+) => BackgroundFfi.run(
+  () => XdRemuxFFI.convertPipeline(
+    input,
+    output,
+    outputMode: 'oppo',
+    oppoCompatibility: 'off',
+    oppoCameraTail: 'off',
+    androidMotion: plan.request,
+    allowLossy: plan.lossy,
+    jpegQuality: quality,
+    progressHandle: progressHandle,
+  ),
+  label: 'android-motion-export',
+);
+
 Future<Map<String, dynamic>> _verifyAppleLivePairOnBackground(
   String still,
   String movie,
@@ -403,8 +460,10 @@ Future<Map<String, dynamic>> _pairAppleLiveMovieOnBackground(
   label: 'pair-apple-live',
 );
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
   registerAppLicenses();
+  await ColorOsShaders.instance.warmUp();
   runApp(const XdRemuxApp());
 }
 
@@ -434,61 +493,20 @@ class XdRemuxApp extends StatelessWidget {
     return MaterialApp(
       title: 'XDRemux',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        fontFamily: fontFamily,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF2856D7),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF8F9FC),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-      ),
-      darkTheme: ThemeData(
-        fontFamily: fontFamily,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF7C9AFF),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-        cardTheme: CardThemeData(
-          elevation: 0,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-          ),
-        ),
-      ),
+      theme: colorOsTheme(Brightness.light, fontFamily: fontFamily),
+      darkTheme: colorOsTheme(Brightness.dark, fontFamily: fontFamily),
+      builder: (context, child) {
+        final bars = colorOsSystemBars(Theme.of(context).brightness);
+        // Flutter OHOS 3.41 omits the navigation fields from annotated regions.
+        if (PlatformX.isOhos) {
+          SystemChrome.setSystemUIOverlayStyle(bars);
+          return child!;
+        }
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: bars,
+          child: child!,
+        );
+      },
       home: HomePage(
         outputExportService: outputExportService,
         mobileGalleryPlatformOverride: mobileGalleryPlatformOverride,
@@ -498,6 +516,9 @@ class XdRemuxApp extends StatelessWidget {
 }
 
 enum _QueueMenuAction {
+  roundTrip,
+  organize,
+  reveal,
   retryFailed,
   reconvertAll,
   clearCompleted,
@@ -506,7 +527,7 @@ enum _QueueMenuAction {
   clearQueue,
 }
 
-enum _PreflightSeverity { warning, blocking }
+enum _PreflightSeverity { overwrite, lossy, blocking }
 
 class _PreflightIssue {
   final _PreflightSeverity severity;
@@ -605,9 +626,12 @@ class HomePageState extends State<HomePage>
 
   final List<QueueItem> _queue = [];
   PageStorageBucket _queueScroll = PageStorageBucket();
+  final _gridScroll = ScrollController();
+  int _gridColumns = 0;
+  double _gridStride = 0;
   ConversionConfig _config = ConversionConfig();
   String _statusText = t('就绪', 'Ready');
-  String _currentFileName = '';
+  String _intakeMessage = '';
   int _currentConcurrency = 0;
   bool _isProcessing = false;
   final List<_PreflightIssue> _preflightIssues = <_PreflightIssue>[];
@@ -634,6 +658,8 @@ class HomePageState extends State<HomePage>
   bool get _isMobileGalleryPlatform =>
       widget.mobileGalleryPlatformOverride ??
       (Platform.isAndroid || Platform.isIOS);
+
+  bool get _mobilePhotoLibrary => _isMobileGalleryPlatform || PlatformX.isOhos;
 
   @override
   bool get showsMobileGallerySave => _isMobileGalleryPlatform;
@@ -824,6 +850,7 @@ class HomePageState extends State<HomePage>
     // Show resume dialog
     final shouldResume = await showDialog<bool>(
       context: context,
+      useSafeArea: false,
       barrierDismissible: false,
       builder: (ctx) => _ResumeCheckpointDialog(checkpoint: checkpoint),
     );
@@ -921,14 +948,15 @@ class HomePageState extends State<HomePage>
       _applyPhotoItemPlan(item, plan);
     }
 
+    if (!mounted) return;
     _checkpoint = checkpoint;
     _validateOutputPlans();
     _updateStatusText();
     setState(() {
       final message = StringBuffer(
         t(
-          '已恢复 ${checkpoint.completedCount}/${checkpoint.items.length} 个文件的进度',
-          'Restored progress for ${checkpoint.completedCount}/${checkpoint.items.length} files',
+          '已恢复 $restored/${checkpoint.items.length} 个文件',
+          'Restored $restored of ${checkpoint.items.length} files',
         ),
       );
       if (restored == 0 && unavailable > 0) {
@@ -946,8 +974,13 @@ class HomePageState extends State<HomePage>
           ),
         );
       }
-      _currentFileName = message.toString();
+      _intakeMessage = message.toString();
     });
+    if (unavailable > 0 && restored > 0) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_intakeMessage)));
+    }
   }
 
   void _initDropChannel() {
@@ -978,48 +1011,55 @@ class HomePageState extends State<HomePage>
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          icon: const Icon(Icons.battery_saver),
-          title: Text(
-            t(
-              '后台转换需要关闭电池限制',
-              'Background conversion needs battery optimization off',
-            ),
+        useSafeArea: false,
+        builder: (ctx) => ColorOsDialog(
+          // A backdrop filter cannot sample the Android photo platform view.
+          backgroundColor: _photoDetailsOpen
+              ? Theme.of(ctx).colorScheme.surface
+              : Colors.transparent,
+          icon: Icon(
+            Icons.battery_saver,
+            color: Theme.of(ctx).colorScheme.primary,
           ),
+          title: t('后台转换', 'Background conversion'),
           content: Text(
             t(
-              '切换到后台时，系统会冻结应用以省电，导致转换暂停。\n\n'
-                  '需要完成两步设置：\n'
-                  '1. 允许"忽略电池优化"（系统对话框）\n'
-                  '2. 在"耗电行为控制"中设为"允许后台运行"（OPPO/一加/realme）',
-              'When the app goes to the background, the system may freeze it to save power, pausing conversion.\n\n'
-                  'Two steps are required:\n'
-                  '1. Allow "Ignore battery optimizations" (system dialog)\n'
-                  '2. Set "Allow background activity" under "Power consumption behavior" (OPPO/OnePlus/realme)',
+              '切到后台时，系统可能暂停转换。可在系统提示中允许 XDRemux 忽略电池优化。\n\n'
+                  'OPPO、一加和 realme 手机还可在「耗电行为控制」中选择「允许后台运行」。',
+              'Android may pause conversion in the background. Allow XDRemux to ignore battery optimizations when prompted.\n\n'
+                  'On OPPO, OnePlus and realme phones, you can also allow background activity under Power behavior.',
             ),
+            textAlign: TextAlign.start,
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(t('暂不', 'Not now')),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _batteryChannel.invokeMethod<bool>('openOemBatterySettings');
-              },
-              child: Text(t('耗电行为控制', 'Power behavior')),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _batteryChannel.invokeMethod<bool>(
-                  'requestIgnoreBatteryOptimizations',
-                );
-              },
-              child: Text(t('忽略电池优化', 'Ignore battery optimizations')),
-            ),
-          ],
+          actions: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ColorOsButton(
+                label: t('忽略电池优化', 'Ignore battery optimizations'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _batteryChannel.invokeMethod<bool>(
+                    'requestIgnoreBatteryOptimizations',
+                  );
+                },
+              ),
+              const SizedBox(height: 10),
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
+                label: t('耗电行为控制', 'Power behavior'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _batteryChannel.invokeMethod<bool>('openOemBatterySettings');
+                },
+              ),
+              const SizedBox(height: 10),
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
+                label: t('暂不', 'Not now'),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ],
+          ),
         ),
       );
     } catch (e) {
@@ -1148,6 +1188,7 @@ class HomePageState extends State<HomePage>
     _configSaveTimer?.cancel();
     _progressTimer?.cancel();
     _shareSubscription?.cancel();
+    _gridScroll.dispose();
     _captureFocusNode.dispose();
     _queueRevision.dispose();
     _progressUpdates.dispose();
@@ -1193,7 +1234,7 @@ class HomePageState extends State<HomePage>
     _queueIntakes++;
     final result = _queueIntakeTail
         .then((_) {
-          if (mounted) setState(() {});
+          if (mounted) setState(() => _intakeMessage = '');
           return intake();
         })
         .whenComplete(() {
@@ -1207,6 +1248,15 @@ class HomePageState extends State<HomePage>
     return result;
   }
 
+  void _showIntakeProgress(int current, int total) {
+    setState(
+      () => _intakeMessage = t(
+        '正在添加 $current/$total…',
+        'Adding $current/$total…',
+      ),
+    );
+  }
+
   // Queue actions are gated on TransferQueue.importing, which changes outside
   // this widget's state; rebuild so they re-enable when an import ends.
   void _onTransferImportsChanged() {
@@ -1217,26 +1267,14 @@ class HomePageState extends State<HomePage>
   // blockers, so the user can see the preflight explanation instead of a
   // mysteriously disabled button.
   bool get _canStart =>
-      !TransferQueue.importing &&
-      _queueIntakes == 0 &&
-      _activeConversions == 0 &&
-      !_isProcessing &&
-      _queue.any(
-        (item) =>
-            item.status == QueueItemStatus.pending ||
-            item.status == QueueItemStatus.failed ||
-            item.status == QueueItemStatus.cancelled,
-      );
+      _canEditQueue &&
+      _queue.any((item) => _roundSelectableStatus(item.status));
+
+  bool get _hasGalleryResults =>
+      _isMobileGalleryPlatform && _convertedCount > 0;
+  bool get _canSaveAll => _canEditQueue && !_manualGallerySavePending;
 
   int get _totalFiles => _queue.length;
-
-  int get _visibleTotalFiles => _activeRound?.stats.total ?? _totalFiles;
-
-  int get _visibleProcessedCount =>
-      _activeRound?.stats.finished ?? _processedCount;
-
-  int get _processedCount =>
-      _queue.where((item) => item.status.isTerminal).length;
 
   int get _pendingCount =>
       _queue.where((item) => item.status == QueueItemStatus.pending).length;
@@ -1269,17 +1307,23 @@ class HomePageState extends State<HomePage>
     );
   }
 
-  String _admissionFingerprintFor(PhotoSettingsResolution resolution) => [
-    requestedLayersFingerprintOf(resolution.effectiveConfig),
-    'apple-pair:${resolution.hasAppleLivePair}',
-    // The assessment outcome depends on how the pair is exported: the Google
-    // motion exporter bypasses the still pipeline that request-level refusals
-    // describe. Still-only and Google HEIC can share one layers fingerprint
-    // under OPPO-compatible HEIC settings, so the mode must be part of the
-    // key or a mode switch would reuse a stale verdict.
-    'apple-mode:${resolution.appleLivePhotoMode.name}',
-    'motion:${resolution.effectiveMotionPhotoMode.name}',
-  ].join('|');
+  String _admissionFingerprintFor(PhotoSettingsResolution resolution) {
+    if (resolution.exportsAndroidMotionPhoto) {
+      final options = resolution.editConfig.androidMotion;
+      return 'android-motion:${options.target.wire}:${options.format.name}';
+    }
+    return [
+      requestedLayersFingerprintOf(resolution.effectiveConfig),
+      'apple-pair:${resolution.hasAppleLivePair}',
+      // The assessment outcome depends on how the pair is exported: the Google
+      // motion exporter bypasses the still pipeline that request-level refusals
+      // describe. Still-only and Google HEIC can share one layers fingerprint
+      // under OPPO-compatible HEIC settings, so the mode must be part of the
+      // key or a mode switch would reuse a stale verdict.
+      'apple-mode:${resolution.appleLivePhotoMode.name}',
+      'motion:${resolution.effectiveMotionPhotoMode.name}',
+    ].join('|');
+  }
 
   PhotoAdmissionIssue? _admissionIssueFromPlan(Map<String, dynamic>? plan) {
     final refusal = planRefusal(plan);
@@ -1300,6 +1344,40 @@ class HomePageState extends State<HomePage>
   }) {
     final hadAdmissionIssue = item.admissionIssue != null;
     var issue = _admissionIssueFromPlan(plan);
+    if (resolution.exportsAndroidMotionPhoto) {
+      item.androidMotionPlan = plan?['convertible'] == true
+          ? AndroidMotionReceipt.read(
+              plan!,
+              resolution.editConfig.androidMotion,
+            )
+          : null;
+      if (item.androidMotionPlan == null) {
+        final error = plan?['convertError'] ?? plan?['errorMessage'];
+        final message = switch (error) {
+          'JPEG Motion Photo cannot be remuxed as HEIC; select JPEG or source' =>
+            t(
+              'JPEG 动态照片无法封装为 HEIC，请选 JPEG 或沿用原格式。',
+              'JPEG Motion Photos cannot be remuxed as HEIC. Choose JPEG or keep the original format.',
+            ),
+          'Xiaomi JPEG requires a known presentation timestamp' => t(
+            '原片缺少封面时间，无法生成小米 JPEG。请选择其他相册。',
+            'Xiaomi JPEG needs a cover timestamp. Choose another gallery.',
+          ),
+          _ =>
+            error?.toString() ??
+                t(
+                  '核心无法确认这张动态照片的输出格式。',
+                  'The core could not confirm the Motion Photo output format.',
+                ),
+        };
+        issue = PhotoAdmissionIssue(
+          PhotoAdmissionIssueKind.requestUnsupported,
+          message,
+        );
+      }
+    } else {
+      item.androidMotionPlan = null;
+    }
     // Google HEIC repackages the original still. Google JPEG uses the same
     // HDR JPEG encoder as a static export, so its input restrictions apply.
     if (issue != null &&
@@ -1374,7 +1452,8 @@ class HomePageState extends State<HomePage>
         resolution.effectiveConfig.applePhotographicStyles3;
     final admission =
         resolution.effectiveConfig.outputContainer == OutputContainer.jpeg ||
-            item.hasAppleLivePair
+            item.hasAppleLivePair ||
+            resolution.exportsAndroidMotionPhoto
         ? (QueueItemStatus.pending, null)
         : _huaweiHdrAdmission(
             reportedHuaweiHdr: item.huaweiHdr,
@@ -1418,7 +1497,16 @@ class HomePageState extends State<HomePage>
 
     Future<void> work() async {
       Map<String, dynamic>? plan = knownPlan;
-      if (plan == null) {
+      if (resolution.exportsAndroidMotionPhoto) {
+        try {
+          plan = await _planAndroidMotionOnBackground(
+            item.inputPath,
+            resolution.editConfig.androidMotion,
+          );
+        } catch (e) {
+          plan = {'success': false, 'errorMessage': e.toString()};
+        }
+      } else if (plan == null) {
         try {
           final inputPath = item.inputPath;
           final planLayers = degradeRequestedLayersForSource(
@@ -1495,6 +1583,7 @@ class HomePageState extends State<HomePage>
         continue;
       }
       final resolution = PhotoSettingsResolver.resolveForItem(_config, item);
+      if (resolution.exportsAndroidMotionPhoto) continue;
       final (status, reason) = _huaweiHdrAdmission(
         reportedHuaweiHdr: true,
         portraitReady: false,
@@ -1523,29 +1612,21 @@ class HomePageState extends State<HomePage>
         lower.contains('unsupported');
   }
 
-  double get _progressFraction {
-    final total = _visibleTotalFiles;
-    if (total == 0) return 0.0;
-
-    // Count fully completed files in the active round; outside a round this
-    // falls back to the queue-wide summary shown on the cards.
-    final round = _activeRound;
-    final completed =
-        round?.stats.finished ?? _convertedCount + _skippedCount + _failedCount;
-
-    // Sum partial progress from the running items of this round.
-    double partial = 0.0;
+  double _progressFraction(
+    PhotoExecutionRound round,
+    PhotoExecutionRoundStats stats,
+  ) {
+    var completed = stats.finished.toDouble();
     for (final item in _queue) {
-      if (round != null && !round.contains(item.id)) continue;
-      final p = item.progress;
-      if (p != null && item.status == QueueItemStatus.running) {
-        if (p.total > 0) {
-          partial += (p.current / p.total).clamp(0.0, 1.0);
-        }
+      if (item.status != QueueItemStatus.running || !round.contains(item.id)) {
+        continue;
+      }
+      final progress = item.progress;
+      if (progress != null && progress.total > 0) {
+        completed += (progress.current / progress.total).clamp(0.0, 1.0);
       }
     }
-
-    return (completed + partial) / total;
+    return completed / stats.total;
   }
 
   void _updateStatusText() {
@@ -1726,42 +1807,10 @@ class HomePageState extends State<HomePage>
 
   Future<void> _addFiles() async {
     if (!_canEditQueue) return;
-    if (Platform.isIOS || PlatformX.isOhos) {
-      final source = await showModalBottomSheet<_ImportSource>(
-        context: context,
-        useSafeArea: true,
-        builder: (ctx) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.photo_library_outlined),
-                title: Text(t('从相册选择', 'Choose from Photos')),
-                subtitle: Text(
-                  t(
-                    '保留原始 HEIC、HDR 和深度数据',
-                    'Keep original HEIC, HDR and depth data',
-                  ),
-                ),
-                onTap: () => Navigator.pop(ctx, _ImportSource.photos),
-              ),
-              ListTile(
-                leading: const Icon(Icons.folder_open_outlined),
-                title: Text(t('从文件选择', 'Choose from files')),
-                subtitle: Text(
-                  t(
-                    '打开“文件”App 或 iCloud Drive',
-                    'Open the Files app or iCloud Drive',
-                  ),
-                ),
-                onTap: () => Navigator.pop(ctx, _ImportSource.files),
-              ),
-            ],
-          ),
-        ),
-      );
-      if (source == null) return;
-      if (source == _ImportSource.photos) {
+    if (_mobilePhotoLibrary) {
+      final source = await chooseLibrarySource(context);
+      if (!mounted || !_canEditQueue || source == null) return;
+      if (source == LibrarySource.photos) {
         await _addFromPhotos();
         return;
       }
@@ -1770,24 +1819,25 @@ class HomePageState extends State<HomePage>
   }
 
   Future<void> _addFromPhotos() async {
+    if (!_canEditQueue) return;
     try {
-      // OHOS: PhotoViewPicker bridge with API-26 HEIC-original declaration
-      // (preferredCompatibleMode=CURRENT); iOS uses the photo-picker channel.
-      final rawPaths = PlatformX.isOhos
-          ? await _ohosGalleryChannel.invokeMethod<List<dynamic>>('pickImages')
-          : await _photoPickerChannel.invokeMethod<List<dynamic>>('pickPhotos');
-      final paths = (rawPaths ?? []).whereType<String>().toList();
-      if (paths.isEmpty) return;
-      final files = paths
-          .map(
-            (path) => (
+      final selected = PlatformX.isOhos
+          ? await _ohosGalleryChannel.invokeListMethod<Object?>('pickImages')
+          : await _photoPickerChannel.invokeListMethod<Object?>('pickPhotos');
+      if (!mounted || selected == null || selected.isEmpty) return;
+      final files = <PickedItem>[
+        for (final item in selected)
+          // Android grants one URI per photo. iOS and OHOS supply local paths.
+          if (item case {'name': String name, 'uri': String uri})
+            (name: name, path: null, uri: Uri.parse(uri), readBytes: null)
+          else if (item case String path)
+            (
               name: path.split('/').last,
               path: path,
               uri: null,
               readBytes: null,
             ),
-          )
-          .toList();
+      ];
       await ingestPickedFiles(files, source: 'photo_picker');
     } on PlatformException catch (e) {
       if (mounted) {
@@ -1803,6 +1853,22 @@ class HomePageState extends State<HomePage>
         );
       }
     }
+  }
+
+  Future<String?> _copyGalleryPhoto(PickedItem file) async {
+    final uri = file.uri!;
+    final destination = await CheckpointService.reserveGalleryInput(
+      uri,
+      file.name,
+    );
+    const channel = MethodChannel('xdremux/file-import');
+    final path = await channel.invokeMethod<String>('copyPhoto', {
+      'uri': uri.toString(),
+      'destPath': destination,
+    });
+    if (path != null) return path;
+    unawaited(CheckpointService.cleanupSingleMaterializedInput(destination));
+    return null;
   }
 
   Future<void> _addFilesFromFiles() async {
@@ -1824,7 +1890,7 @@ class HomePageState extends State<HomePage>
     if (picked.isEmpty) {
       debugPrint('[XDRemux][file_picker] picker returned nothing');
       if (mounted)
-        setState(() => _currentFileName = t('未选择文件', 'No file selected'));
+        setState(() => _intakeMessage = t('未选择文件', 'No file selected'));
       return;
     }
     final files = picked
@@ -1885,6 +1951,7 @@ class HomePageState extends State<HomePage>
       fallbackDir: fallbackDir,
       captureModeFolderName: folderName,
       appleLivePhotoMode: appleLiveMode,
+      androidMotionFormat: photoResolution.androidMotionFormat,
       hasAppleLiveMovie: hasAppleLive,
       managedTransferLivePhoto: isTransferLivePhotoInput(
         effectivePath,
@@ -1898,7 +1965,8 @@ class HomePageState extends State<HomePage>
     // of the fingerprint and deliberately reuses the probe.
     final layers = RequestedLayers.of(photoResolution.effectiveConfig);
     var plan = probe.plan;
-    if (probe.requestFingerprint != requestedLayersFingerprint(layers)) {
+    if (!photoResolution.exportsAndroidMotionPhoto &&
+        probe.requestFingerprint != requestedLayersFingerprint(layers)) {
       try {
         final planLayers = degradeRequestedLayersForSource(
           layers,
@@ -1957,18 +2025,23 @@ class HomePageState extends State<HomePage>
     PickedItem file,
     int index, {
     required Set<String> queuedBefore,
+    required bool androidGallery,
     required RequestedLayers layers,
     String? explicitAppleLiveMoviePath,
   }) async {
     try {
-      final resolvedPath = await _resolvePickedFile(file, index);
-      if (resolvedPath == null) return const _PreparedInput(null);
-      // file_picker and PHPicker both hand us an OS-cache path. Persist that
-      // input before it enters the queue so it survives app restarts.
-      final path = await CheckpointService.materializeTemporaryInput(
-        resolvedPath,
-        documentUri: file.uri,
-      );
+      final String? path;
+      if (androidGallery) {
+        path = await _copyGalleryPhoto(file);
+        if (path == null) return const _PreparedInput(null);
+      } else {
+        final resolvedPath = await _resolvePickedFile(file, index);
+        if (resolvedPath == null) return const _PreparedInput(null);
+        path = await CheckpointService.materializeTemporaryInput(
+          resolvedPath,
+          documentUri: file.uri,
+        );
+      }
       return await _PreparedInput.prepare(
         path,
         skip: queuedBefore.contains(pickedInputBucket(path) ?? path),
@@ -1987,7 +2060,7 @@ class HomePageState extends State<HomePage>
     if (TransferQueue.importing) {
       if (mounted)
         setState(
-          () => _currentFileName = t(
+          () => _intakeMessage = t(
             '输入文件正在处理，请稍后重新选择',
             'Input files are busy; select again after the current operation',
           ),
@@ -2006,10 +2079,8 @@ class HomePageState extends State<HomePage>
     if (files.isEmpty) {
       if (mounted)
         setState(
-          () => _currentFileName = t(
-            '文件选择器未返回文件',
-            'File picker returned no files',
-          ),
+          () =>
+              _intakeMessage = t('文件选择器未返回文件', 'File picker returned no files'),
         );
       return;
     }
@@ -2025,11 +2096,13 @@ class HomePageState extends State<HomePage>
     // Read once per intake, so every file of a batch is judged by the same
     // settings even when the user changes them while files are picked.
     final layers = RequestedLayers.of(_config);
+    final androidGallery = source == 'photo_picker' && files.first.uri != null;
     int added = 0;
     int skipped = 0;
+    int unsupported = 0;
     int skippedExisting = 0;
     final unsupportedPortraitFiles = <QueueItem>[];
-    final planRefusedFiles = <(QueueItem, PlanRefusal)>[];
+    final planRefusedFiles = <(QueueItem, PhotoAdmissionIssue)>[];
     String? firstError;
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
@@ -2040,7 +2113,9 @@ class HomePageState extends State<HomePage>
     final pickedVideos = <PickedItem>[];
     for (final f in files) {
       final candidate = f.path ?? f.name;
-      if (isCompanionVideoPath(candidate)) {
+      if (androidGallery && !isSupportedInputPath(candidate)) {
+        unsupported++;
+      } else if (isCompanionVideoPath(candidate)) {
         pickedVideos.add(f);
       } else {
         stillFiles.add(f);
@@ -2079,6 +2154,7 @@ class HomePageState extends State<HomePage>
         f,
         i,
         queuedBefore: queuedBefore,
+        androidGallery: androidGallery,
         layers: layers,
         explicitAppleLiveMoviePath: explicitMovie,
       );
@@ -2158,19 +2234,17 @@ class HomePageState extends State<HomePage>
         firstError ??= '$e';
         debugPrint('[XDRemux][$source] classify failed for $path: $e');
         if (mounted) {
-          setState(() => _currentFileName = t('添加失败: $e', 'Add failed: $e'));
+          setState(() => _intakeMessage = t('添加失败: $e', 'Add failed: $e'));
         }
       } finally {
+        if (androidGallery && !existing.contains(bucket ?? path)) {
+          unawaited(CheckpointService.cleanupSingleMaterializedInput(path));
+        }
         // Show cards as they are probed, without a rebuild per file.
         if (mounted &&
             stopwatch.elapsedMilliseconds - lastRefreshMs >= _intakeRefreshMs) {
           lastRefreshMs = stopwatch.elapsedMilliseconds;
-          setState(
-            () => _currentFileName = t(
-              '正在添加 ${index + 1}/${stillFiles.length}…',
-              'Adding ${index + 1}/${stillFiles.length}…',
-            ),
-          );
+          _showIntakeProgress(index + 1, stillFiles.length);
         }
       }
     }
@@ -2218,6 +2292,7 @@ class HomePageState extends State<HomePage>
 
     _preflightIssues.clear();
     _validateOutputPlans();
+    if (androidGallery && added > 0) _persistQueueEditCheckpoint();
     _updateStatusText();
     if (!mounted) return;
     setState(() {
@@ -2231,6 +2306,14 @@ class HomePageState extends State<HomePage>
           ),
         );
       if (skipped > 0) parts.add(t('$skipped 个无法读取', '$skipped unreadable'));
+      if (unsupported > 0) {
+        parts.add(
+          t(
+            '跳过 $unsupported 张不支持的照片，仅支持 HEIC、HEIF 和 JPEG',
+            'Skipped $unsupported unsupported photos. Choose HEIC, HEIF or JPEG.',
+          ),
+        );
+      }
       if (planRefusedFiles.isNotEmpty) {
         parts.add(
           t(
@@ -2240,7 +2323,7 @@ class HomePageState extends State<HomePage>
         );
       }
       if (firstError != null) parts.add(firstError);
-      _currentFileName = parts.isEmpty
+      _intakeMessage = parts.isEmpty
           ? t('未添加新文件', 'No new files added')
           : parts.join(t('，', ', '));
     });
@@ -2250,7 +2333,16 @@ class HomePageState extends State<HomePage>
     if (planRefusedFiles.isNotEmpty && mounted) {
       await _showPlanRefusal(planRefusedFiles);
     }
-    if (skippedExisting > 0 && mounted) {
+    if (!mounted) return;
+    if (_queue.isNotEmpty &&
+        (skipped > 0 ||
+            unsupported > 0 ||
+            firstError != null ||
+            (added == 0 && skippedExisting == 0))) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_intakeMessage)));
+    } else if (skippedExisting > 0) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -2266,18 +2358,13 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  PlanRefusal? _planRefusalForItem(QueueItem item) {
+  PhotoAdmissionIssue? _planRefusalForItem(QueueItem item) {
     final issue = item.admissionIssue;
     if (issue == null ||
         issue.kind == PhotoAdmissionIssueKind.sourceCapability) {
       return null;
     }
-    return PlanRefusal(
-      issue.kind == PhotoAdmissionIssueKind.unusableSource
-          ? PlanRefusalKind.unusable
-          : PlanRefusalKind.request,
-      item.errorMessage ?? issue.message,
-    );
+    return issue;
   }
 
   Future<String?> _portraitRejection(QueueItem item) async {
@@ -2302,67 +2389,55 @@ class HomePageState extends State<HomePage>
 
   /// Names the photos the core will not convert and why. They stay in the
   /// queue as failed, so a retry after changing the settings converts them.
-  Future<void> _showPlanRefusal(List<(QueueItem, PlanRefusal)> items) async {
+  Future<void> _showPlanRefusal(
+    List<(QueueItem, PhotoAdmissionIssue)> items,
+  ) async {
     if (!mounted) return;
     final shown = items
         .take(8)
         .map((entry) => '${entry.$1.fileName}\n${entry.$2.message}');
     final more = items.length - 8;
     final settingsMayHelp = items.any(
-      (entry) => entry.$2.kind == PlanRefusalKind.request,
+      (entry) => entry.$2.kind == PhotoAdmissionIssueKind.requestUnsupported,
     );
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(t('以下照片不会转换', 'These photos will not be converted')),
-        content: Text(
-          [
-            ...shown,
-            if (more > 0) t('还有 $more 个文件', 'and $more more files'),
-            if (settingsMayHelp)
-              t(
-                '它们已保留在队列中，调整设置后可以重试。',
-                'They stay in the queue; retry after changing the settings.',
-              ),
-          ].join('\n\n'),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(t('知道了', 'Got it')),
+    await _showImportIssues(
+      t('以下照片不会转换', 'These photos will not be converted'),
+      [
+        ...shown,
+        if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+        if (settingsMayHelp)
+          t(
+            '它们已保留在队列中，调整设置后可以重试。',
+            'They stay in the queue. Retry after changing the settings.',
           ),
-        ],
-      ),
+      ],
     );
   }
 
   Future<void> _showPortraitImportRejection(List<QueueItem> items) async {
     if (!mounted) return;
-    final shown = items
-        .take(8)
-        .map((item) => '${item.fileName}\n${item.errorMessage}');
     final more = items.length - 8;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(t('无法启用人像模式', 'Cannot enable Portrait Mode')),
-        content: Text(
-          [
-            ...shown,
-            if (more > 0) t('还有 $more 个文件', 'and $more more files'),
-          ].join('\n\n'),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(t('知道了', 'Got it')),
-          ),
-        ],
-      ),
-    );
+    await _showImportIssues(t('无法启用人像模式', 'Cannot enable Portrait Mode'), [
+      for (final item in items.take(8))
+        '${item.fileName}\n${item.errorMessage}',
+      if (more > 0) t('还有 $more 个文件', 'and $more more files'),
+    ]);
   }
+
+  Future<void> _showImportIssues(String title, List<String> issues) =>
+      showDialog<void>(
+        context: context,
+        useSafeArea: false,
+        builder: (ctx) => ColorOsDialog.report(
+          key: const Key('import-issues'),
+          title: title,
+          content: SingleChildScrollView(child: Text(issues.join('\n\n'))),
+          actions: ColorOsButton(
+            onPressed: () => Navigator.pop(ctx),
+            label: t('知道了', 'Got it'),
+          ),
+        ),
+      );
 
   String? _findOriginalDonorForConvertedFile(String convertedPath) {
     return findOriginalDonorForConvertedFile(
@@ -2425,6 +2500,8 @@ class HomePageState extends State<HomePage>
             'photoOptions': item.photoOptions?.toJson(),
             'appleLivePhotoModeOverride': item.appleLivePhotoModeOverride?.name,
             'motionPhotoModeOverride': item.motionPhotoModeOverride?.name,
+            'androidMotionOverride': item.androidMotionOverride?.toJson(),
+            'androidMotionPlan': item.androidMotionPlan?.toJson(),
             'admissionCheckInProgress': item.admissionCheckInProgress,
             'admissionIssue': item.admissionIssue?.toJson(),
             'motionPhoto': item.motionPhoto == null
@@ -2535,8 +2612,23 @@ class HomePageState extends State<HomePage>
     if (!_canEditQueue) return false;
     final item = _queueItemById(itemId);
     if (item == null || item.motionPhoto == null) return false;
+    if (item.hasAppleLivePair && mode == MotionPhotoMode.android) return false;
     if (item.motionPhotoModeOverride == mode) return true;
     _changeMotionMode(item, mode);
+    return true;
+  }
+
+  @override
+  bool setAndroidMotionOptionsForItem(
+    String itemId,
+    AndroidMotionOptions options,
+  ) {
+    if (!_canEditQueue) return false;
+    final item = _queueItemById(itemId);
+    if (item == null || item.motionPhoto == null || item.hasAppleLivePair) {
+      return false;
+    }
+    _changeMotionMode(item, MotionPhotoMode.android, options: options);
     return true;
   }
 
@@ -2608,10 +2700,17 @@ class HomePageState extends State<HomePage>
     return true;
   }
 
-  void _changeMotionMode(QueueItem item, MotionPhotoMode? mode) {
+  void _changeMotionMode(
+    QueueItem item,
+    MotionPhotoMode? mode, {
+    AndroidMotionOptions? options,
+  }) {
     if (mode == null || !_canEditQueue) return;
     setState(() {
-      item.overrideMotionPhotoMode(mode);
+      item.overrideMotionPhotoMode(
+        mode,
+        androidMotion: options ?? _config.androidMotion,
+      );
       _markTerminalItemForRedo(item);
       final plan = _buildCurrentPhotoPlan(item);
       _applyPhotoItemPlan(item, plan);
@@ -2820,6 +2919,9 @@ class HomePageState extends State<HomePage>
     required bool forceRerun,
   }) async {
     final resolution = plan.resolution;
+    // Android remux always reserves a new name. The Rust publisher rejects
+    // any later collision and never substitutes an existing still.
+    if (resolution.exportsAndroidMotionPhoto) return PhotoReuseClass.clean;
     final exportsGoogleMotionPhoto = resolution.exportsGoogleMotionPhoto;
     final preservesAppleLivePhoto = resolution.preservesAppleLivePhoto;
     final effectiveMotionPhotoMode = resolution.effectiveMotionPhotoMode;
@@ -3053,13 +3155,26 @@ class HomePageState extends State<HomePage>
     for (final task in tasks) {
       final item = _queueItemById(task.itemId);
       if (item == null) continue;
+      if (task.plan.resolution.androidMotionPlan?.lossy == true) {
+        issues.add(
+          _PreflightIssue(
+            severity: _PreflightSeverity.lossy,
+            title: t('有损转换', 'Lossy conversion'),
+            fileName: item.fileName,
+            detail: t(
+              'HEIC 转 JPEG，质量 ${task.config.jpegQuality}',
+              'HEIC to JPEG, quality ${task.config.jpegQuality}',
+            ),
+          ),
+        );
+      }
       if (task.confirmedReuseClass != PhotoReuseClass.overwriteRequired) {
         continue;
       }
       final existing = task.plan.existingArtifactPaths;
       issues.add(
         _PreflightIssue(
-          severity: _PreflightSeverity.warning,
+          severity: _PreflightSeverity.overwrite,
           title: t('将覆盖已有输出', 'Will overwrite existing output'),
           fileName: item.fileName,
           detail:
@@ -3177,6 +3292,10 @@ class HomePageState extends State<HomePage>
                 '只转换可处理的 ${evaluation.tasks.length} 张',
                 'Convert only the ${evaluation.tasks.length} usable photos',
               )
+            : evaluation.issues.any(
+                (i) => i.severity == _PreflightSeverity.lossy,
+              )
+            ? t('确认有损转换', 'Confirm lossy conversion')
             : t('继续转换', 'Continue');
         proceed = await _showPreflightDialog(
           title: evaluation.hasBlockedItems
@@ -3213,86 +3332,108 @@ class HomePageState extends State<HomePage>
   }) async {
     final allowContinue =
         canContinue ?? issues.every((issue) => !issue.isBlocking);
+    final overwrites = issues
+        .where((i) => i.severity == _PreflightSeverity.overwrite)
+        .length;
+    final lossy = issues
+        .where((i) => i.severity == _PreflightSeverity.lossy)
+        .length;
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: SizedBox(
-          width: 520,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  allowContinue
-                      ? t('以下项目需要你确认：', 'Please confirm the following:')
-                      : t('请先处理以下问题后再开始：', 'Fix the following issues first:'),
-                ),
-                // Overwrite warnings carry authorization: accepting this
-                // dialog is what allows execution to replace existing
-                // outputs. They must always be visible — never hidden by
-                // the 12-issue display cap below.
-                if (issues.any((issue) => !issue.isBlocking)) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    t(
-                      '确认后将覆盖 ${issues.where((issue) => !issue.isBlocking).length} 项已有输出。',
-                      'Confirming will overwrite ${issues.where((issue) => !issue.isBlocking).length} existing output(s).',
-                    ),
-                    style: TextStyle(
-                      color: Theme.of(ctx).colorScheme.tertiary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+      useSafeArea: false,
+      builder: (ctx) => ColorOsDialog.report(
+        key: const Key('preflight-dialog'),
+        backgroundColor: _photoDetailsOpen
+            ? Theme.of(ctx).colorScheme.surface
+            : Colors.transparent,
+        title: title,
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                allowContinue
+                    ? t('以下项目需要你确认：', 'Please confirm the following:')
+                    : t('请先处理以下问题后再开始：', 'Fix the following issues first:'),
+              ),
+              // Both authorizations must be visible above the 12-item cap.
+              if (lossy > 0) ...[
                 const SizedBox(height: 12),
-                ...issues
-                    .take(12)
-                    .map(
-                      (issue) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              issue.isBlocking
-                                  ? Icons.error_outline
-                                  : Icons.warning_amber_outlined,
-                              size: 20,
-                              color: issue.isBlocking
-                                  ? Theme.of(ctx).colorScheme.error
-                                  : Theme.of(ctx).colorScheme.tertiary,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(child: Text(issue.displayText)),
-                          ],
-                        ),
+                Text(
+                  t(
+                    '确认后将有损转换 $lossy 张动态照片。HEIC 静帧将重编码为 8 位 SDR JPEG，移除 HDR 增益图和辅助图。原片保留。',
+                    'Confirm lossy conversion of $lossy Motion Photo(s). HEIC stills will be re-encoded as 8-bit SDR JPEG without the HDR gain map or auxiliary images. Originals are kept.',
+                  ),
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.tertiary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              if (overwrites > 0) ...[
+                const SizedBox(height: 12),
+                Text(
+                  t(
+                    '确认后将覆盖 $overwrites 项已有输出。',
+                    'Confirming will overwrite $overwrites existing output(s).',
+                  ),
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.tertiary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ...issues
+                  .take(12)
+                  .map(
+                    (issue) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            issue.isBlocking
+                                ? Icons.error_outline
+                                : Icons.warning_amber_outlined,
+                            size: 20,
+                            color: issue.isBlocking
+                                ? Theme.of(ctx).colorScheme.error
+                                : Theme.of(ctx).colorScheme.tertiary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(issue.displayText)),
+                        ],
                       ),
                     ),
-                if (issues.length > 12)
-                  Text(
-                    t(
-                      '还有 ${issues.length - 12} 项，请在队列中查看。',
-                      '${issues.length - 12} more items; see the queue.',
-                    ),
                   ),
-              ],
-            ),
+              if (issues.length > 12)
+                Text(
+                  t(
+                    '还有 ${issues.length - 12} 项，请在队列中查看。',
+                    '${issues.length - 12} more items; see the queue.',
+                  ),
+                ),
+            ],
           ),
         ),
-        actions: [
-          if (allowContinue)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(t('取消', 'Cancel')),
+        actions: ColorOsButtonGroup(
+          children: [
+            if (allowContinue)
+              ColorOsButton(
+                tone: ColorOsButtonTone.secondary,
+                onPressed: () => Navigator.pop(ctx, false),
+                label: t('取消', 'Cancel'),
+              ),
+            ColorOsButton(
+              key: const Key('preflight-confirm'),
+              onPressed: () => Navigator.pop(ctx, allowContinue),
+              label: confirmLabel,
             ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, allowContinue),
-            child: Text(confirmLabel),
-          ),
-        ],
+          ],
+        ),
       ),
     );
     return result == true && allowContinue;
@@ -3330,6 +3471,7 @@ class HomePageState extends State<HomePage>
   /// Read-only queue view for detail/editor surfaces. Mutations must go
   /// through the ID-based methods below so checkpoint, admission and conflict
   /// state stay synchronized.
+  @override
   List<QueueItem> get queueItems => List.unmodifiable(_queue);
 
   @override
@@ -3477,7 +3619,6 @@ class HomePageState extends State<HomePage>
           item.status = QueueItemStatus.running;
           item.startedAt = DateTime.now();
           item.errorMessage = null;
-          _currentFileName = item.fileName;
           _activeConversions++;
           _notifyCardUpdate(item);
           final conversion = _convertOne(item.id, task).catchError((
@@ -3539,10 +3680,18 @@ class HomePageState extends State<HomePage>
         item.status == QueueItemStatus.skippedExisting) {
       QueuePhotoThumbnail.invalidate(item.outputPath);
       item.clearRedoResult();
-      item.completedTarget = _completedTargetFor(task.plan);
-      item.completedPhotoOptions = PhotoOptions.fromConfig(
-        task.plan.effectiveConfig,
-      ).copyWith(outputTarget: item.completedTarget);
+      // A single-file Android result has no equivalent among the still
+      // targets. In particular, a JPEG can be SDR and must not imply ISO HDR.
+      if (task.plan.resolution.exportsAndroidMotionPhoto) {
+        item.completedTarget = null;
+        item.completedPhotoOptions = null;
+      } else {
+        item.completedAndroidMotion = null;
+        item.completedTarget = _completedTargetFor(task.plan);
+        item.completedPhotoOptions = PhotoOptions.fromConfig(
+          task.plan.effectiveConfig,
+        ).copyWith(outputTarget: item.completedTarget);
+      }
       item.completedAppleLivePhotoMode = item.hasAppleLivePair
           ? task.plan.appleLivePhotoMode
           : null;
@@ -3681,6 +3830,40 @@ class HomePageState extends State<HomePage>
         : 0;
 
     try {
+      if (resolution.exportsAndroidMotionPhoto) {
+        final receipt = resolution.androidMotionPlan!;
+        final report = await _exportAndroidMotionOnBackground(
+          inputPath,
+          destination,
+          receipt,
+          runConfig.jpegQuality,
+          item.progressHandle,
+        );
+        final actual = AndroidMotionReceipt.read(report, receipt.request);
+        if (report['outputValid'] == true && actual != null) {
+          item.completedAndroidMotion = actual;
+          item.status = QueueItemStatus.converted;
+          item.errorMessage = null;
+        } else if (report['cancelled'] == true ||
+            _activeRound?.cancelRequested == true) {
+          item.status = QueueItemStatus.cancelled;
+          item.errorMessage = t('已取消', 'Cancelled');
+        } else {
+          item.status = QueueItemStatus.failed;
+          item.errorMessage =
+              report['errorMessage']?.toString() ??
+              t('Android 动态照片导出失败', 'Android Motion Photo export failed');
+        }
+        if (item.progressHandle != 0) {
+          XdRemuxFFI.progressEnd(item.progressHandle);
+          item.progressHandle = 0;
+        }
+        item.finishedAt = DateTime.now();
+        item.progress = null;
+        _recordExecutionOutcome(item, task);
+        return;
+      }
+
       // Task B: Apple Live Photo (HEIC + MOV) -> single Google Motion Photo
       // (`google-heic` or `google-jpeg`). Never overwrites either input.
       if (exportsGoogleMotionPhoto) {
@@ -4389,7 +4572,7 @@ class HomePageState extends State<HomePage>
     setState(() {
       _isProcessing = false;
       _currentConcurrency = 0;
-      _currentFileName = '';
+      _intakeMessage = '';
     });
     _lastCompletedRound = round;
     _activeRound = null;
@@ -4421,7 +4604,13 @@ class HomePageState extends State<HomePage>
     // running conversion is asked to stop, but the round stays active until
     // its isolate finishes its rollback/cleanup path.
     for (final itemId in schedule.running) {
-      XdRemuxService.cancel(itemId);
+      if (round.tasksById[itemId]?.plan.resolution.exportsAndroidMotionPhoto ==
+          true) {
+        // This FFI call owns its handle directly, outside the still backend.
+        XdRemuxFFI.progressCancel(_queueItemById(itemId)?.progressHandle ?? 0);
+      } else {
+        XdRemuxService.cancel(itemId);
+      }
     }
     setState(() {
       _statusText = t('正在取消…', 'Cancelling…');
@@ -4569,27 +4758,13 @@ class HomePageState extends State<HomePage>
         t('取消 ${stats.cancelled}', 'cancelled ${stats.cancelled}'),
     ];
     if (mounted && stats.finished > 0) {
-      setState(() {
-        _statusText = stats.failed > 0
-            ? t(
-                '完成：${outcomeParts.join('，')}',
-                'Done: ${outcomeParts.join(', ')}',
-              )
-            : stats.cancelled > 0
-            ? t(
-                '已取消：${outcomeParts.join('，')}',
-                'Cancelled: ${outcomeParts.join(', ')}',
-              )
-            : stats.skippedPolicy > 0
-            ? t(
-                '完成：成功 ${stats.converted}，${stats.skippedPolicy} 个按策略跳过',
-                'Done: ${stats.converted} succeeded, ${stats.skippedPolicy} skipped by policy',
-              )
-            : t(
-                '全部完成：${stats.converted} 个文件',
-                'All done: ${stats.converted} files',
-              );
-      });
+      final summary = t(
+        '本轮${outcomeParts.join('，')}',
+        'This round: ${outcomeParts.join(', ')}',
+      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(summary)));
     }
 
     if (stats.converted + stats.skipped + stats.failed > 0) {
@@ -4600,20 +4775,6 @@ class HomePageState extends State<HomePage>
         cancelled: stats.cancelled,
         failedUnsupported: unsupported,
       );
-      if (mounted) {
-        final outcome = stats.failed > 0
-            ? t('完成（有失败）', 'Done (with failures)')
-            : stats.cancelled > 0
-            ? t('已取消', 'Cancelled')
-            : t('完成', 'Done');
-        final summary = t(
-          '$outcome，成功 ${stats.converted} 个',
-          '$outcome, ${stats.converted} succeeded',
-        );
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(summary)));
-      }
     }
 
     // Mobile: auto-save only outputs newly converted in this round. Outputs
@@ -4655,7 +4816,7 @@ class HomePageState extends State<HomePage>
   // Capture only mounted slots before removal. List rows have varying heights,
   // whereas grid cells can move between rows into a previous cell's position.
   void _prepareCardShifts(Set<String> removed) {
-    if (removed.isEmpty || reduceQueueMotion(context)) return;
+    if (removed.isEmpty || reduceMotionOf(context)) return;
     final narrow = MediaQuery.sizeOf(context).width < 600;
     final slots = <int, Offset>{};
     ScrollPosition? scroll;
@@ -4718,8 +4879,9 @@ class HomePageState extends State<HomePage>
         _forgetPhotoCard(item.id);
       }
       _queue.clear();
+      _preflightIssues.clear();
       _statusText = t('就绪', 'Ready');
-      _currentFileName = '';
+      _intakeMessage = '';
     });
     _releaseQueueInputs({
       ...removedPaths,
@@ -4741,10 +4903,12 @@ class HomePageState extends State<HomePage>
     _prepareCardShifts(removed.keys.toSet());
     setState(() {
       _queue.removeWhere((item) => removed.containsKey(item.id));
+      _preflightIssues.clear();
       for (final id in removed.keys) {
         _forgetPhotoCard(id);
       }
       if (_queue.isEmpty) {
+        _intakeMessage = '';
         _statusText = t('就绪', 'Ready');
       }
     });
@@ -4783,7 +4947,9 @@ class HomePageState extends State<HomePage>
     _prepareCardShifts({removed.id});
     setState(() {
       _queue.removeAt(index);
+      _preflightIssues.clear();
       if (_queue.isEmpty) {
+        _intakeMessage = '';
         _statusText = t('就绪', 'Ready');
       }
     });
@@ -4931,7 +5097,7 @@ class HomePageState extends State<HomePage>
     int added = 0;
     int skippedExisting = 0;
     final unsupportedPortraitFiles = <QueueItem>[];
-    final planRefusedFiles = <(QueueItem, PlanRefusal)>[];
+    final planRefusedFiles = <(QueueItem, PhotoAdmissionIssue)>[];
     final stopwatch = Stopwatch()..start();
     var lastRefreshMs = 0;
 
@@ -5048,7 +5214,7 @@ class HomePageState extends State<HomePage>
         if (mounted &&
             stopwatch.elapsedMilliseconds - lastRefreshMs >= _intakeRefreshMs) {
           lastRefreshMs = stopwatch.elapsedMilliseconds;
-          setState(() {});
+          _showIntakeProgress(index + 1, stillPaths.length);
         }
       }
     }
@@ -5120,7 +5286,7 @@ class HomePageState extends State<HomePage>
     final summary = parts.isEmpty
         ? t('未添加新文件', 'No new files added')
         : parts.join(t('，', ', '));
-    setState(() => _currentFileName = summary);
+    setState(() => _intakeMessage = summary);
     if (unsupportedPortraitFiles.isNotEmpty && mounted) {
       await _showPortraitImportRejection(unsupportedPortraitFiles);
     }
@@ -5247,18 +5413,8 @@ class HomePageState extends State<HomePage>
   }
 
   void _revealOutputs() {
-    final outputs = _queue
-        .where((item) => item.isSuccessful)
-        .map((item) => item.outputPath)
-        .toList();
-    if (outputs.isEmpty) return;
-    if (Platform.isWindows) {
-      Process.run('explorer', ['/select,', outputs.first]);
-    } else if (Platform.isMacOS) {
-      Process.run('open', ['-R', outputs.first]);
-    } else if (Platform.isAndroid || Platform.isIOS) {
-      _revealInExplorer(outputs.first);
-    }
+    final first = _queue.where((item) => item.isSuccessful).firstOrNull;
+    if (first != null) _revealInExplorer(resultOutputPathFor(first));
   }
 
   // Queue only the gallery writes. Conversion can continue while the platform
@@ -5311,6 +5467,7 @@ class HomePageState extends State<HomePage>
         motionPhoto: item.motionPhoto,
         motionPhotoMode: item.motionPhotoMode,
         completedMotionPhotoMode: item.completedMotionPhotoMode,
+        completedAndroidMotion: item.completedAndroidMotion,
         appleLiveMoviePath: item.appleLiveMoviePath,
         appleLivePhotoMode: item.appleLivePhotoMode,
         completedAppleLivePhotoMode: item.completedAppleLivePhotoMode,
@@ -5569,14 +5726,14 @@ class HomePageState extends State<HomePage>
 
   Future<void> _saveAllToGallery() async {
     if (_manualGallerySavePending) return;
-    _manualGallerySavePending = true;
+    setState(() => _manualGallerySavePending = true);
     try {
       await _saveItemsToGallery(
         _queue.where((item) => item.status == QueueItemStatus.converted),
         config: _config,
       );
     } finally {
-      _manualGallerySavePending = false;
+      if (mounted) setState(() => _manualGallerySavePending = false);
     }
   }
 
@@ -5650,7 +5807,7 @@ class HomePageState extends State<HomePage>
   Future<void> _saveOutputToGallery(QueueItem item) async {
     if (_manualGallerySavePending) return;
     if (!canSaveOutputToGallery(item)) return;
-    _manualGallerySavePending = true;
+    setState(() => _manualGallerySavePending = true);
     try {
       final job = _prepareGallerySnapshotJobs([item], config: _config).single;
       final save = await _copyGallerySnapshotJob(job);
@@ -5679,7 +5836,7 @@ class HomePageState extends State<HomePage>
               },
       );
     } finally {
-      _manualGallerySavePending = false;
+      if (mounted) setState(() => _manualGallerySavePending = false);
     }
   }
 
@@ -5784,130 +5941,111 @@ class HomePageState extends State<HomePage>
   Future<void> _showOutputActions(QueueItem item) async {
     final canUseOutput = canUseOutputResult(item);
     final canSaveOutput = canSaveOutputToGallery(item);
-    final action = await showModalBottomSheet<_OutputAction>(
+    final action = await showColorOsFloatingMenu<_OutputAction>(
       context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (ctx) {
-        return SafeArea(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (canSaveOutput && _isMobileGalleryPlatform)
-                  ListTile(
-                    leading: const Icon(Icons.photo_library),
-                    title: Text(
-                      hasLivePhotoOutput(item)
-                          ? (Platform.isIOS
-                                ? t('保存 Live Photo', 'Save Live Photo')
-                                : t('保存 HEIF + MOV', 'Save HEIF + MOV'))
-                          : t('保存到相册', 'Save to gallery'),
-                    ),
-                    subtitle: Text(_galleryAlbumSubtitle(item)),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.save),
-                  ),
-                if (canUseOutput && FileActionService.canShareFiles)
-                  ListTile(
-                    leading: const Icon(Icons.share),
-                    title: Text(
-                      hasLivePhotoOutput(item)
-                          ? (livePhotoBundleDir(resultOutputPathFor(item)) !=
-                                    null
-                                ? t('分享 .pvt 包', 'Share .pvt bundle')
-                                : t('分享配对原文件', 'Share paired originals'))
-                          : t('分享', 'Share'),
-                    ),
-                    subtitle: hasLivePhotoOutput(item)
-                        ? Text(
-                            livePhotoBundleDir(resultOutputPathFor(item)) !=
-                                    null
-                                ? (sharesLivePhotoBundleDirectly(
-                                        Platform.operatingSystem,
-                                      )
-                                      ? t(
-                                          '直接发送 .pvt 包，苹果设备收到即为 Live Photo',
-                                          'Sends the .pvt bundle; Apple devices receive one Live Photo',
-                                        )
-                                      : t(
-                                          '打包为 zip 发送；在 Mac 上解压后可导入照片',
-                                          'Sent as a zip; unzip on a Mac and import into Photos',
-                                        ))
-                                : t(
-                                    '一起发送 HEIF + MOV，不是仅静图',
-                                    'Send HEIF + MOV together, not just the still',
-                                  ),
-                          )
-                        : PlatformX.isOhos
-                        ? Text(t('以文件发送原件', 'Send the original as a file'))
-                        : null,
-                    onTap: () => Navigator.pop(ctx, _OutputAction.share),
-                  ),
-                if (canUseOutput && TransferBindings.available)
-                  ListTile(
-                    leading: const Icon(Icons.send),
-                    title: Text(t('局域网发送', 'Send over LAN')),
-                    subtitle: Text(
-                      t(
-                        '发送转换结果；原文件可在互传页添加',
-                        'Sends the converted file; add originals on the transfer page',
-                      ),
-                    ),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
-                  ),
-                if (canUseOutput && Platform.isMacOS)
-                  ListTile(
-                    leading: const Icon(Icons.folder_open),
-                    title: Text(t('在访达中显示', 'Reveal in Finder')),
-                    subtitle: Text(
-                      livePhotoBundleDir(resultOutputPathFor(item)) != null
-                          ? t(
-                              '定位生成的 .pvt 实况包',
-                              'Show the generated .pvt bundle',
-                            )
-                          : t('定位已转换的输出文件', 'Show the converted output file'),
-                    ),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
-                  ),
-                if (canUseOutput)
-                  ListTile(
-                    leading: const Icon(Icons.open_in_new),
-                    title: Text(t('打开', 'Open')),
-                    subtitle: Text(
-                      Platform.isMacOS
-                          ? t('用系统默认应用打开', 'Open with system default app')
-                          : t('用系统图库打开', 'Open with system gallery'),
-                    ),
-                    onTap: () => Navigator.pop(ctx, _OutputAction.open),
-                  ),
-                ListTile(
-                  leading: const Icon(Icons.info_outline),
-                  title: Text(t('照片详情', 'Photo details')),
-                  subtitle: Text(
-                    t(
-                      '查看 EXIF、HDR 及实况参数',
-                      'View EXIF, HDR, and live photo parameters',
-                    ),
-                  ),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.details),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.refresh),
-                  title: Text(t('重新转换', 'Re-convert')),
-                  subtitle: Text(
-                    t(
-                      '按当前设置重新转换并覆盖旧输出',
-                      'Re-convert with current settings and overwrite',
-                    ),
-                  ),
-                  onTap: () => Navigator.pop(ctx, _OutputAction.reconvert),
-                ),
-              ],
+      items: (ctx) => [
+        if (canSaveOutput && _isMobileGalleryPlatform)
+          ListTile(
+            leading: const Icon(Icons.photo_library),
+            title: Text(
+              hasLivePhotoOutput(item)
+                  ? (Platform.isIOS
+                        ? t('保存 Live Photo', 'Save Live Photo')
+                        : t('保存 HEIF + MOV', 'Save HEIF + MOV'))
+                  : t('保存到相册', 'Save to gallery'),
+            ),
+            subtitle: Text(_galleryAlbumSubtitle(item)),
+            onTap: () => Navigator.pop(ctx, _OutputAction.save),
+          ),
+        if (canUseOutput && FileActionService.canShareFiles)
+          ListTile(
+            leading: const Icon(Icons.share),
+            title: Text(
+              hasLivePhotoOutput(item)
+                  ? (livePhotoBundleDir(resultOutputPathFor(item)) != null
+                        ? t('分享 .pvt 包', 'Share .pvt bundle')
+                        : t('分享配对原文件', 'Share paired originals'))
+                  : t('分享', 'Share'),
+            ),
+            subtitle: hasLivePhotoOutput(item)
+                ? Text(
+                    livePhotoBundleDir(resultOutputPathFor(item)) != null
+                        ? (sharesLivePhotoBundleDirectly(
+                                Platform.operatingSystem,
+                              )
+                              ? t(
+                                  '直接发送 .pvt 包，苹果设备收到即为 Live Photo',
+                                  'Sends the .pvt bundle; Apple devices receive one Live Photo',
+                                )
+                              : t(
+                                  '打包为 zip 发送；在 Mac 上解压后可导入照片',
+                                  'Sent as a zip; unzip on a Mac and import into Photos',
+                                ))
+                        : t(
+                            '一起发送 HEIF + MOV，不是仅静图',
+                            'Send HEIF + MOV together, not just the still',
+                          ),
+                  )
+                : PlatformX.isOhos
+                ? Text(t('以文件发送原件', 'Send the original as a file'))
+                : null,
+            onTap: () => Navigator.pop(ctx, _OutputAction.share),
+          ),
+        if (canUseOutput && TransferBindings.available)
+          ListTile(
+            leading: const Icon(Icons.send),
+            title: Text(t('局域网发送', 'Send over LAN')),
+            subtitle: Text(
+              t(
+                '发送转换结果；原文件可在互传页添加',
+                'Sends the converted file; add originals on the transfer page',
+              ),
+            ),
+            onTap: () => Navigator.pop(ctx, _OutputAction.sendOutput),
+          ),
+        if (canUseOutput && Platform.isMacOS)
+          ListTile(
+            leading: const Icon(Icons.folder_open),
+            title: Text(t('在访达中显示', 'Reveal in Finder')),
+            subtitle: Text(
+              livePhotoBundleDir(resultOutputPathFor(item)) != null
+                  ? t('定位生成的 .pvt 实况包', 'Show the generated .pvt bundle')
+                  : t('定位已转换的输出文件', 'Show the converted output file'),
+            ),
+            onTap: () => Navigator.pop(ctx, _OutputAction.reveal),
+          ),
+        if (canUseOutput)
+          ListTile(
+            leading: const Icon(Icons.open_in_new),
+            title: Text(t('打开', 'Open')),
+            subtitle: Text(
+              Platform.isMacOS
+                  ? t('用系统默认应用打开', 'Open with system default app')
+                  : t('用系统图库打开', 'Open with system gallery'),
+            ),
+            onTap: () => Navigator.pop(ctx, _OutputAction.open),
+          ),
+        ListTile(
+          leading: const Icon(Icons.info_outline),
+          title: Text(t('照片详情', 'Photo details')),
+          subtitle: Text(
+            t('查看 EXIF、HDR 及实况参数', 'View EXIF, HDR, and live photo parameters'),
+          ),
+          onTap: () => Navigator.pop(ctx, _OutputAction.details),
+        ),
+        const Divider(height: 1),
+        ListTile(
+          leading: const Icon(Icons.refresh),
+          title: Text(t('重新转换', 'Re-convert')),
+          subtitle: Text(
+            t(
+              '按当前设置重新转换并覆盖旧输出',
+              'Re-convert with current settings and overwrite',
             ),
           ),
-        );
-      },
+          onTap: () => Navigator.pop(ctx, _OutputAction.reconvert),
+        ),
+      ],
     );
     if (!mounted || action == null) return;
 
@@ -5960,8 +6098,15 @@ class HomePageState extends State<HomePage>
           key: _rootKey,
           child: Scaffold(
             appBar: _buildAppBar(theme, compact),
-            bottomNavigationBar: compact && !_floatPrimaryAction
-                ? _buildMobileActionBar(theme)
+            extendBody: _useBottomBar,
+            floatingActionButton: _showAddFab && !_useBottomBar
+                ? _buildAddFab(theme)
+                : null,
+            bottomNavigationBar: _useBottomBar
+                ? ListenableBuilder(
+                    listenable: _queueRevision,
+                    builder: (context, _) => _buildMobileActionBar(theme),
+                  )
                 : null,
             body: Stack(
               children: [
@@ -5974,7 +6119,7 @@ class HomePageState extends State<HomePage>
                   Positioned(
                     left: _verticalBarOnLeft ? 6 : null,
                     right: _verticalBarOnLeft ? null : 6,
-                    bottom: 10 + _overlayBottomInset(compact),
+                    bottom: 10 + _overlayBottomInset,
                     child: _buildTrailingBar(theme),
                   ),
                 if (!_hasVerticalBar && _floatPrimaryAction)
@@ -5983,7 +6128,7 @@ class HomePageState extends State<HomePage>
                         20 +
                         MediaQuery.paddingOf(context).right +
                         (_showSidePalette ? 56 : 0),
-                    bottom: 20 + _overlayBottomInset(compact),
+                    bottom: 20 + _overlayBottomInset,
                     child: _buildPrimaryFab(theme),
                   ),
               ],
@@ -5997,11 +6142,11 @@ class HomePageState extends State<HomePage>
   Widget _buildBody(ThemeData theme, bool compact) {
     final content = Column(
       children: [
-        ListenableBuilder(
-          listenable: _progressUpdates,
-          builder: (context, _) => _buildProgressBar(theme),
-        ),
-        const Divider(height: 1),
+        if (_isProcessing && !_useBottomBar)
+          ListenableBuilder(
+            listenable: _progressUpdates,
+            builder: (context, _) => _buildProgressBar(theme),
+          ),
         if (_queue.isNotEmpty)
           ListenableBuilder(
             listenable: _queueRevision,
@@ -6012,21 +6157,17 @@ class HomePageState extends State<HomePage>
             padding: EdgeInsets.only(
               left: _leftContentInset,
               right: _rightContentInset,
-              // Without the bottom bar the list runs to the screen edge; keep
-              // the last row clear of the home indicator.
-              bottom: _floatPrimaryAction
-                  ? MediaQuery.paddingOf(context).bottom
-                  : 0,
+              bottom: !compact && _failedCount > 0 ? 0 : _overlayBottomInset,
             ),
             child: _queue.isEmpty
-                ? _buildEmptyState(theme)
+                ? _buildEmptyState()
                 : _buildQueueView(theme, compact),
           ),
         ),
         if (_queue.isNotEmpty && !compact)
           ListenableBuilder(
             listenable: _queueRevision,
-            builder: (context, _) => _buildFooter(theme),
+            builder: (context, _) => _buildFailureSummary(theme),
           ),
       ],
     );
@@ -6044,29 +6185,39 @@ class HomePageState extends State<HomePage>
     return content;
   }
 
-  /// In-content fallback palette for side-inset windows that do NOT report a
-  /// system vertical bar, and only where it does not starve the content
-  /// (regular-width windows). Devices with a vertical bar use that strip
-  /// instead, so the two never render together (landscape used to show both).
+  /// Wide windows with a side inset can use the fallback palette. Android's
+  /// landscape three-button navigation bar only needs the normal safe area.
   bool get _showSidePalette =>
       !_hasVerticalBar &&
+      Theme.of(context).platform != TargetPlatform.android &&
       MediaQuery.paddingOf(context).right >= 40 &&
       MediaQuery.sizeOf(context).width >= 700;
 
-  /// Once the queue grows past this length the primary conversion action
-  /// leaves the bottom bar and floats in the trailing strip instead, so the
-  /// list keeps the full height. Empty/short queues keep the familiar bottom
-  /// bar.
+  // Folded devices can move the batch action into their system strip to
+  // preserve list height. Normal desktop windows use the toolbar only.
   static const int kFloatingActionQueueThreshold = 4;
 
-  /// True when the primary conversion action leaves the bottom bar: either the
-  /// queue grew long enough, or the layout has no bottom bar at all (wide
-  /// windows). Without this the action would only live in the app bar.
+  bool get _useBottomBar =>
+      _compactLayout &&
+      _queue.isNotEmpty &&
+      !(_hasVerticalBar && _queue.length >= kFloatingActionQueueThreshold);
+
   bool get _floatPrimaryAction =>
-      !_compactLayout ||
-      (_hasVerticalBar && _queue.length >= kFloatingActionQueueThreshold);
+      _queue.isNotEmpty &&
+      !_useBottomBar &&
+      (_hasVerticalBar || _showSidePalette);
 
   bool get _compactLayout => MediaQuery.sizeOf(context).width < 600;
+
+  bool get _showAddFab =>
+      _queue.isNotEmpty &&
+      (_compactLayout || _mobilePhotoLibrary) &&
+      !_hasVerticalBar &&
+      !_showSidePalette;
+
+  // Leave room to scroll the last item's menu clear of the 56 dp FAB.
+  double get _queueBottomPadding =>
+      _showAddFab ? 56 + 2 * kFloatingActionButtonMargin : 16;
 
   /// iPhone Duo reserves a side safe-area strip for the system's vertical bar;
   /// when the native side reports a bar, the tool bar moves into that strip.
@@ -6086,111 +6237,166 @@ class HomePageState extends State<HomePage>
   /// Bottom inset for the floating overlays. With the bottom bar in place the
   /// body already ends above the home indicator; without it the body runs to
   /// the screen edge.
-  double _overlayBottomInset(bool compact) => compact && !_floatPrimaryAction
-      ? 0
-      : MediaQuery.paddingOf(context).bottom;
+  double get _overlayBottomInset =>
+      _useBottomBar ? 0 : MediaQuery.paddingOf(context).bottom;
 
   /// Horizontal content insets: the content stays out of side strips, while
   /// the vertical bar draws inside its own strip.
   double get _leftContentInset => MediaQuery.paddingOf(context).left;
   double get _rightContentInset => MediaQuery.paddingOf(context).right;
 
-  AppBar _buildAppBar(ThemeData theme, bool compact) {
-    // Devices with a side-mounted status strip (iPhone Duo) get a dedicated
-    // tool palette, so the app bar keeps only the title.
-    if (_showSidePalette || _hasVerticalBar) {
-      return AppBar(
-        centerTitle: false,
-        titleSpacing: compact ? 16 : null,
-        title: compact ? const Text('XDRemux') : Text('XDRemux$_versionSuffix'),
-        backgroundColor: theme.colorScheme.surfaceContainerHighest,
-        surfaceTintColor: Colors.transparent,
-      );
-    }
-    final actions = <Widget>[
-      if (TransferBindings.available)
-        IconButton(
-          key: const ValueKey('open-local-transfer'),
-          icon: const Icon(Icons.wifi_tethering),
-          tooltip: t('局域网互传', 'Local transfer'),
-          onPressed: _openTransfer,
-        ),
-      if (!compact)
-        IconButton(
-          icon: const Icon(Icons.add_photo_alternate),
-          tooltip: t('添加 HEIC', 'Add HEIC'),
-          onPressed: _canEditQueue ? _addFiles : null,
-        ),
-      if (!compact && _canStart)
-        Padding(
-          padding: const EdgeInsets.only(right: 4),
-          child: FilledButton.icon(
-            icon: const Icon(Icons.play_arrow),
-            label: Text(t('开始转换', 'Start conversion')),
-            onPressed: _startConversion,
-          ),
-        ),
-      if (!compact)
-        IconButton(
-          icon: const Icon(Icons.stop),
-          tooltip: t('取消', 'Cancel'),
-          onPressed: _isProcessing ? _cancelConversion : null,
-        ),
-      // Desktop: one-tap output-folder access without digging the menu.
-      // iOS 上 open_filex 只能预览单个文件而非打开目录，改为设置页入口
-      // （shareddocuments:// 跳转 Files）。
-      if (!Platform.isAndroid && !Platform.isIOS)
-        IconButton(
-          icon: const Icon(Icons.folder_open),
-          tooltip: t('打开输出目录', 'Open output directory'),
-          onPressed: !_isProcessing && _queue.any((item) => item.isSuccessful)
-              ? _revealOutputs
-              : null,
-        ),
-      IconButton(
-        icon: const Icon(Icons.tune),
-        tooltip: t('设置', 'Settings'),
-        onPressed: () => _openSettings(context),
-      ),
-      if (Platform.isMacOS ||
-          Platform.isIOS ||
-          Platform.isWindows ||
-          Platform.isAndroid ||
-          PlatformX.isOhos)
-        IconButton(
-          icon: const Icon(Icons.auto_awesome_motion_outlined),
-          tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
-          onPressed: _openAppleOppoWorkflow,
-        ),
-      // 整理页依赖目录递归扫描 + 任意位置复制，Android scoped storage 和
-      // iOS/OHOS 沙盒下都不可用。
-      if (!Platform.isAndroid && !Platform.isIOS && !PlatformX.isOhos)
-        IconButton(
-          icon: const Icon(Icons.folder_copy_outlined),
-          tooltip: t('按拍摄模式整理', 'Organize by capture mode'),
-          onPressed: _openOrganizePage,
-        ),
-      _buildQueueOverflowMenu(),
-      // Keep the actions out of a side-mounted status/camera strip while
-      // letting the app bar surface stay edge-to-edge.
-      SizedBox(width: 4 + MediaQuery.paddingOf(context).right),
-    ];
+  bool get _canRoundTrip =>
+      Platform.isMacOS ||
+      Platform.isIOS ||
+      Platform.isWindows ||
+      Platform.isAndroid ||
+      PlatformX.isOhos;
 
+  bool get _showToolShortcuts =>
+      MediaQuery.sizeOf(context).width >= 780 &&
+      MediaQuery.textScalerOf(context).scale(16) <= 24 &&
+      !_hasVerticalBar &&
+      !_showSidePalette;
+
+  Widget _transferButton() => ColorOsIconCircle(
+    child: IconButton(
+      key: const ValueKey('open-local-transfer'),
+      icon: const Icon(Icons.wifi_tethering),
+      tooltip: t('局域网互传', 'Local transfer'),
+      onPressed: _openTransfer,
+    ),
+  );
+
+  AppBar _buildAppBar(ThemeData theme, bool compact) {
+    final sideTools = _hasVerticalBar || _showSidePalette;
+    final hasPhotos = _queue.isNotEmpty;
+    final shortcuts = _showToolShortcuts;
+    final hasMore =
+        hasPhotos ||
+        (!shortcuts && (_canRoundTrip || PlatformX.isDesktop)) ||
+        Platform.isWindows;
+    final roomy =
+        MediaQuery.sizeOf(context).width >= 960 &&
+        MediaQuery.textScalerOf(context).scale(16) <= 21;
+    final showVersion = roomy && !_mobilePhotoLibrary && _version.isNotEmpty;
+    final addLabel = t('添加文件', 'Add files');
     return AppBar(
-      titleSpacing: compact ? 16 : null,
-      title: compact ? const Text('XDRemux') : Text('XDRemux$_versionSuffix'),
-      backgroundColor: theme.colorScheme.surfaceContainerHighest,
+      centerTitle: false,
+      titleSpacing: 20,
+      toolbarHeight: compact ? kToolbarHeight : 68,
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              'XDRemux',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontSize: compact ? 28 : 24,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          if (showVersion) ...[
+            const SizedBox(width: 10),
+            ColorOsChip(_version),
+          ],
+        ],
+      ),
+      backgroundColor: theme.scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
-      actions: actions,
+      actions: sideTools
+          ? null
+          : [
+              if (TransferBindings.available) _transferButton(),
+              if (shortcuts && _canRoundTrip)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.auto_awesome_motion_outlined),
+                    tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
+                    onPressed: _openAppleOppoWorkflow,
+                  ),
+                ),
+              if (shortcuts && PlatformX.isDesktop)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.folder_copy_outlined),
+                    tooltip: t('按拍摄模式整理', 'Organize by capture mode'),
+                    onPressed: _openOrganizePage,
+                  ),
+                ),
+              if (shortcuts && hasPhotos && PlatformX.isDesktop)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.folder_open),
+                    tooltip: t('打开输出目录', 'Open output directory'),
+                    onPressed:
+                        !_isProcessing &&
+                            _queue.any((item) => item.isSuccessful)
+                        ? _revealOutputs
+                        : null,
+                  ),
+                ),
+              if (!hasPhotos)
+                ColorOsIconCircle(
+                  child: IconButton(
+                    icon: const Icon(Icons.tune),
+                    tooltip: t('设置', 'Settings'),
+                    onPressed: () => _openSettings(context),
+                  ),
+                ),
+              if (hasMore) ColorOsIconCircle(child: _buildQueueOverflowMenu()),
+              if (hasPhotos && !compact && roomy)
+                const VerticalDivider(width: 28, indent: 21, endIndent: 21),
+              if (hasPhotos && !_showAddFab)
+                if (roomy)
+                  ColorOsButton(
+                    key: const Key('library-add'),
+                    icon: Icons.add_photo_alternate_outlined,
+                    label: addLabel,
+                    tone: ColorOsButtonTone.secondary,
+                    onPressed: _canEditQueue ? _addFiles : null,
+                  )
+                else
+                  ColorOsIconCircle(
+                    child: IconButton(
+                      key: const Key('library-add'),
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                      tooltip: addLabel,
+                      onPressed: _canEditQueue ? _addFiles : null,
+                    ),
+                  ),
+              if (!compact && (_canStart || _isProcessing))
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: ColorOsButton(
+                    key: const Key('batch-primary'),
+                    icon: _isProcessing ? Icons.stop : Icons.play_arrow,
+                    label: _isProcessing
+                        ? t('取消', 'Cancel')
+                        : t('开始转换', 'Start conversion'),
+                    onPressed: _isProcessing
+                        ? _cancelConversion
+                        : _startConversion,
+                  ),
+                ),
+              SizedBox(width: compact ? 6 : 16),
+            ],
     );
   }
 
   Widget _buildQueueOverflowMenu() {
-    return PopupMenuButton<_QueueMenuAction>(
+    return ColorOsOverflowButton<_QueueMenuAction>(
+      floating: _compactLayout,
       tooltip: t('更多操作', 'More actions'),
-      icon: const Icon(Icons.more_vert),
       onSelected: (action) {
         switch (action) {
+          case _QueueMenuAction.roundTrip:
+            _openAppleOppoWorkflow();
+          case _QueueMenuAction.organize:
+            _openOrganizePage();
+          case _QueueMenuAction.reveal:
+            _revealOutputs();
           case _QueueMenuAction.retryFailed:
             _retryFailed();
           case _QueueMenuAction.reconvertAll:
@@ -6205,71 +6411,85 @@ class HomePageState extends State<HomePage>
             _clearQueue();
         }
       },
-      itemBuilder: (context) => [
-        PopupMenuItem(
-          value: _QueueMenuAction.retryFailed,
-          enabled: _canEditQueue && _failedCount > 0,
-          child: ListTile(
-            leading: const Icon(Icons.refresh),
-            title: Text(t('重试失败项', 'Retry failed')),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-        PopupMenuItem(
-          value: _QueueMenuAction.reconvertAll,
-          enabled: _canEditQueue && (_convertedCount + _skippedCount) > 0,
-          child: ListTile(
-            leading: const Icon(Icons.replay),
-            title: Text(t('全部重新转换', 'Re-convert all')),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-        PopupMenuItem(
-          value: _QueueMenuAction.clearCompleted,
-          enabled: _canEditQueue && (_convertedCount + _skippedCount) > 0,
-          child: ListTile(
-            leading: Icon(Icons.checklist),
-            title: Text(t('清除已完成', 'Clear completed')),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-        if (Platform.isAndroid || Platform.isIOS)
-          PopupMenuItem(
-            value: _QueueMenuAction.saveAllToGallery,
-            enabled: _canEditQueue && _convertedCount > 0,
-            child: ListTile(
-              leading: Icon(Icons.photo_library),
-              title: Text(t('全部保存到相册', 'Save all to gallery')),
-              contentPadding: EdgeInsets.zero,
+      itemBuilder: () {
+        final editable = _canEditQueue;
+        final completed = _convertedCount + _skippedCount > 0;
+        final tools = !_showToolShortcuts;
+        return [
+          if (tools && _canRoundTrip && !_hasVerticalBar && !_showSidePalette)
+            ColorOsMenuItem(
+              _QueueMenuAction.roundTrip,
+              Icons.auto_awesome_motion_outlined,
+              t('一帧影像，动用两台手机', 'One photo, two phones'),
             ),
-          ),
-        if (Platform.isWindows)
-          PopupMenuItem(
-            value: _QueueMenuAction.minimizeToTray,
-            child: ListTile(
-              leading: Icon(Icons.minimize),
-              title: Text(t('最小化到托盘', 'Minimize to tray')),
-              contentPadding: EdgeInsets.zero,
+          if (tools && PlatformX.isDesktop)
+            ColorOsMenuItem(
+              _QueueMenuAction.organize,
+              Icons.folder_copy_outlined,
+              t('按拍摄模式整理', 'Organize by capture mode'),
             ),
-          ),
-        const PopupMenuDivider(),
-        PopupMenuItem(
-          value: _QueueMenuAction.clearQueue,
-          enabled: _canEditQueue && _queue.isNotEmpty,
-          child: ListTile(
-            leading: Icon(Icons.delete_outline),
-            title: Text(t('清空队列', 'Clear queue')),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-      ],
+          if (tools &&
+              PlatformX.isDesktop &&
+              _queue.any((item) => item.isSuccessful))
+            ColorOsMenuItem(
+              _QueueMenuAction.reveal,
+              Icons.folder_open,
+              t('打开输出目录', 'Open output directory'),
+              enabled: !_isProcessing,
+            ),
+          if (Platform.isWindows)
+            ColorOsMenuItem(
+              _QueueMenuAction.minimizeToTray,
+              Icons.minimize,
+              t('最小化到托盘', 'Minimize to tray'),
+            ),
+          if (_queue.isNotEmpty) ...[
+            if (_failedCount > 0)
+              ColorOsMenuItem(
+                _QueueMenuAction.retryFailed,
+                Icons.refresh,
+                t('重试失败项', 'Retry failed'),
+                enabled: editable,
+              ),
+            if (completed) ...[
+              ColorOsMenuItem(
+                _QueueMenuAction.reconvertAll,
+                Icons.replay,
+                t('全部重新转换', 'Re-convert all'),
+                enabled: editable,
+              ),
+              if (_hasGalleryResults &&
+                  !_useBottomBar &&
+                  !_hasVerticalBar &&
+                  !_showSidePalette)
+                ColorOsMenuItem(
+                  _QueueMenuAction.saveAllToGallery,
+                  Icons.photo_library,
+                  t('全部保存到相册', 'Save all to gallery'),
+                  enabled: _canSaveAll,
+                ),
+              ColorOsMenuItem(
+                _QueueMenuAction.clearCompleted,
+                Icons.checklist,
+                t('清除已完成', 'Clear completed'),
+                enabled: editable,
+              ),
+            ],
+            ColorOsMenuItem(
+              _QueueMenuAction.clearQueue,
+              Icons.delete_outline,
+              t('清空队列', 'Clear queue'),
+              enabled: editable,
+            ),
+          ],
+        ];
+      },
     );
   }
 
   /// Vertical tool palette shown on devices whose safe area is on a side edge
   /// (iPhone Duo's 84pt status/camera strip). It replaces the app-bar actions
-  /// and the bottom bar's add button, reclaiming vertical space on a short
-  /// screen while keeping every control inside the usable area.
+  /// to keep controls inside the usable area.
   Widget _buildSideToolPalette(ThemeData theme) {
     return Container(
       width: 56,
@@ -6286,17 +6506,14 @@ class HomePageState extends State<HomePage>
               tooltip: t('添加文件', 'Add files'),
               onPressed: _canEditQueue ? _addFiles : null,
             ),
-            if (!_isProcessing && _convertedCount > 0)
+            if (!_isProcessing && _hasGalleryResults)
               IconButton(
                 icon: const Icon(Icons.photo_library_outlined),
                 tooltip: t('全部保存到相册', 'Save all to gallery'),
-                onPressed: _saveAllToGallery,
+                onPressed: _canSaveAll ? _saveAllToGallery : null,
               ),
-            if (Platform.isMacOS ||
-                Platform.isIOS ||
-                Platform.isWindows ||
-                Platform.isAndroid ||
-                PlatformX.isOhos)
+            if (TransferBindings.available) _transferButton(),
+            if (_canRoundTrip)
               IconButton(
                 icon: const Icon(Icons.auto_awesome_motion_outlined),
                 tooltip: t('一帧影像，动用两台手机', 'One photo, two phones'),
@@ -6307,7 +6524,8 @@ class HomePageState extends State<HomePage>
               tooltip: t('设置', 'Settings'),
               onPressed: () => _openSettings(context),
             ),
-            _buildQueueOverflowMenu(),
+            if (_queue.isNotEmpty || PlatformX.isDesktop)
+              _buildQueueOverflowMenu(),
             const SizedBox(height: 6),
           ],
         ),
@@ -6365,18 +6583,15 @@ class HomePageState extends State<HomePage>
                 'Add files',
                 _canEditQueue ? _addFiles : null,
               ),
-            if (!_isProcessing && _convertedCount > 0)
+            if (!_isProcessing && _hasGalleryResults && !_useBottomBar)
               item(
                 Icons.photo_library_outlined,
                 '全部保存到相册',
                 'Save all to gallery',
-                _saveAllToGallery,
+                _canSaveAll ? _saveAllToGallery : null,
               ),
-            if (Platform.isMacOS ||
-                Platform.isIOS ||
-                Platform.isWindows ||
-                Platform.isAndroid ||
-                PlatformX.isOhos)
+            if (TransferBindings.available) _transferButton(),
+            if (_canRoundTrip)
               item(
                 Icons.auto_awesome_motion_outlined,
                 '一帧影像，动用两台手机',
@@ -6384,11 +6599,12 @@ class HomePageState extends State<HomePage>
                 _openAppleOppoWorkflow,
               ),
             item(Icons.tune, '设置', 'Settings', () => _openSettings(context)),
-            SizedBox(
-              width: capsuleWidth,
-              height: 46,
-              child: _buildQueueOverflowMenu(),
-            ),
+            if (_queue.isNotEmpty || PlatformX.isDesktop)
+              SizedBox(
+                width: capsuleWidth,
+                height: 46,
+                child: _buildQueueOverflowMenu(),
+              ),
             const SizedBox(height: 4),
           ],
         ),
@@ -6471,59 +6687,102 @@ class HomePageState extends State<HomePage>
     );
   }
 
-  Widget _buildMobileActionBar(ThemeData theme) {
-    final primaryLabel = _isProcessing
-        ? t('取消转换', 'Cancel conversion')
-        : t('开始转换', 'Start conversion');
-    final primaryIcon = _isProcessing
-        ? Icons.stop_circle_outlined
-        : Icons.play_arrow;
-    final primaryAction = _isProcessing
-        ? _cancelConversion
-        : (_canStart ? _startConversion : null);
-    final showSaveAll = !_isProcessing && _convertedCount > 0;
+  (IconData, String, VoidCallback?) _mobilePrimaryAction(int count) {
+    if (_isProcessing) {
+      if (_activeRound == null || _activeRound!.cancelRequested) {
+        return (Icons.hourglass_top_rounded, _statusText, null);
+      }
+      return (
+        Icons.stop_circle_outlined,
+        t('取消转换', 'Cancel conversion'),
+        _cancelConversion,
+      );
+    }
+    if (_queueIntakes > 0 || TransferQueue.importing) {
+      return (Icons.downloading_rounded, t('正在导入…', 'Importing…'), null);
+    }
+    if (count > 0) {
+      return (
+        Icons.play_arrow_rounded,
+        t('全部转换（$count）', 'Convert all ($count)'),
+        _canEditQueue ? _startConversion : null,
+      );
+    }
+    if (_hasGalleryResults) {
+      return (
+        Icons.photo_library_outlined,
+        t('全部保存到相册', 'Save all to gallery'),
+        _canSaveAll ? _saveAllToGallery : null,
+      );
+    }
+    if (PlatformX.isDesktop && _queue.any((item) => item.isSuccessful)) {
+      return (
+        Icons.folder_open,
+        t('打开输出目录', 'Open output directory'),
+        _revealOutputs,
+      );
+    }
+    return (
+      Icons.replay,
+      t('全部重新转换', 'Re-convert all'),
+      _canEditQueue ? _reconvertAll : null,
+    );
+  }
 
-    // 两侧的辅助动作用纯图标按钮，给中间的主按钮留足文字空间，避免换行。
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(top: BorderSide(color: theme.dividerColor)),
-      ),
-      child: SafeArea(
-        top: false,
-        // SafeArea.minimum takes max(inset, minimum), not their sum.
-        // Keep the button's own spacing inside the system-safe region.
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-          child: Row(
-            children: [
-              if (!_showSidePalette && !_hasVerticalBar) ...[
-                IconButton.filledTonal(
-                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                  tooltip: t('添加文件', 'Add files'),
-                  onPressed: _canEditQueue ? _addFiles : null,
-                ),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: FilledButton.icon(
-                  icon: Icon(primaryIcon),
-                  label: Text(primaryLabel),
-                  onPressed: primaryAction,
-                ),
-              ),
-              if (showSaveAll) ...[
-                const SizedBox(width: 12),
-                IconButton.filledTonal(
-                  icon: const Icon(Icons.photo_library_outlined),
-                  tooltip: t('全部保存到相册', 'Save all to gallery'),
-                  onPressed: _saveAllToGallery,
-                ),
-              ],
-            ],
+  Widget _buildAddFab(ThemeData theme) {
+    return ElasticSurface(
+      drag: _canEditQueue,
+      child: SizedBox.square(
+        dimension: 56,
+        child: FrostedSurface(
+          child: FloatingActionButton(
+            key: const Key('library-add'),
+            heroTag: 'library-add',
+            tooltip: t('添加照片或文件', 'Add photos or files'),
+            onPressed: _canEditQueue ? _addFiles : null,
+            backgroundColor: Colors.transparent,
+            foregroundColor: _canEditQueue
+                ? ColorOsTokens.of(theme).accent
+                : theme.disabledColor,
+            elevation: 0,
+            disabledElevation: 0,
+            focusElevation: 0,
+            hoverElevation: 0,
+            highlightElevation: 0,
+            shape: const CircleBorder(),
+            child: const Icon(Icons.add_rounded, size: 32),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildMobileActionBar(ThemeData theme) {
+    final count = _queue
+        .where((item) => _roundSelectableStatus(item.status))
+        .length;
+    final (icon, label, action) = _mobilePrimaryAction(count);
+    return ColorOsFloatingBottomBar(
+      action: ColorOsButton(
+        key: const Key('batch-primary'),
+        icon: icon,
+        label: label,
+        onPressed: action,
+      ),
+      add: _showAddFab ? _buildAddFab(theme) : null,
+      save: count > 0 && !_isProcessing && _hasGalleryResults
+          ? IconButton(
+              icon: const Icon(Icons.photo_library_outlined),
+              tooltip: t('全部保存到相册', 'Save all to gallery'),
+              onPressed: _canSaveAll ? _saveAllToGallery : null,
+            )
+          : null,
+      progress: _isProcessing
+          ? ListenableBuilder(
+              listenable: _progressUpdates,
+              builder: (context, _) => _buildProgressBar(theme),
+            )
+          : null,
     );
   }
 
@@ -6541,23 +6800,22 @@ class HomePageState extends State<HomePage>
       final file = File('screenshots/windows_main.png');
       await file.writeAsBytes(byteData.buffer.asUint8List());
       if (mounted) {
-        setState(
-          () => _currentFileName = t(
-            '截图已保存: ${file.path}',
-            'Screenshot saved: ${file.path}',
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              t('截图已保存：${file.path}', 'Screenshot saved: ${file.path}'),
+            ),
           ),
         );
       }
     } catch (e) {
       if (mounted) {
-        setState(
-          () => _currentFileName = t('截图失败: $e', 'Screenshot failed: $e'),
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(t('截图失败：$e', 'Screenshot failed: $e'))),
         );
       }
     }
   }
-
-  String get _versionSuffix => _version.isNotEmpty ? ' $_version' : '';
 
   // Keyboard handler for screenshot capture (Ctrl+Shift+S).
   final FocusNode _captureFocusNode = FocusNode();
@@ -6571,328 +6829,152 @@ class HomePageState extends State<HomePage>
   }
 
   Widget _buildProgressBar(ThemeData theme) {
-    final currentItem = _queue
-        .where((i) => i.status == QueueItemStatus.running)
+    final round = _activeRound;
+    if (round == null) return const SizedBox.shrink();
+    final stats = round.stats;
+    final running = _queue
+        .where((item) => item.status == QueueItemStatus.running)
         .firstOrNull;
-    final narrow = MediaQuery.of(context).size.width < 480;
-    final hPad = narrow ? 12.0 : 16.0;
-    final vPad = narrow ? 8.0 : 12.0;
-    return Container(
-      color: theme.colorScheme.surfaceContainerHighest,
-      padding: EdgeInsets.fromLTRB(
-        hPad + _leftContentInset,
-        vPad,
-        hPad + _rightContentInset,
-        vPad,
-      ),
+    final caption = [
+      if (!_compactLayout && _currentConcurrency > 0)
+        t('并发 $_currentConcurrency', 'Concurrency $_currentConcurrency'),
+      if (running == null)
+        _statusText
+      else ...[
+        if (running.progressLabel.isNotEmpty) running.progressLabel,
+        running.fileName,
+      ],
+    ].join(' · ');
+    return Padding(
+      padding: _useBottomBar
+          ? EdgeInsets.zero
+          : EdgeInsets.fromLTRB(
+              20 + _leftContentInset,
+              4,
+              20 + _rightContentInset,
+              6,
+            ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Status row: status text + file count
           Row(
             children: [
-              if (currentItem != null)
-                Icon(Icons.bolt, size: 14, color: Colors.blue.shade700),
-              if (currentItem != null) const SizedBox(width: 4),
               Expanded(
                 child: Text(
-                  currentItem != null
-                      ? '${currentItem.progressLabel} · ${currentItem.fileName}'
-                      : _statusText,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: currentItem != null ? Colors.blue.shade700 : null,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+                  caption,
+                  style: theme.textTheme.bodySmall,
                   maxLines: 1,
-                ),
-              ),
-              Text(
-                '$_visibleProcessedCount/$_visibleTotalFiles',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontFamily: 'monospace',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          // Progress bar + stat chips
-          Row(
-            children: [
-              Expanded(
-                child: LinearProgressIndicator(
-                  value: _progressFraction,
-                  minHeight: 6,
-                  borderRadius: BorderRadius.circular(3),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               const SizedBox(width: 8),
-              _buildStatChip('✓', _convertedCount, Colors.green),
-              if (_skippedCount > 0) ...[
-                const SizedBox(width: 4),
-                _buildStatChip('⏭', _skippedCount, Colors.grey),
-              ],
-              if (_failedCount > 0) ...[
-                const SizedBox(width: 4),
-                _buildStatChip('✗', _failedCount, Colors.red),
-              ],
+              Text(
+                '${stats.finished}/${stats.total}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontFeatures: ColorOsText.counterFeatures,
+                ),
+              ),
             ],
           ),
-          // Extra info row (desktop only)
-          if (!narrow) ...[
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                const Icon(Icons.memory, size: 14),
-                const SizedBox(width: 4),
-                Text(
-                  t(
-                    '并发 ${_currentConcurrency > 0 ? _currentConcurrency : _config.maxConcurrentJobs}',
-                    'Concurrency ${_currentConcurrency > 0 ? _currentConcurrency : _config.maxConcurrentJobs}',
-                  ),
-                  style: theme.textTheme.labelSmall,
-                ),
-                const SizedBox(width: 16),
-                const Icon(Icons.schedule, size: 14),
-                const SizedBox(width: 4),
-                Text(
-                  t('待处理 $_pendingCount', 'Pending $_pendingCount'),
-                  style: theme.textTheme.labelSmall,
-                ),
-                const SizedBox(width: 16),
-                if (_currentFileName.isNotEmpty) ...[
-                  Flexible(
-                    child: Text(
-                      _currentFileName,
-                      style: theme.textTheme.labelSmall,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ],
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            key: const Key('batch-progress'),
+            value: _progressFraction(round, stats),
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(2),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildStatChip(String label, int count, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withAlpha(30),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        '$label $count',
-        style: TextStyle(
-          fontSize: 11,
-          color: color,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEmptyState(ThemeData theme) {
-    final isAndroid = Platform.isAndroid;
-    final compact = MediaQuery.sizeOf(context).width < 600;
-    return Center(
-      child: SingleChildScrollView(
-        padding: EdgeInsets.all(compact ? 20 : 32),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Card(
-            color: theme.colorScheme.surface,
-            child: Padding(
-              padding: EdgeInsets.all(compact ? 24 : 40),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: compact ? 72 : 88,
-                    height: compact ? 72 : 88,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Icon(
-                      Icons.auto_awesome,
-                      size: compact ? 36 : 44,
-                      color: theme.colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                  SizedBox(height: compact ? 20 : 24),
-                  Text(
-                    t(
-                      '让 ProXDR HEIC 更容易分享',
-                      'Make ProXDR HEIC easier to share',
-                    ),
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    isAndroid
-                        ? t(
-                            '选择 OPPO / OnePlus / realme 的 HEIC，转换为通用 HDR 格式。',
-                            'Choose OPPO / OnePlus / realme HEICs to convert to a universal HDR format.',
-                          )
-                        : t(
-                            '拖拽 HEIC 到窗口，或选择文件后转换为通用 HDR 格式。',
-                            'Drop HEICs into the window, or pick files to convert to a universal HDR format.',
-                          ),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      height: 1.45,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 20),
-                  if (Platform.isIOS || PlatformX.isOhos)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            icon: const Icon(Icons.photo_library_outlined),
-                            label: Text(t('从相册选择', 'Choose from Photos')),
-                            onPressed: _addFromPhotos,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            icon: const Icon(Icons.folder_open_outlined),
-                            label: Text(t('从文件选择', 'Choose from files')),
-                            onPressed: _addFilesFromFiles,
-                          ),
-                        ),
-                      ],
-                    )
-                  else
-                    FilledButton.icon(
-                      icon: const Icon(Icons.add_photo_alternate_outlined),
-                      label: Text(t('添加文件', 'Add files')),
-                      onPressed: _addFiles,
-                    ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _FeatureChip(
-                        icon: Icons.shield_outlined,
-                        label: t('本地处理', 'On-device'),
-                      ),
-                      _FeatureChip(
-                        icon: Icons.hdr_on_outlined,
-                        label: t('保留 HDR', 'Preserve HDR'),
-                      ),
-                      _FeatureChip(
-                        icon: Icons.batch_prediction_outlined,
-                        label: t('支持批量', 'Batch support'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+  Widget _buildEmptyState() {
+    return EmptyPhotoLibrary(
+      onFiles: _addFilesFromFiles,
+      onPhotos: _mobilePhotoLibrary ? _addFromPhotos : null,
+      importing: !_canEditQueue,
+      desktop: PlatformX.isDesktop && !_compactLayout,
+      message: _intakeMessage,
     );
   }
 
   Widget _buildQueueSummary(ThemeData theme) {
     final blocking = _preflightIssues.where((issue) => issue.isBlocking).length;
     final warnings = _preflightIssues.length - blocking;
-    final done =
-        _visibleProcessedCount == _visibleTotalFiles && _visibleTotalFiles > 0;
-    final summary = done
-        ? (_failedCount > 0
-              ? t('已完成：失败 $_failedCount 项', 'Done: $_failedCount failed')
-              : t('已完成，可导出结果', 'Done, ready to export'))
-        : blocking > 0
-        ? t('需要修复 $blocking 项问题', 'Fix $blocking blocking issues')
-        : warnings > 0
-        ? t('$warnings 项警告待确认', '$warnings warnings to confirm')
-        : t('可以开始转换', 'Ready to convert');
-    final color = done && _failedCount == 0
-        ? Colors.green.shade700
-        : blocking > 0
-        ? theme.colorScheme.error
-        : warnings > 0
-        ? theme.colorScheme.tertiary
-        : theme.colorScheme.onSurfaceVariant;
-
-    return Card(
-      margin: EdgeInsets.fromLTRB(
-        12 + _leftContentInset,
-        12,
-        12 + _rightContentInset,
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20 + _leftContentInset,
         0,
+        12 + _rightContentInset,
+        4,
       ),
-      color: theme.colorScheme.surface,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            Icon(
-              done && _failedCount > 0
-                  ? Icons.error_outline
-                  : blocking > 0
-                  ? Icons.error_outline
-                  : warnings > 0
-                  ? Icons.warning_amber_outlined
-                  : Icons.check_circle_outline,
-              size: 20,
-              color: color,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PhotoLibraryHeading(
+            count: _queue.length,
+            output: _config.outputTarget.appTitle,
+            onSettings: () => _openSettings(context),
+          ),
+          if (_queueIntakes > 0 && _intakeMessage.isNotEmpty)
+            Text(
+              _intakeMessage,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontFeatures: ColorOsText.counterFeatures,
+              ),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                t(
-                  '${_queue.length} 个文件 · 输出：${_config.outputMode.appTitle} · $summary',
-                  '${_queue.length} files · Output: ${_config.outputMode.appTitle} · $summary',
+          if (_canStart && _preflightIssues.isNotEmpty)
+            Row(
+              children: [
+                Icon(
+                  blocking > 0
+                      ? Icons.error_outline
+                      : Icons.warning_amber_outlined,
+                  color: blocking > 0
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.tertiary,
+                  size: 18,
                 ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(color: color),
-              ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    blocking > 0
+                        ? t(
+                            '需要修复 $blocking 项问题',
+                            'Fix $blocking blocking issues',
+                          )
+                        : t(
+                            '$warnings 项警告待确认',
+                            '$warnings warnings to confirm',
+                          ),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => unawaited(_confirmRound()),
+                  child: Text(t('检查', 'Check')),
+                ),
+              ],
             ),
-            if (!_isProcessing && blocking > 0)
-              TextButton(
-                onPressed: () => unawaited(_confirmRound()),
-                child: Text(t('检查', 'Check')),
-              ),
-            if (!_isProcessing && done && _totalFiles > 0)
-              TextButton.icon(
-                icon: const Icon(Icons.replay, size: 16),
-                label: Text(t('重新转换全部', 'Re-convert all')),
-                onPressed: _reconvertAll,
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
 
-  static const _queueRowGap = 10.0;
+  static const _queueRowGap = 1.0;
 
-  int? _cardIndex(Key key, {int headerCount = 0}) {
+  int? _cardIndex(Key key) {
     if (key is! ValueKey<String>) return null;
     final index = _queue.indexWhere((item) => item.id == key.value);
-    return index < 0 ? null : index + headerCount;
+    return index < 0 ? null : index;
   }
 
   Widget _queueCard(
     QueueItem item,
     int index, {
-    required bool narrow,
+    BorderRadius? rowRadius,
     required WidgetBuilder builder,
   }) {
     final updates = _cardUpdates.putIfAbsent(item.id, () => ValueNotifier(0));
@@ -6903,7 +6985,7 @@ class HomePageState extends State<HomePage>
       shift: _cardShifts[item.id] ?? Offset.zero,
       focusNode: _photoCardFocusNode(item.id),
       onActivate: () => _handleItemTap(item),
-      narrow: narrow,
+      rowRadius: rowRadius,
       child: KeyedSubtree(
         key: photoDetailsCardKey(item.id),
         child: ListenableBuilder(
@@ -6926,57 +7008,38 @@ class HomePageState extends State<HomePage>
     // for the current queue when a resize switches between them.
     return PageStorage(
       bucket: _queueScroll,
-      child: compact ? _buildMobileQueue(theme) : _buildPhotoGrid(theme),
+      child: compact
+          ? Builder(builder: (context) => _buildMobileQueue(context, theme))
+          : _buildPhotoGrid(theme),
     );
   }
 
-  Widget _buildMobileQueue(ThemeData theme) {
+  Widget _buildMobileQueue(BuildContext context, ThemeData theme) {
+    // An extended Scaffold supplies the measured bar height here, including
+    // a wrapped action label, progress and the system gesture inset.
+    final bottom = _useBottomBar
+        ? MediaQuery.paddingOf(context).bottom
+        : _queueBottomPadding;
     return ListView.separated(
       key: const PageStorageKey('photo-queue-list'),
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
-      itemCount: _queue.length + 1,
-      findItemIndexCallback: (key) => _cardIndex(key, headerCount: 1),
+      padding: EdgeInsets.fromLTRB(12, 0, 12, bottom),
+      itemCount: _queue.length,
+      findItemIndexCallback: _cardIndex,
       separatorBuilder: (_, _) => const SizedBox(height: _queueRowGap),
-      itemBuilder: (context, index) {
-        if (index == 0) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    t('待转换队列', 'Conversion queue'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    t('${_queue.length} 个文件', '${_queue.length} files'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        final itemIndex = index - 1;
+      itemBuilder: (context, itemIndex) {
         final item = _queue[itemIndex];
+        final radius = BorderRadius.vertical(
+          top: itemIndex == 0 ? const Radius.circular(22) : Radius.zero,
+          bottom: itemIndex == _queue.length - 1
+              ? const Radius.circular(22)
+              : Radius.zero,
+        );
         return _queueCard(
           item,
           itemIndex,
-          narrow: true,
+          rowRadius: radius,
           builder: (context) => MobileQueueCard(
+            borderRadius: radius,
             cardKey: _photoCardKey(item.id),
             imageKey: _photoCardImageKey(item.id),
             outputTarget: _config.outputTarget,
@@ -7025,21 +7088,36 @@ class HomePageState extends State<HomePage>
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final crossAxisCount = constraints.maxWidth >= 1500
-            ? 5
+        _gridColumns = constraints.maxWidth >= 1500
+            ? constraints.maxWidth ~/ 300
             : constraints.maxWidth >= 1120
             ? 4
             : constraints.maxWidth >= 800
             ? 3
             : 2;
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        if (scale > 1.5) {
+          _gridColumns = (constraints.maxWidth / (200 * scale)).floor().clamp(
+            1,
+            _gridColumns,
+          );
+        }
+        final width = (constraints.maxWidth - 16) / _gridColumns - 16;
+        // The photo takes the flexible space above the metadata and actions.
+        final height =
+            (width * .82).clamp(0.0, 360.0) +
+            148 +
+            (scale - 1).clamp(0.0, 3.0) * 100;
+        _gridStride = height + 16;
         return GridView.builder(
+          controller: _gridScroll,
           key: const PageStorageKey('photo-queue-grid'),
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, _queueBottomPadding),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
+            crossAxisCount: _gridColumns,
             crossAxisSpacing: 16,
             mainAxisSpacing: 16,
-            childAspectRatio: 0.9,
+            mainAxisExtent: height,
           ),
           itemCount: _queue.length,
           findChildIndexCallback: _cardIndex,
@@ -7048,7 +7126,6 @@ class HomePageState extends State<HomePage>
             return _queueCard(
               item,
               index,
-              narrow: false,
               builder: (context) => _PhotoCard(
                 cardKey: _photoCardKey(item.id),
                 imageKey: _photoCardImageKey(item.id),
@@ -7057,7 +7134,6 @@ class HomePageState extends State<HomePage>
                 plan: photoExecutionPlanForItem(item.id),
                 isSelected: item.id == _selectedItemId,
                 onTap: () => _handleItemTap(item),
-                onRevealInput: () => _revealInExplorer(item.inputPath),
                 onRevealOutput: () {
                   if (Platform.isAndroid ||
                       Platform.isIOS ||
@@ -7092,23 +7168,33 @@ class HomePageState extends State<HomePage>
     );
   }
 
-  void _showPhotoDetails(QueueItem item) {
-    if (_photoDetailsOpen) return;
-    if (_queueItemById(item.id) == null) return;
-    _photoDetailsOpen = true;
+  // A sidebar choice can be many rows beyond the mounted grid children.
+  // Bring that row into view before the return flight looks up its endpoint.
+  void _revealGridPhoto(QueueItem photo) {
+    if (!_gridScroll.hasClients) return;
+    final index = _queue.indexWhere((item) => item.id == photo.id);
+    if (index < 0) return;
+    final position = _gridScroll.position;
+    final top = _gridStride * (index ~/ _gridColumns);
+    final bottom = top + _gridStride - position.viewportDimension;
+    final target = position.pixels.clamp(bottom.clamp(0.0, top), top);
+    if (target != position.pixels) {
+      _gridScroll.jumpTo(target.clamp(0.0, position.maxScrollExtent));
+    }
+  }
+
+  void _preparePhotoFlight(QueueItem item, {required bool hideEndpoints}) {
     _photoDetailsReturnFocusId = item.id;
-    final generation = ++_photoDetailsGeneration;
+    final previewPath = previewOutputPath(item);
     final origin = capturePhotoDetailsOrigin(
       overlayContext: context,
       cardKey: _photoCardKey(item.id),
       imageKey: _photoCardImageKey(item.id),
       inputPath: item.inputPath,
       outputPath: item.outputPath,
+      previewPath: previewPath,
       cardShowsConverted: item.status == QueueItemStatus.converted,
     );
-    final narrow = MediaQuery.sizeOf(context).width < 640;
-    final reduceMotion = reduceQueueMotion(context);
-    _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
     _photoDetailsFlight.begin(
       item.id,
       origin,
@@ -7116,9 +7202,21 @@ class HomePageState extends State<HomePage>
       sourceImageKey: _photoCardImageKey(item.id),
       inputPath: item.inputPath,
       outputPath: item.outputPath,
+      previewPath: previewPath,
       cardShowsConverted: item.status == QueueItemStatus.converted,
-      hideEndpoints: !reduceMotion,
+      hideEndpoints: hideEndpoints,
     );
+  }
+
+  void _showPhotoDetails(QueueItem item) {
+    if (_photoDetailsOpen) return;
+    if (_queueItemById(item.id) == null) return;
+    _photoDetailsOpen = true;
+    final generation = ++_photoDetailsGeneration;
+    final narrow = photoDetailsUseFullScreen(MediaQuery.sizeOf(context));
+    final reduceMotion = reduceMotionOf(context);
+    _photoPlanRefreshInProgress = _activeRound?.contains(item.id) != true;
+    _preparePhotoFlight(item, hideEndpoints: !reduceMotion);
     final route = PhotoDetailsRoute(
       flight: _photoDetailsFlight,
       narrow: narrow,
@@ -7127,6 +7225,11 @@ class HomePageState extends State<HomePage>
         itemId: item.id,
         host: this,
         flight: _photoDetailsFlight,
+        onPhotoChanged: (photo) {
+          _selectPhotoCard(photo);
+          _revealGridPhoto(photo);
+          _preparePhotoFlight(photo, hideEndpoints: false);
+        },
       ),
     );
     Navigator.of(context).push(route);
@@ -7231,70 +7334,50 @@ class HomePageState extends State<HomePage>
   /// details surface. Independent output/retry/remove actions stay on their
   /// own controls so each activation is handled exactly once.
   void _handleItemTap(QueueItem item) {
+    _selectPhotoCard(item);
+    _showPhotoDetails(item);
+  }
+
+  void _selectPhotoCard(QueueItem item) {
     if (_selectedItemId != item.id) {
       final previous = _selectedItemId;
       _selectedItemId = item.id;
       _cardUpdates[previous]?.value++;
       _cardUpdates[item.id]?.value++;
     }
-    _showPhotoDetails(item);
   }
 
-  Widget _buildFooter(ThemeData theme) {
-    final narrow = MediaQuery.of(context).size.width < 480;
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: theme.dividerColor)),
-      ),
+  Widget _buildFailureSummary(ThemeData theme) {
+    if (_failedCount == 0) return const SizedBox.shrink();
+    return Padding(
       padding: EdgeInsets.fromLTRB(
-        12 + _leftContentInset,
-        6,
+        16 + _leftContentInset,
+        0,
         12 + _rightContentInset,
-        6,
+        _overlayBottomInset,
       ),
       child: Row(
         children: [
-          if (_failedCount > 0 && !narrow)
-            Expanded(
-              child: Text(
-                _queue.reversed
-                    .where((item) => item.status == QueueItemStatus.failed)
-                    .take(3)
-                    .map(
-                      (item) => '${item.fileName}: ${item.errorMessage ?? '?'}',
-                    )
-                    .join(' | '),
-                style: theme.textTheme.labelSmall?.copyWith(color: Colors.red),
-                overflow: TextOverflow.ellipsis,
+          Expanded(
+            child: Text(
+              _queue.reversed
+                  .where((item) => item.status == QueueItemStatus.failed)
+                  .take(3)
+                  .map(
+                    (item) => '${item.fileName}: ${item.errorMessage ?? '?'}',
+                  )
+                  .join(' | '),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
               ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-          const Spacer(),
+          ),
           TextButton.icon(
             icon: const Icon(Icons.refresh, size: 16),
-            label: narrow
-                ? const SizedBox.shrink()
-                : Text(t('重试失败', 'Retry failed')),
-            onPressed: _canEditQueue && _failedCount > 0 ? _retryFailed : null,
-          ),
-          const SizedBox(width: 4),
-          TextButton.icon(
-            icon: const Icon(Icons.checklist, size: 16),
-            label: narrow
-                ? const SizedBox.shrink()
-                : Text(t('清除已完成', 'Clear completed')),
-            onPressed: _canEditQueue && (_convertedCount + _skippedCount) > 0
-                ? _clearCompleted
-                : null,
-          ),
-          const SizedBox(width: 4),
-          TextButton.icon(
-            icon: const Icon(Icons.folder_open, size: 16),
-            label: narrow
-                ? const SizedBox.shrink()
-                : Text(t('打开输出目录', 'Open output directory')),
-            onPressed: _queue.any((item) => item.isSuccessful)
-                ? _revealOutputs
-                : null,
+            label: Text(t('重试失败', 'Retry failed')),
+            onPressed: _canEditQueue ? _retryFailed : null,
           ),
         ],
       ),
@@ -7302,21 +7385,49 @@ class HomePageState extends State<HomePage>
   }
 
   void _openSettings(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < 600;
+    final settings = _SettingsSheet(
+      config: _config,
+      onChanged: () {
+        _scheduleConfigSave();
+        // Keep converted items pointing at their actual output on disk.
+        _refreshOutputPaths();
+        _syncHuaweiHdrPolicy();
+      },
+    );
+    final size = MediaQuery.sizeOf(context);
+    if (size.width >= 840 && size.height >= 540) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          key: const Key('settings-window'),
+          insetPadding: const EdgeInsets.all(16),
+          backgroundColor: Theme.of(ctx).scaffoldBackgroundColor,
+          shape: const SmoothRoundedBorder.card(),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(width: 964, height: 700, child: settings),
+        ),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      constraints: BoxConstraints(maxWidth: compact ? double.infinity : 720),
-      builder: (ctx) => _SettingsSheet(
-        config: _config,
-        onChanged: () {
-          _scheduleConfigSave();
-          // Never overwrite outputPath of already-converted items: they keep
-          // pointing to the real files on disk until the user re-converts.
-          _refreshOutputPaths();
-          _syncHuaweiHdrPolicy();
-        },
+      constraints: const BoxConstraints(maxWidth: 720),
+      backgroundColor: Colors.transparent,
+      shape: const SmoothRoundedBorder.sheet(),
+      clipBehavior: Clip.antiAlias,
+      builder: (ctx) => Container(
+        color: Theme.of(ctx).scaffoldBackgroundColor,
+        height: MediaQuery.sizeOf(ctx).width < 600
+            ? MediaQuery.sizeOf(ctx).height * 0.9
+            : null,
+        padding: EdgeInsets.only(
+          bottom:
+              MediaQuery.viewInsetsOf(ctx).bottom +
+              MediaQuery.paddingOf(ctx).bottom,
+        ),
+        child: settings,
       ),
     );
   }
@@ -7368,6 +7479,20 @@ Future<bool> ensureAllFilesAccess() async {
 // Settings Sheet
 // ============================================================================
 
+enum _SettingsSection {
+  general(Icons.tune_rounded, '常用设置', 'General'),
+  output(Icons.output_rounded, '输出设置', 'Output'),
+  motion(Icons.motion_photos_on_outlined, '实况与动态照片', 'Live & Motion Photos'),
+  performance(Icons.speed_rounded, '性能与存储', 'Performance & storage'),
+  roundTrip(Icons.auto_awesome_motion_outlined, '照片回传', 'Photo writeback'),
+  diagnostics(Icons.info_outline_rounded, '诊断与许可', 'Diagnostics & licenses');
+
+  const _SettingsSection(this.icon, this.chinese, this.english);
+  final IconData icon;
+  final String chinese;
+  final String english;
+}
+
 class _SettingsSheet extends StatefulWidget {
   final ConversionConfig config;
   final VoidCallback onChanged;
@@ -7381,6 +7506,7 @@ class _SettingsSheet extends StatefulWidget {
 class _SettingsSheetState extends State<_SettingsSheet> {
   late ConversionConfig _cfg;
   late final TextEditingController _suffixController;
+  _SettingsSection _section = _SettingsSection.general;
 
   /// Hardware-encoding availability probe result (null = not yet known).
   /// Android: MediaCodec. macOS/iOS: the core's VideoToolbox encoder.
@@ -7456,6 +7582,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.autoSaveToGallery = _cfg.autoSaveToGallery;
     widget.config.hardwareEncode = _cfg.hardwareEncode;
     widget.config.motionPhotoDefaultMode = _cfg.motionPhotoDefaultMode;
+    widget.config.androidMotion = _cfg.androidMotion;
     widget.config.appleLivePhotoDefaultPolicy =
         _cfg.appleLivePhotoDefaultPolicy;
     widget.config.livePhotoBundle = _cfg.livePhotoBundle;
@@ -7652,27 +7779,31 @@ class _SettingsSheetState extends State<_SettingsSheet> {
 
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t('硬件编码检测结果', 'Hardware encoder detection result')),
+      useSafeArea: false,
+      builder: (ctx) => ColorOsDialog.report(
+        title: t('硬件编码检测结果', 'Hardware encoder detection result'),
         content: SingleChildScrollView(
           child: SelectableText(content.toString()),
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: content.toString()));
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(t('已复制到剪贴板', 'Copied to clipboard'))),
-              );
-            },
-            child: Text(t('复制', 'Copy')),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(t('知道了', 'Got it')),
-          ),
-        ],
+        actions: ColorOsButtonGroup(
+          children: [
+            ColorOsButton(
+              tone: ColorOsButtonTone.secondary,
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: content.toString()));
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(t('已复制到剪贴板', 'Copied to clipboard'))),
+                );
+              },
+              label: t('复制', 'Copy'),
+            ),
+            ColorOsButton(
+              onPressed: () => Navigator.pop(ctx),
+              label: t('知道了', 'Got it'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -7680,979 +7811,890 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final appleEditing = _cfg.outputTarget == OutputTarget.appleHeic;
-
     final compact = MediaQuery.sizeOf(context).width < 600;
+    final gutter = compact ? 16.0 : 24.0;
+    final title = _t('默认转换设置', 'Default conversion settings');
+    String label(_SettingsSection section) =>
+        _t(section.chinese, section.english);
+    final sections = _SettingsSection.values.where(
+      (section) => section != _SettingsSection.roundTrip || Platform.isMacOS,
+    );
 
-    return SizedBox(
-      height: compact ? MediaQuery.sizeOf(context).height * 0.9 : null,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          compact ? 20 : 28,
-          compact ? 10 : 28,
-          compact ? 20 : 28,
-          compact ? 16 : 28,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide =
+            constraints.maxWidth >= 780 &&
+            constraints.maxHeight >= 480 &&
+            MediaQuery.textScalerOf(context).scale(16) <= 24;
+        Widget group(_SettingsSection section) => ColorOsGroupCard(
+          title: wide ? null : label(section),
+          children: switch (section) {
+            _SettingsSection.general => _generalControls(theme, wide),
+            _SettingsSection.output => _outputControls(theme),
+            _SettingsSection.motion => _motionControls(wide),
+            _SettingsSection.performance => _performanceControls(theme),
+            _SettingsSection.roundTrip => [
+              _writebackIntro(),
+              ..._writebackControls(theme),
+            ],
+            _SettingsSection.diagnostics => _diagnosticsControls(),
+          },
+        );
+        final pane = Column(
+          mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (compact)
+            if (compact && ModalRoute.of(context) is ModalBottomSheetRoute)
               Center(
                 child: Container(
                   width: 36,
                   height: 4,
-                  margin: const EdgeInsets.only(bottom: 6),
+                  margin: const EdgeInsets.only(top: 10, bottom: 6),
                   decoration: BoxDecoration(
-                    color: theme.colorScheme.onSurfaceVariant.withAlpha(90),
-                    borderRadius: BorderRadius.circular(99),
+                    color: ColorOsTokens.of(theme).controls,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
               ),
-            Row(
-              children: [
-                Text(
-                  _t('默认转换设置', 'Default conversion settings'),
-                  style: theme.textTheme.titleLarge,
-                ),
-                const Spacer(),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                gutter + 4,
+                compact ? 0 : 12,
+                gutter,
+                wide ? 12 : 0,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      wide ? label(_section) : title,
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
+                  ColorOsIconCircle(
+                    child: IconButton(
+                      icon: const Icon(Icons.close),
+                      tooltip: _t('关闭', 'Close'),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 16),
             Flexible(
               child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                key: PageStorageKey(wide ? _section.name : 'all'),
+                padding: EdgeInsets.fromLTRB(gutter, 0, gutter, gutter),
+                child: wide
+                    ? group(_section)
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final section in sections)
+                            if (section != _SettingsSection.roundTrip)
+                              group(section),
+                        ],
+                      ),
+              ),
+            ),
+          ],
+        );
+        if (!wide) return pane;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Material(
+              color: theme.cardColor,
+              child: SizedBox(
+                width: 240,
+                child: ListView(
+                  primary: false,
+                  key: const Key('settings-sidebar'),
+                  padding: const EdgeInsets.all(12),
                   children: [
-                    Text(
-                      _t('常用设置', 'General'),
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
+                      child: Text(title, style: theme.textTheme.titleMedium),
                     ),
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<AppLanguage>(
-                      initialValue: _cfg.language,
-                      decoration: InputDecoration(
-                        labelText: _t('界面语言', 'Language'),
-                        border: const OutlineInputBorder(),
+                    for (final section in sections)
+                      ColorOsSidebarItem(
+                        key: Key('settings-${section.name}'),
+                        title: label(section),
+                        leading: Icon(section.icon),
+                        selected: section == _section,
+                        onPressed: () => setState(() => _section = section),
                       ),
-                      items: AppLanguage.values
-                          .map(
-                            (language) => DropdownMenuItem(
-                              value: language,
-                              child: Text(language.appTitle),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (language) {
-                        if (language == null) return;
-                        setState(() => _cfg.language = language);
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      _t(
-                        '未单独设置的选项跟随默认值。',
-                        'Options without per-photo settings follow these defaults.',
-                      ),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    PhotoConversionOptionsEditor(
-                      outputTarget: _cfg.outputTarget,
-                      jpegQuality: _cfg.jpegQuality,
-                      applePhotographicStyles: _cfg.applePhotographicStyles,
-                      applePhotographicStyles3: _cfg.applePhotographicStyles3,
-                      styles3Options: _cfg.styles3Options,
-                      onStyles3OptionsChanged: (value) {
-                        setState(() => _cfg.styles3Options = value);
-                        _emit();
-                      },
-                      applePortrait: _cfg.applePortrait,
-                      gainMap444: _cfg.gainMap444,
-                      showQuality:
-                          _cfg.outputContainer == OutputContainer.jpeg ||
-                          _cfg.effectiveAppleLivePhotoMode ==
-                              AppleLivePhotoMode.googleJpeg,
-                      commitQualityContinuously: true,
-                      showAppleEditing:
-                          _cfg.backend == ConversionBackend.rust &&
-                          appleEditing,
-                      appleEditingEnabled: appleEditing,
-                      showGainMap444:
-                          _cfg.backend == ConversionBackend.rust &&
-                          appleEditing &&
-                          HardwareEncodeService.supportsGainMap444,
-                      onOutputTargetChanged: _setOutputTarget,
-                      onQualityChanged: (value) {
-                        setState(() => _cfg.jpegQuality = value);
-                        _emit();
-                      },
-                      onStyles2Changed: (value) {
-                        _cfg.applePhotographicStyles = value;
-                        _updateAppleEditing(value);
-                      },
-                      onStyles3Changed: (value) {
-                        setState(() => _cfg.applePhotographicStyles3 = value);
-                        _updateAppleEditing(value);
-                      },
-                      onPortraitChanged: (value) {
-                        _cfg.applePortrait = value;
-                        _updateAppleEditing(value);
-                      },
-                      onGainMap444Changed: (value) {
-                        _cfg.gainMap444 = value;
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    if (Platform.isMacOS) ...[
-                      ExpansionTile(
-                        initiallyExpanded: false,
-                        tilePadding: EdgeInsets.zero,
-                        childrenPadding: EdgeInsets.zero,
-                        title: Text(_t('一帧影像，动用两台手机', 'One Frame, Two Phones')),
-                        subtitle: Text(
-                          _t(
-                            '在 iPhone「照片」中编辑并回传 HEIC。使用 OPPO 原片 HDR 时请勿裁剪或缩放。',
-                            'Edit in Photos on iPhone and return the HEIC. Keep the original framing and size to reuse the OPPO HDR gain map.',
-                          ),
-                        ),
-                        children: [
-                          const SizedBox(height: 8),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.photo_library_outlined),
-                            title: Text(_t('OPPO 原始照片', 'OPPO original photo')),
-                            subtitle: Text(
-                              _writebackDonorPath ??
-                                  _t(
-                                    'OPPO 兼容模式需要原片。Apple 标准模式可留空。',
-                                    'Required for OPPO Compatible. Optional for Apple Standard.',
-                                  ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: OutlinedButton(
-                              onPressed: _writebackRunning
-                                  ? null
-                                  : () => _pickWritebackPhoto(donor: true),
-                              child: Text(_t('选择', 'Choose')),
-                            ),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.phone_iphone),
-                            title: Text(
-                              _t('iPhone 回传照片', 'iPhone returned photo'),
-                            ),
-                            subtitle: Text(
-                              _writebackReturnedPath ?? _t('必需', 'Required'),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: OutlinedButton(
-                              onPressed: _writebackRunning
-                                  ? null
-                                  : () => _pickWritebackPhoto(donor: false),
-                              child: Text(_t('选择', 'Choose')),
-                            ),
-                          ),
-                          SizedBox(
-                            width: double.infinity,
-                            child: SegmentedButton<OutputMode>(
-                              showSelectedIcon: false,
-                              segments: OutputMode.values
-                                  .map(
-                                    (mode) => ButtonSegment<OutputMode>(
-                                      value: mode,
-                                      label: Text(_outputTitle(mode)),
-                                    ),
-                                  )
-                                  .toList(),
-                              selected: {_cfg.outputMode},
-                              onSelectionChanged: _writebackRunning
-                                  ? null
-                                  : (value) => _setOutputMode(value.first),
-                            ),
-                          ),
-                          SwitchListTile.adaptive(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              _t(
-                                '按 OPPO 原始照片恢复可见原机水印',
-                                'Restore visible original watermark from OPPO source',
-                              ),
-                            ),
-                            subtitle: Text(
-                              !_writebackOptions.canRestore
-                                  ? _t(
-                                      '选择 OPPO 原始照片后可恢复可见水印。',
-                                      'Select the OPPO original to restore its visible watermark.',
-                                    )
-                                  : _writebackOptions.restore
-                                  ? _t(
-                                      '仅在原片有可见水印时恢复。',
-                                      'Restores a visible watermark if present.',
-                                    )
-                                  : _t('保留回传画面。', 'Keeps the returned image.'),
-                            ),
-                            value: _writebackOptions.restore,
-                            onChanged: _writebackRunning || !_writebackOptions.canRestore
-                                ? null
-                                : (value) => setState(() {
-                                    _writebackRestoreWatermark = value;
-                                  }),
-                          ),
-                          Text(
-                            _cfg.outputMode == OutputMode.oppo
-                                ? _t(
-                                    'OPPO 兼容模式保留原片的相机尾部数据。',
-                                    'OPPO Compatible keeps the original camera footer.',
-                                  )
-                                : _t(
-                                    'Apple 标准模式不附加 OPPO 尾部。',
-                                    'Apple Standard does not add an OPPO footer.',
-                                  ),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: FilledButton.icon(
-                              onPressed:
-                                  _writebackReturnedPath == null ||
-                                      _writebackRunning ||
-                                      (_cfg.outputMode == OutputMode.oppo &&
-                                          _writebackDonorPath == null)
-                                  ? null
-                                  : _runReturnedPhotoWriteback,
-                              icon: _writebackRunning
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.output),
-                              label: Text(
-                                _writebackRunning
-                                    ? t('处理中…', 'Processing…')
-                                    : t('生成输出', 'Generate output'),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-
-                    // Output directory — desktop only. Android scoped storage
-                    // and the iOS sandbox both make an arbitrary writable
-                    // directory impossible; output goes to the app-scoped dir
-                    // and is exported via 保存到图库 / 分享.
-                    Text(
-                      t('输出与性能', 'Output & performance'),
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (!Platform.isAndroid && !Platform.isIOS) ...[
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _cfg.outputDirectory ??
-                                  t('使用源文件目录', 'Use source directory'),
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: _cfg.outputDirectory == null
-                                    ? theme.colorScheme.onSurfaceVariant
-                                    : null,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.folder_open),
-                            tooltip: t('选择目录', 'Choose directory'),
-                            onPressed: _chooseDirectory,
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.clear),
-                            tooltip: t('清除', 'Clear'),
-                            onPressed: _cfg.outputDirectory != null
-                                ? () {
-                                    setState(() => _cfg.outputDirectory = null);
-                                    _emit();
-                                  }
-                                : null,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 20),
-                    ],
-
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        (Platform.isAndroid || Platform.isIOS)
-                            ? t('按拍摄模式分相册', 'Group into albums by capture mode')
-                            : t(
-                                '按拍摄模式分目录输出',
-                                'Output into capture-mode subdirectories',
-                              ),
-                      ),
-                      subtitle: Text(
-                        (Platform.isAndroid || Platform.isIOS)
-                            ? t(
-                                '保存到图库时按“大师模式 / 人像 / 夜景”等分相册。',
-                                'When saving to the gallery, group into albums like “Master mode / Portrait / Night”.',
-                              )
-                            : t(
-                                '将已识别的照片写入“大师模式 / 人像 / 夜景”等子目录。',
-                                'Write recognized photos into subdirectories like “Master mode / Portrait / Night”.',
-                              ),
-                      ),
-                      value: _cfg.categorizeOutputByMode,
-                      onChanged: (value) {
-                        setState(() => _cfg.categorizeOutputByMode = value);
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Advanced output-format options. Defaults are correct
-                    // for OPPO/OnePlus HDR files; changing them can make the
-                    // result unreadable in OPPO's gallery, so keep them
-                    // collapsed behind a warning header.
-                    ExpansionTile(
-                      initiallyExpanded: false,
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: EdgeInsets.zero,
-                      title: Text(
-                        t('兼容性高级设置', 'Advanced compatibility'),
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: theme.colorScheme.error,
-                        ),
-                      ),
-                      subtitle: Text(
-                        t(
-                          '一般保持默认；只在排查相册兼容性时修改',
-                          'Keep defaults normally; change only when troubleshooting gallery compatibility',
-                        ),
-                      ),
-                      leading: Icon(
-                        Icons.tune,
-                        size: 20,
-                        color: theme.colorScheme.error,
-                      ),
-                      children: [
-                        const SizedBox(height: 8),
-                        Text(
-                          t('输入照片类型', 'Input photo type'),
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 4),
-                        SizedBox(
-                          width: double.infinity,
-                          child: SegmentedButton<Family>(
-                            showSelectedIcon: false,
-                            segments: Family.values
-                                .map(
-                                  (f) => ButtonSegment<Family>(
-                                    value: f,
-                                    label: Text(f.appTitle),
-                                  ),
-                                )
-                                .toList(),
-                            selected: {_cfg.family},
-                            onSelectionChanged: (v) {
-                              setState(() => _cfg.family = v.first);
-                              _emit();
-                            },
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          t(
-                            '自动检测 X6/X7；不确定时保持“自动”。',
-                            'Auto-detect X6/X7; keep “Auto” when unsure.',
-                          ),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        DropdownButtonFormField<OppoCompatMode>(
-                          initialValue: _cfg.oppoCompatibility,
-                          decoration: InputDecoration(
-                            labelText: t(
-                              'OPPO 兼容模式',
-                              'OPPO compatibility mode',
-                            ),
-                            border: const OutlineInputBorder(),
-                          ),
-                          items: OppoCompatMode.values
-                              .map(
-                                (mode) => DropdownMenuItem(
-                                  value: mode,
-                                  child: Text(mode.appTitle),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: _cfg.outputMode == OutputMode.apple
-                              ? null
-                              : (mode) {
-                                  if (mode == null) return;
-                                  setState(() {
-                                    _cfg.outputMode = OutputMode.oppo;
-                                    _cfg.oppoCompatibility = mode;
-                                    if (mode != OppoCompatMode.off) {
-                                      _cfg.applePhotographicStyles = false;
-                                      _cfg.applePhotographicStyles3 = false;
-                                      _cfg.applePortrait = false;
-                                    }
-                                  });
-                                  _emit();
-                                },
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _cfg.oppoCompatibility.appHelp,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        DropdownButtonFormField<OppoCameraTailMode>(
-                          initialValue: _cfg.oppoCameraTail,
-                          decoration: InputDecoration(
-                            labelText: t(
-                              '保留 OPPO 相机附加信息',
-                              'Keep OPPO camera extras',
-                            ),
-                            border: const OutlineInputBorder(),
-                          ),
-                          items: OppoCameraTailMode.values
-                              .map(
-                                (mode) => DropdownMenuItem(
-                                  value: mode,
-                                  child: Text(mode.appTitle),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: _cfg.outputMode == OutputMode.apple
-                              ? null
-                              : (mode) {
-                                  if (mode == null) return;
-                                  setState(() {
-                                    _cfg.outputMode = OutputMode.oppo;
-                                    _cfg.oppoCameraTail = mode;
-                                  });
-                                  _emit();
-                                },
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _cfg.oppoCameraTail.appHelp,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Skip existing
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(t('跳过已有有效输出', 'Skip existing valid output')),
-                      subtitle: Text(
-                        t(
-                          '批量处理时跳过已包含有效 ISO gain map 的输出；手动重新转换不受影响。',
-                          'Skip files with valid ISO gain maps during batch processing; manual re-conversion always applies.',
-                        ),
-                      ),
-                      value: _cfg.skipExisting,
-                      dense: true,
-                      onChanged: (v) {
-                        setState(() => _cfg.skipExisting = v);
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Motion Photo default policy (per-card menu overrides).
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                t('动态照片默认策略', 'Default Motion Photo policy'),
-                                style: theme.textTheme.bodyLarge,
-                              ),
-                              Text(
-                                t(
-                                  '新加入的动态照片按此策略处理，可在卡片上逐张修改。',
-                                  'Newly added motion photos use this policy; you can change it per card.',
-                                ),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        DropdownButton<MotionPhotoMode>(
-                          value: _cfg.motionPhotoDefaultMode,
-                          onChanged: (mode) {
-                            if (mode == null) return;
-                            setState(() => _cfg.motionPhotoDefaultMode = mode);
-                            _emit();
-                          },
-                          items: MotionPhotoMode.values
-                              .map(
-                                (mode) => DropdownMenuItem(
-                                  value: mode,
-                                  child: Text(mode.displayName),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Live Photo container: loose HEIC + MOV or one .pvt bundle.
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                t(
-                                  'Apple 实况默认处理',
-                                  'Default Apple Live Photo handling',
-                                ),
-                                style: theme.textTheme.bodyLarge,
-                              ),
-                              Text(
-                                t(
-                                  '拖入或选择 Apple HEIC + MOV 时的默认策略；默认自动跟随输出目标（Apple 标准保留苹果实况并支持摄影风格，OPPO/JPEG 导出 Google 动态照片），卡片上可逐张切换。',
-                                  'Default handling for Apple HEIC + MOV pairs; auto follows the output target (Apple preserves Live Photo with Styles, OPPO/JPEG exports Google Motion Photo), editable per card.',
-                                ),
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        DropdownButton<AppleLivePhotoDefaultPolicy>(
-                          value: _cfg.appleLivePhotoDefaultPolicy,
-                          onChanged: (policy) {
-                            if (policy == null) return;
-                            setState(
-                              () => _cfg.appleLivePhotoDefaultPolicy = policy,
-                            );
-                            _emit();
-                          },
-                          items: AppleLivePhotoDefaultPolicy.values
-                              .map(
-                                (policy) => DropdownMenuItem(
-                                  value: policy,
-                                  child: Text(policy.displayName),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Live Photo container: loose HEIC + MOV or one .pvt bundle.
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        t('Live Photo 打包为 .pvt', 'Package Live Photos as .pvt'),
-                      ),
-                      subtitle: Text(
-                        t(
-                          '输出 <名称>.pvt 文件夹（HEIF + MOV + metadata.plist），Mac 照片可直接导入为一个 Live Photo；iOS/macOS 直接分享该包，其他平台打包为 zip。',
-                          'Write a <name>.pvt folder (HEIF + MOV + metadata.plist) that Mac Photos imports as one Live Photo; iOS/macOS share the bundle, other platforms a zip.',
-                        ),
-                      ),
-                      value: _cfg.livePhotoBundle,
-                      dense: true,
-                      onChanged: (v) {
-                        setState(() => _cfg.livePhotoBundle = v);
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Concurrency
-                    Row(
-                      children: [
-                        Text(
-                          t('最大并行数', 'Max concurrency'),
-                          style: theme.textTheme.bodyLarge,
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          icon: const Icon(Icons.remove),
-                          onPressed: _cfg.maxConcurrentJobs > 1
-                              ? () {
-                                  setState(() => _cfg.maxConcurrentJobs--);
-                                  _emit();
-                                }
-                              : null,
-                        ),
-                        Text(
-                          '${_cfg.maxConcurrentJobs}',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.add),
-                          onPressed: _cfg.maxConcurrentJobs < 4
-                              ? () {
-                                  setState(() => _cfg.maxConcurrentJobs++);
-                                  _emit();
-                                }
-                              : null,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // File name suffix
-                    TextField(
-                      decoration: InputDecoration(
-                        labelText: t('输出文件名后缀', 'Output filename suffix'),
-                        hintText: '_iso',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      enabled: _cfg.outputDirectory == null,
-                      controller: _suffixController,
-                      onChanged: (v) {
-                        // Allow empty to mean "no suffix" instead of forcing
-                        // back to '_iso' (which made clearing the field stick).
-                        _cfg.fileNameSuffix = v.trim();
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 4),
-                    if (!Platform.isAndroid && !Platform.isIOS)
-                      Text(
-                        t(
-                          '设置输出目录后，后缀将被忽略。',
-                          'The suffix is ignored once an output directory is set.',
-                        ),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    const SizedBox(height: 20),
-
-                    // Auto-save to gallery (mobile: Android/iOS)
-                    if (Platform.isAndroid || Platform.isIOS) ...[
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          t(
-                            '转换完成后自动保存到图库',
-                            'Auto-save to gallery after conversion',
-                          ),
-                        ),
-                        subtitle: Text(
-                          t(
-                            '批量转换结束后自动存入相册（遵循分相册设置）。',
-                            'Automatically save to the gallery when a batch finishes (respects album grouping).',
-                          ),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        value: _cfg.autoSaveToGallery,
-                        dense: true,
-                        onChanged: (v) {
-                          setState(() => _cfg.autoSaveToGallery = v);
-                          _emit();
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // All-files access (Android only): needed to read original
-                    // HEIC files by path and preserve GPS (OPPO's content
-                    // stream strips it).
-                    if (Platform.isAndroid) ...[
-                      FutureBuilder<bool>(
-                        future: allFilesAccessGranted(),
-                        builder: (context, snapshot) {
-                          final granted = snapshot.data ?? false;
-                          return ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.folder_special_outlined),
-                            title: Text(t('保留位置信息', 'Preserve location data')),
-                            subtitle: Text(
-                              granted
-                                  ? t(
-                                      '「所有文件访问」已授予，转换保留 GPS',
-                                      'All files access granted; conversion preserves GPS',
-                                    )
-                                  : t(
-                                      '授予后可保留照片 GPS 位置',
-                                      'Grant to preserve photo GPS location',
-                                    ),
-                              style: theme.textTheme.bodySmall,
-                            ),
-                            trailing: granted
-                                ? const Icon(
-                                    Icons.check_circle,
-                                    color: Colors.green,
-                                    size: 20,
-                                  )
-                                : const Icon(Icons.open_in_new, size: 18),
-                            onTap: () async {
-                              final messenger = ScaffoldMessenger.of(context);
-                              final ok = await ensureAllFilesAccess();
-                              if (!mounted) return;
-                              setState(() {});
-                              messenger.showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    ok
-                                        ? t(
-                                            '已授予「所有文件访问」，转换将保留 GPS',
-                                            'All files access granted; conversion will preserve GPS',
-                                          )
-                                        : t(
-                                            '未授予权限，转换将丢失 GPS 位置',
-                                            'Permission not granted; conversion will lose GPS location',
-                                          ),
-                                  ),
-                                  duration: const Duration(seconds: 2),
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // Battery optimization entry (Android only)
-                    if (Platform.isAndroid) ...[
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.battery_saver),
-                        title: Text(t('后台转换', 'Background conversion')),
-                        subtitle: Text(
-                          t(
-                            '设置耗电行为控制以保持后台转换',
-                            'Configure power behavior to keep background conversion running',
-                          ),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        trailing: const Icon(Icons.open_in_new, size: 18),
-                        onTap: () {
-                          const batteryChannel = MethodChannel(
-                            'xdremux/battery',
-                          );
-                          batteryChannel.invokeMethod<bool>(
-                            'openOemBatterySettings',
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // Hardware encoding toggle (Android MediaCodec tile path /
-                    // the core's VideoToolbox encoder on macOS+iOS,
-                    // experimental)
-                    if (Platform.isAndroid ||
-                        Platform.isMacOS ||
-                        Platform.isIOS) ...[
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(_t('GPU 硬件编码', 'GPU hardware encoding')),
-                        subtitle: Text(
-                          _gpuExcludesAppleEditing &&
-                                  (_cfg.applePhotographicStyles ||
-                                      _cfg.applePortrait)
-                              ? _t(
-                                  'Apple 照片可调功能需要软件编码，已自动关闭。',
-                                  'Apple Photos editable features require software encoding and disable this option.',
-                                )
-                              : '${_gpuExcludesAppleEditing ? _t('使用设备硬件加速普通 HDR 转换。', 'Use hardware acceleration for standard HDR conversion.') : _t('用 VideoToolbox 编码所有转换，包括摄影风格、人像和实况照片；关闭时使用 x265 软件编码。', 'Encodes every conversion with VideoToolbox, including Photographic Styles, Portrait and Live Photos; off uses x265 software encoding.')} '
-                                    '${switch (_hwAvailable) {
-                                      null => _t('正在检测硬件编码器…', 'Detecting hardware encoder…'),
-                                      true => _t('硬件编码器：可用', 'Hardware encoder: available'),
-                                      false => _t('硬件编码器：不可用', 'Hardware encoder: unavailable'),
-                                    }}',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        value: _cfg.hardwareEncode,
-                        dense: true,
-                        onChanged:
-                            _gpuExcludesAppleEditing &&
-                                (_cfg.applePhotographicStyles ||
-                                    _cfg.applePortrait)
-                            ? null
-                            : !_gpuExcludesAppleEditing
-                            // macOS/iOS: only the encoder changes; the core
-                            // keeps the chosen output and its options.
-                            ? (v) {
-                                setState(() => _cfg.hardwareEncode = v);
-                                _emit();
-                              }
-                            : (v) {
-                                // GPU 硬件编码只输出 4:2:0 gain map，正好是 OPPO 图库
-                                // 需要的格式。开启时强制 OPPO 兼容模式，保证输出能
-                                // 被 OPPO 图库识别。
-                                if (v &&
-                                    _cfg.oppoCompatibility !=
-                                        OppoCompatMode.on) {
-                                  _cfg.oppoCompatibility = OppoCompatMode.on;
-                                }
-                                if (v) {
-                                  _cfg.outputMode = OutputMode.oppo;
-                                  _cfg.applePhotographicStyles = false;
-                                  _cfg.applePhotographicStyles3 = false;
-                                  _cfg.applePortrait = false;
-                                }
-                                setState(() => _cfg.hardwareEncode = v);
-                                _emit();
-                              },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // Hardware-encoding diagnostic probe (Android only, dev)
-                    if (Platform.isAndroid) ...[
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.speed),
-                        title: Text(t('硬件编码检测', 'Hardware encoder detection')),
-                        subtitle: Text(
-                          t(
-                            '检测 MediaCodec HEVC 编码器对 4:4:4 的支持（开发用）',
-                            'Detect MediaCodec HEVC encoder 4:4:4 support (dev)',
-                          ),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        trailing: const Icon(Icons.open_in_new, size: 18),
-                        onTap: () async {
-                          const probeChannel = MethodChannel(
-                            'xdremux/hevc-probe',
-                          );
-                          try {
-                            final result = await probeChannel
-                                .invokeMethod<Map<Object?, Object?>>('probe');
-                            if (!context.mounted) return;
-                            _showProbeResultDialog(result);
-                          } catch (e) {
-                            if (!context.mounted) return;
-                            showDialog<void>(
-                              context: context,
-                              builder: (ctx) => AlertDialog(
-                                title: Text(
-                                  t(
-                                    '硬件编码检测失败',
-                                    'Hardware encoder detection failed',
-                                  ),
-                                ),
-                                content: Text('$e'),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(ctx),
-                                    child: Text(t('知道了', 'Got it')),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // iOS: jump to the app's Documents in Files
-                    // (shareddocuments:// is the system URL for that).
-                    if (Platform.isIOS) ...[
-                      const Divider(),
-                      const SizedBox(height: 8),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.folder_open),
-                        title: Text(t('打开输出目录', 'Open output directory')),
-                        subtitle: Text(
-                          t(
-                            '在「文件」App 中查看已转换的照片',
-                            'View converted photos in the Files app',
-                          ),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        onTap: () => launchUrl(Uri.parse('shareddocuments://')),
-                      ),
-                    ],
-
-                    // Cache management (Android / iOS)
-                    const Divider(),
-                    CodecDiagnosticsTile(
-                      english: _cfg.language == AppLanguage.english,
-                    ),
-
-                    const Divider(),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.gavel_outlined),
-                      title: Text(t('开源许可', 'Open source licenses')),
-                      subtitle: Text(
-                        t(
-                          'GPL-3.0-only；源代码、x265 与第三方组件许可',
-                          'GPL-3.0-only; source code, x265 and third-party licenses',
-                        ),
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      onTap: () => showAppLicenses(
-                        context,
-                        english: _cfg.language == AppLanguage.english,
-                      ),
-                    ),
-
-                    if (Platform.isAndroid || Platform.isIOS) ...[
-                      const Divider(),
-                      const SizedBox(height: 8),
-                      _CacheManagementTile(),
-                    ],
                   ],
                 ),
               ),
             ),
+            Expanded(child: pane),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
+
+  List<Widget> _generalControls(ThemeData theme, bool wide) {
+    final appleEditing = _cfg.outputTarget == OutputTarget.appleHeic;
+    return [
+      ColorOsDropdown<AppLanguage>(
+        title: _t('界面语言', 'Language'),
+        value: _cfg.language,
+        options: {for (final item in AppLanguage.values) item: item.appTitle},
+        onChanged: (language) {
+          setState(() => _cfg.language = language);
+          _emit();
+        },
+      ),
+      const Divider(height: 12),
+      Text(
+        _t(
+          '未单独设置的选项跟随默认值。',
+          'Options without per-photo settings follow these defaults.',
+        ),
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      const SizedBox(height: 8),
+      PhotoConversionOptionsEditor(
+        outputTarget: _cfg.outputTarget,
+        jpegQuality: _cfg.jpegQuality,
+        applePhotographicStyles: _cfg.applePhotographicStyles,
+        applePhotographicStyles3: _cfg.applePhotographicStyles3,
+        styles3Options: _cfg.styles3Options,
+        onStyles3OptionsChanged: (value) {
+          _cfg.styles3Options = value;
+          _emit();
+        },
+        applePortrait: _cfg.applePortrait,
+        gainMap444: _cfg.gainMap444,
+        showQuality:
+            _cfg.outputContainer == OutputContainer.jpeg ||
+            _cfg.effectiveAppleLivePhotoMode == AppleLivePhotoMode.googleJpeg,
+        commitQualityContinuously: true,
+        showAppleEditing:
+            _cfg.backend == ConversionBackend.rust && appleEditing,
+        appleEditingEnabled: appleEditing,
+        showGainMap444:
+            _cfg.backend == ConversionBackend.rust &&
+            appleEditing &&
+            HardwareEncodeService.supportsGainMap444,
+        onOutputTargetChanged: _setOutputTarget,
+        onQualityChanged: (value) {
+          setState(() => _cfg.jpegQuality = value);
+          _emit();
+        },
+        onStyles2Changed: (value) {
+          _cfg.applePhotographicStyles = value;
+          _updateAppleEditing(value);
+        },
+        onStyles3Changed: (value) {
+          _cfg.applePhotographicStyles3 = value;
+          _updateAppleEditing(value);
+        },
+        onPortraitChanged: (value) {
+          _cfg.applePortrait = value;
+          _updateAppleEditing(value);
+        },
+        onGainMap444Changed: (value) {
+          _cfg.gainMap444 = value;
+          _emit();
+        },
+      ),
+      const SizedBox(height: 8),
+      if (Platform.isMacOS && !wide)
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text(_t('一帧影像，动用两台手机', 'One Frame, Two Phones')),
+          subtitle: _writebackIntro(),
+          children: _writebackControls(theme),
+        ),
+    ];
+  }
+
+  Widget _writebackIntro() => Text(
+    _t(
+      '在 iPhone「照片」中编辑并回传 HEIC。使用 OPPO 原片 HDR 时请勿裁剪或缩放。',
+      'Edit in Photos on iPhone and return the HEIC. Keep the original framing and size to reuse the OPPO HDR gain map.',
+    ),
+  );
+
+  List<Widget> _writebackControls(ThemeData theme) => [
+    const SizedBox(height: 8),
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.photo_library_outlined),
+      title: Text(_t('OPPO 原始照片', 'OPPO original photo')),
+      subtitle: Text(
+        _writebackDonorPath ??
+            _t(
+              'OPPO 兼容模式需要原片。Apple 标准模式可留空。',
+              'Required for OPPO Compatible. Optional for Apple Standard.',
+            ),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: ColorOsButton(
+        tone: ColorOsButtonTone.secondary,
+        onPressed: _writebackRunning
+            ? null
+            : () => _pickWritebackPhoto(donor: true),
+        label: _t('选择', 'Choose'),
+      ),
+    ),
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.phone_iphone),
+      title: Text(_t('iPhone 回传照片', 'iPhone returned photo')),
+      subtitle: Text(
+        _writebackReturnedPath ?? _t('必需', 'Required'),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: ColorOsButton(
+        tone: ColorOsButtonTone.secondary,
+        onPressed: _writebackRunning
+            ? null
+            : () => _pickWritebackPhoto(donor: false),
+        label: _t('选择', 'Choose'),
+      ),
+    ),
+    ColorOsChoiceGroup<OutputMode>(
+      values: OutputMode.values,
+      label: _outputTitle,
+      value: _cfg.outputMode,
+      onChanged: _writebackRunning ? null : _setOutputMode,
+    ),
+    ColorOsSwitchRow(
+      title: Text(
+        _t(
+          '按 OPPO 原始照片恢复可见原机水印',
+          'Restore visible original watermark from OPPO source',
+        ),
+      ),
+      subtitle: Text(
+        !_writebackOptions.canRestore
+            ? _t(
+                '选择 OPPO 原始照片后可恢复可见水印。',
+                'Select the OPPO original to restore its visible watermark.',
+              )
+            : _writebackOptions.restore
+            ? _t('仅在原片有可见水印时恢复。', 'Restores a visible watermark if present.')
+            : _t('保留回传画面。', 'Keeps the returned image.'),
+      ),
+      value: _writebackOptions.restore,
+      onChanged: _writebackRunning || !_writebackOptions.canRestore
+          ? null
+          : (value) => setState(() {
+              _writebackRestoreWatermark = value;
+            }),
+    ),
+    Text(
+      _cfg.outputMode == OutputMode.oppo
+          ? _t(
+              'OPPO 兼容模式保留原片的相机尾部数据。',
+              'OPPO Compatible keeps the original camera footer.',
+            )
+          : _t(
+              'Apple 标准模式不附加 OPPO 尾部。',
+              'Apple Standard does not add an OPPO footer.',
+            ),
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    ),
+    const SizedBox(height: 8),
+    Align(
+      alignment: Alignment.centerRight,
+      child: ColorOsButton(
+        onPressed:
+            _writebackReturnedPath == null ||
+                _writebackRunning ||
+                (_cfg.outputMode == OutputMode.oppo &&
+                    _writebackDonorPath == null)
+            ? null
+            : _runReturnedPhotoWriteback,
+        icon: Icons.output,
+        busy: _writebackRunning,
+        label: _writebackRunning
+            ? _t('处理中…', 'Processing…')
+            : _t('生成输出', 'Generate output'),
+      ),
+    ),
+    const SizedBox(height: 8),
+  ];
+
+  List<Widget> _outputControls(ThemeData theme) => [
+    if (!Platform.isAndroid && !Platform.isIOS) ...[
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              _cfg.outputDirectory ?? t('使用源文件目录', 'Use source directory'),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: _cfg.outputDirectory == null
+                    ? theme.colorScheme.onSurfaceVariant
+                    : null,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          ColorOsIconCircle(
+            child: IconButton(
+              icon: const Icon(Icons.folder_open),
+              tooltip: t('选择目录', 'Choose directory'),
+              onPressed: _chooseDirectory,
+            ),
+          ),
+          ColorOsIconCircle(
+            child: IconButton(
+              icon: const Icon(Icons.clear),
+              tooltip: t('清除', 'Clear'),
+              onPressed: _cfg.outputDirectory != null
+                  ? () {
+                      setState(() => _cfg.outputDirectory = null);
+                      _emit();
+                    }
+                  : null,
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 20),
+    ],
+
+    // File name suffix
+    TextField(
+      decoration: InputDecoration(
+        labelText: t('输出文件名后缀', 'Output filename suffix'),
+        hintText: '_iso',
+
+        isDense: true,
+      ),
+      enabled: _cfg.outputDirectory == null,
+      controller: _suffixController,
+      onChanged: (v) {
+        // Allow empty to mean "no suffix" instead of forcing
+        // back to '_iso' (which made clearing the field stick).
+        _cfg.fileNameSuffix = v.trim();
+        _emit();
+      },
+    ),
+    const SizedBox(height: 4),
+    if (!Platform.isAndroid && !Platform.isIOS)
+      Text(
+        t(
+          '设置输出目录后，后缀将被忽略。',
+          'The suffix is ignored once an output directory is set.',
+        ),
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    const SizedBox(height: 20),
+
+    ColorOsSwitchRow(
+      title: Text(
+        (Platform.isAndroid || Platform.isIOS)
+            ? t('按拍摄模式分相册', 'Group into albums by capture mode')
+            : t('按拍摄模式分目录输出', 'Output into capture-mode subdirectories'),
+      ),
+      subtitle: Text(
+        (Platform.isAndroid || Platform.isIOS)
+            ? t(
+                '保存到图库时按“大师模式 / 人像 / 夜景”等分相册。',
+                'When saving to the gallery, group into albums like “Master mode / Portrait / Night”.',
+              )
+            : t(
+                '将已识别的照片写入“大师模式 / 人像 / 夜景”等子目录。',
+                'Write recognized photos into subdirectories like “Master mode / Portrait / Night”.',
+              ),
+      ),
+      value: _cfg.categorizeOutputByMode,
+      onChanged: (value) {
+        setState(() => _cfg.categorizeOutputByMode = value);
+        _emit();
+      },
+    ),
+    const Divider(height: 16),
+
+    // Advanced output-format options. Defaults are correct
+    // for OPPO/OnePlus HDR files; changing them can make the
+    // result unreadable in OPPO's gallery, so keep them
+    // collapsed behind a warning header.
+    ExpansionTile(
+      initiallyExpanded: false,
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: EdgeInsets.zero,
+      title: Text(
+        t('兼容性高级设置', 'Advanced compatibility'),
+        style: theme.textTheme.titleSmall?.copyWith(
+          color: theme.colorScheme.error,
+        ),
+      ),
+      subtitle: Text(
+        t(
+          '一般保持默认；只在排查相册兼容性时修改',
+          'Keep defaults normally; change only when troubleshooting gallery compatibility',
+        ),
+      ),
+      leading: Icon(Icons.tune, size: 20, color: theme.colorScheme.error),
+      children: [
+        const SizedBox(height: 8),
+        Text(
+          t('输入照片类型', 'Input photo type'),
+          style: theme.textTheme.titleSmall,
+        ),
+        const SizedBox(height: 4),
+        ColorOsChoiceGroup<Family>(
+          values: Family.values,
+          label: (family) => family.appTitle,
+          value: _cfg.family,
+          onChanged: (family) {
+            setState(() => _cfg.family = family);
+            _emit();
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          t(
+            '自动检测 X6/X7；不确定时保持“自动”。',
+            'Auto-detect X6/X7; keep “Auto” when unsure.',
+          ),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 20),
+        ColorOsDropdown<OppoCompatMode>(
+          title: t('OPPO 兼容模式', 'OPPO compatibility mode'),
+          value: _cfg.oppoCompatibility,
+          options: {
+            for (final item in OppoCompatMode.values) item: item.appTitle,
+          },
+          onChanged: _cfg.outputMode == OutputMode.apple
+              ? null
+              : (mode) {
+                  setState(() {
+                    _cfg.outputMode = OutputMode.oppo;
+                    _cfg.oppoCompatibility = mode;
+                    if (mode != OppoCompatMode.off) {
+                      _cfg.applePhotographicStyles = false;
+                      _cfg.applePhotographicStyles3 = false;
+                      _cfg.applePortrait = false;
+                    }
+                  });
+                  _emit();
+                },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _cfg.oppoCompatibility.appHelp,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 20),
+        ColorOsDropdown<OppoCameraTailMode>(
+          title: t('保留 OPPO 相机附加信息', 'Keep OPPO camera extras'),
+          value: _cfg.oppoCameraTail,
+          options: {
+            for (final item in OppoCameraTailMode.values) item: item.appTitle,
+          },
+          onChanged: _cfg.outputMode == OutputMode.apple
+              ? null
+              : (mode) {
+                  setState(() {
+                    _cfg.outputMode = OutputMode.oppo;
+                    _cfg.oppoCameraTail = mode;
+                  });
+                  _emit();
+                },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _cfg.oppoCameraTail.appHelp,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    ),
+    const Divider(height: 16),
+
+    // Skip existing
+    ColorOsSwitchRow(
+      title: Text(t('跳过已有有效输出', 'Skip existing valid output')),
+      subtitle: Text(
+        t(
+          '批量处理时跳过已包含有效 ISO gain map 的输出；手动重新转换不受影响。',
+          'Skip files with valid ISO gain maps during batch processing; manual re-conversion always applies.',
+        ),
+      ),
+      value: _cfg.skipExisting,
+      onChanged: (v) {
+        setState(() => _cfg.skipExisting = v);
+        _emit();
+      },
+    ),
+  ];
+
+  List<Widget> _motionControls(bool wide) => [
+    PhotoPolicyField<MotionPhotoMode>(
+      title: t('动态照片默认策略', 'Default Motion Photo policy'),
+      description: t(
+        '新加入的动态照片按此策略处理，可在卡片上逐张修改。',
+        'Newly added motion photos use this policy; you can change it per card.',
+      ),
+      value: _cfg.motionPhotoDefaultMode,
+      options: MotionPhotoMode.values,
+      label: (mode) => mode.displayName,
+      onChanged: (mode) {
+        setState(() => _cfg.motionPhotoDefaultMode = mode);
+        _emit();
+      },
+    ),
+    if (_cfg.motionPhotoDefaultMode == MotionPhotoMode.android) ...[
+      AndroidMotionFields(
+        options: _cfg.androidMotion,
+        onChanged: (options) {
+          _cfg.androidMotion = options;
+          _emit();
+        },
+      ),
+      if (_cfg.androidMotion.format == MotionFormat.jpeg &&
+          (wide ||
+              _cfg.outputContainer != OutputContainer.jpeg &&
+                  _cfg.effectiveAppleLivePhotoMode !=
+                      AppleLivePhotoMode.googleJpeg))
+        PhotoQualitySlider(
+          value: _cfg.jpegQuality,
+          commitContinuously: true,
+          description: t(
+            '仅 HEIC 转 JPEG 时重编码静帧，JPEG 原片保留码流。',
+            'Only HEIC to JPEG re-encodes the still. JPEG originals keep their bitstream.',
+          ),
+          onChanged: (quality) {
+            _cfg.jpegQuality = quality;
+            _emit();
+          },
+        ),
+    ],
+    const Divider(height: 16),
+    PhotoPolicyField<AppleLivePhotoDefaultPolicy>(
+      title: t('Apple 实况默认处理', 'Default Apple Live Photo handling'),
+      description: t(
+        '拖入或选择 Apple HEIC + MOV 时的默认策略；默认自动跟随输出目标（Apple 标准保留苹果实况并支持摄影风格，OPPO/JPEG 导出 Google 动态照片），卡片上可逐张切换。',
+        'Default handling for Apple HEIC + MOV pairs; auto follows the output target (Apple preserves Live Photo with Styles, OPPO/JPEG exports Google Motion Photo), editable per card.',
+      ),
+      value: _cfg.appleLivePhotoDefaultPolicy,
+      options: AppleLivePhotoDefaultPolicy.values,
+      label: (policy) => policy.displayName,
+      onChanged: (policy) {
+        setState(() => _cfg.appleLivePhotoDefaultPolicy = policy);
+        _emit();
+      },
+    ),
+    const Divider(height: 16),
+
+    // Live Photo container: loose HEIC + MOV or one .pvt bundle.
+    ColorOsSwitchRow(
+      title: Text(t('Live Photo 打包为 .pvt', 'Package Live Photos as .pvt')),
+      subtitle: Text(
+        t(
+          '输出 <名称>.pvt 文件夹（HEIF + MOV + metadata.plist），Mac 照片可直接导入为一个 Live Photo；iOS/macOS 直接分享该包，其他平台打包为 zip。',
+          'Write a <name>.pvt folder (HEIF + MOV + metadata.plist) that Mac Photos imports as one Live Photo; iOS/macOS share the bundle, other platforms a zip.',
+        ),
+      ),
+      value: _cfg.livePhotoBundle,
+      onChanged: (v) {
+        setState(() => _cfg.livePhotoBundle = v);
+        _emit();
+      },
+    ),
+  ];
+
+  List<Widget> _performanceControls(ThemeData theme) => [
+    Row(
+      children: [
+        Expanded(
+          child: Text(
+            t('最大并行数', 'Max concurrency'),
+            style: theme.textTheme.bodyLarge,
+          ),
+        ),
+        ColorOsIconCircle(
+          child: IconButton(
+            icon: const Icon(Icons.remove),
+            tooltip: _t('减少并行数', 'Decrease concurrency'),
+            onPressed: _cfg.maxConcurrentJobs > 1
+                ? () {
+                    setState(() => _cfg.maxConcurrentJobs--);
+                    _emit();
+                  }
+                : null,
+          ),
+        ),
+        Text(
+          '${_cfg.maxConcurrentJobs}',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontFeatures: ColorOsText.counterFeatures,
+          ),
+        ),
+        ColorOsIconCircle(
+          child: IconButton(
+            icon: const Icon(Icons.add),
+            tooltip: _t('增加并行数', 'Increase concurrency'),
+            onPressed: _cfg.maxConcurrentJobs < 4
+                ? () {
+                    setState(() => _cfg.maxConcurrentJobs++);
+                    _emit();
+                  }
+                : null,
+          ),
+        ),
+      ],
+    ),
+    const SizedBox(height: 12),
+
+    // Auto-save to gallery (mobile: Android/iOS)
+    if (Platform.isAndroid || Platform.isIOS) ...[
+      ColorOsSwitchRow(
+        title: Text(t('转换完成后自动保存到图库', 'Auto-save to gallery after conversion')),
+        subtitle: Text(
+          t(
+            '批量转换结束后自动存入相册（遵循分相册设置）。',
+            'Automatically save to the gallery when a batch finishes (respects album grouping).',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        value: _cfg.autoSaveToGallery,
+        onChanged: (v) {
+          setState(() => _cfg.autoSaveToGallery = v);
+          _emit();
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // All-files access (Android only): needed to read original
+    // HEIC files by path and preserve GPS (OPPO's content
+    // stream strips it).
+    if (Platform.isAndroid) ...[
+      FutureBuilder<bool>(
+        future: allFilesAccessGranted(),
+        builder: (context, snapshot) {
+          final granted = snapshot.data ?? false;
+          return ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.folder_special_outlined),
+            title: Text(t('保留位置信息', 'Preserve location data')),
+            subtitle: Text(
+              granted
+                  ? t(
+                      '「所有文件访问」已授予，转换保留 GPS',
+                      'All files access granted; conversion preserves GPS',
+                    )
+                  : t(
+                      '授予后可保留照片 GPS 位置',
+                      'Grant to preserve photo GPS location',
+                    ),
+              style: theme.textTheme.bodySmall,
+            ),
+            trailing: granted
+                ? const Icon(Icons.check_circle, color: Colors.green, size: 20)
+                : const Icon(Icons.open_in_new, size: 18),
+            onTap: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              final ok = await ensureAllFilesAccess();
+              if (!mounted) return;
+              setState(() {});
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? t(
+                            '已授予「所有文件访问」，转换将保留 GPS',
+                            'All files access granted; conversion will preserve GPS',
+                          )
+                        : t(
+                            '未授予权限，转换将丢失 GPS 位置',
+                            'Permission not granted; conversion will lose GPS location',
+                          ),
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            },
+          );
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // Battery optimization entry (Android only)
+    if (Platform.isAndroid) ...[
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.battery_saver),
+        title: Text(t('后台转换', 'Background conversion')),
+        subtitle: Text(
+          t(
+            '设置耗电行为控制以保持后台转换',
+            'Configure power behavior to keep background conversion running',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        trailing: const Icon(Icons.open_in_new, size: 18),
+        onTap: () {
+          const batteryChannel = MethodChannel('xdremux/battery');
+          batteryChannel.invokeMethod<bool>('openOemBatterySettings');
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // Hardware encoding toggle (Android MediaCodec tile path /
+    // the core's VideoToolbox encoder on macOS+iOS,
+    // experimental)
+    if (Platform.isAndroid || Platform.isMacOS || Platform.isIOS) ...[
+      ColorOsSwitchRow(
+        title: Text(_t('GPU 硬件编码', 'GPU hardware encoding')),
+        subtitle: Text(
+          _gpuExcludesAppleEditing &&
+                  (_cfg.applePhotographicStyles || _cfg.applePortrait)
+              ? _t(
+                  'Apple 照片可调功能需要软件编码，已自动关闭。',
+                  'Apple Photos editable features require software encoding and disable this option.',
+                )
+              : '${_gpuExcludesAppleEditing ? _t('使用设备硬件加速普通 HDR 转换。', 'Use hardware acceleration for standard HDR conversion.') : _t('用 VideoToolbox 编码所有转换，包括摄影风格、人像和实况照片；关闭时使用 x265 软件编码。', 'Encodes every conversion with VideoToolbox, including Photographic Styles, Portrait and Live Photos; off uses x265 software encoding.')} '
+                    '${switch (_hwAvailable) {
+                      null => _t('正在检测硬件编码器…', 'Detecting hardware encoder…'),
+                      true => _t('硬件编码器：可用', 'Hardware encoder: available'),
+                      false => _t('硬件编码器：不可用', 'Hardware encoder: unavailable'),
+                    }}',
+          style: theme.textTheme.bodySmall,
+        ),
+        value: _cfg.hardwareEncode,
+        onChanged:
+            _gpuExcludesAppleEditing &&
+                (_cfg.applePhotographicStyles || _cfg.applePortrait)
+            ? null
+            : !_gpuExcludesAppleEditing
+            // macOS/iOS: only the encoder changes; the core
+            // keeps the chosen output and its options.
+            ? (v) {
+                setState(() => _cfg.hardwareEncode = v);
+                _emit();
+              }
+            : (v) {
+                // GPU 硬件编码只输出 4:2:0 gain map，正好是 OPPO 图库
+                // 需要的格式。开启时强制 OPPO 兼容模式，保证输出能
+                // 被 OPPO 图库识别。
+                if (v && _cfg.oppoCompatibility != OppoCompatMode.on) {
+                  _cfg.oppoCompatibility = OppoCompatMode.on;
+                }
+                if (v) {
+                  _cfg.outputMode = OutputMode.oppo;
+                  _cfg.applePhotographicStyles = false;
+                  _cfg.applePhotographicStyles3 = false;
+                  _cfg.applePortrait = false;
+                }
+                setState(() => _cfg.hardwareEncode = v);
+                _emit();
+              },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // Hardware-encoding diagnostic probe (Android only, dev)
+    if (Platform.isAndroid) ...[
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.speed),
+        title: Text(t('硬件编码检测', 'Hardware encoder detection')),
+        subtitle: Text(
+          t(
+            '检测 MediaCodec HEVC 编码器对 4:4:4 的支持（开发用）',
+            'Detect MediaCodec HEVC encoder 4:4:4 support (dev)',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        trailing: const Icon(Icons.open_in_new, size: 18),
+        onTap: () async {
+          const probeChannel = MethodChannel('xdremux/hevc-probe');
+          try {
+            final result = await probeChannel
+                .invokeMethod<Map<Object?, Object?>>('probe');
+            if (!mounted) return;
+            _showProbeResultDialog(result);
+          } catch (e) {
+            if (!mounted) return;
+            showDialog<void>(
+              context: context,
+              useSafeArea: false,
+              builder: (ctx) => ColorOsDialog(
+                title: t('硬件编码检测失败', 'Hardware encoder detection failed'),
+                content: Text('$e'),
+                actions: ColorOsButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  label: t('知道了', 'Got it'),
+                ),
+              ),
+            );
+          }
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // iOS: jump to the app's Documents in Files
+    // (shareddocuments:// is the system URL for that).
+    if (Platform.isIOS) ...[
+      const Divider(),
+      const SizedBox(height: 8),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.folder_open),
+        title: Text(t('打开输出目录', 'Open output directory')),
+        subtitle: Text(
+          t('在「文件」App 中查看已转换的照片', 'View converted photos in the Files app'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        onTap: () => launchUrl(Uri.parse('shareddocuments://')),
+      ),
+    ],
+  ];
+
+  List<Widget> _diagnosticsControls() => [
+    CodecDiagnosticsTile(english: _cfg.language == AppLanguage.english),
+
+    const Divider(),
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.gavel_outlined),
+      title: Text(t('开源许可', 'Open source licenses')),
+      subtitle: Text(
+        t(
+          'GPL-3.0-only；源代码、x265 与第三方组件许可',
+          'GPL-3.0-only; source code, x265 and third-party licenses',
+        ),
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      onTap: () => showAppLicenses(
+        context,
+        english: _cfg.language == AppLanguage.english,
+      ),
+    ),
+
+    if (Platform.isAndroid || Platform.isIOS) ...[
+      const Divider(),
+      const SizedBox(height: 8),
+      _CacheManagementTile(),
+    ],
+  ];
 }
 
 /// Android / iOS: shows picked-files cache and output-dir sizes, with
@@ -8738,25 +8780,18 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
   Future<void> _clearOutput() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.warning_amber),
-        title: Text(t('清除输出目录？', 'Clear output directory?')),
+      useSafeArea: false,
+      builder: (_) => ColorOsConfirmDialog(
+        title: t('清除输出目录？', 'Clear output directory?'),
         content: Text(
           t(
             '输出目录中的已转换文件将被删除，此操作不可撤销。',
             'Converted files in the output directory will be deleted; this cannot be undone.',
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(t('取消', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(t('确认清除', 'Confirm clear')),
-          ),
-        ],
+        destructive: true,
+        cancelLabel: t('取消', 'Cancel'),
+        confirmLabel: t('确认清除', 'Confirm clear'),
       ),
     );
     if (confirmed != true) return;
@@ -8774,12 +8809,14 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
   }
 
   String _formatSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    }
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    final size = switch (bytes) {
+      < 1024 => '$bytes B',
+      < 1024 * 1024 => '${(bytes / 1024).toStringAsFixed(1)} KB',
+      < 1024 * 1024 * 1024 =>
+        '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB',
+      _ => '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB',
+    };
+    return ColorOsText.formatMixedText(size);
   }
 
   @override
@@ -8841,45 +8878,11 @@ class _CacheManagementTileState extends State<_CacheManagementTile> {
 // Queue cards
 // ============================================================================
 
-class _FeatureChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-
-  const _FeatureChip({required this.icon, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
-          const SizedBox(width: 5),
-          Flexible(
-            fit: FlexFit.loose,
-            child: Text(
-              label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// Responsive queue item, public so layout regressions can be exercised with
 /// populated motion-photo data rather than only an empty home page.
 class MobileQueueCard extends StatelessWidget {
   final OutputTarget outputTarget;
+  final BorderRadius borderRadius;
   final QueueItem item;
   final PhotoItemPlan? plan;
   final bool isSelected;
@@ -8897,6 +8900,7 @@ class MobileQueueCard extends StatelessWidget {
   const MobileQueueCard({
     super.key,
     this.outputTarget = OutputTarget.oppoHeic,
+    this.borderRadius = const BorderRadius.all(Radius.circular(22)),
     required this.item,
     this.plan,
     required this.isSelected,
@@ -8911,18 +8915,6 @@ class MobileQueueCard extends StatelessWidget {
     required this.onMotionModeChanged,
     this.onAppleLiveModeChanged,
   });
-
-  Color _statusColor(ThemeData theme) {
-    return switch (item.status) {
-      QueueItemStatus.converted => Colors.green.shade700,
-      QueueItemStatus.failed => theme.colorScheme.error,
-      QueueItemStatus.running => theme.colorScheme.primary,
-      QueueItemStatus.skippedExisting ||
-      QueueItemStatus.skippedPolicy ||
-      QueueItemStatus.cancelled => theme.colorScheme.onSurfaceVariant,
-      QueueItemStatus.pending => Colors.orange.shade800,
-    };
-  }
 
   String get _supportingText {
     if (item.status == QueueItemStatus.running) {
@@ -8946,30 +8938,218 @@ class MobileQueueCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final statusColor = _statusColor(theme);
+    final statusColor = photoStatusColor(theme, item.status);
     final canRetry =
         item.status == QueueItemStatus.failed ||
         item.status == QueueItemStatus.cancelled;
-    final outputDescription = plan == null
-        ? null
-        : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
+    final largeText = MediaQuery.textScalerOf(context).scale(12) > 16;
+    final output = plan == null || QueueOutputRow.showsSelector(item)
+        ? QueueOutputRow(
+            item: item,
+            target: outputTarget,
+            plan: plan,
+            onMotionModeChanged: onMotionModeChanged,
+            onAppleLiveModeChanged: onAppleLiveModeChanged,
+          )
+        : PhotoOutputSummary(
+            description: describePhotoOutput(
+              item,
+              plan!,
+              actualResult: item.isSuccessful,
+            ),
+            compact: !largeText,
+          );
 
     final flight = PhotoDetailsFlightScope.maybeOf(context);
     final hideImage =
         flight?.itemId == item.id && flight?.hideSourceImage == true;
 
+    final outputLine = Row(
+      children: [
+        Expanded(child: output),
+        PhotoSettingsFade(
+          child: item.hasCustomPhotoSettings
+              ? Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: ColorOsChip(
+                    t('自定义', 'Custom'),
+                    color: theme.colorScheme.primary,
+                  ),
+                )
+              : null,
+        ),
+      ],
+    );
+    final photo = Row(
+      children: [
+        SizedBox(
+          width: 64,
+          height: 64,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Opacity(
+              opacity: hideImage ? 0 : 1,
+              child: QueuePhotoThumbnail(
+                key: imageKey,
+                inputPath: item.inputPath,
+                outputPath: item.outputPath,
+                showToggle: false,
+                isConverted: item.status == QueueItemStatus.converted,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.fileName,
+                  maxLines: largeText ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: item.status.displayName,
+                        style: TextStyle(color: statusColor),
+                      ),
+                      TextSpan(text: ' · ${QueueSourceLabels.summary(item)}'),
+                    ],
+                  ),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  maxLines: largeText ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (!largeText) ...[const SizedBox(height: 3), outputLine],
+                if (item.appleLivePairError != null && !item.hasAppleLivePair)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      t(
+                        '同目录实况视频未配对：${item.appleLivePairError}',
+                        'Companion video not paired: ${item.appleLivePairError}',
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: Colors.orange.shade800,
+                      ),
+                    ),
+                  ),
+                if (_supportingText.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    _supportingText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: item.status == QueueItemStatus.failed
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (item.status == QueueItemStatus.running) ...[
+                  const SizedBox(height: 7),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: QueueProgressBar(
+                      itemId: item.id,
+                      startedAt: item.startedAt,
+                      progress: item.progress,
+                      backgroundColor:
+                          theme.colorScheme.surfaceContainerHighest,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (onDetails != null)
+              SizedBox.square(
+                dimension: 40,
+                child: IconButton(
+                  tooltip: t('照片详情', 'Photo details'),
+                  icon: const Icon(Icons.info_outline, size: 20),
+                  onPressed: onDetails,
+                ),
+              ),
+            if (item.status != QueueItemStatus.running)
+              SizedBox.square(
+                dimension: onDetails == null ? 48 : 40,
+                child: ColorOsOverflowButton<_MobileQueueAction>(
+                  tooltip: t('项目操作', 'Item actions'),
+                  floating: true,
+                  onSelected: (action) {
+                    switch (action) {
+                      case _MobileQueueAction.output:
+                        onOutputActions?.call();
+                      case _MobileQueueAction.sendOriginal:
+                        onSendOriginal?.call();
+                      case _MobileQueueAction.retry:
+                        onRetry();
+                      case _MobileQueueAction.remove:
+                        onRemove();
+                    }
+                  },
+                  itemBuilder: () => [
+                    if (onSendOriginal != null)
+                      ColorOsMenuItem(
+                        _MobileQueueAction.sendOriginal,
+                        Icons.send,
+                        t('局域网发送原文件', 'Send original over LAN'),
+                      ),
+                    if (canUseOutputResult(item) && onOutputActions != null)
+                      ColorOsMenuItem(
+                        _MobileQueueAction.output,
+                        Icons.output_outlined,
+                        t('成品操作', 'Output actions'),
+                      ),
+                    if (canRetry || item.isSuccessful || item.redoPending)
+                      ColorOsMenuItem(
+                        _MobileQueueAction.retry,
+                        Icons.refresh,
+                        item.isSuccessful || item.redoPending
+                            ? t('重新转换', 'Re-convert')
+                            : t('重新尝试', 'Retry'),
+                      ),
+                    ColorOsMenuItem(
+                      _MobileQueueAction.remove,
+                      Icons.delete_outline,
+                      t('移出队列', 'Remove from queue'),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+    final colors = ColorOsTokens.of(theme);
     return Card(
       key: cardKey,
       color: isSelected
-          ? theme.colorScheme.secondaryContainer.withAlpha(150)
-          : theme.colorScheme.surface,
+          ? Color.alphaBlend(colors.accent.withAlpha(26), colors.card)
+          : null,
       clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: isSelected
-            ? BorderSide(color: theme.colorScheme.primary, width: 1.5)
-            : BorderSide(color: theme.dividerColor.withAlpha(90)),
-      ),
+      margin: EdgeInsets.zero,
+      shape: RoundedSuperellipseBorder(borderRadius: borderRadius),
       child: InkWell(
         onTap: onTap,
         onHighlightChanged: context
@@ -8977,248 +9157,29 @@ class MobileQueueCard extends StatelessWidget {
             ?.highlight,
         onHover: context.findAncestorStateOfType<QueueCardMotionState>()?.hover,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 76,
-                height: 76,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Opacity(
-                    opacity: hideImage ? 0 : 1,
-                    child: QueuePhotoThumbnail(
-                      key: imageKey,
-                      inputPath: item.inputPath,
-                      outputPath: item.outputPath,
-                      showToggle: false,
-                      isConverted: item.status == QueueItemStatus.converted,
+          padding: const EdgeInsets.fromLTRB(12, 10, 2, 10),
+          child: largeText
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    photo,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8, right: 10),
+                      child: outputLine,
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            item.fileName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          _MobileStatusPill(
-                            label: item.status.displayName,
-                            color: statusColor,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-                      QueueSourceLabels(item: item),
-                      if (outputDescription != null) ...[
-                        const SizedBox(height: 5),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: PhotoOutputSummary(
-                                description: outputDescription,
-                                compact: true,
-                                showStatusIcon: false,
-                              ),
-                            ),
-                            PhotoSettingsFade(
-                              child: item.hasCustomPhotoSettings
-                                  ? Padding(
-                                      padding: const EdgeInsets.only(left: 6),
-                                      child: _MobileStatusPill(
-                                        label: t('自定义', 'Custom'),
-                                        color: theme.colorScheme.primary,
-                                      ),
-                                    )
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 5),
-                      QueueOutputRow(
-                        item: item,
-                        target: outputTarget,
-                        plan: plan,
-                        onMotionModeChanged: onMotionModeChanged,
-                        onAppleLiveModeChanged: onAppleLiveModeChanged,
-                      ),
-                      if (item.appleLivePairError != null &&
-                          !item.hasAppleLivePair)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            t(
-                              '同目录实况视频未配对：${item.appleLivePairError}',
-                              'Companion video not paired: ${item.appleLivePairError}',
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: Colors.orange.shade800,
-                            ),
-                          ),
-                        ),
-                      if (_supportingText.isNotEmpty) ...[
-                        const SizedBox(height: 5),
-                        Text(
-                          _supportingText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: item.status == QueueItemStatus.failed
-                                ? theme.colorScheme.error
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                      // Per-file progress bar for the running item. Constrained to
-                      // the column width so it never overflows the card.
-                      if (item.status == QueueItemStatus.running) ...[
-                        const SizedBox(height: 7),
-                        LayoutBuilder(
-                          builder: (context, constraints) => ClipRRect(
-                            borderRadius: BorderRadius.circular(3),
-                            child: QueueProgressBar(
-                              itemId: item.id,
-                              startedAt: item.startedAt,
-                              progress: item.progress,
-                              backgroundColor:
-                                  theme.colorScheme.surfaceContainerHighest,
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (onDetails != null)
-                    IconButton(
-                      tooltip: t('照片详情', 'Photo details'),
-                      icon: const Icon(Icons.info_outline),
-                      onPressed: onDetails,
-                    ),
-                  if (item.status != QueueItemStatus.running)
-                    PopupMenuButton<_MobileQueueAction>(
-                      tooltip: t('项目操作', 'Item actions'),
-                      icon: const Icon(Icons.more_vert),
-                      onSelected: (action) {
-                        switch (action) {
-                          case _MobileQueueAction.output:
-                            onOutputActions?.call();
-                          case _MobileQueueAction.sendOriginal:
-                            onSendOriginal?.call();
-                          case _MobileQueueAction.retry:
-                            onRetry();
-                          case _MobileQueueAction.remove:
-                            onRemove();
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        if (onSendOriginal != null)
-                          PopupMenuItem(
-                            value: _MobileQueueAction.sendOriginal,
-                            child: ListTile(
-                              leading: const Icon(Icons.send),
-                              title: Text(
-                                t('局域网发送原文件', 'Send original over LAN'),
-                              ),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                        if (canUseOutputResult(item) && onOutputActions != null)
-                          PopupMenuItem(
-                            value: _MobileQueueAction.output,
-                            child: ListTile(
-                              leading: const Icon(Icons.output_outlined),
-                              title: Text(t('成品操作', 'Output actions')),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                        if (canRetry || item.isSuccessful || item.redoPending)
-                          PopupMenuItem(
-                            value: _MobileQueueAction.retry,
-                            child: ListTile(
-                              leading: const Icon(Icons.refresh),
-                              title: Text(
-                                item.isSuccessful || item.redoPending
-                                    ? t('重新转换', 'Re-convert')
-                                    : t('重新尝试', 'Retry'),
-                              ),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                        PopupMenuItem(
-                          value: _MobileQueueAction.remove,
-                          child: ListTile(
-                            leading: const Icon(Icons.delete_outline),
-                            title: Text(t('移出队列', 'Remove from queue')),
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-            ],
-          ),
+                  ],
+                )
+              : photo,
         ),
       ),
     );
   }
 }
-
-enum _ImportSource { photos, files }
 
 enum _OutputAction { save, share, reveal, open, details, reconvert, sendOutput }
 
 enum _MobileQueueAction { output, sendOriginal, retry, remove }
-
-class _MobileStatusPill extends StatelessWidget {
-  final String label;
-  final Color color;
-
-  const _MobileStatusPill({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withAlpha(24),
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
-  }
-}
 
 class _PhotoCard extends StatelessWidget {
   final OutputTarget outputTarget;
@@ -9228,7 +9189,6 @@ class _PhotoCard extends StatelessWidget {
   final Key? cardKey;
   final Key? imageKey;
   final VoidCallback onTap;
-  final VoidCallback onRevealInput;
   final VoidCallback onRevealOutput;
   final VoidCallback? onSendOriginal;
   final VoidCallback onRetry;
@@ -9245,7 +9205,6 @@ class _PhotoCard extends StatelessWidget {
     this.cardKey,
     this.imageKey,
     required this.onTap,
-    required this.onRevealInput,
     required this.onRevealOutput,
     this.onSendOriginal,
     required this.onRetry,
@@ -9262,10 +9221,12 @@ class _PhotoCard extends StatelessWidget {
     final isRunning = status == QueueItemStatus.running;
     final isDone = status == QueueItemStatus.converted;
     final isFailed = status == QueueItemStatus.failed;
-    final isSkipped = status == QueueItemStatus.skippedExisting;
+    final accent = ColorOsTokens.of(theme).accent;
     final outputDescription = plan == null
         ? null
         : describePhotoOutput(item, plan!, actualResult: item.isSuccessful);
+    final showOutputRow =
+        outputDescription == null || QueueOutputRow.showsSelector(item);
 
     final flight = PhotoDetailsFlightScope.maybeOf(context);
     final hideImage =
@@ -9280,11 +9241,9 @@ class _PhotoCard extends StatelessWidget {
       child: Card(
         key: cardKey,
         clipBehavior: Clip.antiAlias,
-        elevation: isSelected ? 4 : 1,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+        shape: SmoothRoundedBorder.card(
           side: isSelected
-              ? BorderSide(color: theme.colorScheme.primary, width: 2)
+              ? BorderSide(color: ColorOsTokens.of(theme).accent, width: 2)
               : BorderSide.none,
         ),
         child: Column(
@@ -9303,110 +9262,92 @@ class _PhotoCard extends StatelessWidget {
                       isConverted: isDone,
                     ),
                   ),
-                  Positioned(
-                    top: 6,
-                    left: 6,
-                    right: 6,
-                    child: QueueSourceLabels(item: item, overlay: true),
-                  ),
                   if (isRunning)
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Center(
-                            child: _OverlayBadge(
-                              icon: Icons.bolt,
-                              label: item.progress != null
-                                  ? '${item.progress!.current}/${item.progress!.total}'
-                                  : t('转换中', 'Converting'),
-                              color: Colors.blue,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          QueueProgressBar(
-                            itemId: item.id,
-                            startedAt: item.startedAt,
-                            progress: item.progress,
-                            backgroundColor: Colors.white.withAlpha(80),
-                            color: Colors.blue,
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (isDone)
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: _OverlayBadge(
-                        icon: Icons.check_circle,
-                        label: t('完成', 'Done'),
-                        color: Colors.green,
-                      ),
-                    ),
-                  if (isFailed)
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: _OverlayBadge(
-                        icon: Icons.cancel,
-                        label: t('失败', 'Failed'),
-                        color: Colors.red,
-                      ),
-                    ),
-                  if (isSkipped)
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: _OverlayBadge(
-                        icon: Icons.skip_next,
-                        label: t('已跳过', 'Skipped'),
-                        color: Colors.grey,
+                      child: QueueProgressBar(
+                        itemId: item.id,
+                        startedAt: item.startedAt,
+                        progress: item.progress,
+                        backgroundColor: theme.colorScheme.surface,
+                        color: accent,
                       ),
                     ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 4, 2),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.fileName,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                        ),
+                      ),
+                      PhotoSettingsFade(
+                        child: item.hasCustomPhotoSettings
+                            ? ColorOsChip(
+                                t('自定义', 'Custom'),
+                                color: theme.colorScheme.primary,
+                              )
+                            : null,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  QueueSourceLabels(item: item),
+                  const SizedBox(height: 4),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 34),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: showOutputRow
+                          ? QueueOutputRow(
+                              item: item,
+                              target: outputTarget,
+                              plan: plan,
+                              onMotionModeChanged: onMotionModeChanged,
+                              onAppleLiveModeChanged: onAppleLiveModeChanged,
+                            )
+                          : PhotoOutputSummary(
+                              description: outputDescription,
+                              compact: true,
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 6, 6),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      item.fileName,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w500,
-                        fontSize: 11,
-                      ),
-                      overflow: TextOverflow.ellipsis,
+                      isRunning && item.progress != null
+                          ? '${item.progress!.current}/${item.progress!.total}'
+                          : item.status.displayName,
                       maxLines: 1,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 2),
-                    child: Text(
-                      item.status.displayName,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: theme.colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  if (item.status == QueueItemStatus.running &&
-                      item.progress != null)
-                    Text(
-                      '${item.progress!.current}/${item.progress!.total}',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: Colors.blue.shade700,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: photoStatusColor(theme, status),
+                        fontFeatures: ColorOsText.counterFeatures,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
                   if (canUseOutputResult(item))
                     _cardAction(
                       theme,
@@ -9448,43 +9389,6 @@ class _PhotoCard extends StatelessWidget {
                 ],
               ),
             ),
-            if (outputDescription != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: PhotoOutputSummary(
-                        description: outputDescription,
-                        compact: true,
-                        showStatusIcon: false,
-                      ),
-                    ),
-                    PhotoSettingsFade(
-                      child: item.hasCustomPhotoSettings
-                          ? Text(
-                              t('自定义', 'Custom'),
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: theme.colorScheme.primary,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            )
-                          : null,
-                    ),
-                  ],
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
-              child: QueueOutputRow(
-                item: item,
-                target: outputTarget,
-                plan: plan,
-                onMotionModeChanged: onMotionModeChanged,
-                onAppleLiveModeChanged: onAppleLiveModeChanged,
-              ),
-            ),
           ],
         ),
       ),
@@ -9495,54 +9399,18 @@ class _PhotoCard extends StatelessWidget {
     ThemeData theme,
     IconData icon,
     VoidCallback onTap, {
-    String? tooltip,
+    required String tooltip,
   }) {
-    final button = InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Icon(icon, size: 14, color: theme.colorScheme.onSurfaceVariant),
+    return IconButton(
+      onPressed: onTap,
+      tooltip: tooltip,
+      style: IconButton.styleFrom(
+        foregroundColor: theme.colorScheme.onSurfaceVariant,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: const Size.square(36),
+        padding: EdgeInsets.zero,
       ),
-    );
-    return tooltip != null ? Tooltip(message: tooltip, child: button) : button;
-  }
-}
-
-class _OverlayBadge extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  const _OverlayBadge({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-      decoration: BoxDecoration(
-        color: Colors.black.withAlpha(160),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 10,
-              color: color,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
+      icon: Icon(icon, size: 19),
     );
   }
 }
@@ -9567,38 +9435,45 @@ class _ResumeCheckpointDialog extends StatelessWidget {
     final timeStr =
         '${startedAt.month}/${startedAt.day} ${startedAt.hour.toString().padLeft(2, '0')}:${startedAt.minute.toString().padLeft(2, '0')}';
 
-    return AlertDialog(
-      title: Text(t('发现未完成的转换任务', 'Unfinished conversion found')),
+    return ColorOsConfirmDialog(
+      title: t('恢复上次的队列？', 'Restore the previous queue?'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             t(
-              '上次转换开始于 $timeStr，共 $total 个文件：',
-              'Last conversion started at $timeStr, $total files:',
+              '创建于 $timeStr，共 $total 个文件',
+              'Created $timeStr · $total ${total == 1 ? 'file' : 'files'}',
             ),
             style: theme.textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
-          Row(
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              _cpStat(t('已完成', 'Completed'), completed, Colors.green),
-              const SizedBox(width: 12),
+              _cpStat(
+                t('已完成', 'Completed'),
+                completed,
+                ColorOsTokens.of(theme).success,
+              ),
               _cpStat(
                 t('失败', 'Failed'),
                 failed,
-                failed > 0 ? Colors.red : Colors.grey,
+                failed > 0
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.onSurfaceVariant,
               ),
-              const SizedBox(width: 12),
-              _cpStat(t('待处理', 'Pending'), pending, Colors.orange),
+              _cpStat(t('待处理', 'Pending'), pending, theme.colorScheme.primary),
             ],
           ),
           const SizedBox(height: 12),
           Text(
             t(
-              '是否恢复并继续转换未完成的文件？',
-              'Resume and continue converting unfinished files?',
+              '恢复后可先检查照片和设置，再开始转换。',
+              'You can review photos and settings before starting conversion.',
             ),
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
@@ -9606,17 +9481,9 @@ class _ResumeCheckpointDialog extends StatelessWidget {
           ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: Text(t('放弃', 'Discard')),
-        ),
-        FilledButton.icon(
-          icon: const Icon(Icons.play_arrow, size: 18),
-          label: Text(t('恢复', 'Resume')),
-          onPressed: () => Navigator.of(context).pop(true),
-        ),
-      ],
+      cancelLabel: t('放弃', 'Discard'),
+      confirmLabel: t('恢复', 'Restore'),
+      confirmIcon: Icons.restore_rounded,
     );
   }
 

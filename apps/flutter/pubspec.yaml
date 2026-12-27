@@ -80,6 +80,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  shaders:
+    - shaders/sdf_shadow.frag
+    - shaders/bevel_rim.frag
+    - shaders/coui_glass.frag
   assets:
     # GPL-3.0 / x265 license texts for the in-app license page.
     - assets/licenses/

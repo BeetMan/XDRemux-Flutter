@@ -148,9 +148,10 @@ class ImportProbeResult {
       appleLiveDiscovery?['found'] == true &&
       (appleLiveDiscovery?['moviePath'] as String?)?.isNotEmpty == true;
 
-  // A verified pair can still be exported as a Motion Photo even when the
-  // still already contains every requested editing layer.
-  bool get isExistingStill => isIsoOutput && !hasAppleLivePair;
+  // A pair or embedded video can still be exported even if the still
+  // already contains every requested editing layer.
+  bool get isExistingStill =>
+      isIsoOutput && !hasAppleLivePair && motionPhoto == null;
 
   /// The input is a complete ISO gain-map file, so it reads as one of this
   /// app's outputs. An iPhone original is one as well.

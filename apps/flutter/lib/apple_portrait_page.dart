@@ -8,6 +8,7 @@ import 'models/app_models.dart';
 import 'services/file_action_service.dart';
 import 'services/xdremux_service.dart';
 import 'l10n/l10n.dart';
+import 'ui/primitives/coloros_button.dart';
 
 /// Standalone Apple Portrait research module.
 ///
@@ -297,22 +298,15 @@ class _ApplePortraitPageState extends State<ApplePortraitPage> {
                   const SizedBox(height: 8),
                   Text(t('每张输入生成：p20、p50、p80、uniform-0.005。', 'Each input generates: p20, p50, p80, uniform-0.005.')),
                   const SizedBox(height: 12),
-                  FilledButton.icon(
+                  ColorOsButton(
                     onPressed: _running || _inputPaths.isEmpty || !supported
                         ? null
                         : _runResearch,
-                    icon: _running
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.auto_awesome),
-                    label: Text(
-                      _running
-                          ? t('处理中…', 'Processing…')
-                          : t('生成 Apple 人像模式输出', 'Generate Apple Portrait output'),
-                    ),
+                    busy: _running,
+                    icon: Icons.auto_awesome,
+                    label: _running
+                        ? t('处理中…', 'Processing…')
+                        : t('生成 Apple 人像模式输出', 'Generate Apple Portrait output'),
                   ),
                   const SizedBox(height: 12),
                   Text(

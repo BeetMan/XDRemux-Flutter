@@ -1,21 +1,36 @@
 import 'package:flutter/material.dart';
 
+import '../ui/primitives/coloros_chip.dart';
+import '../ui/theme/coloros_theme.dart';
+import '../ui/primitives/coloros_dropdown.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../services/photo_execution.dart';
 
+Color photoStatusColor(ThemeData theme, QueueItemStatus status) {
+  return switch (status) {
+    QueueItemStatus.running => theme.colorScheme.primary,
+    QueueItemStatus.converted => ColorOsTokens.of(theme).success,
+    QueueItemStatus.failed => theme.colorScheme.error,
+    _ => theme.colorScheme.onSurfaceVariant,
+  };
+}
+
 /// The badges describe the input even after the user changes the output.
 class QueueSourceLabels extends StatelessWidget {
-  const QueueSourceLabels({
-    super.key,
-    required this.item,
-    this.overlay = false,
-  });
+  const QueueSourceLabels({super.key, required this.item});
 
   final QueueItem item;
-  final bool overlay;
 
-  String get _format {
+  static String _format(QueueItem item) {
+    final format = _sourceFormat(item);
+    if (item.status == QueueItemStatus.converted || item.hasRedoResult) {
+      return t('原片 · $format', 'Source · $format');
+    }
+    return format;
+  }
+
+  static String _sourceFormat(QueueItem item) {
     if (item.huaweiHdr) return 'Huawei HDR';
     final jpeg = RegExp(
       r'\.jpe?g$',
@@ -32,53 +47,54 @@ class QueueSourceLabels extends StatelessWidget {
     };
   }
 
+  static bool _portrait(QueueItem item) =>
+      item.captureModeKey == 'portrait' || item.captureModeLabel == '人像';
+
+  static bool _hasPortrait(QueueItem item) =>
+      _portrait(item) ||
+      item.sourcePortrait ||
+      item.huaweiPortrait?['safeToTransform'] == true;
+
+  static String summary(QueueItem item) {
+    final type = switch (item) {
+      _ when item.motionPhoto?.isDualStream == true => t('双码流', 'Dual stream'),
+      _ when item.hasAppleLivePair => t('Apple 实况', 'Apple Live Photo'),
+      _ when item.motionPhoto != null => t('动态照片', 'Motion Photo'),
+      _ when _hasPortrait(item) => t('人像', 'Portrait'),
+      _ => item.captureModeLabel,
+    };
+    return [
+      _format(item),
+      if (type != null && type.isNotEmpty) type,
+    ].join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
-    final lightInk = overlay || Theme.of(context).brightness == Brightness.dark;
-    final neutral = overlay
-        ? Colors.white
-        : Theme.of(context).colorScheme.onSurfaceVariant;
+    final lightInk = Theme.of(context).brightness == Brightness.dark;
+    final neutral = Theme.of(context).colorScheme.onSurfaceVariant;
     final hdr = lightInk
         ? Colors.deepPurple.shade100
         : Colors.deepPurple.shade700;
     final live = lightInk ? Colors.blue.shade100 : Colors.blue.shade800;
     final edit = lightInk ? Colors.orange.shade200 : Colors.orange.shade900;
-    final portrait =
-        item.captureModeKey == 'portrait' || item.captureModeLabel == '人像';
     final hasHdr =
         item.huaweiHdr || ![null, 'sdr', 'unknown'].contains(item.hdrKind);
 
-    Widget chip(String text, Color color) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: overlay ? Colors.black.withAlpha(185) : color.withAlpha(23),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: color,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
+    Widget chip(String text, Color color) => ColorOsChip(text, color: color);
 
     return Wrap(
       spacing: 5,
       runSpacing: 4,
       children: [
-        chip(_format, hasHdr ? hdr : neutral),
+        chip(_format(item), hasHdr ? hdr : neutral),
         if (item.hasAppleLivePair)
           chip(t('Apple 实况', 'Apple Live Photo'), live)
         else if (item.motionPhoto != null)
           chip(t('动态照片', 'Motion Photo'), live),
         if (item.motionPhoto?.isDualStream == true)
           chip(t('双码流', 'Dual stream'), live),
-        if (portrait ||
-            item.sourcePortrait ||
-            item.huaweiPortrait?['safeToTransform'] == true)
-          chip(t('人像', 'Portrait'), edit),
+        if (_hasPortrait(item)) chip(t('人像', 'Portrait'), edit),
         if (item.sourceStyles > 0)
           chip(
             t(
@@ -87,7 +103,7 @@ class QueueSourceLabels extends StatelessWidget {
             ),
             edit,
           ),
-        if (!portrait && (item.captureModeLabel?.isNotEmpty ?? false))
+        if (!_portrait(item) && (item.captureModeLabel?.isNotEmpty ?? false))
           chip(item.captureModeLabel!, neutral),
       ],
     );
@@ -95,6 +111,11 @@ class QueueSourceLabels extends StatelessWidget {
 }
 
 class QueueOutputRow extends StatelessWidget {
+  static bool showsSelector(QueueItem item) =>
+      (item.hasAppleLivePair || item.motionPhoto != null) &&
+      (item.status == QueueItemStatus.pending ||
+          item.status == QueueItemStatus.failed);
+
   const QueueOutputRow({
     super.key,
     required this.item,
@@ -117,15 +138,14 @@ class QueueOutputRow extends StatelessWidget {
     final output = item.status == QueueItemStatus.pending
         ? editedTarget
         : item.completedTarget ?? editedTarget;
-    final editable =
-        item.status == QueueItemStatus.pending ||
-        item.status == QueueItemStatus.failed;
+    final editable = showsSelector(item);
     final color = theme.colorScheme.primary;
     final style = theme.textTheme.labelSmall?.copyWith(
       color: color,
       fontWeight: FontWeight.w600,
     );
-    Widget label(String text) => Text(text, style: style);
+    Widget label(String text) =>
+        Text(text, style: style, maxLines: 2, overflow: TextOverflow.ellipsis);
 
     Widget menu<T extends Enum>(
       T value,
@@ -134,29 +154,17 @@ class QueueOutputRow extends StatelessWidget {
       ValueChanged<T?>? change,
     ) {
       if (!editable || change == null) return label(title(value));
-      return PopupMenuButton<T>(
-        tooltip: t('选择输出方式', 'Choose output'),
-        onSelected: change,
-        itemBuilder: (context) => [
-          for (final mode in modes)
-            PopupMenuItem<T>(
-              value: mode,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title(mode)),
-                  if (mode == MotionPhotoMode.stillAndVideo)
-                    Text(
-                      t(
-                        '提取视频，不生成 Apple 配对 ID',
-                        'Extract video without an Apple pairing ID',
-                      ),
-                      style: theme.textTheme.bodySmall,
-                    ),
-                ],
-              ),
-            ),
-        ],
+      return ColorOsDropdown<T>(
+        title: t('选择输出方式', 'Choose output'),
+        value: value,
+        options: {for (final mode in modes) mode: title(mode)},
+        description: (mode) => mode == MotionPhotoMode.stillAndVideo
+            ? t(
+                '提取视频，不生成 Apple 配对 ID',
+                'Extract video without an Apple pairing ID',
+              )
+            : null,
+        onChanged: change,
         child: Container(
           constraints: const BoxConstraints(minHeight: 32),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -174,7 +182,7 @@ class QueueOutputRow extends StatelessWidget {
                   children: [for (final mode in modes) label(title(mode))],
                 ),
               ),
-              Icon(Icons.arrow_drop_down, size: 16, color: color),
+              Icon(Icons.unfold_more_rounded, size: 16, color: color),
             ],
           ),
         ),
@@ -219,6 +227,16 @@ class QueueOutputRow extends StatelessWidget {
             'Apple 实况 · HEIC',
             'Apple Live Photo · HEIC',
           ),
+          MotionPhotoMode.android =>
+            (item.status.isSuccessful
+                        ? item.completedAndroidMotion
+                        : plan?.resolution.androidMotionPlan)
+                    ?.summary(
+                      plannedQuality: item.status.isSuccessful
+                          ? null
+                          : plan?.resolution.editConfig.jpegQuality,
+                    ) ??
+                mode.displayName,
           MotionPhotoMode.still => '$still · ${output.appTitle}',
           MotionPhotoMode.stillAndVideo =>
             '${output.appTitle} + ${t('视频', 'Video')}',

@@ -11,6 +11,7 @@ import 'package:xdremux/services/transfer/transfer_queue.dart';
 import 'package:xdremux/services/transfer/transfer_service.dart';
 import 'package:xdremux/services/transfer/transfer_storage.dart';
 import 'package:xdremux/transfer_storage_dialog.dart';
+import 'package:xdremux/ui/primitives/coloros_button.dart';
 
 const first = '11111111-1111-4111-8111-111111111111';
 const second = '22222222-2222-4222-8222-222222222222';
@@ -495,7 +496,7 @@ void main() {
       expect(queueTile.onChanged, isNull);
       expect(
         tester
-            .widget<FilledButton>(find.byKey(const ValueKey('clean-storage')))
+            .widget<ColorOsButton>(find.byKey(const ValueKey('clean-storage')))
             .onPressed,
         isNull,
       );
@@ -528,7 +529,7 @@ void main() {
       expect(find.text('closed'), findsOneWidget);
       expect(
         tester
-            .widget<FilledButton>(find.byKey(const ValueKey('clean-storage')))
+            .widget<ColorOsButton>(find.byKey(const ValueKey('clean-storage')))
             .onPressed,
         isNull,
       );
@@ -568,7 +569,7 @@ void main() {
       );
       expect(
         tester
-            .widget<FilledButton>(find.byKey(const ValueKey('clean-storage')))
+            .widget<ColorOsButton>(find.byKey(const ValueKey('clean-storage')))
             .onPressed,
         isNull,
       );
