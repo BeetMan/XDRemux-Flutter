@@ -286,6 +286,18 @@ class HDRLook(unittest.TestCase):
                 if shutil.which("ffprobe"):
                     self.check_live_video(movie, Path(row["output_video"]), frames)
 
+    @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT, Apple Silicon and macOS 27+")
+    def test_photographic_style_reversal(self):
+        root = Path(MEDIA) / "sources/cast-study2/IMG_3716"
+        photo = shutil.copyfile(root / "IMG_3716.HEIC", self.src / "IMG_3716.HEIC")
+        movie = shutil.copyfile(root / "IMG_3716.MOV", self.src / "IMG_3716.MOV")
+        row = self.report(photo, movie, "-o", "styled")["results"][0]
+        self.assertFalse(row["video"]["style_bypassed"])
+        self.assertTrue(row["video"]["native_reversal"])
+        self.assertEqual(row["video"]["thumbnail_keyframes"], 71)
+        if shutil.which("ffprobe"):
+            self.check_live_video(movie, Path(row["output_video"]), 71)
+
     def check_live_video(self, source, rendered, count):
         def probe(path, fields, *args):
             return json.loads(subprocess.check_output(
