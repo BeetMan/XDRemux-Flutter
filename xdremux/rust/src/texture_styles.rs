@@ -1321,7 +1321,7 @@ pub(crate) fn texture_base_for_redo(
         ExistingStyles3State::InvalidPartial(reason) => return Err(reason),
         ExistingStyles3State::StandardPlaceholders { item_ids, .. } => item_ids,
         ExistingStyles3State::CompleteNonPlaceholder => {
-            crate::verify_photographic_styles_strict(data, 3)?;
+            crate::validated_style_flags(data, 3)?;
             let mut ids: HashSet<_> = collect_texture_style_items(meta).into_iter().collect();
             for (id, _, uri) in collect_semantic_aux_items(meta) {
                 if uri == PERSON_INSTANCES_URI
