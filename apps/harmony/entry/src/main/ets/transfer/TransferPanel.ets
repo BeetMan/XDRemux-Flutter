@@ -141,11 +141,7 @@ export struct TransferPanel {
    */
   @State private lan: boolean = false;
   @State private lanStarting: boolean = false;
-  /**
-   * The service is being replaced (loopback ⇄ LAN). The old one stops before
-   * the new one has listed the inbox, so the list used to vanish and come
-   * back, flashing the page; it stays on screen until the new listing.
-   */
+  /** Keep the last inbox visible while a tab switch or listener change refreshes it. */
   @State private swapping: boolean = false;
 
   private controller: TransferController | undefined = undefined;
@@ -265,7 +261,7 @@ export struct TransferPanel {
       this.lastOfferCount = this.view.offers.length;
       this.onPendingOffers(this.lastOfferCount);
     }
-    void this.loadPreviews();
+    if (!this.swapping) void this.loadPreviews();
   }
 
   // ---------- lifecycle ----------
@@ -395,6 +391,7 @@ export struct TransferPanel {
       try {
         if (controller === undefined || controller.running || !this.alive || !this.tabVisible ||
           !this.appVisible) return;
+        this.swapping = true;
         await controller.start({
           root: this.context().filesDir + '/transfer',
           alias: this.visibleName(),
@@ -1454,16 +1451,18 @@ export struct TransferPanel {
         }, (offer: TransferOffer): string => offer.sessionId);
       }
 
-      if ((this.view.running || this.swapping) && this.view.inbox.length > 0) {
-        this.summaryCard({
-          title: '收件箱 ' + String(this.view.inbox.length) + ' 项',
-          note: '点开照片选择保存方式',
-          action: 'queue-all'
-        });
-        ForEach(this.view.inbox, (entry: TransferInboxEntry) => {
-          this.inboxCard(entry);
-        }, (entry: TransferInboxEntry): string =>
-          entry.receipt.id + entry.kind + (entry.movie?.id ?? '') + (this.previews[entry.receipt.id] ?? ''));
+      if (this.view.inbox.length > 0) {
+        Column() {
+          this.summaryCard({
+            title: '收件箱 ' + String(this.view.inbox.length) + ' 项',
+            note: '点开照片选择保存方式',
+            action: 'queue-all'
+          });
+          ForEach(this.view.inbox, (entry: TransferInboxEntry) => {
+            this.inboxCard(entry);
+          }, (entry: TransferInboxEntry): string =>
+            entry.receipt.id + entry.kind + (entry.movie?.id ?? '') + (this.previews[entry.receipt.id] ?? ''));
+        }.width('100%').enabled(this.view.ready && !this.swapping);
       }
       this.activityCards();
       Column() {
@@ -1510,7 +1509,7 @@ export struct TransferPanel {
           }
           .width('100%');
         }
-        if (this.view.ready) {
+        if (this.lan && this.view.ready) {
           Text(this.showAddresses ? '对方找不到本机？在对方的「发送」页输入以下任一地址：' : '对方找不到本机？')
             .fontSize(12)
             .fontColor($r('sys.color.font_emphasize'))

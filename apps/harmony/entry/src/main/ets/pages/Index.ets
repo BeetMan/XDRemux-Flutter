@@ -233,7 +233,11 @@ class OriginalPhotoSelectOptions extends photoAccessHelper.PhotoSelectOptions {
   assetCompatibleCapability: QueueHeicCompatibleCapability = new QueueHeicCompatibleCapability();
 }
 
-const TRANSFER_TAB_INDEX: number = 2;
+enum MainTab {
+  Convert,
+  Gallery,
+  Transfer
+}
 
 type WorkspacePanel = 'options' | 'galleryOptions' | 'storage' | 'about' | 'info' | 'motion' | 'settings' | 'moving';
 
@@ -327,7 +331,9 @@ struct Index {
   @State private transferTab: number = 1;
   @State private transferAppVisible: boolean = true;
   private readonly transferScrollController: Scroller = new Scroller();
-  @State private mainTabIndex: number = 1;
+  @State private mainTab: MainTab = MainTab.Convert;
+  private readonly mainPager: SwiperController = new SwiperController();
+  private headerDragX: number = 0;
   @State private galleryDetailVisible: boolean = false;
   /** Brand ids whose private-info panel is open. Empty means every block is collapsed. */
   @State private expandedVendorBrands: string[] = [];
@@ -523,7 +529,7 @@ struct Index {
       this.closeViewer();
       return true;
     }
-    if (this.mainTabIndex === 1 && this.photoOpen && !this.splitLayout()) {
+    if (this.compactDetail()) {
       this.leavePhoto();
       return true;
     }
@@ -606,10 +612,6 @@ struct Index {
     } finally {
       this.settingsLoading = false;
     }
-  }
-
-  private onMainTabChange(index: number): void {
-    this.mainTabIndex = index;
   }
 
   private openPanel(panel: WorkspacePanel): void {
@@ -2558,7 +2560,7 @@ struct Index {
     // One object, so the panel sees id, files and label together.
     this.transferSendRequest = { id: this.transferSendRequest.id + 1, sources: sources, label: label };
     if (sources.length > 0) this.transferTab = 0;
-    this.onMainTabChange(TRANSFER_TAB_INDEX);
+    this.mainTab = MainTab.Transfer;
   }
 
   private openTransferForSelected(): void {
@@ -2662,7 +2664,7 @@ struct Index {
       showMoving: (jobs: Array<MovingPhotoJob>): void => this.openMovingSheet(jobs),
       sendRequest: this.transferSendRequest,
       appVisible: this.transferAppVisible,
-      tabVisible: this.mainTabIndex === TRANSFER_TAB_INDEX,
+      tabVisible: this.mainTab === MainTab.Transfer,
       topInset: 8,
       bottomInset: 20,
       scroller: this.transferScrollController,
@@ -3942,7 +3944,7 @@ struct Index {
         : '队列或本地图库尚未就绪，请稍后重试';
       this.queueFilter = 'all';
       this.photoOpen = false;
-      this.mainTabIndex = 1;
+      this.mainTab = MainTab.Convert;
       return;
     }
 
@@ -4043,7 +4045,7 @@ struct Index {
       this.pageBusy = false;
       this.queueFilter = 'all';
       this.photoOpen = false;
-      this.mainTabIndex = 1;
+      this.mainTab = MainTab.Convert;
       this.syncQueue();
     }
 
@@ -5195,7 +5197,7 @@ struct Index {
   private openGalleryQueuePhoto(id: string): void {
     this.queueFilter = 'all';
     this.closeGalleryDetail();
-    this.mainTabIndex = 1;
+    this.mainTab = MainTab.Convert;
     this.openPhoto(id);
     this.revealSelection();
   }
@@ -7393,7 +7395,7 @@ struct Index {
   }
 
   private compactDetail(): boolean {
-    return this.mainTabIndex === 1 && !this.splitLayout() && this.photoOpen && this.selectedItem() !== undefined;
+    return this.mainTab === MainTab.Convert && !this.splitLayout() && this.photoOpen && this.selectedItem() !== undefined;
   }
 
   private openPhoto(id: string): void {
@@ -7412,7 +7414,7 @@ struct Index {
   private revealSelection(): void {
     this.getUIContext().postFrameCallback(new AfterFrames(this.getUIContext(), 2, (): void => {
       const index: number = this.visibleQueue.findIndex((item: QueueItem): boolean => item.id === this.selectedItemId);
-      if (index >= 0 && !this.compactDetail() && this.mainTabIndex === 1) {
+      if (index >= 0 && !this.compactDetail() && this.mainTab === MainTab.Convert) {
         this.queueScrollController.scrollToIndex(index, false, ScrollAlign.AUTO);
       }
     }));
@@ -7558,7 +7560,7 @@ struct Index {
 
   private moreMenu(): Array<MenuElement> {
     const options: Array<MenuElement> = [];
-    if (this.mainTabIndex === 1 && this.canEditQueue()) {
+    if (this.mainTab === MainTab.Convert && this.canEditQueue()) {
       this.addMovingChoices(options, true);
       this.addMovingChoices(options, false);
     }
@@ -7577,7 +7579,7 @@ struct Index {
     return [
       { value: '从系统图库选择', action: (): void => { void this.chooseAndImport(true); } },
       { value: '从文件选择 · 照片、视频或 .pvt.zip', action: (): void => { void this.chooseAndImport(false); } },
-      { value: '从应用图库加入', action: (): void => this.onMainTabChange(0) }
+      { value: '从应用图库加入', action: (): void => { this.mainTab = MainTab.Gallery; } }
     ];
   }
 
@@ -7628,25 +7630,25 @@ struct Index {
   }
 
   @Builder
-  private navTab(index: number, title: string) {
+  private navTab(index: MainTab, title: string) {
     Column({ space: 5 }) {
-      Text(index === TRANSFER_TAB_INDEX ? this.transferTabLabel() : title).fontSize(this.mainTabIndex === index ? 18 : 16)
-        .fontWeight(this.mainTabIndex === index ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.mainTabIndex === index ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'));
+      Text(index === MainTab.Transfer ? this.transferTabLabel() : title).fontSize(this.mainTab === index ? 18 : 16)
+        .fontWeight(this.mainTab === index ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.mainTab === index ? $r('sys.color.font_primary') : $r('sys.color.font_secondary'));
       Row().width(22).height(3).borderRadius(2).backgroundColor($r('sys.color.font_emphasize'))
-        .opacity(this.mainTabIndex === index ? 1 : 0);
+        .opacity(this.mainTab === index ? 1 : 0);
     }
     .justifyContent(FlexAlign.Center).constraintSize({ minHeight: 46 }).padding({ left: 6, right: 6, top: 6 })
-    .accessibilityGroup(true).accessibilitySelected(this.mainTabIndex === index)
-    .onClick((): void => this.onMainTabChange(index));
+    .accessibilityGroup(true).accessibilitySelected(this.mainTab === index)
+    .onClick((): void => this.mainPager.changeIndex(index, true));
   }
 
   @Builder
   private navTabs() {
     Row({ space: this.workspaceWidth < 355 ? 10 : 16 }) {
-      this.navTab(1, '转换');
-      this.navTab(0, '应用图库');
-      this.navTab(TRANSFER_TAB_INDEX, '互传');
+      this.navTab(MainTab.Convert, '转换');
+      this.navTab(MainTab.Gallery, '应用图库');
+      this.navTab(MainTab.Transfer, '互传');
     }
   }
 
@@ -7669,7 +7671,19 @@ struct Index {
         this.navTabs();
       }
     }
-    .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 4 });
+    .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 4 })
+    .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 10 })
+      .onActionStart((): void => {
+        this.headerDragX = 0;
+        this.mainPager.startFakeDrag();
+      })
+      .onActionUpdate((event: GestureEvent): void => {
+        this.mainPager.fakeDragBy(event.offsetX - this.headerDragX);
+        this.headerDragX = event.offsetX;
+      })
+      .onActionEnd((): void => { this.mainPager.stopFakeDrag(); })
+      .onActionCancel((): void => { this.mainPager.stopFakeDrag(); })
+    );
   }
 
   @Builder
@@ -8015,7 +8029,7 @@ struct Index {
   @Builder
   private detailPhoto() {
     Stack() {
-      if (this.mainTabIndex === 1 && !this.viewerOpen) {
+      if (this.mainTab === MainTab.Convert && !this.viewerOpen) {
         PhotoPreview({
           path: previewPath(this.selectedItemRequired(), this.previewOriginal),
           label: previewBadge(this.selectedItemRequired(), this.previewOriginal),
@@ -8351,18 +8365,15 @@ struct Index {
         if (!this.compactDetail()) {
           this.header();
         }
-        Stack() {
-          Column() {
-            this.ownGalleryPage();
-          }.width('100%').height('100%').visibility(this.mainTabIndex === 0 ? Visibility.Visible : Visibility.None);
-          Column() {
-            this.queuePage();
-          }.width('100%').height('100%').visibility(this.mainTabIndex === 1 ? Visibility.Visible : Visibility.None);
-          Column() {
-            this.transferPage();
-          }.width('100%').height('100%').visibility(this.mainTabIndex === TRANSFER_TAB_INDEX ?
-            Visibility.Visible : Visibility.None);
-        }.width('100%').layoutWeight(1);
+        Swiper(this.mainPager) {
+          this.queuePage();
+          this.ownGalleryPage();
+          this.transferPage();
+        }
+        .index($$this.mainTab).loop(false).indicator(false)
+        .disableSwipe(this.compactDetail() || this.viewerOpen || this.galleryDetailMounted ||
+          this.galleryHeroPreloadPending || this.panelVisible)
+        .width('100%').layoutWeight(1);
       }.width('100%').height('100%')
         .padding({ top: this.topInset, bottom: this.bottomInset, left: this.leftInset, right: this.rightInset });
       if (this.galleryDetailMounted) {

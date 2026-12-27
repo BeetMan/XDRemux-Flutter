@@ -14,7 +14,7 @@ XDRemux 鸿蒙原生版是一款面向 HarmonyOS 的照片格式转换工具，�
 
 ## 开发版
 
-打开应用直接进入「转换」。顶部可以切换到「应用图库」和「互传」，右上角「…」里有设置、任务与存储、使用帮助与关于。宽屏空间足够时，左侧显示转换列表，右侧显示选中的照片。
+打开应用直接进入「转换」。在页面或顶部页签栏左右滑动，可依次切换「转换」「应用图库」「互传」，也可以轻点页签直接跳转。全屏看图时，左右滑动只切换照片。右上角「…」里有设置、任务与存储、使用帮助与关于。宽屏空间足够时，左侧显示转换列表，右侧显示选中的照片。
 
 [原生 0.5.5 更新说明](RELEASE_NOTES_v0.5.5.md)记录已发布版本的功能。其他平台可使用共享 Rust 引擎的 [Flutter 版](https://github.com/BeetMan/XDRemux-Flutter/releases/latest)。
 
@@ -186,6 +186,8 @@ After configuring new-app signing, list devices and run the module with the DevE
 devecocli device list
 devecocli run --module entry --device <device-serial>
 ```
+
+Swipe on the page and the tab bar from 转换 through 应用图库 to 互传 and back. The first and last tabs stop at the edges. Switch by tapping a title and confirm that the queue filter and transfer selection survive. With reception off, slowly swipe back to 互传 and confirm previously loaded inbox rows stay visible throughout the gesture. In the full-screen viewer, swiping changes photos and returning to the list restores main tab swiping.
 
 P3 device verification should select several real files, including one known-invalid input, and check that valid items continue when one item fails. Check start/resume, stop-after-current, retry, reconvert after changing the global mode, per-item progress, details, single export, and multi-file export. For batch export, verify shuffled picker URI order maps by the unique requested filename, one failed target does not block later targets, stop-after-current leaves later items canceled, and a journal failure reports physical writes separately from queue state. Select a converted item and request Motion Photo information on demand; check an ordinary photo, a supported Motion Photo, and an unreadable/invalid input, then switch items and confirm each result stays with its photo. The displayed ranges and optional video/audio details must remain readable. Compare source bytes with the materialized sandbox file before conversion. Confirm a failed reconversion still labels and exports its previous successful sandbox result. The settings checklist should change each supported option, save, reopen the panel, and restart the app to confirm persistence; then verify a running conversion keeps its start-time snapshot while a later item uses the newly saved settings. A signed-device P3 run is not part of the unsigned build evidence.
 
