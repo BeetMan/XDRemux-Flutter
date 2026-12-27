@@ -190,12 +190,15 @@ final Uint8List _jpegBytes = Uint8List.fromList(<int>[
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  Uint8List thumbnailFor(File file) =>
+      file.parent.path.endsWith('${Platform.pathSeparator}b') ? _pngB : _pngA;
+
   setUp(() {
     CheckpointService.resetForTesting();
     PhotoDetailsService.resetForTesting();
     QueuePhotoThumbnail.cache.clear();
     XdRemuxService.thumbnailRendererForTesting = (path, _) async {
-      return path.contains('b-') || path.contains('/b/') ? _pngB : _pngA;
+      return thumbnailFor(File(path));
     };
   });
   tearDown(() {
@@ -225,9 +228,7 @@ void main() {
       final file = File(path);
       await file.parent.create(recursive: true);
       await file.writeAsBytes(_jpegBytes, flush: true);
-      QueuePhotoThumbnail.cache[file.path] = path.contains('/b/')
-          ? _pngB
-          : _pngA;
+      QueuePhotoThumbnail.cache[file.path] = thumbnailFor(file);
       return file;
     }))!;
   }
