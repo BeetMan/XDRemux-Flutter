@@ -576,6 +576,37 @@ extension EngineSmokeTests {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tempDir.path).count, 7)
     }
 
+    func testSamsungHEICAndGalleryExportProduceAppleLivePhotosIfSampleProvided() async throws {
+        guard let root = ProcessInfo.processInfo.environment["XDREMUX_ANDROID_MOTION_FIXTURES"] else {
+            throw XCTSkip("Set XDREMUX_ANDROID_MOTION_FIXTURES to the Motion Photo samples")
+        }
+        let engine = XDRemuxEngine.shared
+        let input = URL(fileURLWithPath: root).appendingPathComponent("samsung/heif-ultrahdr-01.heic")
+        let job = ConversionJob(backend: engine, scratchRoot: tempDir, outputRoot: tempDir)
+        var config = ConversionConfig()
+        config.outputTarget = .appleHeic
+        config.androidMotion = .init(target: .samsung, format: .source)
+        let plan = try await engine.planAndroidMotion(path: input.path, config: config)
+        let gallery = try await job.run(input: input, config: config, motionMode: .android, confirmedMotion: plan)
+
+        // The camera puts mdat before meta. The gallery export retains trailing free space.
+        for source in [input, gallery.outputURL] {
+            let pair = try await job.run(input: source, config: config, motionMode: .livePhotoPair)
+            let movie = try XCTUnwrap(pair.pairedVideoURL)
+            let verified = try await engine.verifyAppleLivePair(still: pair.outputURL.path, movie: movie.path)
+            XCTAssertTrue(verified.paired, verified.errorMessage ?? source.lastPathComponent)
+            let hdr = try await engine.verifyOutput(path: pair.outputURL.path)
+            XCTAssertTrue(hdr)
+            let still = try await engine.motionPhotoReport(path: pair.outputURL.path)
+            XCTAssertFalse(still.isMotionPhoto)
+            XCTAssertNil(still.errorMessage)
+            let live = try await engine.discoverAppleLiveMovie(still: pair.outputURL.path)
+            let cover = try XCTUnwrap(live.presentationTimestampUs)
+            let original = try XCTUnwrap(plan.presentationTimestampUs)
+            XCTAssertEqual(Int64(cover), original, accuracy: 33_334)
+        }
+    }
+
     func testLivePhotoPairEndToEndIfSampleProvided() async throws {
         let input = try await copyMotionPhotoSample()
         var config = ConversionConfig()

@@ -552,8 +552,13 @@ fn xdremux_make_live_photo_impl(
         let source = std::fs::read(source_path).map_err(|e| format!("cannot read source: {e}"))?;
         let still = std::fs::read(still_path).map_err(|e| format!("cannot read still: {e}"))?;
         let still = if let Ok(Some(still_asset)) = motion_photo::parse_motion_photo(&still) {
-            still[still_asset.still_range.start as usize..still_asset.still_range.end as usize]
-                .to_vec()
+            let image = &still
+                [still_asset.still_range.start as usize..still_asset.still_range.end as usize];
+            if still_asset.source_kind == "androidHeifMotionPhotoV1" {
+                motion_photo_export::rewrite_heif_motion_xmp(image, None)?.0
+            } else {
+                image.to_vec()
+            }
         } else {
             still
         };
