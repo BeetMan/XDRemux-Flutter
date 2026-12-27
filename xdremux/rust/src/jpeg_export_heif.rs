@@ -114,6 +114,25 @@ fn locate_standard_iso_gain(
     }))
 }
 
+fn decode_gain_jpeg(gainmap_jpeg: &[u8]) -> Result<ComponentImage, String> {
+    let (pixels, width, height) = crate::jpeg_decode::decode_jpeg_to_rgb(gainmap_jpeg)
+        .map_err(|error| invalid("gain JPEG decode", error.to_string()))?;
+    if width == 0 || height == 0 || pixels.len() != width as usize * height as usize * 3 {
+        return Err(invalid(
+            "gain JPEG",
+            "gain JPEG dimensions do not match its pixels",
+        ));
+    }
+    Ok(ComponentImage {
+        width,
+        height,
+        channels: 3,
+        pixels,
+        icc_profile: None,
+        nclx: heif_item_decode::Nclx::default(),
+    })
+}
+
 fn locate_oppo_tail_gain(data: &[u8]) -> Result<Option<GainSource>, String> {
     let extracted = match crate::container::extract_lhdr_from_bytes(data) {
         Ok(extracted) => extracted,
@@ -125,27 +144,12 @@ fn locate_oppo_tail_gain(data: &[u8]) -> Result<Option<GainSource>, String> {
                 .gainmap_data
                 .as_deref()
                 .ok_or_else(|| invalid("OPPO UHDR", "missing local.uhdr.gainmap.data"))?;
-            let (pixels, width, height) = crate::jpeg_decode::decode_jpeg_to_rgb(gainmap_jpeg)
-                .map_err(|error| invalid("OPPO UHDR gain JPEG decode", error.to_string()))?;
-            if width == 0 || height == 0 || pixels.len() != width as usize * height as usize * 3 {
-                return Err(invalid(
-                    "OPPO UHDR",
-                    "gain JPEG dimensions do not match its pixels",
-                ));
-            }
             let mut metadata =
                 crate::iso21496::build_iso_metadata_from_uhdr(&extracted.meta_floats)
                     .map_err(|error| invalid("OPPO UHDR metadata", error))?;
             metadata.use_base_color_space = extracted.gainmap_use_base_color_space;
             Ok(Some(GainSource {
-                image: ComponentImage {
-                    width,
-                    height,
-                    channels: 3,
-                    pixels,
-                    icc_profile: None,
-                    nclx: heif_item_decode::Nclx::default(),
-                },
+                image: decode_gain_jpeg(gainmap_jpeg)?,
                 metadata,
                 item_id: None,
                 exact_iso_parameters: None,
@@ -373,12 +377,32 @@ fn preview_primaries(meta: &crate::isobmff::ParsedMeta, use_base: bool) -> Resul
         .ok_or_else(|| "no alternate primaries declared on the tone map".into())
 }
 
-/// Android already has the presented primary. Only decode its companion.
+/// The platform decoder already has the presented primary. Only decode its companion.
 pub(crate) fn preview_gain_map(
     data: &[u8],
     width: u32,
     height: u32,
 ) -> Result<(ComponentImage, IsoMeta, u16), String> {
+    if data.starts_with(&[0xff, 0xd8]) {
+        use crate::uhdr_jpeg::{parse_with_kind, GainMapKind};
+        let Some((jpeg, GainMapKind::UltraHdr | GainMapKind::Apple)) = parse_with_kind(data)?
+        else {
+            return Err("JPEG has no HDR companion".into());
+        };
+        let metadata = crate::iso21496::build_iso_metadata_from_uhdr(&jpeg.meta_floats)?;
+        if !jpeg.use_base_color_space || metadata.base_rendition_is_hdr {
+            return Err("JPEG needs a colour-managed container decode".into());
+        }
+        let orientation = jpeg
+            .exif_tiff
+            .as_deref()
+            .map(crate::exif::parse_exif_orientation)
+            .transpose()?
+            .unwrap_or(ExifOrientation::Normal);
+        let gain = orient_component(decode_gain_jpeg(&jpeg.gainmap_jpeg)?, orientation)?;
+        validate_companion_geometry(width, height, &gain)?;
+        return Ok((gain, metadata, 0));
+    }
     let meta = crate::isobmff::parse_source_meta(data)?;
     let (gain, _) = oriented_gain(data, &meta)?;
     validate_companion_geometry(width, height, &gain.image)?;
@@ -657,6 +681,30 @@ mod tests {
             pitm_version: 0,
             iinf_version: 0,
         }
+    }
+
+    #[test]
+    fn preview_reads_the_real_jpeg_companion_and_applies_primary_orientation() {
+        let primary = jpeg_export::encode_jpeg(32, 16, 3, &[100; 32 * 16 * 3]).unwrap();
+        assert!(preview_gain_map(&primary, 32, 16).is_err());
+        let gain = jpeg_export::encode_jpeg(16, 8, 1, &[145; 16 * 8]).unwrap();
+        // TIFF orientation 6, 90 degrees clockwise.
+        let tiff = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let jpeg = jpeg_export::assemble_hdr_jpeg(
+            &primary,
+            &gain,
+            &crate::iso21496::build_iso_metadata(4.0),
+            StaticJpegMetadata {
+                exif_tiff: Some(tiff),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (pixels, metadata, primaries) = preview_gain_map(&jpeg.bytes, 16, 32).unwrap();
+        assert_eq!((pixels.width, pixels.height), (8, 16));
+        assert_eq!(metadata.gain_map_max[0], 2.0);
+        assert_eq!(primaries, 0);
+        assert!(preview_gain_map(&jpeg.bytes, 32, 16).is_err());
     }
 
     #[test]

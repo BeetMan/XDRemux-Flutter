@@ -10,7 +10,7 @@ fn extent(w: u32, h: u32) -> Result<(), String> {
     }
     Ok(())
 }
-fn preflight(data: &[u8]) -> Result<(), String> {
+fn preflight(data: &[u8], companion_only: bool) -> Result<(), String> {
     if data.starts_with(&[0xff, 0xd8]) {
         let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(data));
         decoder.read_info().map_err(|e| e.to_string())?;
@@ -31,10 +31,15 @@ fn preflight(data: &[u8]) -> Result<(), String> {
     for p in &meta.props {
         if p.ptype == "ispe" {
             let (w, h) = crate::isobmff::ispe_dimensions(&p.raw)?;
-            extent(w, h)?;
-            primary |= meta.ipma_entries.iter().any(|e| {
+            let is_primary = meta.ipma_entries.iter().any(|e| {
                 e.item_id == meta.primary_id && e.associations.iter().any(|(i, _)| *i == p.index)
             });
+            // The system has already decoded a bounded primary for this path.
+            // A framed 50 MP photo can exceed 64 MP while its gain map fits.
+            if !companion_only || !is_primary || w == 0 || h == 0 {
+                extent(w, h)?;
+            }
+            primary |= is_primary;
         }
     }
     if !primary {
@@ -54,7 +59,6 @@ fn read_input(path: &str) -> Result<Vec<u8>, String> {
     if data.len() as u64 > MAX_BYTES {
         return Err("preview input grew past limit".into());
     }
-    preflight(&data)?;
     Ok(data)
 }
 
@@ -65,6 +69,7 @@ pub(crate) fn gain_map(
 ) -> Result<crate::PreviewGainMap, String> {
     extent(width, height)?;
     let data = read_input(path)?;
+    preflight(&data, true)?;
     let (image, meta, alternate_primaries) =
         crate::jpeg_export_heif::preview_gain_map(&data, width, height)?;
     extent(image.width, image.height)?;
@@ -113,6 +118,7 @@ pub fn render(path: &str, size: u32) -> Result<Vec<u8>, String> {
     // One full-resolution allocation at a time across all Dart isolates.
     let _guard = DECODE.lock().map_err(|_| "preview lock poisoned")?;
     let data = read_input(path)?;
+    preflight(&data, false)?;
     let (mut rgb, mut w, mut h, oriented) = crate::sdr_source::decode_to_rgb(&data)?;
     extent(w, h)?;
     if !oriented {
@@ -154,7 +160,7 @@ mod tests {
     fn rejects_bad_extents_and_inputs() {
         assert!(extent(0, 1).is_err());
         assert!(extent(u32::MAX, u32::MAX).is_err());
-        assert!(preflight(b"bad").is_err());
+        assert!(preflight(b"bad", false).is_err());
         assert!(render("missing", 0).is_err());
         assert!(render("missing", 2049).is_err());
     }
