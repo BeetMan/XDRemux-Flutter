@@ -397,6 +397,7 @@ pub fn synthesize_sdr_source(
     let exif_tiff = Some(match exif_tiff {
         Some(mut tiff) => {
             exif::normalize_tiff_orientation(&mut tiff);
+            exif::update_tiff_dimensions(&mut tiff, w, h);
             exif::ensure_exif_ifd(&mut tiff)?;
             tiff
         }

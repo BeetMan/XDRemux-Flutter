@@ -2571,6 +2571,32 @@ fn android_container_is_independent_and_failure_preserves_inputs_and_outputs() {
 
 #[test]
 #[ignore = "set XDREMUX_ANDROID_MOTION_FIXTURES to the 1.5 real motion-photo folders"]
+fn android_sdr_jpeg_reports_the_rendered_portrait_size_in_exif() {
+    let fixtures = PathBuf::from(std::env::var_os("XDREMUX_ANDROID_MOTION_FIXTURES").unwrap());
+    let src = fixtures.join("samsung/heif-ultrahdr-01.heic");
+    let dir = tempdir("embedded-portrait");
+    let out = dir.join("heif-ultrahdr-01_MP.jpg");
+    let cfg = r#"{"androidMotionTarget":"android-standard","motionFormat":"jpeg","allowLossy":true,"jpegQuality":90}"#;
+    let result =
+        xdremux_core::pipeline::run_pipeline(src.to_str().unwrap(), out.to_str().unwrap(), cfg, 0);
+    assert_eq!(result["success"], true, "{result}");
+    let bytes = fs::read(out).unwrap();
+    let jpeg = xdremux_core::jpeg_export::scan_jpeg_image_at(&bytes, 0).unwrap();
+    assert_eq!((jpeg.frame.width, jpeg.frame.height), (3000, 4000));
+    // Stop at the Exif APP1 after XMP. SOF would otherwise mask stale dimensions.
+    let exif = jpeg
+        .segments
+        .iter()
+        .find(|s| s.marker == 0xe1 && bytes[s.payload.clone()].starts_with(b"Exif\0\0"))
+        .unwrap();
+    let details =
+        xdremux_core::photo_details::inspect_photo_details_from_bytes(&bytes[..exif.payload.end]);
+    assert_eq!((details.width, details.height), (Some(3000), Some(4000)));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "set XDREMUX_ANDROID_MOTION_FIXTURES to the 1.5 real motion-photo folders"]
 fn android_real_vendor_motion_photo_matrix() {
     use xdremux_core::pipeline::{plan_output, run_pipeline};
     let fixtures = PathBuf::from(std::env::var_os("XDREMUX_ANDROID_MOTION_FIXTURES").unwrap());

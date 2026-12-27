@@ -412,7 +412,7 @@ pub(crate) fn preview_gain_map(
     Ok((gain.image, gain.metadata, primaries))
 }
 
-fn bare_tiff_from_heif_exif(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
+fn rendered_exif_tiff(data: &[u8], primary: &ComponentImage) -> Result<Option<Vec<u8>>, String> {
     let Some(payload) =
         crate::isobmff_write::read_exif_payload(data).map_err(|error| invalid("Exif", error))?
     else {
@@ -438,6 +438,7 @@ fn bare_tiff_from_heif_exif(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
     };
     let mut tiff = tiff;
     crate::exif::normalize_tiff_orientation(&mut tiff);
+    crate::exif::update_tiff_dimensions(&mut tiff, primary.width, primary.height);
     Ok(Some(tiff))
 }
 
@@ -477,7 +478,7 @@ pub(crate) fn motion_sdr_jpeg(data: &[u8], quality: u8) -> Result<Vec<u8>, Strin
     )?;
     let mut jpeg = Vec::with_capacity(encoded.len());
     jpeg.extend_from_slice(&encoded[..2]);
-    if let Some(tiff) = bare_tiff_from_heif_exif(data)? {
+    if let Some(tiff) = rendered_exif_tiff(data, &primary)? {
         let payload = [b"Exif\0\0".as_slice(), &tiff].concat();
         jpeg.extend_from_slice(&jpeg_export::app_segment_bytes(&jpeg_export::AppSegment {
             marker: 0xe1,
@@ -632,7 +633,7 @@ where
         &gain_image.pixels,
         gain_quality,
     )?;
-    let exif_tiff = bare_tiff_from_heif_exif(data)?;
+    let exif_tiff = rendered_exif_tiff(data, &primary)?;
     let assemble = |xmp: Option<&[u8]>| -> Result<HdrJpegExport, String> {
         let static_metadata = StaticJpegMetadata {
             exif_tiff: exif_tiff.as_deref(),
