@@ -331,6 +331,7 @@ void main() {
       expect(dialog, findsNothing);
       expect(tester.takeException(), isNull);
     },
+    variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}),
   );
 
   testWidgets(

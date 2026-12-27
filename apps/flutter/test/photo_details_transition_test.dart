@@ -1492,6 +1492,7 @@ void main() {
       expect(items[2].hasCustomPhotoSettings, isFalse);
       await closeDetails(tester);
     },
+    variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}),
   );
 
   testWidgets(
@@ -1529,6 +1530,7 @@ void main() {
       );
       expect(focus.focusNode?.hasFocus, isTrue);
     },
+    variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}),
   );
 
   testWidgets(

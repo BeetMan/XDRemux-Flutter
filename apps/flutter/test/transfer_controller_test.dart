@@ -804,6 +804,7 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
+    variant: TargetPlatformVariant.all(excluding: {TargetPlatform.fuchsia}),
   );
 
   testWidgets('conversion list adds converted outputs, then originals', (
