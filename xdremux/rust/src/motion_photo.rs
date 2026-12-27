@@ -773,6 +773,17 @@ fn parse_huawei_appended_motion_photo(data: &[u8]) -> Result<Option<MotionPhotoA
         return Ok(None);
     }
 
+    // Android HEIC exports keep the original video metadata inside mpvd.
+    // Only a second top-level ftyp starts a native OpenHarmony movie.
+    let mut cursor = first_ftyp.end();
+    while let Some(b) = read_box_header(data, cursor, data.len() as u64) {
+        match &b.kind {
+            b"mpvd" => return Ok(None),
+            b"ftyp" => break,
+            _ => cursor = b.end(),
+        }
+    }
+
     let full_range = ByteRange::new(0, data.len() as u64)?;
     let offsets = ftyp_offsets(data, full_range);
     for video_start in offsets.into_iter().filter(|offset| *offset > 0) {
