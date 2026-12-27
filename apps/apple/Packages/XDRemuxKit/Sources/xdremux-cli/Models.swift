@@ -34,22 +34,10 @@ private struct ListModels: AsyncParsableCommand {
         commandName: "list", abstract: "List declared profiles and licenses without loading weights or ONNX Runtime.")
     @OptionGroup var options: ModelOptions
 
-    struct Inventory: Decodable {
-        struct Profile: Decodable {
-            struct Role: Decodable {
-                let role, kind, license, path: String
-                let researchOnly: Bool
-            }
-            let name: String
-            let roles: [Role]
-        }
-        let profiles: [Profile]
-    }
-
     func run() async throws {
         let report = try await options.report()
         guard !options.json else { return }
-        let inventory = try report.decode(Inventory.self)
+        let inventory = try report.decode(ModelInventory.self)
         if inventory.profiles.isEmpty { print("No profiles declared.") }
         for profile in inventory.profiles {
             print(profile.name)
@@ -71,16 +59,10 @@ private struct VerifyModels: AsyncParsableCommand {
     @Flag(name: .long, help: "Include models marked for research use in the selected profile.")
     var allowResearchModels = false
 
-    struct Verification: Decodable {
-        let profile, runtimeLibrary: String
-        let loadedRoles, missingStylesRoles: [String]
-        let yuNetRan: Bool
-    }
-
     func run() async throws {
         let report = try await options.report(profile: modelProfile, allowResearch: allowResearchModels)
         guard !options.json else { return }
-        let result = try report.decode(Verification.self)
+        let result = try report.decode(ModelVerification.self)
         print("ONNX Runtime  \(result.runtimeLibrary)")
         print("\(result.profile)  \(result.loadedRoles.joined(separator: ", "))")
         if result.yuNetRan { print("YuNet inference passed.") }

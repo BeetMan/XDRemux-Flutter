@@ -1,6 +1,26 @@
 import Foundation
 import XDRemuxCoreC
 
+/// Local models.json inventory. Reading it never starts ONNX Runtime.
+public struct ModelInventory: Decodable, Sendable {
+    public struct Profile: Decodable, Sendable {
+        public struct Role: Decodable, Sendable {
+            public let role, kind, license, path: String
+            public let researchOnly: Bool
+        }
+        public let name: String
+        public let roles: [Role]
+    }
+    public let profiles: [Profile]
+}
+
+/// A profile can load successfully without supplying every Styles role.
+public struct ModelVerification: Decodable, Sendable {
+    public let profile, runtimeLibrary: String
+    public let loadedRoles, missingStylesRoles: [String]
+    public let yuNetRan: Bool
+}
+
 /// Errors surfaced by the Swift wrapper. Rust never panics across the ABI;
 /// failures arrive as `success:false` reports and are translated here.
 public enum XDRemuxError: Error, Equatable, Sendable {

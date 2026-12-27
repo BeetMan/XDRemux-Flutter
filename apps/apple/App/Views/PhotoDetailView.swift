@@ -276,6 +276,7 @@ struct PhotoDetailView: View {
         switch mode {
         case .livePhotoPair: return "转换后的静帧与原视频配对为 Apple Live Photo（HEIC + MOV 需一起导入 Apple 照片）。"
         case .still: return "只转换静帧，忽略附带的视频。"
+        case .android: return "主视频和静帧保存在同一个文件中，保留原有封面时间。"
         case .stillAndVideo: return "转换静帧，并把视频流另存为 MP4 放在输出旁边。"
         }
     }

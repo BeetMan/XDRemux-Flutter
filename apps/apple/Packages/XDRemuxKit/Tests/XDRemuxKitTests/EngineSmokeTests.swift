@@ -205,6 +205,45 @@ extension EngineSmokeTests {
 
     /// Opt-in: Apple mode with Photographic Styles 3 through `ConversionJob`
     /// passes the styles structure check after the PS3 post-process.
+    #if os(macOS)
+    func testPortableStillJobAndModelReportIfProvided() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let directory = env["XDREMUX_PORTABLE_MODELS_DIR"], let path = env["XDREMUX_PORTABLE_STILL"] else {
+            throw XCTSkip("Set XDREMUX_PORTABLE_MODELS_DIR and XDREMUX_PORTABLE_STILL to a standard pack and ISO still")
+        }
+        let engine = XDRemuxEngine.shared
+        let list = try await engine.modelsReport(directory: directory)
+        XCTAssertTrue(try list.checked().decode(ModelInventory.self).profiles.contains { $0.name == "standard" })
+        let checked = try await engine.modelsReport(directory: directory, profile: "standard")
+        let verification = try checked.checked().decode(ModelVerification.self)
+        XCTAssertTrue(verification.missingStylesRoles.isEmpty)
+        XCTAssertTrue(verification.yuNetRan)
+        let input = URL(fileURLWithPath: path)
+        let job = ConversionJob(backend: engine, scratchRoot: tempDir, outputRoot: tempDir)
+        var defaults = ConversionConfig()
+        defaults.androidMotion = .init(target: .vivo, format: .jpeg)
+        defaults.motionPhotoDefaultMode = .android
+        var item = PhotoOptions(from: defaults)
+        item.outputTarget = .appleHeic
+        item.applePhotographicStyles3 = true
+        item.inferenceBackend = "portable"
+        item.modelsDir = directory
+        item.modelProfile = "standard"
+        let output = try await job.run(input: input, config: defaults.applying(item))
+        XCTAssertEqual(output.outcome.styles3Inference, "portable")
+        XCTAssertNil(output.outcome.androidMotion)
+        let valid = try await engine.verifyStyles3Output(path: output.outputURL.path)
+        XCTAssertTrue(valid)
+        let original = try Data(contentsOf: output.outputURL)
+        item.modelsDir = tempDir.appendingPathComponent("missing").path
+        do {
+            _ = try await job.run(input: input, config: defaults.applying(item))
+            XCTFail("Missing weights must fail without replacing the Portable output")
+        } catch is ConversionJobError {}
+        XCTAssertEqual(try Data(contentsOf: output.outputURL), original)
+    }
+    #endif
+
     func testStyles3EndToEndIfSampleProvided() async throws {
         guard let dir = ProcessInfo.processInfo.environment["XDREMUX_SAMPLE_DIR"] else {
             throw XCTSkip("set XDREMUX_SAMPLE_DIR to a folder of ProXDR .heic files")
@@ -466,6 +505,41 @@ extension EngineSmokeTests {
             XCTAssertTrue(exported.isMotionPhoto)
             XCTAssertEqual(exported.presentationTimestampUs, source.presentationTimestampUs)
         }
+    }
+
+    func testAndroidJobPublishesConfirmedSingleFileIfSampleProvided() async throws {
+        guard let root = ProcessInfo.processInfo.environment["XDREMUX_ANDROID_MOTION_FIXTURES"] else {
+            throw XCTSkip("Set XDREMUX_ANDROID_MOTION_FIXTURES to the Motion Photo samples")
+        }
+        let engine = XDRemuxEngine.shared
+        let input = URL(fileURLWithPath: root).appendingPathComponent("samsung/heif-ultrahdr-01.heic")
+        let job = ConversionJob(backend: engine, scratchRoot: tempDir, outputRoot: tempDir)
+        var config = ConversionConfig()
+        config.outputTarget = .appleHeic
+        config.applePhotographicStyles3 = true
+        config.inferenceBackend = "portable"
+        config.gainMap444 = true
+        config.skipExisting = false
+        config.jpegQuality = 90
+        for target in AndroidMotionTarget.allCases {
+            config.androidMotion = .init(target: target, format: .jpeg)
+            let plan = try await engine.planAndroidMotion(path: input.path, config: config)
+            XCTAssertEqual(plan.requiresFallbackConfirmation, [.huawei, .honor].contains(target))
+            XCTAssertTrue(plan.lossy)
+            XCTAssertEqual(plan.jpegQuality, 90)
+            let file = try await job.run(input: input, sourceName: "Gallery_MP.HEIC", config: config,
+                                         motionMode: .android, confirmedMotion: plan)
+            XCTAssertEqual(file.outcome.androidMotion, plan)
+            XCTAssertEqual(file.config.outputContainer, .jpeg)
+            XCTAssertNil(file.config.allowLossy)
+            XCTAssertNil(file.config.allowMotionFallback)
+            XCTAssertTrue(file.outputURL.lastPathComponent.hasSuffix("_MP.jpg"))
+            XCTAssertEqual(file.allFiles, [file.outputURL])
+            let actual = try await engine.motionPhotoReport(path: file.outputURL.path)
+            XCTAssertTrue(actual.isMotionPhoto)
+            XCTAssertEqual(actual.presentationTimestampUs.map(Int64.init), plan.presentationTimestampUs)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tempDir.path).count, 7)
     }
 
     func testLivePhotoPairEndToEndIfSampleProvided() async throws {

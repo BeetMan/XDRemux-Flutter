@@ -22,6 +22,7 @@ public struct QueueJournal: Codable, Equatable, Sendable {
         public var pairedVideoPath: String?
         public var extraVideoPaths: [String]?
         public var motionMode: MotionPhotoMode?
+        public var androidMotionOverride: AndroidMotionOptions?
         public var motionPhoto: MotionPhotoInfo?
         public var hdrKind: String?
         public var sourceStyles: Int?

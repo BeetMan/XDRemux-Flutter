@@ -121,6 +121,31 @@ final class ConversionJobTests: XCTestCase {
     let outRoot = URL(fileURLWithPath: "/out")
     let input = URL(fileURLWithPath: "/in/IMG0001.heic")
 
+    func testAndroidJobRequiresMatchingConfirmationAndReceiptBeforePublishing() async throws {
+        let fs = FakeFS()
+        let existing = "/out/IMG0001_MP.jpg"
+        fs.files.insert(existing)
+        let backend = FakePipelineBackend(fs: fs)
+        let job = ConversionJob(backend: backend, scratchRoot: scratch, outputRoot: outRoot, fileSystem: fs)
+        var config = ConversionConfig()
+        config.androidMotion = .init(target: .honor, format: .jpeg)
+        config.allowLossy = true
+        config.allowMotionFallback = true
+        let approved = AndroidMotionOutput(request: config.androidMotion, effectiveTarget: .standard,
+            layout: "android-standard", container: .jpeg, lossy: true, jpegQuality: 95,
+            requiresFallbackConfirmation: true)
+        for quality in [nil, 85, 95] {
+            config.jpegQuality = quality ?? 95
+            do {
+                _ = try await job.run(input: input, config: config, motionMode: .android,
+                                      confirmedMotion: quality == nil ? nil : approved)
+                XCTFail("The pipeline fake cannot attest to a Motion Photo")
+            } catch ConversionJobError.verificationFailed {}
+            XCTAssertEqual(backend.calls.lines.count, quality == 95 ? 1 : 0)
+            XCTAssertEqual(fs.files, [existing])
+        }
+    }
+
     func testPipelineBackendIsPreferredAndPublishes() async throws {
         let fs = FakeFS()
         let backend = FakePipelineBackend(fs: fs)

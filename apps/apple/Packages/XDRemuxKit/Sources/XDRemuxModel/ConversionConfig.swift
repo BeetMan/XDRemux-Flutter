@@ -75,7 +75,7 @@ public enum OppoCameraTailMode: String, Codable, CaseIterable, Sendable {
 }
 
 public enum MotionPhotoMode: String, Codable, CaseIterable, Sendable {
-    case livePhotoPair, still, stillAndVideo
+    case livePhotoPair, still, stillAndVideo, android
 }
 
 public enum OutputContainer: String, Codable, Sendable { case heic, jpeg }
@@ -107,6 +107,9 @@ public struct PhotoOptions: Codable, Equatable, Sendable {
     public var applePhotographicStyles: Bool
     public var applePhotographicStyles3: Bool
     public var applePortrait: Bool
+    public var inferenceBackend: String?
+    public var modelsDir: String?
+    public var modelProfile: String?
 
     public init(outputMode: OutputMode = .oppo, outputContainer: OutputContainer? = .heic,
                 jpegQuality: Int? = 95, gainMap444: Bool? = false,
@@ -138,6 +141,9 @@ public struct PhotoOptions: Codable, Equatable, Sendable {
             applePortrait: try fields.decodeIfPresent(Bool.self, forKey: .applePortrait) ?? false)
         let target = try decoder.container(keyedBy: TargetKey.self)
         if let value = try target.decodeIfPresent(OutputTarget.self, forKey: .outputTarget) { outputTarget = value }
+        inferenceBackend = try fields.decodeIfPresent(String.self, forKey: .inferenceBackend)
+        modelsDir = try fields.decodeIfPresent(String.self, forKey: .modelsDir)
+        modelProfile = try fields.decodeIfPresent(String.self, forKey: .modelProfile)
     }
 
     public init(from config: ConversionConfig) {
@@ -148,6 +154,9 @@ public struct PhotoOptions: Codable, Equatable, Sendable {
         self.applePhotographicStyles = config.applePhotographicStyles
         self.applePhotographicStyles3 = config.applePhotographicStyles3
         self.applePortrait = config.applePortrait
+        self.inferenceBackend = config.inferenceBackend
+        self.modelsDir = config.modelsDir
+        self.modelProfile = config.modelProfile
     }
 }
 
@@ -233,6 +242,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public var modelProfile: String?
     public var androidMotionTarget: String?
     public var motionFormat: String?
+    // Sent only to the core for one call. Neither permission is a setting.
     public var allowLossy: Bool?
     public var allowMotionFallback: Bool?
     public var skipExisting: Bool = true
@@ -270,7 +280,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         case language, family, outputMode, outputDirectory, oppoCompatibility, oppoCameraTail
         case applePhotographicStyles, applePortrait, applePhotographicStyles3, gainMap444
         case inferenceBackend, modelsDir, modelProfile
-        case androidMotionTarget, motionFormat, allowLossy, allowMotionFallback
+        case androidMotionTarget, motionFormat
         case skipExisting, maxConcurrentJobs, fileNameSuffix, categorizeOutputByMode
         case autoSaveToGallery, hardwareEncode, encoderChoiceVersion, motionPhotoDefaultMode
     }
@@ -296,8 +306,6 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         modelProfile = try c.decodeIfPresent(String.self, forKey: .modelProfile)
         androidMotionTarget = try c.decodeIfPresent(String.self, forKey: .androidMotionTarget)
         motionFormat = try c.decodeIfPresent(String.self, forKey: .motionFormat)
-        allowLossy = try c.decodeIfPresent(Bool.self, forKey: .allowLossy)
-        allowMotionFallback = try c.decodeIfPresent(Bool.self, forKey: .allowMotionFallback)
         applePhotographicStyles3 = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles3) ?? d.applePhotographicStyles3
         skipExisting = try c.decodeIfPresent(Bool.self, forKey: .skipExisting) ?? d.skipExisting
         maxConcurrentJobs = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentJobs) ?? d.maxConcurrentJobs
@@ -350,6 +358,42 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         copy.applePhotographicStyles = options.applePhotographicStyles
         copy.applePhotographicStyles3 = options.applePhotographicStyles3
         copy.applePortrait = options.applePortrait
+        copy.inferenceBackend = options.inferenceBackend
+        copy.modelsDir = options.modelsDir
+        copy.modelProfile = options.modelProfile
         return copy
+    }
+
+    /// The presence of androidMotionTarget selects the Android writer in Rust.
+    /// A saved gallery must never select that writer for an ordinary still or a pair.
+    public func conversionRequest(motion: MotionPhotoMode?) -> Self {
+        var request = self
+        request.allowLossy = nil
+        request.allowMotionFallback = nil
+        if motion == .android {
+            request.androidMotion = androidMotion
+            request.outputMode = .oppo
+            request.applePhotographicStyles = false
+            request.applePhotographicStyles3 = false
+            request.applePortrait = false
+            request.gainMap444 = false
+        } else {
+            request.androidMotionTarget = nil
+            request.motionFormat = nil
+        }
+        #if os(iOS)
+        request.inferenceBackend = nil
+        request.modelsDir = nil
+        request.modelProfile = nil
+        #else
+        if request.outputTarget != .appleHeic || !request.applePhotographicStyles3 {
+            request.inferenceBackend = nil
+        }
+        if request.inferenceBackend != "portable" {
+            request.modelsDir = nil
+            request.modelProfile = nil
+        }
+        #endif
+        return request
     }
 }
