@@ -7,6 +7,7 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:xdremux/ui/primitives/coloros_button.dart';
 import 'package:xdremux/ui/primitives/coloros_chip.dart';
 import 'package:xdremux/ui/primitives/coloros_dropdown.dart';
+import 'package:xdremux/ui/primitives/coloros_sidebar_item.dart';
 import 'package:xdremux/ui/primitives/coloros_switch.dart';
 import 'package:xdremux/l10n/l10n.dart';
 import 'package:xdremux/main.dart';
@@ -227,6 +228,82 @@ void main() {
       expect(tile('人像模式').value, isTrue);
     }
   });
+
+  testWidgets(
+    'wide settings retain changes across sections and a compact resize',
+    (tester) async {
+      const size = Size(1200, 820);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(() => setUiLanguage(AppLanguage.chinese));
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.tap(find.byIcon(Icons.tune));
+      await tester.pumpAndSettle();
+      final dialog = find.byKey(const Key('settings-window'));
+      final sidebar = find.byKey(const Key('settings-sidebar'));
+      final language = find.byType(ColorOsDropdown<AppLanguage>);
+      expect(dialog, findsOneWidget);
+      expect(
+        tester.getRect(sidebar).right,
+        lessThan(tester.getRect(language).left),
+      );
+      expect(find.text('跳过已有有效输出'), findsNothing);
+      Future<void> choose(String name) async {
+        final row = find.byKey(Key('settings-$name'));
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ColorOsSidebarItem>(row).selected, isTrue);
+      }
+
+      await tester.tap(language);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('English').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Default conversion settings'), findsOneWidget);
+      await choose('output');
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '_edited');
+      await tester.pumpAndSettle();
+      await choose('motion');
+      expect(find.byType(ColorOsDropdown<MotionPhotoMode>), findsOneWidget);
+      await choose('performance');
+      expect(find.text('Max concurrency'), findsOneWidget);
+      if (Platform.isMacOS) {
+        await choose('roundTrip');
+        expect(find.text('OPPO original photo'), findsOneWidget);
+      }
+      await choose('diagnostics');
+      expect(find.text('Open source licenses'), findsOneWidget);
+      await choose('output');
+      expect(find.text('_edited'), findsOneWidget);
+      tester.view.physicalSize = const Size(480, 760);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      expect(language, findsOneWidget);
+      expect(find.text('_edited'), findsOneWidget);
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ColorOsSidebarItem>(
+              find.byKey(const Key('settings-output')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(find.text('_edited'), findsOneWidget);
+      await choose('general');
+      await tester.tap(language);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('中文').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'narrow settings keep both photo policies usable at large text sizes',

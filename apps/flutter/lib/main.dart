@@ -61,6 +61,7 @@ import 'ui/primitives/coloros_floating_bar.dart';
 import 'ui/primitives/coloros_floating_menu.dart';
 import 'ui/primitives/coloros_group_card.dart';
 import 'ui/primitives/coloros_icon_circle.dart';
+import 'ui/primitives/coloros_sidebar_item.dart';
 import 'ui/primitives/coloros_switch.dart';
 import 'ui/primitives/smooth_rounded_border.dart';
 import 'ui/theme/coloros_text.dart';
@@ -7172,6 +7173,30 @@ class HomePageState extends State<HomePage>
   }
 
   void _openSettings(BuildContext context) {
+    final settings = _SettingsSheet(
+      config: _config,
+      onChanged: () {
+        _scheduleConfigSave();
+        // Keep converted items pointing at their actual output on disk.
+        _refreshOutputPaths();
+        _syncHuaweiHdrPolicy();
+      },
+    );
+    final size = MediaQuery.sizeOf(context);
+    if (size.width >= 840 && size.height >= 540) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          key: const Key('settings-window'),
+          insetPadding: const EdgeInsets.all(16),
+          backgroundColor: Theme.of(ctx).scaffoldBackgroundColor,
+          shape: const SmoothRoundedBorder.card(),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(width: 964, height: 700, child: settings),
+        ),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -7190,15 +7215,7 @@ class HomePageState extends State<HomePage>
               MediaQuery.viewInsetsOf(ctx).bottom +
               MediaQuery.paddingOf(ctx).bottom,
         ),
-        child: _SettingsSheet(
-          config: _config,
-          onChanged: () {
-            _scheduleConfigSave();
-            // Keep converted items pointing at their actual output on disk.
-            _refreshOutputPaths();
-            _syncHuaweiHdrPolicy();
-          },
-        ),
+        child: settings,
       ),
     );
   }
@@ -7250,6 +7267,20 @@ Future<bool> ensureAllFilesAccess() async {
 // Settings Sheet
 // ============================================================================
 
+enum _SettingsSection {
+  general(Icons.tune_rounded, '常用设置', 'General'),
+  output(Icons.output_rounded, '输出设置', 'Output'),
+  motion(Icons.motion_photos_on_outlined, '实况与动态照片', 'Live & Motion Photos'),
+  performance(Icons.speed_rounded, '性能与存储', 'Performance & storage'),
+  roundTrip(Icons.auto_awesome_motion_outlined, '照片回传', 'Photo writeback'),
+  diagnostics(Icons.info_outline_rounded, '诊断与许可', 'Diagnostics & licenses');
+
+  const _SettingsSection(this.icon, this.chinese, this.english);
+  final IconData icon;
+  final String chinese;
+  final String english;
+}
+
 class _SettingsSheet extends StatefulWidget {
   final ConversionConfig config;
   final VoidCallback onChanged;
@@ -7263,6 +7294,7 @@ class _SettingsSheet extends StatefulWidget {
 class _SettingsSheetState extends State<_SettingsSheet> {
   late ConversionConfig _cfg;
   late final TextEditingController _suffixController;
+  _SettingsSection _section = _SettingsSection.general;
 
   /// Hardware-encoding availability probe result (null = not yet known).
   /// Android: MediaCodec. macOS/iOS: the core's VideoToolbox encoder.
@@ -7561,856 +7593,860 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final appleEditing = _cfg.outputTarget == OutputTarget.appleHeic;
-
     final compact = MediaQuery.sizeOf(context).width < 600;
     final gutter = compact ? 16.0 : 24.0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (compact)
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(top: 10, bottom: 6),
-              decoration: BoxDecoration(
-                color: ColorOsTokens.of(theme).controls,
-                borderRadius: BorderRadius.circular(2),
+    final title = _t('默认转换设置', 'Default conversion settings');
+    String label(_SettingsSection section) =>
+        _t(section.chinese, section.english);
+    final sections = _SettingsSection.values.where(
+      (section) => section != _SettingsSection.roundTrip || Platform.isMacOS,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide =
+            constraints.maxWidth >= 780 &&
+            constraints.maxHeight >= 480 &&
+            MediaQuery.textScalerOf(context).scale(16) <= 24;
+        Widget group(_SettingsSection section) => ColorOsGroupCard(
+          title: wide ? null : label(section),
+          children: switch (section) {
+            _SettingsSection.general => _generalControls(theme, wide),
+            _SettingsSection.output => _outputControls(theme),
+            _SettingsSection.motion => _motionControls(),
+            _SettingsSection.performance => _performanceControls(theme),
+            _SettingsSection.roundTrip => [
+              _writebackIntro(),
+              ..._writebackControls(theme),
+            ],
+            _SettingsSection.diagnostics => _diagnosticsControls(),
+          },
+        );
+        final pane = Column(
+          mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (compact && ModalRoute.of(context) is ModalBottomSheetRoute)
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(top: 10, bottom: 6),
+                  decoration: BoxDecoration(
+                    color: ColorOsTokens.of(theme).controls,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                gutter + 4,
+                compact ? 0 : 12,
+                gutter,
+                wide ? 12 : 0,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      wide ? label(_section) : title,
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
+                  ColorOsIconCircle(
+                    child: IconButton(
+                      icon: const Icon(Icons.close),
+                      tooltip: _t('关闭', 'Close'),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ),
+                ],
               ),
             ),
+            Flexible(
+              child: SingleChildScrollView(
+                key: PageStorageKey(wide ? _section.name : 'all'),
+                padding: EdgeInsets.fromLTRB(gutter, 0, gutter, gutter),
+                child: wide
+                    ? group(_section)
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final section in sections)
+                            if (section != _SettingsSection.roundTrip)
+                              group(section),
+                        ],
+                      ),
+              ),
+            ),
+          ],
+        );
+        if (!wide) return pane;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Material(
+              color: theme.cardColor,
+              child: SizedBox(
+                width: 240,
+                child: ListView(
+                  primary: false,
+                  key: const Key('settings-sidebar'),
+                  padding: const EdgeInsets.all(12),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 18),
+                      child: Text(title, style: theme.textTheme.titleMedium),
+                    ),
+                    for (final section in sections)
+                      ColorOsSidebarItem(
+                        key: Key('settings-${section.name}'),
+                        title: label(section),
+                        leading: Icon(section.icon),
+                        selected: section == _section,
+                        onPressed: () => setState(() => _section = section),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(child: pane),
+          ],
+        );
+      },
+    );
+  }
+
+  List<Widget> _generalControls(ThemeData theme, bool wide) {
+    final appleEditing = _cfg.outputTarget == OutputTarget.appleHeic;
+    return [
+      ColorOsDropdown<AppLanguage>(
+        title: _t('界面语言', 'Language'),
+        value: _cfg.language,
+        options: {for (final item in AppLanguage.values) item: item.appTitle},
+        onChanged: (language) {
+          setState(() => _cfg.language = language);
+          _emit();
+        },
+      ),
+      const Divider(height: 12),
+      Text(
+        _t(
+          '未单独设置的选项跟随默认值。',
+          'Options without per-photo settings follow these defaults.',
+        ),
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      const SizedBox(height: 8),
+      PhotoConversionOptionsEditor(
+        outputTarget: _cfg.outputTarget,
+        jpegQuality: _cfg.jpegQuality,
+        applePhotographicStyles: _cfg.applePhotographicStyles,
+        applePhotographicStyles3: _cfg.applePhotographicStyles3,
+        applePortrait: _cfg.applePortrait,
+        gainMap444: _cfg.gainMap444,
+        showQuality:
+            _cfg.outputContainer == OutputContainer.jpeg ||
+            _cfg.effectiveAppleLivePhotoMode == AppleLivePhotoMode.googleJpeg,
+        commitQualityContinuously: true,
+        showAppleEditing:
+            _cfg.backend == ConversionBackend.rust && appleEditing,
+        appleEditingEnabled: appleEditing,
+        showGainMap444:
+            _cfg.backend == ConversionBackend.rust &&
+            appleEditing &&
+            HardwareEncodeService.supportsGainMap444,
+        onOutputTargetChanged: _setOutputTarget,
+        onQualityChanged: (value) {
+          setState(() => _cfg.jpegQuality = value);
+          _emit();
+        },
+        onStyles2Changed: (value) {
+          _cfg.applePhotographicStyles = value;
+          _updateAppleEditing(value);
+        },
+        onStyles3Changed: (value) {
+          _cfg.applePhotographicStyles3 = value;
+          _updateAppleEditing(value);
+        },
+        onPortraitChanged: (value) {
+          _cfg.applePortrait = value;
+          _updateAppleEditing(value);
+        },
+        onGainMap444Changed: (value) {
+          _cfg.gainMap444 = value;
+          _emit();
+        },
+      ),
+      const SizedBox(height: 8),
+      if (Platform.isMacOS && !wide)
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text(_t('一帧影像，动用两台手机', 'One Frame, Two Phones')),
+          subtitle: _writebackIntro(),
+          children: _writebackControls(theme),
+        ),
+    ];
+  }
+
+  Widget _writebackIntro() => Text(
+    _t(
+      '在 iPhone「照片」中编辑并回传 HEIC。使用 OPPO 原片 HDR 时请勿裁剪或缩放。',
+      'Edit in Photos on iPhone and return the HEIC. Keep the original framing and size to reuse the OPPO HDR gain map.',
+    ),
+  );
+
+  List<Widget> _writebackControls(ThemeData theme) => [
+    const SizedBox(height: 8),
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.photo_library_outlined),
+      title: Text(_t('OPPO 原始照片', 'OPPO original photo')),
+      subtitle: Text(
+        _writebackDonorPath ??
+            _t(
+              'OPPO 兼容模式需要原片。Apple 标准模式可留空。',
+              'Required for OPPO Compatible. Optional for Apple Standard.',
+            ),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: ColorOsButton(
+        tone: ColorOsButtonTone.secondary,
+        onPressed: _writebackRunning
+            ? null
+            : () => _pickWritebackPhoto(donor: true),
+        label: _t('选择', 'Choose'),
+      ),
+    ),
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.phone_iphone),
+      title: Text(_t('iPhone 回传照片', 'iPhone returned photo')),
+      subtitle: Text(
+        _writebackReturnedPath ?? _t('必需', 'Required'),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: ColorOsButton(
+        tone: ColorOsButtonTone.secondary,
+        onPressed: _writebackRunning
+            ? null
+            : () => _pickWritebackPhoto(donor: false),
+        label: _t('选择', 'Choose'),
+      ),
+    ),
+    ColorOsChoiceGroup<OutputMode>(
+      values: OutputMode.values,
+      label: _outputTitle,
+      value: _cfg.outputMode,
+      onChanged: _writebackRunning ? null : _setOutputMode,
+    ),
+    ColorOsSwitchRow(
+      title: Text(
+        _t(
+          '按 OPPO 原始照片恢复可见原机水印',
+          'Restore visible original watermark from OPPO source',
+        ),
+      ),
+      subtitle: Text(
+        !_writebackOptions.canRestore
+            ? _t(
+                '选择 OPPO 原始照片后可恢复可见水印。',
+                'Select the OPPO original to restore its visible watermark.',
+              )
+            : _writebackOptions.restore
+            ? _t('仅在原片有可见水印时恢复。', 'Restores a visible watermark if present.')
+            : _t('保留回传画面。', 'Keeps the returned image.'),
+      ),
+      value: _writebackOptions.restore,
+      onChanged: _writebackRunning || !_writebackOptions.canRestore
+          ? null
+          : (value) => setState(() {
+              _writebackRestoreWatermark = value;
+            }),
+    ),
+    Text(
+      _cfg.outputMode == OutputMode.oppo
+          ? _t(
+              'OPPO 兼容模式保留原片的相机尾部数据。',
+              'OPPO Compatible keeps the original camera footer.',
+            )
+          : _t(
+              'Apple 标准模式不附加 OPPO 尾部。',
+              'Apple Standard does not add an OPPO footer.',
+            ),
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    ),
+    const SizedBox(height: 8),
+    Align(
+      alignment: Alignment.centerRight,
+      child: ColorOsButton(
+        onPressed:
+            _writebackReturnedPath == null ||
+                _writebackRunning ||
+                (_cfg.outputMode == OutputMode.oppo &&
+                    _writebackDonorPath == null)
+            ? null
+            : _runReturnedPhotoWriteback,
+        icon: Icons.output,
+        busy: _writebackRunning,
+        label: _writebackRunning
+            ? _t('处理中…', 'Processing…')
+            : _t('生成输出', 'Generate output'),
+      ),
+    ),
+    const SizedBox(height: 8),
+  ];
+
+  List<Widget> _outputControls(ThemeData theme) => [
+    if (!Platform.isAndroid && !Platform.isIOS) ...[
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              _cfg.outputDirectory ?? t('使用源文件目录', 'Use source directory'),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: _cfg.outputDirectory == null
+                    ? theme.colorScheme.onSurfaceVariant
+                    : null,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(gutter + 4, compact ? 0 : 14, gutter, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _t('默认转换设置', 'Default conversion settings'),
-                  style: theme.textTheme.titleLarge,
-                ),
+          ColorOsIconCircle(
+            child: IconButton(
+              icon: const Icon(Icons.folder_open),
+              tooltip: t('选择目录', 'Choose directory'),
+              onPressed: _chooseDirectory,
+            ),
+          ),
+          ColorOsIconCircle(
+            child: IconButton(
+              icon: const Icon(Icons.clear),
+              tooltip: t('清除', 'Clear'),
+              onPressed: _cfg.outputDirectory != null
+                  ? () {
+                      setState(() => _cfg.outputDirectory = null);
+                      _emit();
+                    }
+                  : null,
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 20),
+    ],
+
+    // File name suffix
+    TextField(
+      decoration: InputDecoration(
+        labelText: t('输出文件名后缀', 'Output filename suffix'),
+        hintText: '_iso',
+
+        isDense: true,
+      ),
+      enabled: _cfg.outputDirectory == null,
+      controller: _suffixController,
+      onChanged: (v) {
+        // Allow empty to mean "no suffix" instead of forcing
+        // back to '_iso' (which made clearing the field stick).
+        _cfg.fileNameSuffix = v.trim();
+        _emit();
+      },
+    ),
+    const SizedBox(height: 4),
+    if (!Platform.isAndroid && !Platform.isIOS)
+      Text(
+        t(
+          '设置输出目录后，后缀将被忽略。',
+          'The suffix is ignored once an output directory is set.',
+        ),
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    const SizedBox(height: 20),
+
+    ColorOsSwitchRow(
+      title: Text(
+        (Platform.isAndroid || Platform.isIOS)
+            ? t('按拍摄模式分相册', 'Group into albums by capture mode')
+            : t('按拍摄模式分目录输出', 'Output into capture-mode subdirectories'),
+      ),
+      subtitle: Text(
+        (Platform.isAndroid || Platform.isIOS)
+            ? t(
+                '保存到图库时按“大师模式 / 人像 / 夜景”等分相册。',
+                'When saving to the gallery, group into albums like “Master mode / Portrait / Night”.',
+              )
+            : t(
+                '将已识别的照片写入“大师模式 / 人像 / 夜景”等子目录。',
+                'Write recognized photos into subdirectories like “Master mode / Portrait / Night”.',
               ),
-              ColorOsIconCircle(
-                child: IconButton(
-                  icon: const Icon(Icons.close),
-                  tooltip: _t('关闭', 'Close'),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ),
-            ],
+      ),
+      value: _cfg.categorizeOutputByMode,
+      onChanged: (value) {
+        setState(() => _cfg.categorizeOutputByMode = value);
+        _emit();
+      },
+    ),
+    const Divider(height: 16),
+
+    // Advanced output-format options. Defaults are correct
+    // for OPPO/OnePlus HDR files; changing them can make the
+    // result unreadable in OPPO's gallery, so keep them
+    // collapsed behind a warning header.
+    ExpansionTile(
+      initiallyExpanded: false,
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: EdgeInsets.zero,
+      title: Text(
+        t('兼容性高级设置', 'Advanced compatibility'),
+        style: theme.textTheme.titleSmall?.copyWith(
+          color: theme.colorScheme.error,
+        ),
+      ),
+      subtitle: Text(
+        t(
+          '一般保持默认；只在排查相册兼容性时修改',
+          'Keep defaults normally; change only when troubleshooting gallery compatibility',
+        ),
+      ),
+      leading: Icon(Icons.tune, size: 20, color: theme.colorScheme.error),
+      children: [
+        const SizedBox(height: 8),
+        Text(
+          t('输入照片类型', 'Input photo type'),
+          style: theme.textTheme.titleSmall,
+        ),
+        const SizedBox(height: 4),
+        ColorOsChoiceGroup<Family>(
+          values: Family.values,
+          label: (family) => family.appTitle,
+          value: _cfg.family,
+          onChanged: (family) {
+            setState(() => _cfg.family = family);
+            _emit();
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          t(
+            '自动检测 X6/X7；不确定时保持“自动”。',
+            'Auto-detect X6/X7; keep “Auto” when unsure.',
+          ),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
-        Flexible(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(gutter, 0, gutter, gutter),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ColorOsGroupCard(
-                  title: _t('常用设置', 'General'),
-                  children: [
-                    ColorOsDropdown<AppLanguage>(
-                      title: _t('界面语言', 'Language'),
-                      value: _cfg.language,
-                      options: {
-                        for (final item in AppLanguage.values)
-                          item: item.appTitle,
-                      },
-                      onChanged: (language) {
-                        setState(() => _cfg.language = language);
-                        _emit();
-                      },
-                    ),
-                    const Divider(height: 12),
-                    Text(
-                      _t(
-                        '未单独设置的选项跟随默认值。',
-                        'Options without per-photo settings follow these defaults.',
-                      ),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    PhotoConversionOptionsEditor(
-                      outputTarget: _cfg.outputTarget,
-                      jpegQuality: _cfg.jpegQuality,
-                      applePhotographicStyles: _cfg.applePhotographicStyles,
-                      applePhotographicStyles3: _cfg.applePhotographicStyles3,
-                      applePortrait: _cfg.applePortrait,
-                      gainMap444: _cfg.gainMap444,
-                      showQuality:
-                          _cfg.outputContainer == OutputContainer.jpeg ||
-                          _cfg.effectiveAppleLivePhotoMode ==
-                              AppleLivePhotoMode.googleJpeg,
-                      commitQualityContinuously: true,
-                      showAppleEditing:
-                          _cfg.backend == ConversionBackend.rust &&
-                          appleEditing,
-                      appleEditingEnabled: appleEditing,
-                      showGainMap444:
-                          _cfg.backend == ConversionBackend.rust &&
-                          appleEditing &&
-                          HardwareEncodeService.supportsGainMap444,
-                      onOutputTargetChanged: _setOutputTarget,
-                      onQualityChanged: (value) {
-                        setState(() => _cfg.jpegQuality = value);
-                        _emit();
-                      },
-                      onStyles2Changed: (value) {
-                        _cfg.applePhotographicStyles = value;
-                        _updateAppleEditing(value);
-                      },
-                      onStyles3Changed: (value) {
-                        _cfg.applePhotographicStyles3 = value;
-                        _updateAppleEditing(value);
-                      },
-                      onPortraitChanged: (value) {
-                        _cfg.applePortrait = value;
-                        _updateAppleEditing(value);
-                      },
-                      onGainMap444Changed: (value) {
-                        _cfg.gainMap444 = value;
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    if (Platform.isMacOS) ...[
-                      ExpansionTile(
-                        initiallyExpanded: false,
-                        tilePadding: EdgeInsets.zero,
-                        childrenPadding: EdgeInsets.zero,
-                        title: Text(_t('一帧影像，动用两台手机', 'One Frame, Two Phones')),
-                        subtitle: Text(
-                          _t(
-                            '在 iPhone「照片」中编辑并回传 HEIC。使用 OPPO 原片 HDR 时请勿裁剪或缩放。',
-                            'Edit in Photos on iPhone and return the HEIC. Keep the original framing and size to reuse the OPPO HDR gain map.',
-                          ),
-                        ),
-                        children: [
-                          const SizedBox(height: 8),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.photo_library_outlined),
-                            title: Text(_t('OPPO 原始照片', 'OPPO original photo')),
-                            subtitle: Text(
-                              _writebackDonorPath ??
-                                  _t(
-                                    'OPPO 兼容模式需要原片。Apple 标准模式可留空。',
-                                    'Required for OPPO Compatible. Optional for Apple Standard.',
-                                  ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: OutlinedButton(
-                              onPressed: _writebackRunning
-                                  ? null
-                                  : () => _pickWritebackPhoto(donor: true),
-                              child: Text(_t('选择', 'Choose')),
-                            ),
-                          ),
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.phone_iphone),
-                            title: Text(
-                              _t('iPhone 回传照片', 'iPhone returned photo'),
-                            ),
-                            subtitle: Text(
-                              _writebackReturnedPath ?? _t('必需', 'Required'),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: OutlinedButton(
-                              onPressed: _writebackRunning
-                                  ? null
-                                  : () => _pickWritebackPhoto(donor: false),
-                              child: Text(_t('选择', 'Choose')),
-                            ),
-                          ),
-                          ColorOsChoiceGroup<OutputMode>(
-                            values: OutputMode.values,
-                            label: _outputTitle,
-                            value: _cfg.outputMode,
-                            onChanged: _writebackRunning
-                                ? null
-                                : _setOutputMode,
-                          ),
-                          ColorOsSwitchRow(
-                            title: Text(
-                              _t(
-                                '按 OPPO 原始照片恢复可见原机水印',
-                                'Restore visible original watermark from OPPO source',
-                              ),
-                            ),
-                            subtitle: Text(
-                              !_writebackOptions.canRestore
-                                  ? _t(
-                                      '选择 OPPO 原始照片后可恢复可见水印。',
-                                      'Select the OPPO original to restore its visible watermark.',
-                                    )
-                                  : _writebackOptions.restore
-                                  ? _t(
-                                      '仅在原片有可见水印时恢复。',
-                                      'Restores a visible watermark if present.',
-                                    )
-                                  : _t('保留回传画面。', 'Keeps the returned image.'),
-                            ),
-                            value: _writebackOptions.restore,
-                            onChanged:
-                                _writebackRunning ||
-                                    !_writebackOptions.canRestore
-                                ? null
-                                : (value) => setState(() {
-                                    _writebackRestoreWatermark = value;
-                                  }),
-                          ),
-                          Text(
-                            _cfg.outputMode == OutputMode.oppo
-                                ? _t(
-                                    'OPPO 兼容模式保留原片的相机尾部数据。',
-                                    'OPPO Compatible keeps the original camera footer.',
-                                  )
-                                : _t(
-                                    'Apple 标准模式不附加 OPPO 尾部。',
-                                    'Apple Standard does not add an OPPO footer.',
-                                  ),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: FilledButton.icon(
-                              onPressed:
-                                  _writebackReturnedPath == null ||
-                                      _writebackRunning ||
-                                      (_cfg.outputMode == OutputMode.oppo &&
-                                          _writebackDonorPath == null)
-                                  ? null
-                                  : _runReturnedPhotoWriteback,
-                              icon: _writebackRunning
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.output),
-                              label: Text(
-                                _writebackRunning
-                                    ? t('处理中…', 'Processing…')
-                                    : t('生成输出', 'Generate output'),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                  ],
-                ),
-                ColorOsGroupCard(
-                  title: _t('输出设置', 'Output'),
-                  children: [
-                    if (!Platform.isAndroid && !Platform.isIOS) ...[
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _cfg.outputDirectory ??
-                                  t('使用源文件目录', 'Use source directory'),
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: _cfg.outputDirectory == null
-                                    ? theme.colorScheme.onSurfaceVariant
-                                    : null,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.folder_open),
-                            tooltip: t('选择目录', 'Choose directory'),
-                            onPressed: _chooseDirectory,
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.clear),
-                            tooltip: t('清除', 'Clear'),
-                            onPressed: _cfg.outputDirectory != null
-                                ? () {
-                                    setState(() => _cfg.outputDirectory = null);
-                                    _emit();
-                                  }
-                                : null,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 20),
-                    ],
-
-                    ColorOsSwitchRow(
-                      title: Text(
-                        (Platform.isAndroid || Platform.isIOS)
-                            ? t('按拍摄模式分相册', 'Group into albums by capture mode')
-                            : t(
-                                '按拍摄模式分目录输出',
-                                'Output into capture-mode subdirectories',
-                              ),
-                      ),
-                      subtitle: Text(
-                        (Platform.isAndroid || Platform.isIOS)
-                            ? t(
-                                '保存到图库时按“大师模式 / 人像 / 夜景”等分相册。',
-                                'When saving to the gallery, group into albums like “Master mode / Portrait / Night”.',
-                              )
-                            : t(
-                                '将已识别的照片写入“大师模式 / 人像 / 夜景”等子目录。',
-                                'Write recognized photos into subdirectories like “Master mode / Portrait / Night”.',
-                              ),
-                      ),
-                      value: _cfg.categorizeOutputByMode,
-                      onChanged: (value) {
-                        setState(() => _cfg.categorizeOutputByMode = value);
-                        _emit();
-                      },
-                    ),
-                    const Divider(height: 16),
-
-                    // Advanced output-format options. Defaults are correct
-                    // for OPPO/OnePlus HDR files; changing them can make the
-                    // result unreadable in OPPO's gallery, so keep them
-                    // collapsed behind a warning header.
-                    ExpansionTile(
-                      initiallyExpanded: false,
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: EdgeInsets.zero,
-                      title: Text(
-                        t('兼容性高级设置', 'Advanced compatibility'),
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: theme.colorScheme.error,
-                        ),
-                      ),
-                      subtitle: Text(
-                        t(
-                          '一般保持默认；只在排查相册兼容性时修改',
-                          'Keep defaults normally; change only when troubleshooting gallery compatibility',
-                        ),
-                      ),
-                      leading: Icon(
-                        Icons.tune,
-                        size: 20,
-                        color: theme.colorScheme.error,
-                      ),
-                      children: [
-                        const SizedBox(height: 8),
-                        Text(
-                          t('输入照片类型', 'Input photo type'),
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 4),
-                        ColorOsChoiceGroup<Family>(
-                          values: Family.values,
-                          label: (family) => family.appTitle,
-                          value: _cfg.family,
-                          onChanged: (family) {
-                            setState(() => _cfg.family = family);
-                            _emit();
-                          },
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          t(
-                            '自动检测 X6/X7；不确定时保持“自动”。',
-                            'Auto-detect X6/X7; keep “Auto” when unsure.',
-                          ),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        ColorOsDropdown<OppoCompatMode>(
-                          title: t('OPPO 兼容模式', 'OPPO compatibility mode'),
-                          value: _cfg.oppoCompatibility,
-                          options: {
-                            for (final item in OppoCompatMode.values)
-                              item: item.appTitle,
-                          },
-                          onChanged: _cfg.outputMode == OutputMode.apple
-                              ? null
-                              : (mode) {
-                                  setState(() {
-                                    _cfg.outputMode = OutputMode.oppo;
-                                    _cfg.oppoCompatibility = mode;
-                                    if (mode != OppoCompatMode.off) {
-                                      _cfg.applePhotographicStyles = false;
-                                      _cfg.applePhotographicStyles3 = false;
-                                      _cfg.applePortrait = false;
-                                    }
-                                  });
-                                  _emit();
-                                },
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _cfg.oppoCompatibility.appHelp,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        ColorOsDropdown<OppoCameraTailMode>(
-                          title: t('保留 OPPO 相机附加信息', 'Keep OPPO camera extras'),
-                          value: _cfg.oppoCameraTail,
-                          options: {
-                            for (final item in OppoCameraTailMode.values)
-                              item: item.appTitle,
-                          },
-                          onChanged: _cfg.outputMode == OutputMode.apple
-                              ? null
-                              : (mode) {
-                                  setState(() {
-                                    _cfg.outputMode = OutputMode.oppo;
-                                    _cfg.oppoCameraTail = mode;
-                                  });
-                                  _emit();
-                                },
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _cfg.oppoCameraTail.appHelp,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 16),
-
-                    // Skip existing
-                    ColorOsSwitchRow(
-                      title: Text(t('跳过已有有效输出', 'Skip existing valid output')),
-                      subtitle: Text(
-                        t(
-                          '批量处理时跳过已包含有效 ISO gain map 的输出；手动重新转换不受影响。',
-                          'Skip files with valid ISO gain maps during batch processing; manual re-conversion always applies.',
-                        ),
-                      ),
-                      value: _cfg.skipExisting,
-                      onChanged: (v) {
-                        setState(() => _cfg.skipExisting = v);
-                        _emit();
-                      },
-                    ),
-                  ],
-                ),
-                ColorOsGroupCard(
-                  title: _t('实况与动态照片', 'Live & Motion Photos'),
-                  children: [
-                    PhotoPolicyField<MotionPhotoMode>(
-                      title: t('动态照片默认策略', 'Default Motion Photo policy'),
-                      description: t(
-                        '新加入的动态照片按此策略处理，可在卡片上逐张修改。',
-                        'Newly added motion photos use this policy; you can change it per card.',
-                      ),
-                      value: _cfg.motionPhotoDefaultMode,
-                      options: MotionPhotoMode.values,
-                      label: (mode) => mode.displayName,
-                      onChanged: (mode) {
-                        setState(() => _cfg.motionPhotoDefaultMode = mode);
-                        _emit();
-                      },
-                    ),
-                    const Divider(height: 16),
-                    PhotoPolicyField<AppleLivePhotoDefaultPolicy>(
-                      title: t(
-                        'Apple 实况默认处理',
-                        'Default Apple Live Photo handling',
-                      ),
-                      description: t(
-                        '拖入或选择 Apple HEIC + MOV 时的默认策略；默认自动跟随输出目标（Apple 标准保留苹果实况并支持摄影风格，OPPO/JPEG 导出 Google 动态照片），卡片上可逐张切换。',
-                        'Default handling for Apple HEIC + MOV pairs; auto follows the output target (Apple preserves Live Photo with Styles, OPPO/JPEG exports Google Motion Photo), editable per card.',
-                      ),
-                      value: _cfg.appleLivePhotoDefaultPolicy,
-                      options: AppleLivePhotoDefaultPolicy.values,
-                      label: (policy) => policy.displayName,
-                      onChanged: (policy) {
-                        setState(
-                          () => _cfg.appleLivePhotoDefaultPolicy = policy,
-                        );
-                        _emit();
-                      },
-                    ),
-                    const Divider(height: 16),
-
-                    // Live Photo container: loose HEIC + MOV or one .pvt bundle.
-                    ColorOsSwitchRow(
-                      title: Text(
-                        t('Live Photo 打包为 .pvt', 'Package Live Photos as .pvt'),
-                      ),
-                      subtitle: Text(
-                        t(
-                          '输出 <名称>.pvt 文件夹（HEIF + MOV + metadata.plist），Mac 照片可直接导入为一个 Live Photo；iOS/macOS 直接分享该包，其他平台打包为 zip。',
-                          'Write a <name>.pvt folder (HEIF + MOV + metadata.plist) that Mac Photos imports as one Live Photo; iOS/macOS share the bundle, other platforms a zip.',
-                        ),
-                      ),
-                      value: _cfg.livePhotoBundle,
-                      onChanged: (v) {
-                        setState(() => _cfg.livePhotoBundle = v);
-                        _emit();
-                      },
-                    ),
-                  ],
-                ),
-                ColorOsGroupCard(
-                  title: _t('性能与存储', 'Performance & storage'),
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            t('最大并行数', 'Max concurrency'),
-                            style: theme.textTheme.bodyLarge,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.remove),
-                          onPressed: _cfg.maxConcurrentJobs > 1
-                              ? () {
-                                  setState(() => _cfg.maxConcurrentJobs--);
-                                  _emit();
-                                }
-                              : null,
-                        ),
-                        Text(
-                          '${_cfg.maxConcurrentJobs}',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontFeatures: ColorOsText.counterFeatures,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.add),
-                          onPressed: _cfg.maxConcurrentJobs < 4
-                              ? () {
-                                  setState(() => _cfg.maxConcurrentJobs++);
-                                  _emit();
-                                }
-                              : null,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // File name suffix
-                    TextField(
-                      decoration: InputDecoration(
-                        labelText: t('输出文件名后缀', 'Output filename suffix'),
-                        hintText: '_iso',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      enabled: _cfg.outputDirectory == null,
-                      controller: _suffixController,
-                      onChanged: (v) {
-                        // Allow empty to mean "no suffix" instead of forcing
-                        // back to '_iso' (which made clearing the field stick).
-                        _cfg.fileNameSuffix = v.trim();
-                        _emit();
-                      },
-                    ),
-                    const SizedBox(height: 4),
-                    if (!Platform.isAndroid && !Platform.isIOS)
-                      Text(
-                        t(
-                          '设置输出目录后，后缀将被忽略。',
-                          'The suffix is ignored once an output directory is set.',
-                        ),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    const SizedBox(height: 20),
-
-                    // Auto-save to gallery (mobile: Android/iOS)
-                    if (Platform.isAndroid || Platform.isIOS) ...[
-                      ColorOsSwitchRow(
-                        title: Text(
-                          t(
-                            '转换完成后自动保存到图库',
-                            'Auto-save to gallery after conversion',
-                          ),
-                        ),
-                        subtitle: Text(
-                          t(
-                            '批量转换结束后自动存入相册（遵循分相册设置）。',
-                            'Automatically save to the gallery when a batch finishes (respects album grouping).',
-                          ),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        value: _cfg.autoSaveToGallery,
-                        onChanged: (v) {
-                          setState(() => _cfg.autoSaveToGallery = v);
-                          _emit();
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // All-files access (Android only): needed to read original
-                    // HEIC files by path and preserve GPS (OPPO's content
-                    // stream strips it).
-                    if (Platform.isAndroid) ...[
-                      FutureBuilder<bool>(
-                        future: allFilesAccessGranted(),
-                        builder: (context, snapshot) {
-                          final granted = snapshot.data ?? false;
-                          return ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.folder_special_outlined),
-                            title: Text(t('保留位置信息', 'Preserve location data')),
-                            subtitle: Text(
-                              granted
-                                  ? t(
-                                      '「所有文件访问」已授予，转换保留 GPS',
-                                      'All files access granted; conversion preserves GPS',
-                                    )
-                                  : t(
-                                      '授予后可保留照片 GPS 位置',
-                                      'Grant to preserve photo GPS location',
-                                    ),
-                              style: theme.textTheme.bodySmall,
-                            ),
-                            trailing: granted
-                                ? const Icon(
-                                    Icons.check_circle,
-                                    color: Colors.green,
-                                    size: 20,
-                                  )
-                                : const Icon(Icons.open_in_new, size: 18),
-                            onTap: () async {
-                              final messenger = ScaffoldMessenger.of(context);
-                              final ok = await ensureAllFilesAccess();
-                              if (!mounted) return;
-                              setState(() {});
-                              messenger.showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    ok
-                                        ? t(
-                                            '已授予「所有文件访问」，转换将保留 GPS',
-                                            'All files access granted; conversion will preserve GPS',
-                                          )
-                                        : t(
-                                            '未授予权限，转换将丢失 GPS 位置',
-                                            'Permission not granted; conversion will lose GPS location',
-                                          ),
-                                  ),
-                                  duration: const Duration(seconds: 2),
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // Battery optimization entry (Android only)
-                    if (Platform.isAndroid) ...[
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.battery_saver),
-                        title: Text(t('后台转换', 'Background conversion')),
-                        subtitle: Text(
-                          t(
-                            '设置耗电行为控制以保持后台转换',
-                            'Configure power behavior to keep background conversion running',
-                          ),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        trailing: const Icon(Icons.open_in_new, size: 18),
-                        onTap: () {
-                          const batteryChannel = MethodChannel(
-                            'xdremux/battery',
-                          );
-                          batteryChannel.invokeMethod<bool>(
-                            'openOemBatterySettings',
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // Hardware encoding toggle (Android MediaCodec tile path /
-                    // the core's VideoToolbox encoder on macOS+iOS,
-                    // experimental)
-                    if (Platform.isAndroid ||
-                        Platform.isMacOS ||
-                        Platform.isIOS) ...[
-                      ColorOsSwitchRow(
-                        title: Text(_t('GPU 硬件编码', 'GPU hardware encoding')),
-                        subtitle: Text(
-                          _gpuExcludesAppleEditing &&
-                                  (_cfg.applePhotographicStyles ||
-                                      _cfg.applePortrait)
-                              ? _t(
-                                  'Apple 照片可调功能需要软件编码，已自动关闭。',
-                                  'Apple Photos editable features require software encoding and disable this option.',
-                                )
-                              : '${_gpuExcludesAppleEditing ? _t('使用设备硬件加速普通 HDR 转换。', 'Use hardware acceleration for standard HDR conversion.') : _t('用 VideoToolbox 编码所有转换，包括摄影风格、人像和实况照片；关闭时使用 x265 软件编码。', 'Encodes every conversion with VideoToolbox, including Photographic Styles, Portrait and Live Photos; off uses x265 software encoding.')} '
-                                    '${switch (_hwAvailable) {
-                                      null => _t('正在检测硬件编码器…', 'Detecting hardware encoder…'),
-                                      true => _t('硬件编码器：可用', 'Hardware encoder: available'),
-                                      false => _t('硬件编码器：不可用', 'Hardware encoder: unavailable'),
-                                    }}',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        value: _cfg.hardwareEncode,
-                        onChanged:
-                            _gpuExcludesAppleEditing &&
-                                (_cfg.applePhotographicStyles ||
-                                    _cfg.applePortrait)
-                            ? null
-                            : !_gpuExcludesAppleEditing
-                            // macOS/iOS: only the encoder changes; the core
-                            // keeps the chosen output and its options.
-                            ? (v) {
-                                setState(() => _cfg.hardwareEncode = v);
-                                _emit();
-                              }
-                            : (v) {
-                                // GPU 硬件编码只输出 4:2:0 gain map，正好是 OPPO 图库
-                                // 需要的格式。开启时强制 OPPO 兼容模式，保证输出能
-                                // 被 OPPO 图库识别。
-                                if (v &&
-                                    _cfg.oppoCompatibility !=
-                                        OppoCompatMode.on) {
-                                  _cfg.oppoCompatibility = OppoCompatMode.on;
-                                }
-                                if (v) {
-                                  _cfg.outputMode = OutputMode.oppo;
-                                  _cfg.applePhotographicStyles = false;
-                                  _cfg.applePhotographicStyles3 = false;
-                                  _cfg.applePortrait = false;
-                                }
-                                setState(() => _cfg.hardwareEncode = v);
-                                _emit();
-                              },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // Hardware-encoding diagnostic probe (Android only, dev)
-                    if (Platform.isAndroid) ...[
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.speed),
-                        title: Text(t('硬件编码检测', 'Hardware encoder detection')),
-                        subtitle: Text(
-                          t(
-                            '检测 MediaCodec HEVC 编码器对 4:4:4 的支持（开发用）',
-                            'Detect MediaCodec HEVC encoder 4:4:4 support (dev)',
-                          ),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        trailing: const Icon(Icons.open_in_new, size: 18),
-                        onTap: () async {
-                          const probeChannel = MethodChannel(
-                            'xdremux/hevc-probe',
-                          );
-                          try {
-                            final result = await probeChannel
-                                .invokeMethod<Map<Object?, Object?>>('probe');
-                            if (!context.mounted) return;
-                            _showProbeResultDialog(result);
-                          } catch (e) {
-                            if (!context.mounted) return;
-                            showDialog<void>(
-                              context: context,
-                              builder: (ctx) => AlertDialog(
-                                title: Text(
-                                  t(
-                                    '硬件编码检测失败',
-                                    'Hardware encoder detection failed',
-                                  ),
-                                ),
-                                content: Text('$e'),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(ctx),
-                                    child: Text(t('知道了', 'Got it')),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-
-                    // iOS: jump to the app's Documents in Files
-                    // (shareddocuments:// is the system URL for that).
-                    if (Platform.isIOS) ...[
-                      const Divider(),
-                      const SizedBox(height: 8),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.folder_open),
-                        title: Text(t('打开输出目录', 'Open output directory')),
-                        subtitle: Text(
-                          t(
-                            '在「文件」App 中查看已转换的照片',
-                            'View converted photos in the Files app',
-                          ),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        onTap: () => launchUrl(Uri.parse('shareddocuments://')),
-                      ),
-                    ],
-                  ],
-                ),
-                ColorOsGroupCard(
-                  title: _t('诊断与许可', 'Diagnostics & licenses'),
-                  children: [
-                    CodecDiagnosticsTile(
-                      english: _cfg.language == AppLanguage.english,
-                    ),
-
-                    const Divider(),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.gavel_outlined),
-                      title: Text(t('开源许可', 'Open source licenses')),
-                      subtitle: Text(
-                        t(
-                          'GPL-3.0-only；源代码、x265 与第三方组件许可',
-                          'GPL-3.0-only; source code, x265 and third-party licenses',
-                        ),
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      onTap: () => showAppLicenses(
-                        context,
-                        english: _cfg.language == AppLanguage.english,
-                      ),
-                    ),
-
-                    if (Platform.isAndroid || Platform.isIOS) ...[
-                      const Divider(),
-                      const SizedBox(height: 8),
-                      _CacheManagementTile(),
-                    ],
-                  ],
-                ),
-              ],
-            ),
+        const SizedBox(height: 20),
+        ColorOsDropdown<OppoCompatMode>(
+          title: t('OPPO 兼容模式', 'OPPO compatibility mode'),
+          value: _cfg.oppoCompatibility,
+          options: {
+            for (final item in OppoCompatMode.values) item: item.appTitle,
+          },
+          onChanged: _cfg.outputMode == OutputMode.apple
+              ? null
+              : (mode) {
+                  setState(() {
+                    _cfg.outputMode = OutputMode.oppo;
+                    _cfg.oppoCompatibility = mode;
+                    if (mode != OppoCompatMode.off) {
+                      _cfg.applePhotographicStyles = false;
+                      _cfg.applePhotographicStyles3 = false;
+                      _cfg.applePortrait = false;
+                    }
+                  });
+                  _emit();
+                },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _cfg.oppoCompatibility.appHelp,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 20),
+        ColorOsDropdown<OppoCameraTailMode>(
+          title: t('保留 OPPO 相机附加信息', 'Keep OPPO camera extras'),
+          value: _cfg.oppoCameraTail,
+          options: {
+            for (final item in OppoCameraTailMode.values) item: item.appTitle,
+          },
+          onChanged: _cfg.outputMode == OutputMode.apple
+              ? null
+              : (mode) {
+                  setState(() {
+                    _cfg.outputMode = OutputMode.oppo;
+                    _cfg.oppoCameraTail = mode;
+                  });
+                  _emit();
+                },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _cfg.oppoCameraTail.appHelp,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
       ],
-    );
-  }
+    ),
+    const Divider(height: 16),
+
+    // Skip existing
+    ColorOsSwitchRow(
+      title: Text(t('跳过已有有效输出', 'Skip existing valid output')),
+      subtitle: Text(
+        t(
+          '批量处理时跳过已包含有效 ISO gain map 的输出；手动重新转换不受影响。',
+          'Skip files with valid ISO gain maps during batch processing; manual re-conversion always applies.',
+        ),
+      ),
+      value: _cfg.skipExisting,
+      onChanged: (v) {
+        setState(() => _cfg.skipExisting = v);
+        _emit();
+      },
+    ),
+  ];
+
+  List<Widget> _motionControls() => [
+    PhotoPolicyField<MotionPhotoMode>(
+      title: t('动态照片默认策略', 'Default Motion Photo policy'),
+      description: t(
+        '新加入的动态照片按此策略处理，可在卡片上逐张修改。',
+        'Newly added motion photos use this policy; you can change it per card.',
+      ),
+      value: _cfg.motionPhotoDefaultMode,
+      options: MotionPhotoMode.values,
+      label: (mode) => mode.displayName,
+      onChanged: (mode) {
+        setState(() => _cfg.motionPhotoDefaultMode = mode);
+        _emit();
+      },
+    ),
+    const Divider(height: 16),
+    PhotoPolicyField<AppleLivePhotoDefaultPolicy>(
+      title: t('Apple 实况默认处理', 'Default Apple Live Photo handling'),
+      description: t(
+        '拖入或选择 Apple HEIC + MOV 时的默认策略；默认自动跟随输出目标（Apple 标准保留苹果实况并支持摄影风格，OPPO/JPEG 导出 Google 动态照片），卡片上可逐张切换。',
+        'Default handling for Apple HEIC + MOV pairs; auto follows the output target (Apple preserves Live Photo with Styles, OPPO/JPEG exports Google Motion Photo), editable per card.',
+      ),
+      value: _cfg.appleLivePhotoDefaultPolicy,
+      options: AppleLivePhotoDefaultPolicy.values,
+      label: (policy) => policy.displayName,
+      onChanged: (policy) {
+        setState(() => _cfg.appleLivePhotoDefaultPolicy = policy);
+        _emit();
+      },
+    ),
+    const Divider(height: 16),
+
+    // Live Photo container: loose HEIC + MOV or one .pvt bundle.
+    ColorOsSwitchRow(
+      title: Text(t('Live Photo 打包为 .pvt', 'Package Live Photos as .pvt')),
+      subtitle: Text(
+        t(
+          '输出 <名称>.pvt 文件夹（HEIF + MOV + metadata.plist），Mac 照片可直接导入为一个 Live Photo；iOS/macOS 直接分享该包，其他平台打包为 zip。',
+          'Write a <name>.pvt folder (HEIF + MOV + metadata.plist) that Mac Photos imports as one Live Photo; iOS/macOS share the bundle, other platforms a zip.',
+        ),
+      ),
+      value: _cfg.livePhotoBundle,
+      onChanged: (v) {
+        setState(() => _cfg.livePhotoBundle = v);
+        _emit();
+      },
+    ),
+  ];
+
+  List<Widget> _performanceControls(ThemeData theme) => [
+    Row(
+      children: [
+        Expanded(
+          child: Text(
+            t('最大并行数', 'Max concurrency'),
+            style: theme.textTheme.bodyLarge,
+          ),
+        ),
+        ColorOsIconCircle(
+          child: IconButton(
+            icon: const Icon(Icons.remove),
+            tooltip: _t('减少并行数', 'Decrease concurrency'),
+            onPressed: _cfg.maxConcurrentJobs > 1
+                ? () {
+                    setState(() => _cfg.maxConcurrentJobs--);
+                    _emit();
+                  }
+                : null,
+          ),
+        ),
+        Text(
+          '${_cfg.maxConcurrentJobs}',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontFeatures: ColorOsText.counterFeatures,
+          ),
+        ),
+        ColorOsIconCircle(
+          child: IconButton(
+            icon: const Icon(Icons.add),
+            tooltip: _t('增加并行数', 'Increase concurrency'),
+            onPressed: _cfg.maxConcurrentJobs < 4
+                ? () {
+                    setState(() => _cfg.maxConcurrentJobs++);
+                    _emit();
+                  }
+                : null,
+          ),
+        ),
+      ],
+    ),
+    const SizedBox(height: 12),
+
+    // Auto-save to gallery (mobile: Android/iOS)
+    if (Platform.isAndroid || Platform.isIOS) ...[
+      ColorOsSwitchRow(
+        title: Text(t('转换完成后自动保存到图库', 'Auto-save to gallery after conversion')),
+        subtitle: Text(
+          t(
+            '批量转换结束后自动存入相册（遵循分相册设置）。',
+            'Automatically save to the gallery when a batch finishes (respects album grouping).',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        value: _cfg.autoSaveToGallery,
+        onChanged: (v) {
+          setState(() => _cfg.autoSaveToGallery = v);
+          _emit();
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // All-files access (Android only): needed to read original
+    // HEIC files by path and preserve GPS (OPPO's content
+    // stream strips it).
+    if (Platform.isAndroid) ...[
+      FutureBuilder<bool>(
+        future: allFilesAccessGranted(),
+        builder: (context, snapshot) {
+          final granted = snapshot.data ?? false;
+          return ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.folder_special_outlined),
+            title: Text(t('保留位置信息', 'Preserve location data')),
+            subtitle: Text(
+              granted
+                  ? t(
+                      '「所有文件访问」已授予，转换保留 GPS',
+                      'All files access granted; conversion preserves GPS',
+                    )
+                  : t(
+                      '授予后可保留照片 GPS 位置',
+                      'Grant to preserve photo GPS location',
+                    ),
+              style: theme.textTheme.bodySmall,
+            ),
+            trailing: granted
+                ? const Icon(Icons.check_circle, color: Colors.green, size: 20)
+                : const Icon(Icons.open_in_new, size: 18),
+            onTap: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              final ok = await ensureAllFilesAccess();
+              if (!mounted) return;
+              setState(() {});
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? t(
+                            '已授予「所有文件访问」，转换将保留 GPS',
+                            'All files access granted; conversion will preserve GPS',
+                          )
+                        : t(
+                            '未授予权限，转换将丢失 GPS 位置',
+                            'Permission not granted; conversion will lose GPS location',
+                          ),
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            },
+          );
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // Battery optimization entry (Android only)
+    if (Platform.isAndroid) ...[
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.battery_saver),
+        title: Text(t('后台转换', 'Background conversion')),
+        subtitle: Text(
+          t(
+            '设置耗电行为控制以保持后台转换',
+            'Configure power behavior to keep background conversion running',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        trailing: const Icon(Icons.open_in_new, size: 18),
+        onTap: () {
+          const batteryChannel = MethodChannel('xdremux/battery');
+          batteryChannel.invokeMethod<bool>('openOemBatterySettings');
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // Hardware encoding toggle (Android MediaCodec tile path /
+    // the core's VideoToolbox encoder on macOS+iOS,
+    // experimental)
+    if (Platform.isAndroid || Platform.isMacOS || Platform.isIOS) ...[
+      ColorOsSwitchRow(
+        title: Text(_t('GPU 硬件编码', 'GPU hardware encoding')),
+        subtitle: Text(
+          _gpuExcludesAppleEditing &&
+                  (_cfg.applePhotographicStyles || _cfg.applePortrait)
+              ? _t(
+                  'Apple 照片可调功能需要软件编码，已自动关闭。',
+                  'Apple Photos editable features require software encoding and disable this option.',
+                )
+              : '${_gpuExcludesAppleEditing ? _t('使用设备硬件加速普通 HDR 转换。', 'Use hardware acceleration for standard HDR conversion.') : _t('用 VideoToolbox 编码所有转换，包括摄影风格、人像和实况照片；关闭时使用 x265 软件编码。', 'Encodes every conversion with VideoToolbox, including Photographic Styles, Portrait and Live Photos; off uses x265 software encoding.')} '
+                    '${switch (_hwAvailable) {
+                      null => _t('正在检测硬件编码器…', 'Detecting hardware encoder…'),
+                      true => _t('硬件编码器：可用', 'Hardware encoder: available'),
+                      false => _t('硬件编码器：不可用', 'Hardware encoder: unavailable'),
+                    }}',
+          style: theme.textTheme.bodySmall,
+        ),
+        value: _cfg.hardwareEncode,
+        onChanged:
+            _gpuExcludesAppleEditing &&
+                (_cfg.applePhotographicStyles || _cfg.applePortrait)
+            ? null
+            : !_gpuExcludesAppleEditing
+            // macOS/iOS: only the encoder changes; the core
+            // keeps the chosen output and its options.
+            ? (v) {
+                setState(() => _cfg.hardwareEncode = v);
+                _emit();
+              }
+            : (v) {
+                // GPU 硬件编码只输出 4:2:0 gain map，正好是 OPPO 图库
+                // 需要的格式。开启时强制 OPPO 兼容模式，保证输出能
+                // 被 OPPO 图库识别。
+                if (v && _cfg.oppoCompatibility != OppoCompatMode.on) {
+                  _cfg.oppoCompatibility = OppoCompatMode.on;
+                }
+                if (v) {
+                  _cfg.outputMode = OutputMode.oppo;
+                  _cfg.applePhotographicStyles = false;
+                  _cfg.applePhotographicStyles3 = false;
+                  _cfg.applePortrait = false;
+                }
+                setState(() => _cfg.hardwareEncode = v);
+                _emit();
+              },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // Hardware-encoding diagnostic probe (Android only, dev)
+    if (Platform.isAndroid) ...[
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.speed),
+        title: Text(t('硬件编码检测', 'Hardware encoder detection')),
+        subtitle: Text(
+          t(
+            '检测 MediaCodec HEVC 编码器对 4:4:4 的支持（开发用）',
+            'Detect MediaCodec HEVC encoder 4:4:4 support (dev)',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        trailing: const Icon(Icons.open_in_new, size: 18),
+        onTap: () async {
+          const probeChannel = MethodChannel('xdremux/hevc-probe');
+          try {
+            final result = await probeChannel
+                .invokeMethod<Map<Object?, Object?>>('probe');
+            if (!context.mounted) return;
+            _showProbeResultDialog(result);
+          } catch (e) {
+            if (!context.mounted) return;
+            showDialog<void>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: Text(t('硬件编码检测失败', 'Hardware encoder detection failed')),
+                content: Text('$e'),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(t('知道了', 'Got it')),
+                  ),
+                ],
+              ),
+            );
+          }
+        },
+      ),
+      const SizedBox(height: 8),
+    ],
+
+    // iOS: jump to the app's Documents in Files
+    // (shareddocuments:// is the system URL for that).
+    if (Platform.isIOS) ...[
+      const Divider(),
+      const SizedBox(height: 8),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.folder_open),
+        title: Text(t('打开输出目录', 'Open output directory')),
+        subtitle: Text(
+          t('在「文件」App 中查看已转换的照片', 'View converted photos in the Files app'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        onTap: () => launchUrl(Uri.parse('shareddocuments://')),
+      ),
+    ],
+  ];
+
+  List<Widget> _diagnosticsControls() => [
+    CodecDiagnosticsTile(english: _cfg.language == AppLanguage.english),
+
+    const Divider(),
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.gavel_outlined),
+      title: Text(t('开源许可', 'Open source licenses')),
+      subtitle: Text(
+        t(
+          'GPL-3.0-only；源代码、x265 与第三方组件许可',
+          'GPL-3.0-only; source code, x265 and third-party licenses',
+        ),
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      onTap: () => showAppLicenses(
+        context,
+        english: _cfg.language == AppLanguage.english,
+      ),
+    ),
+
+    if (Platform.isAndroid || Platform.isIOS) ...[
+      const Divider(),
+      const SizedBox(height: 8),
+      _CacheManagementTile(),
+    ],
+  ];
 }
 
 /// Android / iOS: shows picked-files cache and output-dir sizes, with
