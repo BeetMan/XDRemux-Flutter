@@ -19,6 +19,9 @@ final class LibraryModel {
             XDRemuxEngine.applyEncoderChoice(config)
             L10n.apply(config.language)
             if oldValue.outputTarget != config.outputTarget ||
+                oldValue.motionPhotoDefaultMode != config.motionPhotoDefaultMode ||
+                oldValue.androidMotion != config.androidMotion ||
+                oldValue.inferenceBackend != config.inferenceBackend ||
                 oldValue.appleLivePhotoDefaultPolicy != config.appleLivePhotoDefaultPolicy ||
                 oldValue.applePhotographicStyles != config.applePhotographicStyles ||
                 oldValue.applePhotographicStyles3 != config.applePhotographicStyles3 ||
@@ -54,6 +57,7 @@ final class LibraryModel {
     /// Non-error message for the user (checkpoint import summary).
     var notice: String?
     var isImporting = false
+    var conversionReview: ConversionReview?
     /// Set by `--round-trip` so the four-step sheet opens at launch (smoke runs).
     var openRoundTripOnLaunch = false
     /// Where published files land; the app folder unless the user chose one.
@@ -125,6 +129,7 @@ final class LibraryModel {
             item.originalPaths = record.originalPaths ?? []
             item.savedToPhotos = record.savedToPhotos
             item.motionMode = record.motionMode
+            item.androidMotionOverride = record.androidMotionOverride
             item.motionPhoto = record.motionPhoto
             item.options = record.options
             item.appleLivePolicy = record.appleLivePhotoModeOverride
@@ -210,7 +215,10 @@ final class LibraryModel {
             var paired: String?
             var extras: [String]?
             var error: String?
-            switch item.restoringBundle.map(PhotoItem.State.done) ?? item.state {
+            // The last published product remains the restart point until its
+            // replacement has been verified and published.
+            let completed = item.restoringBundle ?? item.previousProduct
+            switch completed.map(PhotoItem.State.done) ?? item.state {
             case .inspecting, .ready: status = .pending
             case .converting: status = .running
             case .done(let p):
@@ -225,9 +233,10 @@ final class LibraryModel {
                                        errorMessage: error, savedToPhotos: item.savedToPhotos)
             record.originalPaths = item.originalPaths
             record.motionPhoto = item.motionPhoto
+            record.androidMotionOverride = item.androidMotionOverride
             record.appleLiveMoviePath = item.appleLiveMovieURL?.path
             record.appleLivePhotoModeOverride = item.appleLivePolicy
-            if let product = item.product, item.hasAppleLivePair {
+            if let product = item.product ?? completed, item.hasAppleLivePair {
                 switch product.outcome.mode {
                 case "google-heic": record.appleLivePhotoMode = .googleHeic
                 case "google-jpeg": record.appleLivePhotoMode = .googleJpeg
@@ -299,7 +308,7 @@ final class LibraryModel {
         var restored = 0, redo = 0, unreadable = 0
         for record in checkpoint.journalRecords() {
             let input = URL(fileURLWithPath: record.inputPath)
-            guard let copy = try? copyIntoInputs(input) else {
+            guard let copy = try? copyIntoInputs(input, named: record.sourceName) else {
                 var item = PhotoItem(sourceName: record.sourceName, inputURL: input)
                 item.state = .failed(L("无法读取 \(record.inputPath)，请重新导入"))
                 items.append(item); unreadable += 1
@@ -308,6 +317,7 @@ final class LibraryModel {
             var item = PhotoItem(id: record.id, sourceName: record.sourceName, inputURL: copy)
             item.originalPaths = [input.path]
             item.motionMode = record.motionMode
+            item.androidMotionOverride = record.androidMotionOverride
             item.motionPhoto = record.motionPhoto
             item.options = record.options
             item.appleLivePolicy = record.appleLivePhotoModeOverride
@@ -489,17 +499,10 @@ final class LibraryModel {
         try copyIntoInputs(url)
     }
 
-    /// Strips the UUID prefix `copyIntoInputs` adds, giving back the user's file name.
-    func sourceName(of sandboxCopy: URL) -> String {
-        let name = sandboxCopy.lastPathComponent
-        guard name.count > 37, name[name.index(name.startIndex, offsetBy: 36)] == "-" else { return name }
-        return String(name.dropFirst(37))
-    }
-
-    private func copyIntoInputs(_ url: URL) throws -> URL {
+    private func copyIntoInputs(_ url: URL, named name: String? = nil) throws -> URL {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let copy = directories.inputs.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+        let copy = directories.inputs.appendingPathComponent("\(UUID().uuidString)-\(name ?? url.lastPathComponent)")
         try FileManager.default.copyItem(at: url, to: copy)
         return copy
     }
@@ -540,13 +543,60 @@ final class LibraryModel {
 
     // MARK: - Convert
 
-    func convert(_ id: PhotoItem.ID) async {
-        guard convertAllTask == nil, let item = items.first(where: { $0.id == id }) else { return }
-        await convert(item, config: effectiveConfig(for: item), root: outputRoot)
+    /// The same read-only plan feeds the detail card and the batch review.
+    func androidPlan(for item: PhotoItem, config: ConversionConfig) async throws -> AndroidMotionOutput {
+        if var plan = item.androidPlan, plan.request == config.androidMotion {
+            if plan.lossy { plan.jpegQuality = config.jpegQuality }
+            return plan
+        }
+        do {
+            let plan = try await engine.planAndroidMotion(path: item.inputURL.path, config: config)
+            try Task.checkCancellation()
+            update(item.id) { $0.androidPlan = plan }
+            return plan
+        } catch {
+            try Task.checkCancellation()
+            let defaults = self.config
+            update(item.id) {
+                $0.androidRefusal = (config.androidMotion, Self.readableError(error))
+                $0.applyPolicy(defaults)
+            }
+            throw error
+        }
     }
 
-    private func convert(_ item: PhotoItem, config: ConversionConfig, root: URL) async {
+    func convert(_ id: PhotoItem.ID) async {
+        guard convertAllTask == nil, conversionReview == nil,
+              let item = items.first(where: { $0.id == id }), item.isConvertible, !item.state.isBusy else { return }
+        let request = effectiveConfig(for: item)
+        if item.embeddedMode(request) == .android {
+            startBatch([item])
+            await convertAllTask?.value
+        } else {
+            await convert(item, config: request, root: outputRoot)
+        }
+    }
+
+    private func protectedPaths(exceptEditing id: PhotoItem.ID? = nil) -> Set<String> {
+        var protected = reservedOutputs
+        for photo in photosToSave {
+            for file in photo.product?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
+        }
+        for photo in items {
+            for path in photo.originalPaths { protected.insert(URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()) }
+            let previous = photo.id == id ? nil : photo.previousProduct
+            for file in (photo.product ?? photo.restoringBundle ?? previous)?.allFiles ?? [] {
+                protected.insert(file.standardizedFileURL.path.lowercased())
+            }
+        }
+        return protected
+    }
+
+    private func convert(_ item: PhotoItem, config: ConversionConfig, root: URL,
+                         android: ConversionReview.Output? = nil, inBatch: Bool = false) async {
         let id = item.id
+        var config = config
+        if let android { config.outputContainer = android.plan.container }
         let live = item.hasAppleLivePair ? config.effectiveAppleLivePhotoMode : .stillOnly
         var protected = Set<String>()
         #if os(macOS)
@@ -564,25 +614,30 @@ final class LibraryModel {
         guard !Task.isCancelled, !item.state.isBusy, item.isConvertible, conversionTasks[id] == nil,
               items.contains(where: { $0.id == id && $0.state == item.state }) else { return }
         let job = ConversionJob(backend: engine, scratchRoot: directories.scratch, outputRoot: root)
-        protected.formUnion(reservedOutputs)
-        for photo in photosToSave {
-            for file in photo.product?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
+        let motion = item.embeddedMode(config)
+        let destination: (still: URL, paths: Set<String>)
+        if let android {
+            destination = (android.still, [])
+        } else {
+            protected.formUnion(protectedPaths(exceptEditing: item.id))
+            destination = OutputPlanner.queueDestination(
+                forInput: item.sourceName, config: config, root: root,
+                live: live, motion: motion, protected: protected, exists: job.fileSystem.entryExists)
         }
-        for photo in items {
-            for path in photo.originalPaths { protected.insert(URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()) }
-            for file in (photo.product ?? photo.restoringBundle)?.allFiles ?? [] { protected.insert(file.standardizedFileURL.path.lowercased()) }
-        }
-        let motion = item.isMotionPhoto && !item.hasAppleLivePair ? config.effectiveMotionMode(item.motionMode) : nil
-        let destination = OutputPlanner.queueDestination(
-            forInput: item.sourceName, config: config, root: root,
-            live: live, motion: motion, protected: protected, exists: job.fileSystem.entryExists)
         reservedOutputs.formUnion(destination.paths)
         defer { reservedOutputs.subtract(destination.paths) }
-        update(id) { $0.state = .converting(0); $0.savedToPhotos = false }
+        update(id) { $0.state = .converting(0) }
         let task = Task { [weak self] in
             do {
-                let product = try await job.run(input: item.inputURL, sourceName: item.sourceName, config: config,
-                                                motionMode: motion,
+                var request = config
+                #if os(macOS)
+                let portable = android == nil && live == .stillOnly && config.usesPortableStyles3
+                let access = try ModelDirectory.open(portable ? config.modelsDir : nil)
+                defer { access?.stopAccessingSecurityScopedResource() }
+                if let access { request.modelsDir = access.path }
+                #endif
+                let product = try await job.run(input: item.inputURL, sourceName: item.sourceName, config: request,
+                                                motionMode: motion, confirmedMotion: android?.plan,
                                                 appleLiveMovie: item.hasAppleLivePair ? item.appleLiveMovieURL : nil,
                                                 sourceStyles: item.sourceStyles,
                                                 sourcePortrait: item.sourcePortrait, plannedStill: destination.still) { [weak self] fraction in
@@ -595,9 +650,13 @@ final class LibraryModel {
                         }
                     }
                 }
-                self?.update(id) { $0.state = .done(product) }
+                self?.update(id) {
+                    $0.state = .done(product)
+                    $0.previousProduct = nil
+                    $0.savedToPhotos = false
+                }
                 self?.discardPreview(id)
-                if config.autoSaveToGallery { self?.autoSaveAfterConvert(id) }
+                if config.autoSaveToGallery && !inBatch { self?.autoSaveAfterConvert(id) }
             } catch is CancellationError {
                 // The core stopped at its next tile; scratch is gone, nothing published.
                 if let self {
@@ -625,26 +684,83 @@ final class LibraryModel {
     /// `config.maxConcurrentJobs` at a time (the engine enforces the same
     /// bound on Rust calls).
     func convertAll() {
-        guard convertAllTask == nil, conversionTasks.isEmpty else { return }
+        guard convertAllTask == nil, conversionReview == nil, conversionTasks.isEmpty else { return }
         let batch = items.filter { $0.isConvertible && $0.state == .ready }
         guard !batch.isEmpty else { return }
+        startBatch(batch)
+    }
+
+    private func startBatch(_ batch: [PhotoItem]) {
         let defaults = config
         let root = outputRoot
-        let width = max(1, defaults.maxConcurrentJobs)
         convertAllTask = Task { [weak self] in
             guard let self else { return }
             defer { convertAllTask = nil }
-            await withTaskGroup(of: Void.self) { group in
-                for (index, item) in batch.enumerated() {
-                    if index >= width { await group.next() }
-                    if Task.isCancelled { break }
-                    let request = item.effectiveConfig(defaults)
-                    group.addTask { await self.convert(item, config: request, root: root) }
+            var review = ConversionReview(defaults: defaults, root: root)
+            var protected = protectedPaths()
+            var reserved = Set<String>()
+            let fs = DefaultConversionFileSystem()
+            for item in batch {
+                guard !Task.isCancelled else { return }
+                var request = item.effectiveConfig(defaults)
+                if item.embeddedMode(request) == .android {
+                    do {
+                        let plan = try await androidPlan(for: item, config: request)
+                        request.outputContainer = plan.container
+                        let otherFiles = item.previousProduct == nil ? protected : protectedPaths(exceptEditing: item.id).union(reserved)
+                        let target = OutputPlanner.queueDestination(forInput: item.sourceName, config: request,
+                            root: root, live: .stillOnly, motion: .android, protected: otherFiles, exists: fs.entryExists)
+                        reserved.formUnion(target.paths)
+                        protected.formUnion(target.paths)
+                        review.outputs[item.id] = .init(plan: plan, still: target.still,
+                                                        replaces: fs.entryExists(target.still))
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        // The refusal is attached to this gallery and container.
+                        // Changing the selection makes the photo eligible again.
+                        continue
+                    }
+                }
+                review.items.append(item)
+            }
+            guard !Task.isCancelled else { return }
+            if review.requiresConfirmation {
+                conversionReview = review
+            } else {
+                await execute(review)
+            }
+        }
+    }
+
+    func confirm(_ review: ConversionReview) {
+        guard convertAllTask == nil, conversionReview?.id == review.id else { return }
+        conversionReview = nil
+        convertAllTask = Task { [weak self] in
+            guard let self else { return }
+            defer { convertAllTask = nil }
+            await execute(review)
+        }
+    }
+
+    private func execute(_ review: ConversionReview) async {
+        let paths = Set(review.outputs.values.map { $0.still.standardizedFileURL.path.lowercased() })
+        reservedOutputs.formUnion(paths)
+        defer { reservedOutputs.subtract(paths) }
+        let width = max(1, review.defaults.maxConcurrentJobs)
+        await withTaskGroup(of: Void.self) { group in
+            for (index, item) in review.items.enumerated() {
+                if index >= width { await group.next() }
+                if Task.isCancelled { break }
+                let request = item.effectiveConfig(review.defaults)
+                let output = review.outputs[item.id]
+                group.addTask {
+                    await self.convert(item, config: request, root: review.root, android: output, inBatch: true)
                 }
             }
-            if defaults.autoSaveToGallery {
-                await saveAllToPhotos(only: Set(batch.map(\.id)))
-            }
+        }
+        if review.defaults.autoSaveToGallery {
+            await saveAllToPhotos(only: Set(review.items.map(\.id)))
         }
     }
 
@@ -668,8 +784,21 @@ final class LibraryModel {
     func reconvert(_ id: PhotoItem.ID) {
         guard !isSavingToPhotos(id), items.contains(where: { $0.id == id && $0.product != nil }) else { return }
         let defaults = config
-        update(id) { $0.state = .ready; $0.savedToPhotos = false; $0.applyPolicy(defaults) }
+        update(id) {
+            $0.previousProduct = $0.product
+            $0.state = .ready
+            $0.applyPolicy(defaults)
+        }
         Task { await preparePreview(id) }
+    }
+
+    func showPreviousProduct(_ id: PhotoItem.ID) {
+        update(id) {
+            guard !$0.state.isBusy, let product = $0.previousProduct else { return }
+            $0.state = .done(product)
+            $0.previousProduct = nil
+        }
+        discardPreview(id)
     }
 
     private func removeInputCopies(_ item: PhotoItem) {
@@ -761,7 +890,21 @@ final class LibraryModel {
     }
 
     func setMotionMode(_ mode: MotionPhotoMode, for id: PhotoItem.ID) {
-        update(id) { $0.motionMode = mode }
+        let defaults = config
+        update(id) {
+            $0.motionMode = mode
+            $0.androidMotionOverride = mode == .android ? $0.effectiveConfig(defaults).androidMotion : nil
+            $0.applyPolicy(defaults)
+        }
+    }
+
+    func setAndroidMotion(_ options: AndroidMotionOptions, for id: PhotoItem.ID) {
+        let defaults = config
+        update(id) {
+            $0.motionMode = .android
+            $0.androidMotionOverride = options
+            $0.applyPolicy(defaults)
+        }
     }
 
     func setAppleLiveMode(_ mode: AppleLivePhotoDefaultPolicy?, for id: PhotoItem.ID) {
@@ -773,7 +916,11 @@ final class LibraryModel {
         let defaults = config
         update(id) {
             $0.options = options
-            if options == nil { $0.appleLivePolicy = nil; $0.motionMode = nil }
+            if options == nil {
+                $0.appleLivePolicy = nil
+                $0.motionMode = nil
+                $0.androidMotionOverride = nil
+            }
             $0.applyPolicy(defaults)
         }
     }
@@ -811,7 +958,6 @@ final class LibraryModel {
     /// (like Flutter); a photo converted on its own is saved right away.
     private func autoSaveAfterConvert(_ id: PhotoItem.ID) {
         #if os(iOS)
-        guard convertAllTask == nil else { return }
         Task { await saveAllToPhotos(only: [id]) }
         #endif
     }
@@ -866,6 +1012,11 @@ final class LibraryModel {
     }
 
     static func describe(_ error: ConversionJobError) -> String {
+        #if os(macOS)
+        if case .styles3Failed(let message?) = error, let hint = ModelDirectory.instructions(for: message) {
+            return hint
+        }
+        #endif
         switch error {
         case .coreFailed(let message): return message ?? L("内核未给出原因")
         case .verificationFailed: return L("输出未通过结构校验，已丢弃")

@@ -48,6 +48,9 @@ struct PhotoItem: Identifiable {
     var motionPhoto: MotionPhotoInfo?
     /// Per-photo override of `ConversionConfig.motionPhotoDefaultMode`.
     var motionMode: MotionPhotoMode?
+    var androidMotionOverride: AndroidMotionOptions?
+    var androidPlan: AndroidMotionOutput?
+    var androidRefusal: (options: AndroidMotionOptions, reason: String)?
     /// Per-photo override of the conversion options on the detail card
     /// (`nil` follows the global `LibraryModel.config`).
     var options: PhotoOptions?
@@ -58,6 +61,8 @@ struct PhotoItem: Identifiable {
     var state: State = .inspecting
     /// Keep the journal result until the asynchronous package check finishes.
     var restoringBundle: ConversionProduct?
+    /// Editing the next request keeps the last finished file available.
+    var previousProduct: ConversionProduct?
     var savedToPhotos = false
 
     enum PreviewState: Equatable { case none, rendering, ready, failed }
@@ -74,21 +79,42 @@ struct PhotoItem: Identifiable {
     }
 
     var isConvertible: Bool { admission != nil && policyReason == nil }
-    var canConfigureOptions: Bool { details != nil && admission?.unusable == nil }
+    var canConfigureOptions: Bool { details != nil && (admission?.unusable == nil || isMotionPhoto) }
 
     func effectiveConfig(_ defaults: ConversionConfig) -> ConversionConfig {
         var request = defaults.applying(options)
         if let appleLivePolicy { request.appleLivePhotoDefaultPolicy = appleLivePolicy }
+        if let androidMotionOverride { request.androidMotion = androidMotionOverride }
         return request
+    }
+
+    func embeddedMode(_ request: ConversionConfig) -> MotionPhotoMode? {
+        isMotionPhoto && !hasAppleLivePair ? request.effectiveMotionMode(motionMode) : nil
     }
 
     mutating func applyPolicy(_ defaults: ConversionConfig) {
         var request = effectiveConfig(defaults)
+        if embeddedMode(request) == .android {
+            // The embedded writer checks the original video and still together.
+            // A static HDR export refusal (e.g. SDR JPEG) doesn't apply here.
+            policyReason = androidRefusal?.options == request.androidMotion ? androidRefusal?.reason : nil
+            return
+        }
         let mode = hasAppleLivePair ? request.effectiveAppleLivePhotoMode : .stillOnly
         if hasAppleLivePair {
             request = request.livePhotoRequest(mode: mode, sourceStyles: sourceStyles, sourcePortrait: sourcePortrait)
         }
-        policyReason = admission?.reason(for: request, liveMode: mode)
+        policyReason = admission?.reason(for: request, liveMode: mode, sourceStyles: sourceStyles)
+        #if os(macOS)
+        if request.outputTarget == .appleHeic, request.applePhotographicStyles3,
+           let backend = request.inferenceBackend, backend != "auto", admission?.unusable == nil {
+            if huawei?.isHdr == true || huawei?.portraitReady == true {
+                policyReason = "华为专用写入仅支持自动推理，请将摄影风格 3 改为自动。"
+            } else if backend == "portable", mode == .appleLivePhoto || embeddedMode(request) == .livePhotoPair {
+                policyReason = "Portable 仅处理静帧。请选择仅静帧或将摄影风格 3 改为自动。"
+            }
+        }
+        #endif
     }
 
     var statusText: String {

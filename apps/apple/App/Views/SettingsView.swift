@@ -45,6 +45,7 @@ struct SettingsView: View {
     #endif
 
     var body: some View {
+        let hasJPEGQuality = model.config.outputTarget == .hdrJpeg || model.config.effectiveAppleLivePhotoMode == .googleJpeg
         NavigationStack {
             Form {
                 Section("语言") {
@@ -68,7 +69,7 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    if model.config.outputTarget == .hdrJpeg || model.config.effectiveAppleLivePhotoMode == .googleJpeg {
+                    if hasJPEGQuality {
                         JPEGQualityControl(quality: $model.config.jpegQuality)
                     }
                     #if os(macOS)
@@ -102,6 +103,27 @@ struct SettingsView: View {
                     Toggle("按输出模式分目录", isOn: $model.config.categorizeOutputByMode)
                 }
 
+                Section {
+                    MotionModePicker(mode: Binding(get: { model.config.effectiveMotionMode(nil) },
+                                                   set: { model.config.motionPhotoDefaultMode = $0 }),
+                                     allowsPair: model.config.outputContainer == .heic)
+                    if model.config.motionPhotoDefaultMode == .android {
+                        GalleryPicker(options: $model.config.androidMotion)
+                        if model.config.androidMotion.format == .jpeg {
+                            if hasJPEGQuality {
+                                Text("HEIC 转 JPEG 时使用上方的 JPEG 质量。静帧会转为 8 位 SDR，并移除 HDR 增益图。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                JPEGQualityControl(quality: $model.config.jpegQuality, motion: true)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("动态照片处理")
+                } footer: {
+                    Text("仅适用于内嵌视频的动态照片。Apple 实况配对沿用上方的实况设置。")
+                }
+
                 if model.config.outputTarget == .oppoHeic {
                     Section("OPPO 兼容 HEIC") {
                         Picker("OPPO 兼容模式", selection: $model.config.oppoCompatibility) {
@@ -131,6 +153,12 @@ struct SettingsView: View {
                             Text("摄影风格 3")
                             Text("包含摄影风格 2，还可调整质感（如柔肤、光晕、胶片）和颗粒。需要 iOS 27 或更高版本。")
                         }
+                        #if os(macOS)
+                        if model.config.applePhotographicStyles3 {
+                            Styles3Controls(backend: $model.config.inferenceBackend, directory: $model.config.modelsDir,
+                                            profile: $model.config.modelProfile)
+                        }
+                        #endif
                         Toggle(isOn: $model.config.applePortrait) {
                             Text("人像模式")
                             Text("保留原片的景深数据，可在 Apple“照片”中调整背景虚化强度。需要带景深数据的人像原图。")
@@ -244,6 +272,7 @@ struct SettingsView: View {
 
 struct JPEGQualityControl: View {
     @Binding var quality: Int
+    var motion = false
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -253,7 +282,8 @@ struct JPEGQualityControl: View {
                        in: 50...100, step: 1)
                 Text(verbatim: String(quality)).monospacedDigit()
             }
-            Text("控制主图 JPEG 压缩质量（默认 95）；增益映射保持高质量以防高光色带。")
+            Text(motion ? "仅 HEIC 转 JPEG 时使用。静帧会转为 8 位 SDR，并移除 HDR 增益图。"
+                        : "控制主图 JPEG 压缩质量（默认 95）；增益映射保持高质量以防高光色带。")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

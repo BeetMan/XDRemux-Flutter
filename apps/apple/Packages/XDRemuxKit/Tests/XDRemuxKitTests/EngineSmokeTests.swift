@@ -203,8 +203,6 @@ extension EngineSmokeTests {
         try? FileManager.default.removeItem(atPath: output)
     }
 
-    /// Opt-in: Apple mode with Photographic Styles 3 through `ConversionJob`
-    /// passes the styles structure check after the PS3 post-process.
     #if os(macOS)
     func testPortableStillJobAndModelReportIfProvided() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -234,6 +232,12 @@ extension EngineSmokeTests {
         XCTAssertNil(output.outcome.androidMotion)
         let valid = try await engine.verifyStyles3Output(path: output.outputURL.path)
         XCTAssertTrue(valid)
+        let admission = try await engine.outputAdmission(path: output.outputURL.path)
+        XCTAssertNil(admission.reason(for: defaults.applying(item), sourceStyles: 3))
+        let redo = try await job.run(input: output.outputURL, config: defaults.applying(item), sourceStyles: 3)
+        XCTAssertEqual(redo.outcome.styles3Mode, "redo")
+        let redoValid = try await engine.verifyStyles3Output(path: redo.outputURL.path)
+        XCTAssertTrue(redoValid)
         let original = try Data(contentsOf: output.outputURL)
         item.modelsDir = tempDir.appendingPathComponent("missing").path
         do {
@@ -244,6 +248,7 @@ extension EngineSmokeTests {
     }
     #endif
 
+    /// Styles 3 through the Apple conversion job must pass the structural check.
     func testStyles3EndToEndIfSampleProvided() async throws {
         guard let dir = ProcessInfo.processInfo.environment["XDREMUX_SAMPLE_DIR"] else {
             throw XCTSkip("set XDREMUX_SAMPLE_DIR to a folder of ProXDR .heic files")

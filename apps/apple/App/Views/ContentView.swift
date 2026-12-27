@@ -150,6 +150,9 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings) {
             SettingsView(model: model)
         }
+        .sheet(item: $model.conversionReview) { review in
+            ConversionReviewView(review: review, model: model)
+        }
         .sheet(isPresented: $showRoundTrip) {
             RoundTripView(library: model)
         }
@@ -579,7 +582,7 @@ struct PhotoListView: View {
                 List {
                     ForEach(model.items) { item in
                         NavigationLink(value: item.id) {
-                            PhotoRow(item: item)
+                            PhotoRow(item: item, config: model.effectiveConfig(for: item))
                         }
                         .contextMenu { rowMenu(item) }
                         .swipeActions {
@@ -591,7 +594,7 @@ struct PhotoListView: View {
             } else {
                 List(selection: $model.selectedID) {
                     ForEach(model.items) { item in
-                        PhotoRow(item: item).tag(item.id)
+                        PhotoRow(item: item, config: model.effectiveConfig(for: item)).tag(item.id)
                             .contextMenu { rowMenu(item) }
                     }
                 }
@@ -629,6 +632,31 @@ struct PhotoListView: View {
 
 struct PhotoRow: View {
     let item: PhotoItem
+    let config: ConversionConfig
+
+    private var target: String? {
+        if let product = item.product {
+            if let motion = product.outcome.androidMotion { return motion.title }
+            if product.outcome.styles3Inference == "portable" { return "Portable" }
+        } else if item.isConvertible {
+            if item.embeddedMode(config) == .android {
+                let option = config.androidMotion
+                return option.format == .source ? option.target.title : "\(option.target.title) · \(option.format.rawValue.uppercased())"
+            }
+            #if os(macOS)
+            if config.inferenceBackend == "portable", config.applePhotographicStyles3,
+               config.outputTarget == .appleHeic, !item.hasAppleLivePair || config.effectiveAppleLivePhotoMode == .stillOnly {
+                return "Portable"
+            }
+            #endif
+        }
+        return nil
+    }
+
+    private var status: String {
+        if let target { return "\(item.statusText) · \(target)" }
+        return item.statusText
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
@@ -659,7 +687,7 @@ struct PhotoRow: View {
         case .done:
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.circle.fill")
-                Text(item.statusText)
+                Text(status).lineLimit(1)
             }
             .font(.caption).foregroundStyle(.green)
         case .failed:
@@ -669,7 +697,8 @@ struct PhotoRow: View {
             }
             .font(.caption).foregroundStyle(.red)
         default:
-            Text(item.statusText).font(.caption).foregroundStyle(item.isConvertible ? Color.secondary : Color.orange)
+            Text(status).font(.caption).foregroundStyle(item.isConvertible ? Color.secondary : Color.orange)
+                .lineLimit(item.isConvertible ? 1 : nil)
         }
     }
 }

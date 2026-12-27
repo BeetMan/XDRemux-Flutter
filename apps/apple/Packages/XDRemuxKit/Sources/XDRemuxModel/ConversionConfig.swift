@@ -209,6 +209,15 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         applePhotographicStyles || applePhotographicStyles3 || applePortrait
     }
 
+    /// Portable rebuilds the texture even on an existing Styles 3 image.
+    public var usesPortableStyles3: Bool {
+        #if os(macOS)
+        outputTarget == .appleHeic && applePhotographicStyles3 && inferenceBackend == "portable"
+        #else
+        false
+        #endif
+    }
+
     public func livePhotoRequest(mode: AppleLivePhotoMode, sourceStyles: Int, sourcePortrait: Bool) -> Self {
         var request = self
         switch mode {
@@ -218,7 +227,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         case .stillOnly: break
         }
         if request.outputTarget == .appleHeic {
-            if sourceStyles >= (applePhotographicStyles3 ? 3 : 2) {
+            if !request.usesPortableStyles3 && sourceStyles >= (applePhotographicStyles3 ? 3 : 2) {
                 request.applePhotographicStyles = false
                 request.applePhotographicStyles3 = false
             }

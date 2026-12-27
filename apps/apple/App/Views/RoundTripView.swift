@@ -189,7 +189,7 @@ final class RoundTripModel {
         defer { busy = nil }
         let job = ConversionJob(backend: engine, scratchRoot: library.directories.scratch, outputRoot: library.outputRoot)
         do {
-            let product = try await RoundTrip.createEditCopy(donor: donor, sourceName: library.sourceName(of: donor),
+            let product = try await RoundTrip.createEditCopy(donor: donor, sourceName: QueueJournal.sourceName(of: donor),
                                                              base: library.config, job: job)
             editCopy = product.outputURL
             status = L("Apple 编辑副本已生成：\(product.outputURL.lastPathComponent)")
@@ -212,7 +212,7 @@ final class RoundTripModel {
         }
         do {
             let (url, report) = try await RoundTrip.writeback(
-                donor: donor, returned: returned, returnedName: library.sourceName(of: returned),
+                donor: donor, returned: returned, returnedName: QueueJournal.sourceName(of: returned),
                 outputMode: outputMode, restoreWatermark: restoreWatermark,
                 outputRoot: library.outputRoot, scratchRoot: library.directories.scratch, backend: engine)
             finalOutput = url

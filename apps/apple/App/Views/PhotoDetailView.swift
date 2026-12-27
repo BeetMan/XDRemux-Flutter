@@ -254,16 +254,8 @@ struct PhotoDetailView: View {
         let mode = config.effectiveMotionMode(item.motionMode)
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Picker("处理方式", selection: Binding(
-                    get: { mode },
-                    set: { model.setMotionMode($0, for: item.id) })) {
-                    if config.outputContainer == .heic {
-                        Text("Live Photo 合成").tag(MotionPhotoMode.livePhotoPair)
-                    }
-                    Text("仅静帧").tag(MotionPhotoMode.still)
-                    Text("拆分静帧 + 视频").tag(MotionPhotoMode.stillAndVideo)
-                }
-                .pickerStyle(.segmented)
+                MotionModePicker(mode: Binding(get: { mode }, set: { model.setMotionMode($0, for: item.id) }),
+                                 allowsPair: config.outputContainer == .heic)
                 Text(motionHint(mode))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -298,18 +290,28 @@ struct PhotoDetailView: View {
         let options = model.effectiveOptions(for: item)
         let settings = model.effectiveConfig(for: item)
         let live = item.hasAppleLivePair ? settings.effectiveAppleLivePhotoMode : .stillOnly
-        let showsAppleOptions = live == .appleLivePhoto || (live == .stillOnly && options.outputTarget == .appleHeic)
+        let android = item.embeddedMode(settings) == .android
+        let showsAppleOptions = !android && (live == .appleLivePhoto || (live == .stillOnly && options.outputTarget == .appleHeic))
+        let showsQuality = android ? item.androidPlan?.request == settings.androidMotion && item.androidPlan?.lossy == true
+            : live == .googleJpeg || (live == .stillOnly && options.outputTarget == .hdrJpeg)
         let portraitBlocked = showsAppleOptions && options.applePortrait && item.state == .ready
             && item.policyReason != nil && item.policyReason == item.admission?.portrait
             && item.policyReason != item.admission?.apple
         return GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                LabeledContent("输出目标") {
-                    Picker("输出目标", selection: optionBinding(item, \.outputTarget)) {
-                        ForEach(OutputTarget.allCases, id: \.self) { Text($0.title).tag($0) }
+                if android {
+                    GalleryPicker(options: Binding(get: { settings.androidMotion },
+                        set: { model.setAndroidMotion($0, for: item.id) }))
+                    MotionPlanView(model: model, item: item, config: settings)
+                        .id(item.id)
+                } else {
+                    LabeledContent("输出目标") {
+                        Picker("输出目标", selection: optionBinding(item, \.outputTarget)) {
+                            ForEach(OutputTarget.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
                 }
                 if item.hasAppleLivePair {
                     LabeledContent("Apple 实况") {
@@ -325,10 +327,10 @@ struct PhotoDetailView: View {
                         .pickerStyle(.menu)
                     }
                 }
-                if live == .googleJpeg || (live == .stillOnly && options.outputTarget == .hdrJpeg) {
+                if showsQuality {
                     JPEGQualityControl(quality: Binding(get: { settings.jpegQuality }, set: { value in
                         model.updateOptions(for: item.id) { $0.jpegQuality = value }
-                    }))
+                    }), motion: android)
                 }
                 if showsAppleOptions {
                     if XDRemuxEngine.hevcEncoders.contains("x265") || XDRemuxEngine.hevcEncoders.contains("ffmpeg") {
@@ -344,6 +346,14 @@ struct PhotoDetailView: View {
                             Text(stylesHint(options))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
+                        #if os(macOS)
+                        if options.applePhotographicStyles3 {
+                            Styles3Controls(backend: optionBinding(item, \.inferenceBackend),
+                                            directory: optionBinding(item, \.modelsDir),
+                                            profile: optionBinding(item, \.modelProfile))
+                                .id(item.id)
+                        }
+                        #endif
                         VStack(alignment: .leading, spacing: 4) {
                             Toggle("人像模式", isOn: optionBinding(item, \.applePortrait))
                             if portraitBlocked, let reason = item.policyReason {
@@ -369,12 +379,22 @@ struct PhotoDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(Layout.primaryControlSize)
                 .disabled(item.state.isBusy || !item.isConvertible)
+                if let previous = item.previousProduct {
+                    Button {
+                        model.showPreviousProduct(item.id)
+                    } label: {
+                        Label("查看上次成品", systemImage: "clock.arrow.circlepath")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .help(previous.allFiles[0].lastPathComponent)
+                }
             }
         } label: {
             HStack {
                 Text("转换选项")
                 Spacer()
-                if item.options != nil || item.appleLivePolicy != nil || item.motionMode != nil {
+                if item.options != nil || item.appleLivePolicy != nil || item.motionMode != nil || item.androidMotionOverride != nil {
                     Button("恢复默认") {
                         model.setOptions(nil, for: item.id)
                     }
@@ -420,12 +440,12 @@ struct PreviewCard: View {
         showing == .source && (!item.plainSource || item.state == .inspecting)
     }
     /// Whether what is on screen has HDR to show and to compare against.
-    private var hasHDR: Bool { showing != .source || sourceHasHDR }
+    private var hasHDR: Bool { showing == .preview || fileHasHDR }
     private var badgeText: LocalizedStringKey {
         switch showing {
-        case .output: return "HDR 输出"
+        case .output: return hasHDR ? "HDR 输出" : "SDR 输出"
         case .preview: return "HDR 预览"
-        case .source: return sourceHasHDR ? "原图（HDR）" : sourceIsPlaceholder ? "原图预览" : "原图"
+        case .source: return fileHasHDR ? "原图（HDR）" : sourceIsPlaceholder ? "原图预览" : "原图"
         }
     }
     private struct LoadKey: Equatable { var url: URL; var placeholder: Bool }
@@ -441,8 +461,7 @@ struct PreviewCard: View {
     @State private var sdrImage: PreviewImage?
     @State private var comparingSDR = false
     @State private var holdTimer: Task<Void, Never>?
-    /// The imported file carries a gain map (only read for `.source`).
-    @State private var sourceHasHDR = false
+    @State private var fileHasHDR = false
     /// When the current (or last) touch on the photo went down: a touch
     /// that stayed longer than `tapLimit` was a hold, not a tap.
     @State private var pressStart: Date?
@@ -534,7 +553,7 @@ struct PreviewCard: View {
             return await reduced(url).map { .init(image: $0, sdrImage: nil, isHDR: false) }
         }
         var isHDR = true
-        if isSource {
+        if isSource || item.product != nil {
             isHDR = await Task.detached(priority: .userInitiated) { ImageLoading.hasGainMap(at: url) }.value
         }
         guard let image = await decode(url, hdr: isHDR) else { return nil }
@@ -596,13 +615,13 @@ struct PreviewCard: View {
             sdrImage = nil
             pressingChanged(false)
             let url = displayURL
-            if showing == .source {
+            if showing != .preview {
                 if sourceIsPlaceholder {
-                    sourceHasHDR = false
+                    fileHasHDR = false
                     show(await Self.reduced(url))
                     return
                 }
-                sourceHasHDR = await Task.detached(priority: .userInitiated) { ImageLoading.hasGainMap(at: url) }.value
+                fileHasHDR = await Task.detached(priority: .userInitiated) { ImageLoading.hasGainMap(at: url) }.value
             }
             let wantsHDR = hasHDR
             show(await Self.decode(url, hdr: wantsHDR))
@@ -712,6 +731,7 @@ struct ResultSection: View {
     let product: ConversionProduct
 
     private var outputTitle: String {
+        if let motion = product.outcome.androidMotion { return motion.title }
         if product.outcome.mode == "google-heic" { return AppleLivePhotoMode.googleHeic.title }
         if product.outcome.mode == "google-jpeg" { return AppleLivePhotoMode.googleJpeg.title }
         if product.isLivePhoto { return L("Apple 实况") }
@@ -722,7 +742,21 @@ struct ResultSection: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 InfoGrid {
-                    InfoRow("输出目标", outputTitle)
+                    if let motion = product.outcome.androidMotion {
+                        InfoRow("目标相册", motion.androidMotionTarget.title)
+                        InfoRow("实际格式", outputTitle)
+                        if let quality = motion.jpegQuality { InfoRow("JPEG 质量", String(quality)) }
+                        if let frame = motion.vivoImageTime { InfoRow("封面帧号", String(frame)) }
+                        if !motion.omittedResources.isEmpty { InfoRow("已省略", motion.omissions) }
+                    } else {
+                        InfoRow("输出目标", outputTitle)
+                    }
+                    #if os(macOS)
+                    if let backend = product.outcome.styles3Inference {
+                        InfoRow("推理方式", backend == "portable" ? "Portable" : backend.capitalized)
+                        if backend == "portable" { InfoRow("模型档位", product.config.modelProfile ?? "standard") }
+                    }
+                    #endif
                     InfoRow("文件", product.outputURL.lastPathComponent, singleLine: true)
                     if let mov = product.pairedVideoURL { InfoRow("Live Photo 视频", mov.lastPathComponent, singleLine: true) }
                     if !product.extraVideoURLs.isEmpty {
@@ -731,7 +765,8 @@ struct ResultSection: View {
                     // The X6 / X7 family stays in the model for the core; like
                     // the Flutter app, it is not shown (it duplicates the HDR kind).
                     InfoRow("来源", item.sourceFormat)
-                    InfoRow("校验", L("通过（可解码 + 结构检查）"))
+                    InfoRow("校验", product.outcome.androidMotion == nil
+                            ? L("通过（可解码 + 结构检查）") : L("通过（主视频与封面时间）"))
                 }
                 ExportButtons(model: model, item: item, product: product)
                     .disabled(model.isSavingToPhotos(item.id))

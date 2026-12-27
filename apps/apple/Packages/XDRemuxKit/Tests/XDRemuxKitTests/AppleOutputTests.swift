@@ -4,6 +4,23 @@ import XDRemuxModel
 import XDRemuxKit
 
 final class AppleOutputTests: XCTestCase {
+    #if os(macOS)
+    func testPortableRebuildsStyles3ForStillAndStillOnlyLiveExport() throws {
+        let admission = try JSONDecoder().decode(OutputAdmission.self, from: Data(#"{"styles3":"existing texture","portrait":"no depth"}"#.utf8))
+        var settings = ConversionConfig()
+        settings.outputTarget = .appleHeic
+        settings.applePhotographicStyles3 = true
+        XCTAssertEqual(admission.reason(for: settings, sourceStyles: 3), "existing texture")
+        settings.inferenceBackend = "portable"
+        let still = settings.livePhotoRequest(mode: .stillOnly, sourceStyles: 3, sourcePortrait: false)
+        XCTAssertTrue(still.usesPortableStyles3)
+        XCTAssertNil(admission.reason(for: still, sourceStyles: 3))
+        XCTAssertEqual(admission.reason(for: settings, sourceStyles: 2), "existing texture")
+        settings.applePortrait = true
+        XCTAssertEqual(admission.reason(for: settings, sourceStyles: 3), "no depth")
+    }
+    #endif
+
     func testSettingsAndCheckpoint() throws {
         let decoder = JSONDecoder()
         var config = try decoder.decode(ConversionConfig.self, from: Data("{}".utf8))

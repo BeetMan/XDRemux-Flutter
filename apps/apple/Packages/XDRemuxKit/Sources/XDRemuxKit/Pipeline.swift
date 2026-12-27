@@ -59,7 +59,8 @@ public struct OutputAdmission: Codable, Equatable, Sendable {
     public var unusable: String?
     public var oppo, apple, styles2, styles3, portrait, jpeg: String?
 
-    public func reason(for config: ConversionConfig, liveMode: AppleLivePhotoMode = .stillOnly) -> String? {
+    public func reason(for config: ConversionConfig, liveMode: AppleLivePhotoMode = .stillOnly,
+                       sourceStyles: Int = 0) -> String? {
         if let unusable { return unusable }
         if liveMode == .googleHeic || (liveMode == .appleLivePhoto && !config.needsAppleLiveEdits) { return nil }
         if liveMode == .googleJpeg { return jpeg }
@@ -68,6 +69,8 @@ public struct OutputAdmission: Codable, Equatable, Sendable {
         case .hdrJpeg: return jpeg
         case .appleHeic:
             if config.applePortrait { return portrait }
+            // A Portable redo reuses the existing style graph after a plain ISO export.
+            if config.usesPortableStyles3 && sourceStyles >= 3 { return apple }
             if config.applePhotographicStyles3 { return styles3 }
             if config.applePhotographicStyles { return styles2 }
             return apple
