@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "ColorOS 17 UI Demo"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "ColorOS 17 UI Demo"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "ColorOS UI Demo"
+    }
+  ]
+}

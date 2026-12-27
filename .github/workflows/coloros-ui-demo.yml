@@ -1,0 +1,41 @@
+name: ColorOS UI demo
+
+on:
+  push:
+    branches: [research/coloros17-flutter-ui]
+    paths:
+      - 'experiments/coloros_ui_demo/**'
+      - '.github/workflows/coloros-ui-demo.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Flutter demo on ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux
+            runner: ubuntu-22.04
+          - target: windows
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: experiments/coloros_ui_demo
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GTK build dependencies
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+      - uses: subosito/flutter-action@v2.24.0
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test --no-pub
+      - run: flutter build ${{ matrix.target }} --release --no-pub
