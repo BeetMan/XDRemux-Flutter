@@ -92,7 +92,7 @@ async function decode(source: image.ImageSource, size: image.Size, orientation: 
 }
 
 // The shared preview bridge carries linear display ratios and decoding
-// exponents. ImageKit takes ISO 21496-1 log gains and encoding gamma.
+// exponents. ImageKit takes ISO 21496-1 log2 gains and headroom, plus encoding gamma.
 function gainMetadata(call: MethodCall): image.HdrGainmapMetadata {
   const min = call.argument('ratioMin') as Float32Array;
   const max = call.argument('ratioMax') as Float32Array;
@@ -108,7 +108,8 @@ function gainMetadata(call: MethodCall): image.HdrGainmapMetadata {
   }
   return {
     writerVersion: 0, miniVersion: 0, gainmapChannelCount: 3, useBaseColorFlag: true,
-    baseHeadroom: call.argument('displaySdr') as number, alternateHeadroom: call.argument('displayHdr') as number,
+    baseHeadroom: Math.log2(call.argument('displaySdr') as number),
+    alternateHeadroom: Math.log2(call.argument('displayHdr') as number),
     channels: channels
   };
 }
