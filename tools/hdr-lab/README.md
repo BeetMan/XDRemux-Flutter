@@ -47,3 +47,15 @@ Android 阶段会唤醒设备，检查并按需安装测试 APK，将样片推�
 实验室调用 [Rust 示例](../../xdremux/rust/examples/hdr_lab.rs)，不参与常规客户端打包。`oppo_tail.py` 的 `list`、`extract` 和 `inject` 可用于检查、提取或构造 OPPO 尾部变体，常规 OPPO 兼容输出由主线转换管线直接生成。
 
 跨版本对照见 [U7b 解码基线](../../docs/validation/v1.5.0-u7b-decode.md)。配套回归按 JPEG 95、75 两档比较双层解码与重建结果，并核对 HEIC 主图码流、实况视频和封面时间。
+
+## 实况 HDR Look 亮度对照
+
+在 macOS 26 或更高版本上用 Xcode 26+ 编译。输入同一实况照片的两份 HLG MOV 或两张 HDR HEIC。将参考成品放在前面。
+
+```bash
+swiftc -O tools/hdr-lab/compare_live_hdr.swift -o /tmp/compare_live_hdr
+/tmp/compare_live_hdr reference.mov candidate.mov > movie.json
+/tmp/compare_live_hdr reference.heic candidate.heic > still.json
+```
+
+视频按显示时间配对，帧数或时间戳不一致时停止并返回 1。每帧在可见区采样 256×192 个点，静图展开 HDR 后按相同网格采样。两者都按存储方向计算扩展线性 Display P3 的相对亮度，1 表示 SDR 参考白。JSON 中 `frames` 给出两份成品逐帧的均值、P99 和平均绝对差。用 HDR Look 回执中的 `video.still_anchor_frame` 查封面及相邻帧。[实拍对照](../../docs/validation/v1.5.0-b11-live-hdr-look.md)
