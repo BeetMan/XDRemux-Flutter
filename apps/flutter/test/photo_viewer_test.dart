@@ -388,5 +388,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(comparisons, isEmpty);
     expect(find.text('SDR'), findsNothing);
+    expect(find.text('1 / 3'), findsOneWidget);
   });
 }

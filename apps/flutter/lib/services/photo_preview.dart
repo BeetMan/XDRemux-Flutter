@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../ffi/xdremux_ffi.dart';
 import '../models/app_models.dart';
+import '../platform_x.dart';
 import 'conversion_backend.dart';
 import 'output_export_service.dart';
 import 'xdremux_service.dart';
@@ -94,7 +95,7 @@ class PreviewFrame {
 Future<PreviewFrame?> decodePreview(String path) async {
   if (!await File(path).exists()) return null;
   bool? androidDisplayHdr;
-  if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
+  if (PlatformX.isMobile || Platform.isMacOS) {
     try {
       final info = await _channel.invokeMapMethod<String, dynamic>('prepare', {
         'path': path,
@@ -140,7 +141,20 @@ Future<PreviewFrame?> decodePreview(String path) async {
 
 // Keep the isolate payload independent of the native frame and the session.
 Future<Map<String, Object>?> _readGainMap(String path, int width, int height) =>
-    Isolate.run(() => XdRemuxFFI.previewGainMap(path, width, height));
+    Isolate.run(() {
+      final gain = XdRemuxFFI.previewGainMap(path, width, height);
+      if (gain != null && PlatformX.isOhos) {
+        // ImageKit's auxiliary-picture constructor takes BGRA bytes.
+        final bytes = gain.remove('rgba')! as Uint8List;
+        for (var i = 0; i < bytes.length; i += 4) {
+          final red = bytes[i];
+          bytes[i] = bytes[i + 2];
+          bytes[i + 2] = red;
+        }
+        gain['bgra'] = bytes;
+      }
+      return gain;
+    });
 
 class _PageDecode {
   _PageDecode(this.request);
@@ -194,9 +208,8 @@ class PhotoPreviewController extends ChangeNotifier {
     return frame.hasGainMap || _hdrKinds.contains(_request?.hdrKind);
   }
 
-  /// The Android viewer owns HDR while paging. Keep it across the platform
-  /// view handoff only after a real HDR frame has been shown. Metadata alone
-  /// must never turn an SDR window into an HDR window.
+  /// Share nearby HDR frames while paging. Only Android needs an explicit
+  /// HDR window lease. ArkUI manages the range of each image independently.
   void updateViewer(
     List<QueueItem>? items, {
     int index = 0,
@@ -212,7 +225,9 @@ class PhotoPreviewController extends ChangeNotifier {
                 _request?.hdrKind != 'sdr'));
     if (hdr != _viewerHdr) {
       _viewerHdr = hdr;
-      unawaited(_channel.invokeMethod<void>('viewerHdr', hdr));
+      if (!PlatformX.isOhos) {
+        unawaited(_channel.invokeMethod<void>('viewerHdr', hdr));
+      }
     }
     // The detail card primes just the next page. Once fullscreen, keep a
     // sliding window of three including the current page, even at an edge.
@@ -416,6 +431,7 @@ class PhotoPreviewController extends ChangeNotifier {
   bool _canEnhance(PreviewRequest request, String path) {
     final source = path == request.input;
     final proXdr = request.hdrKind == 'uhdr' || request.hdrKind == 'lhdr';
+    if (PlatformX.isOhos) return _hdrKinds.contains(request.hdrKind);
     final androidHeic =
         Platform.isAndroid &&
         RegExp(r'\.hei[cf]$', caseSensitive: false).hasMatch(path) &&
@@ -430,7 +446,7 @@ class PhotoPreviewController extends ChangeNotifier {
     int revision,
   ) async {
     try {
-      if (Platform.isAndroid &&
+      if ((Platform.isAndroid || PlatformX.isOhos) &&
           base.nativeId != null &&
           base._enhanced == null &&
           await _attachGainMap(path, base, () => _current(revision))) {

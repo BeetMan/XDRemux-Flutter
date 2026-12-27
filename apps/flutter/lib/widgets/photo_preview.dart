@@ -10,8 +10,10 @@ import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
+import '../platform_x.dart';
 import '../services/photo_preview.dart';
 import '../ui/primitives/coloros_chip.dart';
+import 'harmony_photo.dart';
 import 'queue_photo_thumbnail.dart';
 
 /// Size the card around the oriented photo, leaving room for the controls
@@ -46,18 +48,22 @@ double? _wallAspect(QueueItem item) {
   return ratio;
 }
 
-String previewTitle(PhotoPreviewController controller) {
+String previewTitle(
+  PhotoPreviewController controller, {
+  bool includeRange = true,
+}) {
   if (controller.outputUnavailable) {
     return t('成品不可用 · 原图', 'Result unavailable · Original');
   }
   if (controller.frame == null) {
     return controller.loading ? t('预览', 'Preview') : t('缩略图', 'Thumbnail');
   }
-  final hdr = controller.frame!.isHdr;
+  final hdr = includeRange && controller.frame!.isHdr;
   return switch (controller.role) {
     PreviewRole.output => hdr ? t('HDR 输出', 'HDR output') : t('转换成品', 'Result'),
     PreviewRole.previous => t('上次成品', 'Previous result'),
-    PreviewRole.hdrPreview => t('HDR 预览', 'HDR preview'),
+    PreviewRole.hdrPreview =>
+      hdr ? t('HDR 预览', 'HDR preview') : t('原片预览', 'Source preview'),
     PreviewRole.source =>
       hdr ? t('原图（HDR）', 'HDR original') : t('原图', 'Original'),
   };
@@ -84,6 +90,14 @@ class PreviewPixels extends StatelessWidget {
       return RawImage(image: preview!.image, fit: BoxFit.contain);
     }
     final id = preview?.nativeId;
+    if (PlatformX.isOhos && id != null) {
+      return Center(
+        child: AspectRatio(
+          aspectRatio: preview!.aspect,
+          child: HarmonyPhoto(key: ValueKey(id), id: id),
+        ),
+      );
+    }
     final output = useOutput ? previewOutputPath(item) : null;
     return Stack(
       fit: StackFit.expand,
@@ -198,19 +212,20 @@ class _PhotoRangeHoldState extends State<PhotoRangeHold> {
     final hdr = widget.frame?.isHdr == true;
     final photo = RawGestureDetector(
       behavior: HitTestBehavior.opaque,
+      // A hold on a plain SDR photo must not become a tap on release.
+      excludeFromSemantics: !hdr,
       gestures: {
-        if (hdr)
-          LongPressGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-                () => LongPressGestureRecognizer(
-                  duration: const Duration(milliseconds: 250),
-                ),
-                (hold) {
-                  hold.onLongPressStart = (_) => _hold(true);
-                  hold.onLongPressEnd = (_) => _hold(false);
-                  hold.onLongPressCancel = () => _hold(false);
-                },
+        LongPressGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+              () => LongPressGestureRecognizer(
+                duration: const Duration(milliseconds: 250),
               ),
+              (hold) {
+                hold.onLongPressStart = (_) => _hold(true);
+                hold.onLongPressEnd = (_) => _hold(false);
+                hold.onLongPressCancel = () => _hold(false);
+              },
+            ),
       },
       child: Listener(
         onPointerCancel: (_) => _hold(false),
@@ -236,7 +251,7 @@ class PreviewCaption extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final hdr = controller.frame?.isHdr == true;
-    var title = previewTitle(controller);
+    var title = previewTitle(controller, includeRange: false);
     if (controller.rendering) {
       title = t('正在生成 HDR 预览…', 'Rendering HDR preview…');
     } else if (controller.showingSdr) {

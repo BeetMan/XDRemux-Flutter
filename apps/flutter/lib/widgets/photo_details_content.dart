@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../l10n/l10n.dart';
 import '../models/app_models.dart';
 import '../models/xiaomi_private_details.dart';
+import '../platform_x.dart';
 import '../services/file_action_service.dart';
 import '../services/hardware_encoder.dart';
 import '../services/output_export_service.dart';
@@ -628,7 +629,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
   @override
   void initState() {
     super.initState();
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || PlatformX.isOhos) {
       WidgetsBinding.instance.addObserver(this);
       _preview.addListener(_updatePages);
     }
@@ -678,7 +679,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
   }
 
   void _updatePages() {
-    if (!Platform.isAndroid || _paused) return;
+    if ((!Platform.isAndroid && !PlatformX.isOhos) || _paused) return;
     final items = _viewerItems ?? widget.host.queueItems;
     final index = items.indexWhere((item) => item.id == _itemId);
     _preview.updateViewer(
@@ -747,7 +748,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
     _loadGeneration++;
     widget.host.queueRevision.removeListener(_onQueueChanged);
     widget.flight?.removeListener(_onFlightChanged);
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || PlatformX.isOhos) {
       WidgetsBinding.instance.removeObserver(this);
       _preview.removeListener(_updatePages);
     }
