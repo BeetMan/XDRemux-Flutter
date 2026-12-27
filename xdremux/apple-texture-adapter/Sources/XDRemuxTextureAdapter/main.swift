@@ -38,13 +38,16 @@ private struct AdapterRequest: Decodable {
     let inputPath: String?
     let outputPath: String?
     let texture: TexturePrimitiveRequest?
+    let unstyled: Bool?
+    let width: UInt32?
+    let height: UInt32?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case operation
         case inputPath = "input_path"
         case outputPath = "output_path"
-        case texture
+        case texture, unstyled, width, height
     }
 }
 
@@ -158,6 +161,28 @@ private func main() throws {
 
     let status: Int32
     switch req.operation {
+    case "hdr-look-video":
+        let input = requireInput(req.inputPath)
+        let directory = requireOutput(req.outputPath)
+        let result = input.withCString { source in
+            directory.withCString { xdremux_hdr_look_video(source, $0, req.unstyled == true ? 1 : 0) }
+        }
+        if result != 0 { exit(result) }
+        return
+    case "hdr-look-anchor":
+        let input = requireInput(req.inputPath)
+        let directory = requireOutput(req.outputPath)
+        guard let width = req.width, let height = req.height, width > 0, height > 0 else {
+            fail("hdr-look-anchor requires a raster size")
+        }
+        let result = input.withCString { source in
+            directory.withCString { xdremux_hdr_look_anchor(source, $0, width, height) }
+        }
+        if result != 0 { exit(result) }
+        return
+    case "hdr-look-hlg":
+        try encodeLivePhotoHLG(manifestPath: requireInput(req.inputPath), outputPath: requireOutput(req.outputPath))
+        status = 0
     case "hdr-look-decode":
         let input = requireInput(req.inputPath)
         let directory = requireOutput(req.outputPath)

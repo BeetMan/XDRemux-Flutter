@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Static HDR Look. A plan only inspects the source graph. Rendering uses the
-//! camera's embedded resources at full coded resolution, independent of preview.
+//! HDR Look for static HEIC and paired Apple Live Photos. A plan only inspects
+//! the source graph. Rendering uses the camera's embedded resources at full
+//! coded resolution, independent of preview.
 mod deltm;
+mod movie;
 mod resources;
 
 use crate::apple_texture::{self, WorkDir};
@@ -22,7 +24,7 @@ fn io(error: std::io::Error) -> String {
 
 fn adapter() -> Result<PathBuf> {
     if !apple_texture::native_texture_os_supported() {
-        return Err("De-LTM and legacy Apple gain map readback require Apple Silicon, macOS 27+ and the Apple adapter".into());
+        return Err("Live Photo HLG, De-LTM and legacy Apple gain map readback require Apple Silicon, macOS 27+ and the Apple adapter".into());
     }
     apple_texture::discover_and_probe_adapter()
 }
@@ -71,7 +73,7 @@ fn readback(
 fn render(
     source: &[u8],
     meta: &ParsedMeta,
-    styles: resources::Styles,
+    styles: &resources::Styles,
     size: (u32, u32),
 ) -> Result<(Vec<u8>, Value)> {
     let adapter = adapter()?;
@@ -79,9 +81,9 @@ fn render(
     let dir = work.path();
     let input = dir.join("source.heic");
     fs::write(&input, source).map_err(io)?;
-    fs::write(dir.join("styles.plist"), styles.metadata).map_err(io)?;
-    fs::write(dir.join("linear.heic"), styles.linear).map_err(io)?;
-    fs::write(dir.join("delta.heic"), styles.delta).map_err(io)?;
+    fs::write(dir.join("styles.plist"), &styles.metadata).map_err(io)?;
+    fs::write(dir.join("linear.heic"), &styles.linear).map_err(io)?;
+    fs::write(dir.join("delta.heic"), &styles.delta).map_err(io)?;
     let observations = adapter_request(&adapter, "hdr-look-decode", &input, dir)?;
     let dims = |(w, h): (u32, u32)| (w as usize, h as usize);
     let map = deltm::render(dir, dims(size), dims(styles.thumbnail_size), observations)?;
@@ -158,8 +160,41 @@ fn preserved_gain(source: &[u8], meta: &ParsedMeta, dry_run: bool) -> Result<Val
     Ok(facts)
 }
 
+struct SourceMovie {
+    bytes: Vec<u8>,
+    primary: movie::LiveHdrPrimary,
+    still_time_us: i64,
+}
+
+impl SourceMovie {
+    fn read(still: &[u8], path: &Path) -> Result<Self> {
+        let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        crate::motion_photo_export::verify_apple_pair(still, &bytes)?;
+        let primary = movie::live_hdr_primary(&bytes)?;
+        let still_time_us = crate::motion_photo_export::apple_still_image_time_us(&bytes)?
+            .ok_or("Missing Apple still-image-time in Live Photo MOV")?;
+        crate::live_photo_styles::require_hdr_look_tracks(&bytes)?;
+        Ok(Self {
+            bytes,
+            primary,
+            still_time_us,
+        })
+    }
+}
+
+fn require_new(path: &Path) -> Result<()> {
+    if path.try_exists().map_err(io)? {
+        return Err(format!(
+            "refusing to replace existing file: {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn process(
     input: &Path,
+    video: Option<&Path>,
     output: &Path,
     de_ltm: bool,
     hdr_upconvert: bool,
@@ -168,18 +203,34 @@ pub(crate) fn process(
     if !de_ltm && !hdr_upconvert {
         return Err("enable De-LTM or HDR upconversion".into());
     }
-    if input == output || output.try_exists().map_err(io)? {
-        return Err(format!(
-            "refusing to replace existing file: {}",
-            output.display()
-        ));
-    }
-    if !output
-        .extension()
-        .is_some_and(|v| v.eq_ignore_ascii_case("heic"))
+    crate::progress::check_cancelled()?;
+    let bundle = video.is_some()
+        && output
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("pvt"));
+    if !bundle
+        && !output
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("heic"))
     {
-        return Err("HDR Look output must end in .heic".into());
+        return Err("HDR Look output must end in .heic or, for a Live Photo, .pvt".into());
     }
+    require_new(output)?;
+    let still_path = if bundle {
+        output.join(
+            output
+                .with_extension("heic")
+                .file_name()
+                .ok_or("missing PVT name")?,
+        )
+    } else {
+        output.to_path_buf()
+    };
+    let movie_path = still_path.with_extension("mov");
+    if video.is_some() && !bundle {
+        require_new(&movie_path)?;
+    }
+
     let source = fs::read(input).map_err(|e| format!("read {}: {e}", input.display()))?;
     let meta = isobmff::parse_source_meta(&source)
         .map_err(|e| format!("expected a HEIC still image: {e}"))?;
@@ -189,27 +240,69 @@ pub(crate) fn process(
         "input": input, "output": output, "width": size.0, "height": size.1,
         "mode": if de_ltm { "de-ltm" } else { "preserve-gain-map" },
     });
-    let bytes = if de_ltm {
+    let motion = if let Some(path) = video {
+        let motion = SourceMovie::read(&source, path)?;
+        report["input_video"] = json!(path);
+        report["output_still"] = json!(still_path);
+        report["output_video"] = json!(movie_path);
+        report["motion_format"] = json!(if bundle { "pvt" } else { "pair" });
+        if bundle {
+            report["output_metadata"] = json!(output.join(crate::live_photo_bundle::METADATA_FILE));
+        }
+        report["video"] = json!({
+            "width": motion.primary.width, "height": motion.primary.height,
+            "frames": motion.primary.presentation_ticks.len(), "still_time_us": motion.still_time_us,
+            "codec": "hevc-main10", "color_primaries": "bt2020", "transfer": "hlg"
+        });
+        Some(motion)
+    } else {
+        None
+    };
+    let (bytes, styles) = if de_ltm {
         let styles = resources::extract(&source, &meta)?;
         report["styles_version"] = json!(styles.version);
         if dry_run {
             report["gain_map"] = json!({"format": "iso", "channels": 3});
             return Ok(report);
         }
-        let (bytes, gain) = render(&source, &meta, styles, size)?;
+        let (bytes, gain) = render(&source, &meta, &styles, size)?;
         report["gain_map"] = gain;
-        bytes
+        (bytes, Some(styles))
     } else {
         report["gain_map"] = preserved_gain(&source, &meta, dry_run)?;
         if dry_run {
             return Ok(report);
         }
-        source
+        // Without a long gap in the motion thumbnails, video exposure
+        // metadata is sufficient even for a still without Styles resources.
+        let styles = motion
+            .as_ref()
+            .and_then(|_| resources::extract(&source, &meta).ok());
+        (source, styles)
     };
-    fs::create_dir_all(parent_of(output)).map_err(io)?;
-    let mut publication = Publication::new(false);
-    publication.stage_file(output, &bytes)?;
-    publication.finish("HDR Look", || compare_file(output, &bytes))?;
+    crate::progress::check_cancelled()?;
+    if let Some(motion) = motion {
+        let (mov, facts) = deltm::render_live(&motion, &bytes, styles.as_ref(), de_ltm)?;
+        if crate::motion_photo_export::apple_still_image_time_us(&mov)?
+            != Some(motion.still_time_us)
+        {
+            return Err("HLG output lost the original still-image-time".into());
+        }
+        crate::progress::check_cancelled()?;
+        if bundle {
+            crate::live_photo_bundle::publish_new_heic_bundle(&bytes, &mov, output)?;
+        } else {
+            fs::create_dir_all(parent_of(output)).map_err(io)?;
+            crate::live_photo::publish_pair(&bytes, &mov, output, &movie_path, false)?;
+        }
+        report["video"] = facts;
+        report["video_bytes"] = json!(mov.len());
+    } else {
+        fs::create_dir_all(parent_of(output)).map_err(io)?;
+        let mut publication = Publication::new(false);
+        publication.stage_file(output, &bytes)?;
+        publication.finish("HDR Look", || compare_file(output, &bytes))?;
+    }
     report["bytes"] = json!(bytes.len());
     Ok(report)
 }

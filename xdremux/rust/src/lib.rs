@@ -282,25 +282,58 @@ pub extern "C" fn xdremux_hdr_look(
     hdr_upconvert: bool,
     dry_run: bool,
 ) -> *mut c_char {
-    ffi_guard::catch_or(ptr::null_mut(), || {
-        let result = match (
-            ffi_guard::borrow_cstr(input),
-            ffi_guard::borrow_cstr(output),
-        ) {
-            (Some(src), Some(dst)) => hdr_look::process(
-                std::path::Path::new(src),
-                std::path::Path::new(dst),
+    xdremux_hdr_look_with_progress(
+        input,
+        ptr::null(),
+        output,
+        de_ltm,
+        hdr_upconvert,
+        dry_run,
+        0,
+    )
+}
+
+/// Plan or publish one HDR Look still or Live Photo. A null movie selects a
+/// still. With a paired MOV, output names the .heic (sibling .mov) or .pvt.
+/// The caller owns the optional progress handle. No existing target is replaced.
+#[no_mangle]
+pub extern "C" fn xdremux_hdr_look_with_progress(
+    input: *const c_char,
+    movie: *const c_char,
+    output: *const c_char,
+    de_ltm: bool,
+    hdr_upconvert: bool,
+    dry_run: bool,
+    handle: u32,
+) -> *mut c_char {
+    use std::path::Path;
+    let report = ffi_guard::catch_or(ptr::null_mut(), || {
+        progress::begin_progress_with(handle);
+        let path = |value| {
+            ffi_guard::borrow_cstr(value)
+                .map(Path::new)
+                .ok_or_else(|| "HDR Look requires UTF-8 input and output paths".to_string())
+        };
+        let result = (|| {
+            let video = (!movie.is_null()).then(|| path(movie)).transpose()?;
+            hdr_look::process(
+                path(input)?,
+                video,
+                path(output)?,
                 de_ltm,
                 hdr_upconvert,
                 dry_run,
-            ),
-            _ => Err("HDR Look requires UTF-8 input and output paths".into()),
-        };
+            )
+        })();
         let report = result.unwrap_or_else(|message| {
             serde_json::json!({"success": false, "status": "failed", "errorMessage": message})
         });
         ffi_string(Some(&report.to_string()))
-    })
+    });
+    if handle != 0 {
+        progress::end_progress_thread_only();
+    }
+    report
 }
 
 /// Inspect a photo for Motion Photo structure. Returns a JSON report with

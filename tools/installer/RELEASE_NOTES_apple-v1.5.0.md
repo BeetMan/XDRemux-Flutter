@@ -12,7 +12,7 @@
 
 ## Mac 命令行
 
-`xdremux hdr-look` 可从带有相机风格数据的静态照片导出 HDR HEIC。逆色调映射需要 Apple Silicon、macOS 27 或更高版本和纹理适配器。[适用范围与样片对照](https://github.com/BeetMan/XDRemux-Flutter/blob/main/docs/validation/v1.5.0-b10-hdr-look.md)
+`xdremux hdr-look` 支持带相机风格数据的[静图](https://github.com/BeetMan/XDRemux-Flutter/blob/main/docs/validation/v1.5.0-b10-hdr-look.md)和[实况照片](https://github.com/BeetMan/XDRemux-Flutter/blob/main/docs/validation/v1.5.0-b11-live-hdr-look.md)。实况可导出 HEIC 与 10 位 HLG MOV，也可用 `--motion-format pvt` 生成实况包。只需静图时使用 `--still-only`。实况渲染和静图逆色调映射需要 Apple Silicon、macOS 27 或更高版本和纹理适配器。
 
 ## 安装与升级
 
@@ -22,5 +22,7 @@
 原生版沿用 `io.github.beetman.xdremux.swiftui`，可与 [Flutter 版](https://github.com/BeetMan/XDRemux-Flutter/blob/main/tools/installer/RELEASE_NOTES_v1.5.0.md) 共存。鸿蒙设备请参阅 [ArkUI 版](https://github.com/BeetMan/XDRemux-Flutter/blob/main/apps/harmony/RELEASE_NOTES_v1.5.0.md)。
 
 ## 已知限制
+
+请保留一份未经编辑的 HDR Look 实况成品。在 Mac「照片」中更换封面后，新封面可能偏暗。实况带有摄影风格时，换封面或调色后保存，HDR 视频回放也可能变暗。
 
 ISO HDR JPEG 需要有效的 HDR 增益映射，主图会重新编码。需要在「照片」中继续调整摄影风格或人像时，请选择 Apple 标准 HEIC 并保留原片。实况的编辑与播放还取决于设备、系统和导入方式。

@@ -25,6 +25,7 @@ let package = Package(
                 .linkedFramework("CoreVideo"),
                 .linkedFramework("CoreImage"),
                 .linkedFramework("CoreMedia"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("Metal"),
                 .linkedFramework("UniformTypeIdentifiers"),
             ]

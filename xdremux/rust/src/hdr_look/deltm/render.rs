@@ -39,7 +39,7 @@ impl Geometry {
 }
 
 #[derive(Deserialize)]
-struct ThumbnailEncoding {
+pub(super) struct ThumbnailEncoding {
     #[serde(rename = "Gain")]
     gain: f32,
     #[serde(rename = "OriginalRangeMin")]
@@ -110,6 +110,7 @@ pub(in crate::hdr_look) fn render(
         .transpose()?;
     let mut guide_row = vec![[0.]; w];
     for _ in 0..h {
+        crate::progress::check_cancelled()?;
         let u = unstyled.read()?;
         analysis.push_row(u)?;
         if let (Some(source_hdr), Some(guide)) = (&mut source_hdr, &mut guide) {
@@ -178,6 +179,7 @@ pub(in crate::hdr_look) fn render(
     }
     let mut row = vec![[0.; 6]; w];
     for y in 0..h {
+        crate::progress::check_cancelled()?;
         let fy = (y as f64 + 0.5) / h as f64;
         let s = sdr.read()?;
         let u = unstyled.read()?;

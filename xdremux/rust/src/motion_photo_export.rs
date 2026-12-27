@@ -259,7 +259,7 @@ fn parse_ctts_offsets(moov: &[u8], stbl: &MovBox, sample_count: usize) -> Result
     Ok(out)
 }
 
-fn parse_sample_sizes(moov: &[u8], stbl: &MovBox) -> Result<Vec<u32>, String> {
+pub(crate) fn parse_sample_sizes(moov: &[u8], stbl: &MovBox) -> Result<Vec<u32>, String> {
     let stsz = direct_child(moov, stbl, b"stsz")?;
     let start = stsz.payload_offset();
     require_table_bytes(stsz.end(), start, 12, "stsz header")?;
@@ -281,7 +281,7 @@ fn parse_sample_sizes(moov: &[u8], stbl: &MovBox) -> Result<Vec<u32>, String> {
     Ok(out)
 }
 
-fn parse_chunk_offsets(moov: &[u8], stbl: &MovBox) -> Result<Vec<u64>, String> {
+pub(crate) fn parse_chunk_offsets(moov: &[u8], stbl: &MovBox) -> Result<Vec<u64>, String> {
     if let Some(stco) = scan_boxes(moov, stbl.payload_offset(), stbl.end())?
         .into_iter()
         .find(|b| &b.kind == b"stco")

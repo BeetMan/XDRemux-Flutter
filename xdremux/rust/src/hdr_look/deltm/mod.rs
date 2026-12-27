@@ -5,6 +5,9 @@ mod color;
 mod curves;
 mod gain_map;
 mod image;
+mod live;
+mod video;
+pub(super) use live::render_live;
 
 use super::Result;
 type LinearPixel = [f32; 4];

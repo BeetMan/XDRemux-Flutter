@@ -1,6 +1,6 @@
 # U7 · CLI、依赖与 CI
 
-[1.5 同步计划](README.md) · [整理](../../validation/v1.5.0-u7a-categorize.md)、[模型检查](../../validation/v1.5.0-b10-portable.md)、[静图 HDR Look](../../validation/v1.5.0-b10-hdr-look.md) 和 [CI 摘要](../../validation/v1.5.0-u7c-ci.md)已接入。
+[1.5 同步计划](README.md) · [整理](../../validation/v1.5.0-u7a-categorize.md)、[模型检查](../../validation/v1.5.0-b10-portable.md)、[静图 HDR Look](../../validation/v1.5.0-b10-hdr-look.md)、[实况 HDR Look](../../validation/v1.5.0-b11-live-hdr-look.md) 和 [CI 摘要](../../validation/v1.5.0-u7c-ci.md)已接入。
 
 目标是让维护者能用同一组样本对照上游和三个客户端，定位不同结果来自参数、解码库还是转换算法。保留现有 macOS CLI 脚本、应用的 Rust 接口和正式包发布方式。
 
@@ -11,7 +11,7 @@
 | 上游入口 | 本项目开发任务 | 验收 |
 |---|---|---|
 | `convert` | 统一单文件与目录输入、目标路径、错误和批量结果。对接 U2–U6 已可用的选项，复用 Rust 规划 | 同一输入对比 CLI、Flutter、SwiftUI、ArkUI 的支持原因和产物。已有脚本无须修改 |
-| `hdr-look` | 对照已有 [静态 HDR Look](../../validation/v1.5.0-b10-hdr-look.md)，区分保留观感和逆色调映射。先跑静帧，再验证实况静帧与视频一致性 | 记录主图、增益映射来源、显示亮度及视频封面过渡。与已有 HDR 无损转换分开验收 |
+| `hdr-look` | 静图与实况支持保留原观感和逆色调映射。`--motion-format pair\|pvt` 选择配对文件或实况包，`--still-only` 只导出静图 | 对照主图、增益图、HLG 亮度和封面前后帧。核对显示时间、音频、伴随轨道、取消与旧目标保护 |
 | `categorize` | 对照当前分类和整理能力，按拍摄模式复制文件，保留配对与目录包 | 源文件不变，相同文件名、同名实况、目录重复执行和冲突均有明细 |
 | `models list / verify` | 供 U3 检查已准备模型、运行后端和需要补齐的资源 | 缺模型、错误输入尺寸或缺运行库均能说明原因。普通转换无需模型 |
 | 开发诊断 | 新增的轨道剥离、模型实验、基准和样本报告放在开发工具中 | 发布包不夹带研究工具、样片、模型权重和本地路径。已有用户命令照常工作 |

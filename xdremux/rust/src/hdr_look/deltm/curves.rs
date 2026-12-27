@@ -33,6 +33,10 @@ impl MonotoneCurveBoard {
         Ok(Self { knots_ev, nodes_ev })
     }
 
+    pub(super) fn knots_ev(&self) -> &[f64] {
+        &self.knots_ev
+    }
+
     fn segment(&self, input_ev: f64) -> (usize, f64) {
         let knots = &self.knots_ev;
         let k = knots

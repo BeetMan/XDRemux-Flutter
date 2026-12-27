@@ -466,7 +466,6 @@ fn write_bundle_with(
     pair_is_valid: impl Fn(&[u8], &[u8]) -> bool,
     before_verify: impl FnOnce(&Path),
 ) -> Result<BundlePaths, String> {
-    const WHAT: &str = "Live Photo bundle";
     let stem = bundle_stem(bundle)?;
     if !has_extension(still, STILL_EXTENSIONS) {
         return Err("Live Photo still must be HEIC/HEIF/JPEG".into());
@@ -483,20 +482,54 @@ fn write_bundle_with(
         return Err("still and MOV content identifiers do not match".into());
     }
 
-    fs::create_dir_all(parent_of(bundle)).map_err(|e| format!("create bundle parent: {e}"))?;
     let still_ext = still
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("heic")
         .to_ascii_lowercase();
+    publish_contents(
+        bundle,
+        &stem,
+        &still_ext,
+        &still_bytes,
+        &movie_bytes,
+        true,
+        before_verify,
+    )
+}
+
+/// HDR Look publishes freshly rendered bytes and must never replace a bundle.
+pub(crate) fn publish_new_heic_bundle(
+    still: &[u8],
+    movie: &[u8],
+    bundle: &Path,
+) -> Result<BundlePaths, String> {
+    let stem = bundle_stem(bundle)?;
+    if !live_photo::existing_pair_is_valid(still, movie) {
+        return Err("still and MOV content identifiers do not match".into());
+    }
+    publish_contents(bundle, &stem, "heic", still, movie, false, |_| {})
+}
+
+fn publish_contents(
+    bundle: &Path,
+    stem: &str,
+    still_ext: &str,
+    still_bytes: &[u8],
+    movie_bytes: &[u8],
+    replace: bool,
+    before_verify: impl FnOnce(&Path),
+) -> Result<BundlePaths, String> {
+    const WHAT: &str = "Live Photo bundle";
+    fs::create_dir_all(parent_of(bundle)).map_err(|e| format!("create bundle parent: {e}"))?;
     let still_name = format!("{stem}.{still_ext}");
     let movie_name = format!("{stem}.mov");
-    let mut publication = Publication::new(true);
+    let mut publication = Publication::new(replace);
     if let Err(e) = publication.stage_directory(
         bundle,
         &[
-            (still_name.as_str(), still_bytes.as_slice()),
-            (movie_name.as_str(), movie_bytes.as_slice()),
+            (still_name.as_str(), still_bytes),
+            (movie_name.as_str(), movie_bytes),
             (METADATA_FILE, METADATA_PLIST.as_bytes()),
         ],
     ) {
@@ -505,7 +538,7 @@ fn write_bundle_with(
     publication
         .finish(WHAT, || {
             before_verify(bundle);
-            verify_written_bundle(bundle, &still_bytes, &movie_bytes)
+            verify_written_bundle(bundle, still_bytes, movie_bytes)
         })
         .map_err(String::from)
 }

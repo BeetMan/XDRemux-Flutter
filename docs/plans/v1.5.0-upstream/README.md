@@ -12,11 +12,11 @@
 | [U4 · 逐帧摄影风格](U4-live-styles.md) | [非破坏性补轨与封面时间对齐](../../validation/v1.5.0-live-style-tracks.md)、[逐帧蒙版](../../validation/v1.5.0-portable-live-mattes.md) | iPhone 播放、改风格、换封面、保存重开与还原 |
 | [U5 · DNG](U5-dng.md) | [Find X9 Ultra 只读识别](../../validation/v1.5.0-u5-dng.md) | 未编辑的横、竖 DNG，分别验证解码、配准和转换 |
 | [U6 · 电影效果与视场角](U6-cinematic.md) | 独立的中心对焦实验，系统仍要求预处理 | 准备本机资源，在 1080p 素材上验证预处理和系统编辑。视场角另验模型和视频裁切 |
-| [U7 · 工具与回归](U7-tooling.md) | [照片整理](../../validation/v1.5.0-u7a-categorize.md)、[解码回归](../../validation/v1.5.0-u7b-decode.md)、[CI 摘要](../../validation/v1.5.0-u7c-ci.md)、[静图 HDR Look](../../validation/v1.5.0-b10-hdr-look.md) | 实况 HDR Look、目录递归、并发数、续跑与逐项回执 |
+| [U7 · 工具与回归](U7-tooling.md) | [照片整理](../../validation/v1.5.0-u7a-categorize.md)、[解码回归](../../validation/v1.5.0-u7b-decode.md)、[CI 摘要](../../validation/v1.5.0-u7c-ci.md)、[静图](../../validation/v1.5.0-b10-hdr-look.md)与[实况 HDR Look](../../validation/v1.5.0-b11-live-hdr-look.md) | 通用转换的目录递归、并发数、续跑与逐项回执 |
 
-## 下批接入
+## 第十一批
 
-1. **实况 HDR Look** 用 `IMG_3715` 验证 HEIC 和 HLG MOV 配对，用 `IMG_3675` 验证保留原观感的 PVT。分别核对封面锚帧、显示时间、音频与成品可回读性。
+1. **实况 HDR Look** 已通过 [Mac 命令行和实拍回读](../../validation/v1.5.0-b11-live-hdr-look.md)。导出保留摄影风格和 MOV 伴随轨。命令行提示用户保留未编辑的成品，[Mac「照片」换封面或调色保存](../../validation/v1.5.0-b11-live-hdr-look.md#摄影风格与实况编辑)后可能变暗。iPhone 联合实测覆盖导入、播放、编辑和保存重开。
 2. **Android 动态照片** 以[通用、OPPO、小米的 40 份成品](../../validation/v1.5.0-b10-motion-ui.md)为回归基线，补 vivo 与三星输出、华为与荣耀的回退说明。单列厂商相册播放和跨应用分享。
 3. **SwiftUI** 优先在逐张设置中接入现有三个 Android 目标及 macOS 的 Portable 标准档。核对重启后单张覆盖设置、成品位置和重新转换授权。
 

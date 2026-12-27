@@ -2,7 +2,7 @@
 
 This native Apple app and its share extension use the shared Rust core. [Version 1.5.0](../../tools/installer/RELEASE_NOTES_apple-v1.5.0.md) is in development. Each photo keeps its own export format, JPEG quality, Live Photo policy and last successful result. After converting one photo, resume the queue to process the remaining items.
 
-The app supports HDR previews, Photos import on iOS, file import, export and sharing, Motion Photo to Live Photo conversion and OPPO ↔ Apple round trips. The macOS command-line tool also supports [static HDR Look](../../docs/validation/v1.5.0-b10-hdr-look.md). See the [native app plan](../../docs/plans/apple-native.md).
+The app supports HDR previews, Photos import on iOS, file import, export and sharing, Motion Photo to Live Photo conversion and OPPO ↔ Apple round trips. The macOS command-line tool also supports HDR Look for [stills](../../docs/validation/v1.5.0-b10-hdr-look.md) and [Live Photos](../../docs/validation/v1.5.0-b11-live-hdr-look.md). See the [native app plan](../../docs/plans/apple-native.md).
 
 ```text
 apps/apple/
@@ -53,6 +53,9 @@ cd apps/apple/Packages/XDRemuxKit && swift build -c release --product xdremux
 .build/release/xdremux inspect ~/Pictures/oppo                                          # convertible? family / hdr kind
 .build/release/xdremux plan ~/Pictures/oppo -m apple --styles3                          # core's plan: classification, policy, output name
 .build/release/xdremux categorize ~/Pictures/oppo -r -o ~/Pictures/sorted --dry-run --json
+.build/release/xdremux hdr-look IMG_3715.HEIC IMG_3715.MOV --dry-run
+.build/release/xdremux hdr-look IMG_3715.HEIC IMG_3715.MOV --motion-format pair -o hdr
+.build/release/xdremux hdr-look ~/Pictures/Live -r --no-de-ltm --motion-format pvt -o packages --json
 .build/release/xdremux details photo.heic                                               # EXIF / HDR summary
 .build/release/xdremux verify out/*.heic                                                # decode + structure check
 .build/release/xdremux models list --models-dir ~/Models/xdremux --json
@@ -69,6 +72,21 @@ input failed; `--json` prints one object per input. The CLI and the app share `C
 results are identical for the same options. The encoder's own log lines are silenced unless `-v`.
 When the core carries two HEVC encoders (see Build), `--encoder <name>` picks one; `xdremux capabilities`
 lists them under `hevcEncoders`.
+
+`hdr-look` checks the content identifier of a same-name MOV next to a HEIC or HEIF.
+Pass a renamed MOV explicitly. Use `--still-only` to process just the photo.
+By default, De-LTM rebuilds the HDR gain map and renders a Main 10 BT.2020 HLG
+movie at the camera's presentation times. With `--no-de-ltm`, the original HEIC
+is copied intact and the movie highlights follow the still's HDR gain map.
+`--motion-format pvt` packages the pair with `metadata.plist`. Single stills always
+produce HEIC files. Existing targets are never replaced. Live rendering requires
+Apple Silicon, macOS 27 or later, supported camera style tracks and the matching
+`xdremux-texture-adapter` next to the CLI or set via `XDREMUX_TEXTURE_ADAPTER`.
+
+Keep the original HDR Look export before editing in Photos on Mac. A new key photo
+may look darker. With Photographic Styles, saving a new key photo or color edits
+may also dim HDR playback. The CLI prints this reminder once to stderr when it
+plans or exports at least one Live Photo. JSON stays on stdout.
 
 `categorize` copies original HEIC, HEIF and JPEG files into `静态照片` or `实况照片` and
 a capture-mode folder when known. It accepts multiple images and folders. Folder scans

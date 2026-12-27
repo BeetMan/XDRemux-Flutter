@@ -177,6 +177,7 @@ fn standalone(source: &[u8], meta: &ParsedMeta, root: u32, linear: bool) -> Resu
 pub(super) struct Styles {
     pub metadata: Vec<u8>,
     pub version: u32,
+    pub exposure: Option<f64>,
     pub thumbnail_size: (u32, u32),
     pub linear: Vec<u8>,
     pub delta: Vec<u8>,
@@ -224,6 +225,7 @@ pub(super) fn extract(source: &[u8], meta: &ParsedMeta) -> Result<Styles> {
     Ok(Styles {
         metadata,
         version,
+        exposure: value("4").and_then(PlistValue::as_number),
         thumbnail_size,
         linear: standalone(source, meta, linear, true)?,
         delta: standalone(source, meta, delta, false)?,

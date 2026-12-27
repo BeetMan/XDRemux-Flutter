@@ -20,6 +20,8 @@
  */
 typedef struct GainChannelParams GainChannelParams;
 
+typedef struct GlobalMotion GlobalMotion;
+
 /**
  * Capture-mode result returned to Dart by `xdremux_classify`.
  * All string pointers are owned by Rust and must be released with
@@ -164,6 +166,19 @@ char *xdremux_hdr_look(const char *input,
                        bool de_ltm,
                        bool hdr_upconvert,
                        bool dry_run);
+
+/**
+ * Plan or publish one HDR Look still or Live Photo. A null movie selects a
+ * still. With a paired MOV, output names the .heic (sibling .mov) or .pvt.
+ * The caller owns the optional progress handle. No existing target is replaced.
+ */
+char *xdremux_hdr_look_with_progress(const char *input,
+                                     const char *movie,
+                                     const char *output,
+                                     bool de_ltm,
+                                     bool hdr_upconvert,
+                                     bool dry_run,
+                                     uint32_t handle);
 
 /**
  * Inspect a photo for Motion Photo structure. Returns a JSON report with
