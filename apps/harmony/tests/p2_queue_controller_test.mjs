@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildBatchExportPlan } from '../entry/src/main/ets/queue/BatchExport.ts';
 import { QueueController } from '../entry/src/main/ets/queue/QueueController.ts';
 
 const mode = (modeKey) => ({
@@ -291,6 +292,37 @@ async function testModeSnapshotAtEachStart() {
   assert.equal(second.result.modeKey, 'apple');
 }
 
+async function testExportFollowsPublishedResult() {
+  let attempt = 0;
+  const controller = makeController(async (job, snapshot) => {
+    if (++attempt === 2) throw new Error('reconvert failed');
+    return successfulResult(job, snapshot);
+  });
+  const photo = controller.add(item('exported-photo'));
+  const exportCurrent = (uri) => {
+    controller.beginExternal(photo.id);
+    controller.markExported(photo.id, uri);
+    controller.endExternal(photo.id);
+  };
+  const candidates = () => buildBatchExportPlan(controller.items(), 'batch').map(entry => entry.outputPath);
+
+  await controller.startSingle(photo.id);
+  exportCurrent('file:///exports/original.heic');
+  controller.setModeOverride(photo.id, mode('apple'));
+  controller.reconvert(photo.id);
+  assert.deepEqual(candidates(), []);
+  await controller.startSingle(photo.id);
+  assert.equal(photo.status, 'failed');
+  assert.equal(photo.result.modeKey, 'oppo');
+  assert.equal(photo.exportedUri, 'file:///exports/original.heic');
+  exportCurrent('file:///exports/second-copy.heic');
+  controller.retry(photo.id);
+  await controller.startSingle(photo.id);
+  assert.equal(photo.result.modeKey, 'apple');
+  assert.equal(photo.exportedUri, '');
+  assert.deepEqual(candidates(), [photo.result.outputPath]);
+}
+
 async function testRetryReconvertAndRemoveBoundaries() {
   const attempts = new Map();
   const cleaned = [];
@@ -403,6 +435,7 @@ async function testCancelActiveAndAppleLiveMetadata() {
 }
 
 await testRetryReconvertAndRemoveBoundaries();
+await testExportFollowsPublishedResult();
 await testCancelActiveAndAppleLiveMetadata();
 
 for (const phase of ['prepare', 'package']) {

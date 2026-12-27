@@ -511,12 +511,10 @@ export class QueueController {
     if (item.status !== 'succeeded') {
       throw new Error('only succeeded items can be reconverted');
     }
-    // Keep item.result visible while the new attempt is pending/running. A
-    // failed reconversion therefore retains the prior successful output.
+    // The current result and its export destination stay together until replacement.
     item.status = 'pending';
     item.attemptStatus = 'pending';
     item.errorMessage = '';
-    item.exportedUri = '';
     item.progress = { stage: 0, current: 0, total: 0 };
     this.notify(item, true);
   }
@@ -754,6 +752,7 @@ export class QueueController {
         const result: QueueResult = { ...executedResult, sourceInputPath: conversionInputPath };
         this.addOwnedPath(item, result.outputPath);
         item.result = result;
+        item.exportedUri = '';
         item.status = 'succeeded';
         item.attemptStatus = 'succeeded';
         item.errorMessage = '';
