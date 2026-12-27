@@ -1153,7 +1153,7 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
           selectable: true,
         ),
         photoDetailRow(theme, t('形式', 'Packaging'), description.detail),
-        if (!narrow || description.fullPath != item.outputPath)
+        if (description.fullPath != item.outputPath)
           photoDetailRow(
             theme,
             t('完整路径', 'Full path'),
@@ -1468,9 +1468,10 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
     Widget previewPane() => Padding(
       padding: EdgeInsets.all(compactLandscape ? 8 : 20),
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
+          Flexible(
             child: LayoutBuilder(
               builder: (context, constraints) => preview(constraints.maxHeight),
             ),

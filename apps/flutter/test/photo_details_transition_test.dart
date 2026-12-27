@@ -1430,6 +1430,20 @@ void main() {
         tester.getRect(sidebar).right,
         lessThanOrEqualTo(tester.getRect(find.byType(PhotoPreviewCard)).left),
       );
+      tester.view.physicalSize = const Size(1032, 1376);
+      await tester.pumpAndSettle();
+      final labels = find.descendant(
+        of: find.byType(PhotoDetailsSession),
+        matching: find.byType(QueueSourceLabels),
+      );
+      expect(
+        tester.getRect(labels).top -
+            tester.getRect(find.byType(PreviewCaption)).bottom,
+        closeTo(10, 1),
+      );
+      expect(find.text('完整路径'), findsNothing);
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
       await tester.tap(row(1));
       await tester.pumpAndSettle();
       expect(previewId(), items[1].id);
