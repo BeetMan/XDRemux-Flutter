@@ -14,6 +14,7 @@ public struct AndroidMotionReceipt: Codable, Equatable, Sendable {
     public var presentationSource: String?
     public var videoBytes: Int
     public var videoMime: String
+    public var jpegGainMap: Bool?
     public var omittedResources: [String]
 
     func output(for request: AndroidMotionOptions, container: String?, lossy: Bool?,
@@ -21,7 +22,8 @@ public struct AndroidMotionReceipt: Codable, Equatable, Sendable {
         guard target == request.target.rawValue, let effective = AndroidMotionTarget(rawValue: effectiveTarget),
               let format = container.flatMap(OutputContainer.init), let lossy else { return nil }
         return AndroidMotionOutput(request: request, effectiveTarget: effective, layout: layout,
-                                   container: format, lossy: lossy, jpegQuality: lossy ? quality : nil,
+                                   container: format, lossy: lossy, jpegGainMap: jpegGainMap,
+                                   jpegQuality: lossy ? quality : nil,
                                    omittedResources: omittedResources,
                                    requiresFallbackConfirmation: requiresFallbackConfirmation,
                                    vivoImageTime: vivoImageTime, presentationTimestampUs: presentationTimestampUs,

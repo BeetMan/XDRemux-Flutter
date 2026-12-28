@@ -121,7 +121,7 @@ struct ConversionOptions: ParsableArguments {
     var motionFormat: MotionFormat?
 
     @Flag(name: [.customLong("allow-lossy"), .customLong("yes"), .customShort("y")],
-          help: "Allow HEIC to be re-encoded as 8-bit SDR JPEG without the gain map. Video is copied unchanged.")
+          help: "Re-encode the HEIC still as dual-layer HDR JPEG when a supported gain map is available, otherwise as SDR JPEG. The main video is copied unchanged.")
     var allowLossy = false
 
     @Flag(name: .long, help: "Allow Android standard output for Honor or when Huawei cannot keep the original OpenHarmony HEIC. HEIC to JPEG also requires --allow-lossy.")
@@ -658,6 +658,7 @@ private extension AndroidMotionReceipt {
         value["presentationTimestampUs"] = presentationTimestampUs
         value["presentationSource"] = presentationSource
         value["vivoImageTime"] = vivoImageTime
+        value["jpegGainMap"] = jpegGainMap
         return value
     }
 
@@ -667,7 +668,8 @@ private extension AndroidMotionReceipt {
         let frame = vivoImageTime.map { " · vivo frame \($0)" } ?? ""
         let confirmation = requiresFallbackConfirmation ? " · fallback allowed" : ""
         let time = presentationTimestampUs.map { " · cover \($0) µs" } ?? ""
-        let still = lossy == true ? " · 8-bit SDR JPEG (lossy)" : ""
+        let jpeg = jpegGainMap == true ? "dual-layer HDR JPEG" : "8-bit SDR JPEG"
+        let still = lossy == true ? " · \(jpeg) (lossy)" : ""
         let omitted = omittedResources.isEmpty ? "" : " · omitted " + omittedResources.joined(separator: ", ")
         return gallery + format + confirmation + " · video \(videoBytes) B" + time + frame + still + omitted
     }

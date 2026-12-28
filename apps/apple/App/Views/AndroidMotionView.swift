@@ -16,6 +16,12 @@ extension AndroidMotionTarget {
 }
 
 extension AndroidMotionOutput {
+    var stillFormat: String {
+        if container == .heic { return "HEIC" }
+        if !lossy { return "JPEG" }
+        return jpegGainMap == true ? "HDR JPEG" : "SDR JPEG"
+    }
+
     var title: String {
         let layoutName: String
         switch layout {
@@ -25,8 +31,7 @@ extension AndroidMotionOutput {
         case "android-standard": layoutName = AndroidMotionTarget.standard.title
         default: layoutName = effectiveTarget.title
         }
-        let format = container == .jpeg ? "JPEG" : "HEIC"
-        return "\(layoutName) · \(lossy ? "SDR " : "")\(format)"
+        return "\(layoutName) · \(stillFormat)"
     }
 
     var omissions: String {
@@ -134,9 +139,10 @@ struct ConversionReviewView: View {
                 }
                 if !lossy.isEmpty {
                     Section {
-                        Text("HEIC 静帧将转为 8 位 SDR JPEG，并移除 HDR 增益图。")
+                        Text("HEIC 静帧将重编码为 JPEG，主视频原样保留。HDR JPEG 保留增益图，SDR JPEG 不含增益图。")
                         ForEach(lossy, id: \.still) { output in
-                            LabeledContent(output.still.lastPathComponent, value: L("质量 \(output.plan.jpegQuality ?? 95)"))
+                            let quality = L("质量 \(output.plan.jpegQuality ?? 95)")
+                            LabeledContent(output.still.lastPathComponent, value: "\(output.plan.stillFormat) · \(quality)")
                         }
                     } header: { Text("有损转换（\(lossy.count)）") }
                 }

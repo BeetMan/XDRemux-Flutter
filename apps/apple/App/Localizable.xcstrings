@@ -7444,19 +7444,19 @@
         }
       }
     },
-    "HEIC 静帧将转为 8 位 SDR JPEG，并移除 HDR 增益图。": {
+    "HEIC 静帧将重编码为 JPEG，主视频原样保留。HDR JPEG 保留增益图，SDR JPEG 不含增益图。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The HEIC stills will be re-encoded as 8-bit SDR JPEGs without their HDR gain maps."
+            "value": "HEIC stills will be re-encoded as JPEGs. Main videos stay intact. HDR JPEGs include a gain map. SDR JPEGs do not."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "HEIC 静帧将转为 8 位 SDR JPEG，并移除 HDR 增益图。"
+            "value": "HEIC 静帧将重编码为 JPEG，主视频原样保留。HDR JPEG 保留增益图，SDR JPEG 不含增益图。"
           }
         }
       }
@@ -7648,19 +7648,19 @@
         }
       }
     },
-    "仅 HEIC 转 JPEG 时使用。静帧会转为 8 位 SDR，并移除 HDR 增益图。": {
+    "仅调整 HEIC 转 JPEG 的主图质量。有可用增益图时输出双层 HDR JPEG，增益图质量不低于 95。其余输出 SDR JPEG。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "For HEIC to JPEG only. The still becomes 8-bit SDR and loses the HDR gain map."
+            "value": "Sets the main image quality for HEIC to JPEG. Supported gain maps are encoded at quality 95 or higher in dual-layer HDR JPEGs. Other stills use SDR JPEG."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅 HEIC 转 JPEG 时使用。静帧会转为 8 位 SDR，并移除 HDR 增益图。"
+            "value": "仅调整 HEIC 转 JPEG 的主图质量。有可用增益图时输出双层 HDR JPEG，增益图质量不低于 95。其余输出 SDR JPEG。"
           }
         }
       }
@@ -8446,19 +8446,19 @@
         }
       }
     },
-    "HEIC 转 JPEG 时使用上方的 JPEG 质量。静帧会转为 8 位 SDR，并移除 HDR 增益图。": {
+    "HEIC 转 JPEG 时使用上方的主图质量。有可用增益图时输出双层 HDR JPEG，否则输出 SDR JPEG。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "HEIC to JPEG uses the quality set above. The still will become an 8-bit SDR JPEG without the HDR gain map."
+            "value": "HEIC to JPEG uses the main image quality set above. Stills with a supported gain map become dual-layer HDR JPEGs. Other stills use SDR JPEG."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "HEIC 转 JPEG 时使用上方的 JPEG 质量。静帧会转为 8 位 SDR，并移除 HDR 增益图。"
+            "value": "HEIC 转 JPEG 时使用上方的主图质量。有可用增益图时输出双层 HDR JPEG，否则输出 SDR JPEG。"
           }
         }
       }

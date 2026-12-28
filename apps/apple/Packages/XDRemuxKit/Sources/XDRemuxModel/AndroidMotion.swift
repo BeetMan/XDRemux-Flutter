@@ -33,6 +33,7 @@ public struct AndroidMotionOutput: Codable, Equatable, Sendable {
     public let layout: String?
     public let container: OutputContainer
     public let lossy: Bool
+    public let jpegGainMap: Bool?
     public var jpegQuality: Int?
     public let omittedResources: [String]
     public let requiresFallbackConfirmation: Bool?
@@ -45,7 +46,7 @@ public struct AndroidMotionOutput: Codable, Equatable, Sendable {
     }
 
     public init(request: AndroidMotionOptions, effectiveTarget: AndroidMotionTarget, layout: String,
-                container: OutputContainer, lossy: Bool, jpegQuality: Int? = nil,
+                container: OutputContainer, lossy: Bool, jpegGainMap: Bool? = nil, jpegQuality: Int? = nil,
                 omittedResources: [String] = [], requiresFallbackConfirmation: Bool = false,
                 vivoImageTime: Int? = nil, presentationTimestampUs: Int64? = nil, videoBytes: Int? = nil) {
         self.androidMotionTarget = request.target
@@ -54,6 +55,7 @@ public struct AndroidMotionOutput: Codable, Equatable, Sendable {
         self.layout = layout
         self.container = container
         self.lossy = lossy
+        self.jpegGainMap = jpegGainMap
         self.jpegQuality = jpegQuality
         self.omittedResources = omittedResources
         self.requiresFallbackConfirmation = requiresFallbackConfirmation

@@ -560,6 +560,8 @@ extension EngineSmokeTests {
             let plan = try await engine.planAndroidMotion(path: input.path, config: config)
             XCTAssertEqual(plan.requiresFallbackConfirmation, [.huawei, .honor].contains(target))
             XCTAssertTrue(plan.lossy)
+            XCTAssertEqual(plan.jpegGainMap, true)
+            XCTAssertEqual(plan.omittedResources, ["samsungSEF", "samsungAutoPlayVideo"])
             XCTAssertEqual(plan.jpegQuality, 90)
             let file = try await job.run(input: input, sourceName: "Gallery_MP.HEIC", config: config,
                                          motionMode: .android, confirmedMotion: plan)
@@ -569,6 +571,9 @@ extension EngineSmokeTests {
             XCTAssertNil(file.config.allowMotionFallback)
             XCTAssertTrue(file.outputURL.lastPathComponent.hasSuffix("_MP.jpg"))
             XCTAssertEqual(file.allFiles, [file.outputURL])
+            if #available(macOS 15, iOS 18, *) {
+                XCTAssertTrue(ImageLoading.hasGainMap(at: file.outputURL), target.rawValue)
+            }
             let actual = try await engine.motionPhotoReport(path: file.outputURL.path)
             XCTAssertTrue(actual.isMotionPhoto)
             XCTAssertEqual(actual.presentationTimestampUs.map(Int64.init), plan.presentationTimestampUs)
