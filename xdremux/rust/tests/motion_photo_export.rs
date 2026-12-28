@@ -2757,6 +2757,43 @@ fn android_jpeg_uses_the_heic_gain_graph_even_without_a_gainmap_directory_entry(
 }
 
 #[test]
+fn android_damaged_tone_map_is_not_exported_as_sdr() {
+    use xdremux_core::isobmff::{find_idat_box, parse_source_meta};
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("android-invalid-tmap");
+    let still = fs::read(iso_live_still(&dir)).unwrap();
+    let video = synthetic_movie(&SyntheticMovieSpec::default());
+    let mut bytes = export_google_heic(verify_apple_pair(&still, &video).unwrap())
+        .unwrap()
+        .bytes;
+    let meta = parse_source_meta(&bytes).unwrap();
+    let tmap = meta.items.iter().find(|item| item.itype == "tmap").unwrap();
+    let entry = meta
+        .iloc_entries
+        .iter()
+        .find(|e| e.item_id == tmap.item_id)
+        .unwrap();
+    let base = if entry.construction_method == 1 {
+        find_idat_box(&bytes).unwrap().data_start
+    } else {
+        0
+    };
+    bytes[base + entry.extents[0].0 as usize] = 127;
+    let src = dir.join("broken.heic");
+    fs::write(&src, bytes).unwrap();
+    let dst = dir.join("broken_MP.jpg");
+    let cfg = r#"{"androidMotionTarget":"samsung","motionFormat":"jpeg","allowLossy":true}"#;
+    let plan = plan_output(src.to_str().unwrap(), cfg);
+    assert_eq!(plan["convertible"], false, "{plan}");
+    assert!(plan["convertError"].as_str().unwrap().contains("tmap"));
+    let result = run_pipeline(src.to_str().unwrap(), dst.to_str().unwrap(), cfg, 0);
+    assert_eq!(result["success"], false, "{result}");
+    assert_eq!(result["errorMessage"], plan["convertError"]);
+    assert!(!dst.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 #[ignore = "set XDREMUX_ANDROID_MOTION_FIXTURES to the 1.5 real motion-photo folders"]
 fn android_samsung_heic_keeps_iso_gain_video_and_portrait_geometry_in_motion_jpeg() {
     use xdremux_core::jpeg_export::{index_dual_layer_jpeg, ISO_GAIN_MAP_APP2_IDENTIFIER};
