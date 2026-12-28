@@ -725,6 +725,7 @@ class HomePageState extends State<HomePage>
   String? _androidOutputDir;
   static const _dropChannel = MethodChannel('xdremux/drop');
   static const _batteryChannel = MethodChannel('xdremux/battery');
+  bool _batteryPromptShown = false;
 
   /// Android: stream of media shared into the app while it is running.
   StreamSubscription<List<SharedMediaFile>>? _shareSubscription;
@@ -999,18 +1000,17 @@ class HomePageState extends State<HomePage>
     });
   }
 
-  /// Android: prompt the user to exempt the app from battery optimization
-  /// if not already done. Without this, ColorOS and other OEM ROMs freeze
-  /// the Dart VM in background even with a foreground service.
-  Future<void> _checkBatteryOptimization() async {
-    if (!Platform.isAndroid) return;
+  /// Offer Android background conversion settings once per home session.
+  @visibleForTesting
+  Future<void> maybeShowBatteryPrompt() async {
+    if (_batteryPromptShown) return;
     try {
       final ignoring = await _batteryChannel.invokeMethod<bool>(
         'isIgnoringBatteryOptimizations',
       );
-      if (ignoring == true) return;
+      if (ignoring == true || !mounted) return;
 
-      if (!mounted) return;
+      _batteryPromptShown = true;
       await showDialog<void>(
         context: context,
         useSafeArea: false,
@@ -3594,7 +3594,7 @@ class HomePageState extends State<HomePage>
     // Android: check battery optimization before starting a batch.
     // ColorOS/other OEMs freeze the Dart VM in background without this.
     if (Platform.isAndroid) {
-      await _checkBatteryOptimization();
+      await maybeShowBatteryPrompt();
       if (!mounted) return;
     }
 

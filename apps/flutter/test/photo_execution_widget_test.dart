@@ -393,6 +393,55 @@ void main() {
   };
 
   testWidgets(
+    'Android background conversion advice is shown once per session',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('xdremux-battery-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      SharedPreferences.setMockInitialValues({});
+      const channel = MethodChannel('xdremux/battery');
+      final calls = <String>[];
+      var exempt = true;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        calls.add(call.method);
+        return exempt;
+      });
+
+      await pumpApp(tester, temp);
+      final home = homeState(tester);
+      await home.maybeShowBatteryPrompt();
+      await tester.pumpAndSettle();
+      expect(find.text('暂不'), findsNothing);
+
+      exempt = false;
+      final first = home.maybeShowBatteryPrompt();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('暂不'));
+      await tester.pumpAndSettle();
+      await first;
+
+      final next = home.maybeShowBatteryPrompt();
+      await tester.pumpAndSettle();
+      expect(find.text('暂不'), findsNothing);
+      await next;
+      expect(calls, [
+        'isIgnoringBatteryOptimizations',
+        'isIgnoringBatteryOptimizations',
+      ]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpApp(tester, temp);
+      final restarted = homeState(tester).maybeShowBatteryPrompt();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('耗电行为控制'));
+      await tester.pumpAndSettle();
+      await restarted;
+      expect(calls.last, 'openOemBatterySettings');
+    },
+  );
+
+  testWidgets(
     'preflight cancellation leaves queue state and output bytes untouched',
     (tester) async {
       final temp = (await tester.runAsync(
