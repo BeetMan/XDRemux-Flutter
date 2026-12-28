@@ -7,7 +7,7 @@ use super::{
     pack_heic, pack_jpeg, validate_motion_output_path, validate_video,
     GoogleMotionPhotoTarget as Container, MotionPhotoExport, PresentationTimestampSource,
 };
-use crate::{live_photo_publish, motion_photo, progress};
+use crate::{jpeg_export_heif, live_photo_publish, motion_photo, progress};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -112,7 +112,7 @@ impl Request {
         };
         let lossy = source != container;
         if lossy && !self.allow_lossy {
-            return Err("HEIC to JPEG re-encodes the still as 8-bit SDR without its HDR gain map; confirm lossy conversion first".into());
+            return Err("HEIC to JPEG re-encodes the still and any supported HDR gain map; confirm with --allow-lossy".into());
         }
         let timestamp = asset.presentation_timestamp_us.filter(|t| *t >= 0);
         if album == Album::Xiaomi && timestamp.is_none() {
@@ -198,14 +198,21 @@ impl Request {
                 omitted.push("huaweiTrailer");
             }
         }
-        if lossy {
-            omitted.push("heifAuxiliaryImages");
-        }
+        let jpeg_gain_map = if lossy {
+            let plan = jpeg_export_heif::plan_motion_jpeg(still)?;
+            if plan.omits_auxiliary_images {
+                omitted.push("heifAuxiliaryImages");
+            }
+            Some(plan.gain_map)
+        } else {
+            jpeg.as_ref().map(jpeg::Layout::has_gain_map)
+        };
         Ok(Embedded {
             still,
             video,
             video_mime,
             jpeg,
+            jpeg_gain_map,
             shared_gain: source == Container::Heic && gain.is_some(),
             album,
             container,
@@ -299,6 +306,7 @@ impl Request {
 struct Embedded<'a> {
     still: &'a [u8],
     jpeg: Option<jpeg::Layout>,
+    jpeg_gain_map: Option<bool>,
     shared_gain: bool,
     video: &'a [u8],
     video_mime: &'static str,
@@ -328,6 +336,7 @@ impl Embedded<'_> {
         json!({
             "target":request.album.name(), "effectiveTarget":self.album.name(),
             "layout":self.layout(), "vivoImageTime":self.vivo_frame,
+            "jpegGainMap":self.jpeg_gain_map,
             "requiresFallbackConfirmation": self.album != request.album
                 && matches!(request.album, Album::Huawei | Album::Honor),
             "sourceKind":self.source_kind, "presentationTimestampUs":self.timestamp,
@@ -354,8 +363,16 @@ impl Embedded<'_> {
             Container::Jpeg => {
                 let prepared = match &self.jpeg {
                     Some(layout) => layout.write(self.still, self)?,
+                    None if self.jpeg_gain_map == Some(true) => {
+                        jpeg_export_heif::export_static_hdr_jpeg_from_heif_with_xmp_and_quality(
+                            self.still,
+                            quality,
+                            |len| jpeg::motion_xmp(self, None, Some(len as u64)).map(Some),
+                        )?
+                        .bytes
+                    }
                     None => {
-                        let jpeg = crate::jpeg_export_heif::motion_sdr_jpeg(self.still, quality)?;
+                        let jpeg = jpeg_export_heif::motion_sdr_jpeg(self.still, quality)?;
                         jpeg::Layout::parse(&jpeg, None)?.write(&jpeg, self)?
                     }
                 };
