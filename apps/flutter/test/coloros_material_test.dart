@@ -23,6 +23,7 @@ void main() {
       final selected = <String>[];
       await tester.pumpWidget(
         MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.android),
           home: Scaffold(
             body: ColorOsOverflowButton<String>(
               tooltip: 'Actions',
@@ -43,6 +44,10 @@ void main() {
       await tester.tap(find.byTooltip('Actions'));
       await tester.pumpAndSettle();
       expect(find.byType(FrostedSurface), findsOneWidget);
+      expect(
+        find.byType(BackdropFilter),
+        floating ? findsNothing : findsOneWidget,
+      );
       if (!floating) {
         final popup = tester.getRect(find.byKey(const Key('coloros-commands')));
         expect(
@@ -103,12 +108,83 @@ void main() {
     }
   });
 
+  testWidgets(
+    'Android keeps floating rims and shadows without backdrop filters',
+    (tester) async {
+      for (final brightness in Brightness.values) {
+        final theme = colorOsTheme(
+          brightness,
+        ).copyWith(platform: TargetPlatform.android);
+        final spec = ColorOsGlassSpec.forPreset(
+          ColorOsGlassPreset.floatingBar,
+          brightness == Brightness.dark,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Builder(
+              builder: (context) => Scaffold(
+                extendBody: true,
+                body: ListView(children: const [SizedBox(height: 2000)]),
+                bottomNavigationBar: ColorOsFloatingBottomBar(
+                  action: ColorOsButton(
+                    label: '添加',
+                    onPressed: () => chooseLibrarySource(context),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        void expectSurface(String label) {
+          final ancestors = find.ancestor(
+            of: find.text(label),
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is CustomPaint &&
+                  w.painter != null &&
+                  w.foregroundPainter != null,
+            ),
+          );
+          expect(ancestors, findsOneWidget);
+          expect(
+            find.ancestor(
+              of: find.text(label),
+              matching: find.byWidgetPredicate(
+                (w) => w is ColoredBox && w.color == spec.fallbackSurface,
+              ),
+            ),
+            findsWidgets,
+          );
+          expect(find.byType(BackdropFilter), findsNothing);
+        }
+
+        expectSurface('添加');
+        final button = tester.state(find.byType(ColorOsButton));
+        await tester.fling(find.byType(ListView), const Offset(0, -280), 1400);
+        await tester.pumpAndSettle();
+        expectSurface('添加');
+        expect(tester.state(find.byType(ColorOsButton)), same(button));
+        await tester.tap(find.text('添加'));
+        await tester.pumpAndSettle();
+        expectSurface('从相册选择');
+        await tester.tap(find.text('从相册选择'));
+        await tester.pumpAndSettle();
+        expectSurface('添加');
+      }
+    },
+  );
+
   testWidgets('only disjoint queue actions share a backdrop', (tester) async {
     var conversions = 0;
     final choices = <LibrarySource?>[];
     await tester.pumpWidget(
       MaterialApp(
-        theme: colorOsTheme(Brightness.light),
+        theme: colorOsTheme(
+          Brightness.light,
+        ).copyWith(platform: TargetPlatform.iOS),
         home: Builder(
           builder: (context) => Scaffold(
             bottomNavigationBar: ColorOsFloatingBottomBar(
@@ -202,6 +278,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.iOS),
         home: Scaffold(
           extendBody: true,
           body: ListView(children: const [SizedBox(height: 2000)]),
@@ -236,7 +313,9 @@ void main() {
       for (final highContrast in [true, false]) {
         await tester.pumpWidget(
           MaterialApp(
-            theme: colorOsTheme(Brightness.dark),
+            theme: colorOsTheme(
+              Brightness.dark,
+            ).copyWith(platform: TargetPlatform.iOS),
             builder: (context, child) => MediaQuery(
               data: MediaQuery.of(context).copyWith(
                 highContrast: highContrast,

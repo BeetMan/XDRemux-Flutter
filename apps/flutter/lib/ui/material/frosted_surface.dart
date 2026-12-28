@@ -194,8 +194,7 @@ class _BevelRimPainter extends CustomPainter {
       oldDelegate.shader != shader;
 }
 
-/// A clipped COUI surface. Only disjoint bottom-bar controls share the
-/// backdrop. A sheet or dialog must sample the composited route below it.
+/// A clipped COUI surface. Only disjoint bottom-bar controls share a backdrop.
 class FrostedSurface extends StatefulWidget {
   const FrostedSurface({
     super.key,
@@ -275,13 +274,13 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
     }
   }
 
-  void _prepare(ColorOsGlassSpec spec, bool solid) {
-    if (identical(spec, _spec) && solid == (_filter == null)) return;
+  void _prepare(ColorOsGlassSpec spec, {required bool sampleBackdrop}) {
+    if (identical(spec, _spec) && sampleBackdrop == (_filter != null)) return;
     _spec = spec;
     _glass?.dispose();
     _glass = null;
     _filter = null;
-    if (solid) return;
+    if (!sampleBackdrop) return;
     final blur = ui.ImageFilter.blur(
       sigmaX: spec.blurSigma,
       sigmaY: spec.blurSigma,
@@ -308,11 +307,18 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final spec = ColorOsGlassSpec.forPreset(widget.preset, dark);
     final solid = MediaQuery.highContrastOf(context) || reduceMotionOf(context);
-    _prepare(spec, solid);
+    // On Android, restoring the backdrop after scrolling or closing a sheet
+    // misses the 120 Hz frame budget. Keep the painted rim and shadow.
+    final opaqueFloatingSurface =
+        theme.platform == TargetPlatform.android &&
+        (widget.preset == ColorOsGlassPreset.floatingBar ||
+            widget.preset == ColorOsGlassPreset.floatingPanel);
+    _prepare(spec, sampleBackdrop: !solid && !opaqueFloatingSurface);
     final clip = GlassClipper(widget.radius);
     if (solid) {
       return ClipPath(
@@ -326,15 +332,22 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
         !_covered &&
         !_returning &&
         (_transition?.isCompleted ?? true);
-    var tint = live ? Colors.transparent : spec.fallbackSurface;
-    if (live && _glass == null) {
+    final filter = _filter;
+    final sampling = live && filter != null;
+    var tint = sampling ? Colors.transparent : spec.fallbackSurface;
+    if (sampling && _glass == null) {
       // Skia can blur even when fragment programs cannot be used as filters.
       tint = Color.alphaBlend(
         spec.mixColor.withValues(alpha: spec.mixColor.a * 0.55),
         spec.blendColor.withValues(alpha: spec.blendColor.a * 0.25),
       );
     }
-    final body = ColoredBox(color: tint, child: widget.child);
+    Widget body = ColoredBox(color: tint, child: widget.child);
+    if (filter != null) {
+      body = widget.preset == ColorOsGlassPreset.floatingBar
+          ? BackdropFilter.grouped(enabled: live, filter: filter, child: body)
+          : BackdropFilter(enabled: live, filter: filter, child: body);
+    }
     return CustomPaint(
       painter: !live
           ? null
@@ -355,16 +368,7 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
               botColor: spec.rimBotColor,
               dpr: dpr,
             ),
-      child: ClipPath(
-        clipper: clip,
-        child: widget.preset == ColorOsGlassPreset.floatingBar
-            ? BackdropFilter.grouped(
-                enabled: live,
-                filter: _filter!,
-                child: body,
-              )
-            : BackdropFilter(enabled: live, filter: _filter!, child: body),
-      ),
+      child: ClipPath(clipper: clip, child: body),
     );
   }
 }
