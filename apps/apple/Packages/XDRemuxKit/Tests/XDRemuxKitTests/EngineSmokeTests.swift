@@ -576,6 +576,39 @@ extension EngineSmokeTests {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tempDir.path).count, 7)
     }
 
+    func testAndroidReplacementIsLimitedToTheReviewedDestinationIfSampleProvided() async throws {
+        guard let root = ProcessInfo.processInfo.environment["XDREMUX_ANDROID_MOTION_FIXTURES"] else {
+            throw XCTSkip("Set XDREMUX_ANDROID_MOTION_FIXTURES to the Motion Photo samples")
+        }
+        let input = URL(fileURLWithPath: root).appendingPathComponent("samsung/heif-ultrahdr-01.heic")
+        let job = ConversionJob(backend: XDRemuxEngine.shared, scratchRoot: tempDir, outputRoot: tempDir)
+        var config = ConversionConfig()
+        config.skipExisting = true
+        config.androidMotion = .init(target: .samsung, format: .jpeg)
+        let plan = try await XDRemuxEngine.shared.planAndroidMotion(path: input.path, config: config)
+        let destination = tempDir.appendingPathComponent("Gallery_MP.jpg")
+        let original = Data("Arrived while reviewing JPEG quality".utf8)
+        try original.write(to: destination)
+
+        for approval in [nil, tempDir.appendingPathComponent("Other_MP.jpg")] {
+            do {
+                _ = try await job.run(input: input, config: config, motionMode: .android, confirmedMotion: plan,
+                                      confirmedMotionReplacement: approval, plannedStill: destination)
+                XCTFail("Only the reviewed path may be replaced")
+            } catch let error as CocoaError {
+                XCTAssertEqual(error.code, .fileWriteFileExists)
+            }
+            XCTAssertEqual(try Data(contentsOf: destination), original)
+        }
+
+        let product = try await job.run(input: input, config: config, motionMode: .android, confirmedMotion: plan,
+                                        confirmedMotionReplacement: destination, plannedStill: destination)
+        XCTAssertEqual(product.outputURL, destination)
+        let report = try await XDRemuxEngine.shared.motionPhotoReport(path: destination.path)
+        XCTAssertTrue(report.isMotionPhoto)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tempDir.path), ["Gallery_MP.jpg"])
+    }
+
     func testSamsungHEICAndGalleryExportProduceAppleLivePhotosIfSampleProvided() async throws {
         guard let root = ProcessInfo.processInfo.environment["XDREMUX_ANDROID_MOTION_FIXTURES"] else {
             throw XCTSkip("Set XDREMUX_ANDROID_MOTION_FIXTURES to the Motion Photo samples")

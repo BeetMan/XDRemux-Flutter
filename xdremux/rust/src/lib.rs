@@ -3755,27 +3755,17 @@ pub(crate) fn verify_styles_linkage(data: &[u8], meta: &isobmff::ParsedMeta) -> 
     Ok(())
 }
 
-/// Check the authored state before publishing a Styles result. Importers
-/// still need to recognize existing texture layers so Portable can redo them.
-pub(crate) fn verify_photographic_styles_strict(data: &[u8], level: u8) -> Result<(), String> {
-    let flags = validated_style_flags(data, level)?;
-    if flags
-        .iter()
-        .any(|(key, value)| key == "5" && value.as_number() == Some(0.0))
-    {
-        return Err(format!(
-            "level {level}: tag 84 key 5 disables Styles editing"
-        ));
-    }
-    Ok(())
+enum StylesCheck {
+    Reuse,
+    Output,
+    PortableRedo,
 }
 
-/// Portable redo can enable editing on an existing, structurally valid source.
-/// Validate the item graph and numeric state before replacing its texture.
-fn validated_style_flags(
-    data: &[u8],
-    level: u8,
-) -> Result<Vec<(String, styles_bplist::PlistValue)>, String> {
+pub(crate) fn verify_photographic_styles_strict(data: &[u8], level: u8) -> Result<(), String> {
+    verify_style_state(data, level, StylesCheck::Output)
+}
+
+fn verify_style_state(data: &[u8], level: u8, check: StylesCheck) -> Result<(), String> {
     if !verify_photographic_styles(data) {
         return Err(format!(
             "level {level}: missing styleMetadata item or its 51840-byte styleData object"
@@ -3791,7 +3781,15 @@ fn validated_style_flags(
         .map_err(|e| format!("level {level}: SmartStyle readback failed: {e}"))?
         .ok_or_else(|| format!("level {level}: MakerNote tag 84 is missing"))?;
     let get = |key: &str| flags.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-    for key in ["0", "1", "2", "3", "4", "5", "6", "7"] {
+    // A native Styles 2 state can end at key 5. Keep the full output
+    // requirements for a partial extension or an existing texture layer.
+    let keys = &styles_scaffold::SMART_STYLE_REQUIRED_KEYS;
+    let native_six = matches!(check, StylesCheck::Reuse)
+        && level == 2
+        && !has_texture_styles(&meta)
+        && keys[6..].iter().all(|key| get(key).is_none());
+    let required = if native_six { 6 } else { 8 };
+    for key in &keys[..required] {
         let Some(value) = get(key) else {
             return Err(format!("level {level}: tag 84 key {key} is missing"));
         };
@@ -3811,7 +3809,15 @@ fn validated_style_flags(
             }
         }
     }
-    Ok(flags)
+    // Portable redo enables editing as it replaces the texture.
+    if !matches!(check, StylesCheck::PortableRedo)
+        && get("5").and_then(|v| v.as_number()) == Some(0.0)
+    {
+        return Err(format!(
+            "level {level}: tag 84 key 5 disables Styles editing"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `data` is a complete ISO HDR HEIC.
@@ -4370,6 +4376,41 @@ mod tests {
         out
     }
 
+    fn with_style_flags(
+        data: &[u8],
+        uuid: &str,
+        entries: &[(String, styles_bplist::PlistValue)],
+    ) -> Vec<u8> {
+        let payload = styles_scaffold::build_tag84_bplist(entries);
+        let note = apple_note_with_tag84(uuid, Some(&payload));
+        let exif = isobmff_write::read_exif_payload(data).unwrap().unwrap();
+        let exif = styles_scaffold::inject_maker_note(&exif, &note).unwrap();
+        replace_exif_payload(data, &exif)
+    }
+
+    #[test]
+    fn styles2_reuse_accepts_an_editable_native_six_key_state() {
+        use styles_bplist::PlistValue::{Int, Real};
+        let (iso, dir) = iso_hdr_fixture("styles2_reuse");
+        let styled = styles_native::styles_native_preserving_hdr(&iso).unwrap();
+        let uuid = "11111111-2222-4333-8444-555555555555";
+        let mut flags = styles_scaffold::smart_style_default_flags();
+        flags[1].1 = Real(-0.30);
+        flags[2].1 = Real(0.33);
+        let path = dir.join("native.heic");
+        let request = r#"{"outputMode":"apple","applePhotographicStyles":true}"#;
+        for (count, enabled, reusable) in [(6, 0, false), (6, 1, true), (7, 1, false)] {
+            flags[5].1 = Int(enabled);
+            let native = with_style_flags(&styled, uuid, &flags[..count]);
+            std::fs::write(&path, &native).unwrap();
+            let plan = pipeline::plan_output(path.to_str().unwrap(), request);
+            assert_eq!(plan["convertible"], false, "{plan}");
+            assert_eq!(plan["requestSatisfied"], reusable, "{plan}");
+            assert!(verify_photographic_styles_strict(&native, 2).is_err());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn photos_styles_enable_editing_on_first_write_and_redo() {
         use styles_bplist::PlistValue::{Int, Real};
@@ -4379,14 +4420,7 @@ mod tests {
         flags[1].1 = Real(-0.25);
         flags[2].1 = Real(0.5);
         flags[5].1 = Int(0);
-        let with_flags = |data: &[u8], entries: &[_]| {
-            let payload = styles_scaffold::build_tag84_bplist(entries);
-            let note = apple_note_with_tag84(uuid, Some(&payload));
-            let exif = isobmff_write::read_exif_payload(data).unwrap().unwrap();
-            let exif = styles_scaffold::inject_maker_note(&exif, &note).unwrap();
-            replace_exif_payload(data, &exif)
-        };
-        let source = with_flags(&iso, &flags[..6]);
+        let source = with_style_flags(&iso, uuid, &flags[..6]);
         let styled = styles_native::styles_native_preserving_hdr(&source).unwrap();
         let mut expected = flags.clone();
         expected[5].1 = Int(1);
@@ -4410,7 +4444,7 @@ mod tests {
             apple_texture::TextureInferenceMode::Standard,
         )
         .unwrap();
-        let disabled = with_flags(&textured.bytes, &flags);
+        let disabled = with_style_flags(&textured.bytes, uuid, &flags);
         assert!(verify_photographic_styles_strict(&disabled, 3)
             .unwrap_err()
             .contains("key 5"));

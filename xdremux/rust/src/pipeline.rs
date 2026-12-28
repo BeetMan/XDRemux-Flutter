@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 
 use crate::{
     apple_texture::TextureInferenceMode, portable_texture::PortableOptions, ConvertConfig,
+    StylesCheck,
 };
 
 /// Only consulted when writing a Styles 3 still. Auto never opens local models.
@@ -325,12 +326,14 @@ fn request_already_satisfied(data: &[u8], cfg: &PipelineConfig) -> bool {
     if cfg.apple_output {
         if cfg.wants_styles3() {
             if !crate::verify_iso_gain_map(data)
-                || crate::verify_photographic_styles_strict(data, 3).is_err()
+                || crate::verify_style_state(data, 3, StylesCheck::Reuse).is_err()
                 || !styles3_layers_present(data)
             {
                 return false;
             }
-        } else if cfg.wants_styles() && crate::verify_photographic_styles_strict(data, 2).is_err() {
+        } else if cfg.wants_styles()
+            && crate::verify_style_state(data, 2, StylesCheck::Reuse).is_err()
+        {
             return false;
         }
         if cfg.wants_portrait() && !crate::verify_portrait_graph(data) {
@@ -1349,7 +1352,12 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                                                 Some(e)
                                             }
                                             Ok(ExistingStyles3State::CompleteNonPlaceholder) => {
-                                                crate::validated_style_flags(&data, 3).err()
+                                                crate::verify_style_state(
+                                                    &data,
+                                                    3,
+                                                    StylesCheck::PortableRedo,
+                                                )
+                                                .err()
                                             }
                                             Ok(_) => None,
                                         };

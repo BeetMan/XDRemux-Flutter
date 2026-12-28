@@ -8039,6 +8039,22 @@
         }
       }
     },
+    "目标文件已存在。请重试并确认是否覆盖。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The destination file already exists. Retry to review the replacement."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件已存在。请重试并确认是否覆盖。"
+          }
+        }
+      }
+    },
     "目标相册": {
       "extractionState": "manual",
       "localizations": {
