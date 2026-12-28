@@ -529,7 +529,7 @@ enum _QueueMenuAction {
   clearQueue,
 }
 
-enum _PreflightSeverity { overwrite, lossy, fallback, blocking }
+enum _PreflightSeverity { overwrite, lossyHdr, lossySdr, fallback, blocking }
 
 class _PreflightIssue {
   final _PreflightSeverity severity;
@@ -545,6 +545,9 @@ class _PreflightIssue {
   });
 
   bool get isBlocking => severity == _PreflightSeverity.blocking;
+  bool get isLossy =>
+      severity == _PreflightSeverity.lossyHdr ||
+      severity == _PreflightSeverity.lossySdr;
 
   String get displayText => fileName == null
       ? t('$title：$detail', '$title: $detail')
@@ -3170,14 +3173,18 @@ class HomePageState extends State<HomePage>
         );
       }
       if (motion?.lossy == true) {
+        final hdr = motion!.jpegGainMap == true;
+        final format = hdr ? 'HDR JPEG' : 'SDR JPEG';
         issues.add(
           _PreflightIssue(
-            severity: _PreflightSeverity.lossy,
+            severity: hdr
+                ? _PreflightSeverity.lossyHdr
+                : _PreflightSeverity.lossySdr,
             title: t('有损转换', 'Lossy conversion'),
             fileName: item.fileName,
             detail: t(
-              'HEIC 转 JPEG，质量 ${task.config.jpegQuality}',
-              'HEIC to JPEG, quality ${task.config.jpegQuality}',
+              'HEIC 转 $format，质量 ${task.config.jpegQuality}',
+              'HEIC to $format, quality ${task.config.jpegQuality}',
             ),
           ),
         );
@@ -3306,9 +3313,7 @@ class HomePageState extends State<HomePage>
                 '只转换可处理的 ${evaluation.tasks.length} 张',
                 'Convert only the ${evaluation.tasks.length} usable photos',
               )
-            : evaluation.issues.any(
-                (i) => i.severity == _PreflightSeverity.lossy,
-              )
+            : evaluation.issues.any((i) => i.isLossy)
             ? t('确认有损转换', 'Confirm lossy conversion')
             : evaluation.issues.any(
                 (i) => i.severity == _PreflightSeverity.fallback,
@@ -3353,8 +3358,11 @@ class HomePageState extends State<HomePage>
     final overwrites = issues
         .where((i) => i.severity == _PreflightSeverity.overwrite)
         .length;
-    final lossy = issues
-        .where((i) => i.severity == _PreflightSeverity.lossy)
+    final hdr = issues
+        .where((i) => i.severity == _PreflightSeverity.lossyHdr)
+        .length;
+    final sdr = issues
+        .where((i) => i.severity == _PreflightSeverity.lossySdr)
         .length;
     final fallbacks = issues
         .where((i) => i.severity == _PreflightSeverity.fallback)
@@ -3396,13 +3404,10 @@ class HomePageState extends State<HomePage>
                   for (final reason in fallbacks.map((i) => i.detail).toSet())
                     Text(reason),
               ],
-              if (lossy > 0) ...[
+              if (hdr + sdr > 0) ...[
                 const SizedBox(height: 12),
                 Text(
-                  t(
-                    '确认后将有损转换 $lossy 张动态照片。HEIC 静帧将重编码为 8 位 SDR JPEG，移除 HDR 增益图和辅助图。原片保留。',
-                    'Confirm lossy conversion of $lossy Motion Photo(s). HEIC stills will be re-encoded as 8-bit SDR JPEG without the HDR gain map or auxiliary images. Originals are kept.',
-                  ),
+                  motionJpegConfirmation(hdr: hdr, sdr: sdr),
                   style: TextStyle(
                     color: Theme.of(ctx).colorScheme.tertiary,
                     fontWeight: FontWeight.w600,
