@@ -130,8 +130,9 @@ Portrait conversion relies strictly on real, readable depth data embedded in the
 
 ## Motion Photos and Live Photos
 
-XDRemux detects supported OPPO / Android Motion Photos (Android V1 / legacy MicroVideo, HEIF `mpvd`, OPPO LPEX) and verified Huawei OpenHarmony appended-video Motion Photos, inspects video specs, duration, and audio tracks, and offers three output modes:
+XDRemux detects supported OPPO / Android Motion Photos (Android V1 / legacy MicroVideo, HEIF `mpvd`, OPPO LPEX) and verified Huawei OpenHarmony appended-video Motion Photos, inspects video specs, duration, and audio tracks, and offers these output modes.
 
+- **Android Motion Photo** saves the still and main video in one file. Choose **Keep original** to avoid re-encoding. With **JPEG**, HEIC stills with a supported gain map become dual-layer HDR JPEGs. Ordinary HEIC stills become SDR JPEGs. Review each photo’s format and quality before exporting. [Gallery targets and examples](docs/validation/v1.5.0-b11-android-motion.md)
 - **Still only**: Extracts and converts only the still image.
 - **Still + Video**: Splits the still and video into separate files (including trimming vendor tail bytes on ColorOS 17.24 MP4 streams) without Apple pairing metadata.
 - **Live Photo pair**: Uses transactional publish/rollback to generate a paired `HEIC + MOV` (with matching content identifier and still-image timestamp) or a `.pvt` bundle for Apple Photos import.
