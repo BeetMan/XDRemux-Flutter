@@ -116,7 +116,13 @@ pub(crate) fn plan_motion_jpeg(data: &[u8]) -> Result<MotionJpegPlan, String> {
     let meta = crate::isobmff::parse_source_meta(data)?;
     let pair = crate::isobmff::primary_tone_map(&meta);
     let gain_map = if let Some((tmap, gain)) = pair {
-        read_iso_gain_metadata(data, &meta, tmap, gain)?.is_some()
+        match read_iso_gain_metadata(data, &meta, tmap, gain)? {
+            Some((metadata, _)) => {
+                jpeg_export::validate_gain_color_space(&metadata)?;
+                true
+            }
+            None => false,
+        }
     } else if meta.items.iter().any(|i| i.itype == "tmap") {
         return Err("HEIC tone map does not reference the primary image and gain map".into());
     } else {

@@ -1194,6 +1194,15 @@ pub fn assemble_hdr_jpeg(
     )
 }
 
+pub(crate) fn validate_gain_color_space(metadata: &IsoMeta) -> Result<(), String> {
+    if !metadata.use_base_color_space {
+        return Err(invalid(
+            "alternate gain application color space requires an ICC profile on the gain-map JPEG, which this assembly does not carry",
+        ));
+    }
+    Ok(())
+}
+
 /// Assemble with already serialized ISO parameters. This crate-internal path
 /// is used for standard ISO HEIF input so the source tmap's exact rational
 /// numerators and denominators survive the JPEG remux.
@@ -1204,11 +1213,7 @@ pub(crate) fn assemble_hdr_jpeg_with_iso_parameters(
     static_metadata: StaticJpegMetadata<'_>,
     iso_parameters: &[u8],
 ) -> Result<HdrJpegExport, String> {
-    if !metadata.use_base_color_space {
-        return Err(invalid(
-            "alternate gain application color space requires an ICC profile on the gain-map JPEG, which this assembly does not carry",
-        ));
-    }
+    validate_gain_color_space(metadata)?;
     crate::jpeg_gainmap_metadata::parse_iso(iso_parameters)
         .map_err(|error| invalid(format!("exact ISO metadata does not read back: {error}")))?;
     let primary_frame = single_image(primary_jpeg, "primary image")?.frame;

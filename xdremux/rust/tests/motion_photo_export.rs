@@ -2757,7 +2757,7 @@ fn android_jpeg_uses_the_heic_gain_graph_even_without_a_gainmap_directory_entry(
 }
 
 #[test]
-fn android_damaged_tone_map_is_not_exported_as_sdr() {
+fn android_incompatible_tone_maps_are_rejected_before_jpeg_export() {
     use xdremux_core::isobmff::{find_idat_box, parse_source_meta};
     use xdremux_core::pipeline::{plan_output, run_pipeline};
     let dir = tempdir("android-invalid-tmap");
@@ -2778,18 +2778,28 @@ fn android_damaged_tone_map_is_not_exported_as_sdr() {
     } else {
         0
     };
-    bytes[base + entry.extents[0].0 as usize] = 127;
-    let src = dir.join("broken.heic");
-    fs::write(&src, bytes).unwrap();
-    let dst = dir.join("broken_MP.jpg");
+    let start = base + entry.extents[0].0 as usize;
+    let src = dir.join("input.heic");
+    let dst = dir.join("input_MP.jpg");
     let cfg = r#"{"androidMotionTarget":"samsung","motionFormat":"jpeg","allowLossy":true}"#;
-    let plan = plan_output(src.to_str().unwrap(), cfg);
-    assert_eq!(plan["convertible"], false, "{plan}");
-    assert!(plan["convertError"].as_str().unwrap().contains("tmap"));
-    let result = run_pipeline(src.to_str().unwrap(), dst.to_str().unwrap(), cfg, 0);
-    assert_eq!(result["success"], false, "{result}");
-    assert_eq!(result["errorMessage"], plan["convertError"]);
-    assert!(!dst.exists());
+    let assert_refused = |bytes: &[u8], reason: &str| {
+        fs::write(&src, bytes).unwrap();
+        let plan = plan_output(src.to_str().unwrap(), cfg);
+        assert_eq!(plan["convertible"], false, "{plan}");
+        assert!(
+            plan["convertError"].as_str().unwrap().contains(reason),
+            "{plan}"
+        );
+        let result = run_pipeline(src.to_str().unwrap(), dst.to_str().unwrap(), cfg, 0);
+        assert_eq!(result["success"], false, "{result}");
+        assert_eq!(result["errorMessage"], plan["convertError"]);
+        assert!(!dst.exists());
+    };
+    // One HEIF version byte precedes the ISO version pair and flags.
+    bytes[start + 5] &= !0x40;
+    assert_refused(&bytes, "alternate gain application color space");
+    bytes[start] = 127;
+    assert_refused(&bytes, "tmap");
     fs::remove_dir_all(dir).unwrap();
 }
 
