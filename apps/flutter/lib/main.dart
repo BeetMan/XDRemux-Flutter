@@ -2158,9 +2158,9 @@ class HomePageState extends State<HomePage>
         skipped++;
         continue;
       }
-      final materialized = await CheckpointService.materializeTemporaryInput(
-        resolved,
-      );
+      final materialized = androidShare
+          ? resolved
+          : await CheckpointService.materializeTemporaryInput(resolved);
       final stem = normalizedFileStem(pickedVideos[vi].name);
       explicitMoviesByStem.putIfAbsent(stem, () => []).add(materialized);
     }
@@ -2311,6 +2311,18 @@ class HomePageState extends State<HomePage>
         } else {
           item.appleLivePairError = verified['errorMessage'] as String?;
         }
+      }
+    }
+    if (androidShare && explicitMoviesByStem.isNotEmpty) {
+      // A sender can grant the MOV but withhold the corresponding still.
+      final retained = _queue.map((item) => item.appleLiveMoviePath).toSet();
+      final unused = [
+        for (final group in explicitMoviesByStem.values)
+          for (final movie in group)
+            if (!retained.contains(movie)) movie,
+      ];
+      if (unused.isNotEmpty) {
+        unawaited(CheckpointService.releaseQueueInputs(unused));
       }
     }
     if (pairedExisting > 0) added += pairedExisting;
