@@ -130,7 +130,7 @@ void main() {
   final still = File('../../../test-media/p0-2-verify/IMG_3715.HEIC');
   final movie = File('../../../test-media/p0-2-verify/IMG_3715.mov');
   testWidgets(
-    'unreadable Android shares discard partial photos and unpaired movies',
+    'unreadable Android shares discard partial photos without copying unrelated videos',
     (tester) async {
       final temp = Directory.systemTemp.createTempSync('xdremux-share-');
       final previous = PathProviderPlatform.instance;
@@ -144,9 +144,8 @@ void main() {
         expect(call.method, 'copyPhoto');
         final uri = call.arguments['uri'] as String;
         attempts.add(uri);
-        final copy = File(call.arguments['destPath'] as String);
-        await copy.writeAsBytes([1]);
-        return uri.endsWith('.mov') ? copy.path : null;
+        await File(call.arguments['destPath'] as String).writeAsBytes([1]);
+        return null;
       });
       addTearDown(() {
         messenger.setMockMethodCallHandler(copies, null);
@@ -159,7 +158,12 @@ void main() {
       final state = tester.state<HomePageState>(find.byType(HomePage));
       await tester.runAsync(() async {
         await state.ingestPickedFiles([
-          for (final name in ['denied.heic', 'photo_2', 'denied.mov'])
+          for (final name in [
+            'other.mp4',
+            'denied.heic',
+            'photo_2',
+            'denied.mov',
+          ])
             (
               name: name,
               uri: Uri.parse('content://media/$name'),
@@ -168,10 +172,7 @@ void main() {
             ),
         ], source: 'android_share');
         await TransferQueue.withInputAccess(() async {});
-        expect(attempts, [
-          'content://media/denied.mov',
-          'content://media/denied.heic',
-        ]);
+        expect(attempts, ['content://media/denied.heic']);
         expect(state.queueItems, isEmpty);
         expect(await CheckpointService.load(), isNull);
         expect(temp.listSync(recursive: true).whereType<File>(), isEmpty);
@@ -273,11 +274,19 @@ void main() {
         expect(state.queueItems.map((item) => item.inputPath), afterShare);
         expect(afterShare.every((path) => File(path).existsSync()), isTrue);
 
+        requested.clear();
         await state.ingestPickedFiles([
-          pick(6, 'live.HEIC'),
+          pick(8, 'orphan.mov'),
           pick(7, 'live.mov'),
+          pick(9, 'later.HEIC'),
+          pick(6, 'live.HEIC'),
         ], source: 'android_share');
         await TransferQueue.withInputAccess(() async {});
+        expect(requested, [
+          'content://media/picker/9',
+          'content://media/picker/6',
+          'content://media/picker/7',
+        ]);
         final live = state.queueItems.last;
         expect(live.hasAppleLivePair, isTrue);
         final copies = temp.listSync(recursive: true).whereType<File>();
@@ -285,6 +294,19 @@ void main() {
           copies.where((f) => f.path.endsWith('.mov')).single.path,
           live.appleLiveMoviePath,
         );
+        final later = state.queueItems.firstWhere(
+          (item) => item.fileName == 'later.HEIC',
+        );
+        expect(later.hasAppleLivePair, isFalse);
+        requested.clear();
+        await state.ingestPickedFiles([
+          pick(7, 'live.mov'),
+          pick(10, 'later.mov'),
+        ], source: 'android_share');
+        await TransferQueue.withInputAccess(() async {});
+        expect(requested, ['content://media/picker/10']);
+        expect(later.hasAppleLivePair, isTrue);
+        expect(File(later.appleLiveMoviePath!).existsSync(), isTrue);
       });
       await tester.pumpWidget(const SizedBox.shrink());
     },

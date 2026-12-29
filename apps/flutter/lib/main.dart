@@ -1878,10 +1878,12 @@ class HomePageState extends State<HomePage>
 
   Future<String?> _copyGalleryPhoto(PickedItem file) async {
     final uri = file.uri!;
-    final destination = await CheckpointService.reserveGalleryInput(
-      uri,
-      file.name,
-    );
+    final String destination;
+    try {
+      destination = await CheckpointService.reserveGalleryInput(uri, file.name);
+    } on FileSystemException {
+      return null;
+    }
     const channel = MethodChannel('xdremux/file-import');
     final path = await channel.invokeMethod<String>('copyPhoto', {
       'uri': uri.toString(),
@@ -2053,7 +2055,7 @@ class HomePageState extends State<HomePage>
     try {
       final String? path;
       if (androidGallery) {
-        path = await _copyGalleryPhoto(file);
+        path = file.path ?? await _copyGalleryPhoto(file);
         if (path == null) return const _PreparedInput(null);
       } else {
         final resolvedPath = await _resolvePickedFile(file, index);
@@ -2132,7 +2134,7 @@ class HomePageState extends State<HomePage>
 
     // Separate companion videos (.mov/.mp4) picked alongside stills so they
     // pair by ContentIdentifier instead of failing still classification.
-    final stillFiles = <PickedItem>[];
+    var stillFiles = <PickedItem>[];
     final pickedVideos = <PickedItem>[];
     for (final f in files) {
       final candidate = f.path ?? f.name;
@@ -2148,6 +2150,37 @@ class HomePageState extends State<HomePage>
       } else {
         stillFiles.add(f);
       }
+    }
+    bool isHeifStill(String path) {
+      final lower = path.toLowerCase();
+      return lower.endsWith('.heic') || lower.endsWith('.heif');
+    }
+
+    bool canPair(QueueItem item) =>
+        isHeifStill(item.inputPath) &&
+        !isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath) &&
+        !(androidShare && item.hasAppleLivePair);
+
+    if (androidShare && pickedVideos.isNotEmpty) {
+      // Reserve space for readable stills before copying optional companions.
+      final pairable = {
+        for (final item in _queue)
+          if (canPair(item)) normalizedFileStem(item.inputPath),
+      };
+      final ready = <PickedItem>[];
+      for (final file in stillFiles) {
+        final path = await _copyGalleryPhoto(file);
+        if (path == null) {
+          skipped++;
+          continue;
+        }
+        ready.add((name: file.name, path: path, uri: null, readBytes: null));
+        if (isHeifStill(path)) pairable.add(normalizedFileStem(file.name));
+      }
+      stillFiles = ready;
+      pickedVideos.removeWhere(
+        (v) => !pairable.contains(normalizedFileStem(v.name)),
+      );
     }
     final explicitMoviesByStem = <String, List<String>>{};
     for (var vi = 0; vi < pickedVideos.length; vi++) {
@@ -2286,12 +2319,7 @@ class HomePageState extends State<HomePage>
       }
       final moviePath = entry.value.first;
       for (final item in _queue) {
-        if (!item.inputPath.toLowerCase().endsWith('.heic') &&
-            !item.inputPath.toLowerCase().endsWith('.heif')) {
-          continue;
-        }
-        if (normalizedFileStem(item.inputPath) != entry.key ||
-            isTransferLivePhotoInput(item.inputPath, item.appleLiveMoviePath)) {
+        if (!canPair(item) || normalizedFileStem(item.inputPath) != entry.key) {
           continue;
         }
         final verified = await _verifyAppleLivePairOnBackground(
@@ -2314,7 +2342,7 @@ class HomePageState extends State<HomePage>
       }
     }
     if (androidShare && explicitMoviesByStem.isNotEmpty) {
-      // A sender can grant the MOV but withhold the corresponding still.
+      // Same-name companions can still fail the content identifier check.
       final retained = _queue.map((item) => item.appleLiveMoviePath).toSet();
       final unused = [
         for (final group in explicitMoviesByStem.values)
