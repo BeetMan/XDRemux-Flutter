@@ -111,7 +111,7 @@ struct SettingsView: View {
                         GalleryPicker(options: $model.config.androidMotion)
                         if model.config.androidMotion.format == .jpeg {
                             if hasJPEGQuality {
-                                Text("HEIC 转 JPEG 时使用上方的 JPEG 质量。静帧会转为 8 位 SDR，并移除 HDR 增益图。")
+                                Text("HEIC 转 JPEG 时使用上方的主图质量。有可用增益图时输出双层 HDR JPEG，否则输出 SDR JPEG。")
                                     .font(.caption).foregroundStyle(.secondary)
                             } else {
                                 JPEGQualityControl(quality: $model.config.jpegQuality, motion: true)
@@ -282,7 +282,7 @@ struct JPEGQualityControl: View {
                        in: 50...100, step: 1)
                 Text(verbatim: String(quality)).monospacedDigit()
             }
-            Text(motion ? "仅 HEIC 转 JPEG 时使用。静帧会转为 8 位 SDR，并移除 HDR 增益图。"
+            Text(motion ? "仅调整 HEIC 转 JPEG 的主图质量。有可用增益图时输出双层 HDR JPEG，增益图质量不低于 95。其余输出 SDR JPEG。"
                         : "控制主图 JPEG 压缩质量（默认 95）；增益映射保持高质量以防高光色带。")
                 .font(.caption).foregroundStyle(.secondary)
         }

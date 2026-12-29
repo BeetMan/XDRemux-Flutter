@@ -2068,9 +2068,7 @@ fn real_iphone_joint_hdr_jpeg_motion_photo_when_corpus_is_available() {
     );
 }
 
-#[test]
-fn google_heic_pipeline_upgrades_iso_hdr_still_to_oppo_ready_and_compacts_idat_xmp() {
-    let dir = tempdir("iso-hdr-google-heic");
+fn iso_live_still(dir: &Path) -> PathBuf {
     let base_still = fixture_still();
     let apple_iso_path = dir.join("IMG_ISO.HEIC");
     let mut meta_floats = vec![0.0f32; 36];
@@ -2089,7 +2087,13 @@ fn google_heic_pipeline_upgrades_iso_hdr_still_to_oppo_ready_and_compacts_idat_x
         apple_iso_path.to_str().unwrap(),
     )
     .expect("build Apple-mode ISO HDR Live Photo still");
+    apple_iso_path
+}
 
+#[test]
+fn google_heic_pipeline_upgrades_iso_hdr_still_to_oppo_ready_and_compacts_idat_xmp() {
+    let dir = tempdir("iso-hdr-google-heic");
+    let apple_iso_path = iso_live_still(&dir);
     let apple_iso_bytes = fs::read(&apple_iso_path).unwrap();
     assert!(
         !xdremux_core::isobmff_write::iso_heic_is_oppo_ready(&apple_iso_bytes),
@@ -2168,25 +2172,7 @@ fn google_heic_pipeline_upgrades_iso_hdr_still_to_oppo_ready_and_compacts_idat_x
 #[test]
 fn google_heic_pipeline_reexports_previous_iso_motion_photo() {
     let dir = tempdir("iso-hdr-google-heic-reexport");
-    let base_still = fixture_still();
-    let apple_iso_path = dir.join("IMG_ISO.HEIC");
-    let mut meta_floats = vec![0.0f32; 36];
-    meta_floats[0] = 3.0;
-    meta_floats[33] = 4.0;
-    let mask: Vec<u8> = (0..32 * 32).map(|i| ((i * 7) % 256) as u8).collect();
-    xdremux_core::isobmff_write::write_lhdr_iso_output(
-        &base_still,
-        &mask,
-        32,
-        32,
-        &meta_floats,
-        4.0,
-        xdremux_core::exif::OppoCompat::Off,
-        xdremux_core::container::OppoCameraTail::Off,
-        apple_iso_path.to_str().unwrap(),
-    )
-    .expect("build Apple-mode ISO HDR Live Photo still");
-
+    let apple_iso_path = iso_live_still(&dir);
     let video = synthetic_movie(&SyntheticMovieSpec::default());
     let movie_path = dir.join("IMG_ISO.MOV");
     fs::write(&movie_path, &video).unwrap();
@@ -2302,24 +2288,7 @@ fn iphone_google_heic_reexport_keeps_one_mpvd_and_pairing() {
 }
 
 fn apple_iso_live_pair(dir: &Path) -> (PathBuf, PathBuf, Vec<u8>) {
-    let base_still = fixture_still();
-    let apple_iso_path = dir.join("IMG_ISO.HEIC");
-    let mut meta_floats = vec![0.0f32; 36];
-    meta_floats[0] = 3.0;
-    meta_floats[33] = 4.0;
-    let mask: Vec<u8> = (0..32 * 32).map(|i| ((i * 7) % 256) as u8).collect();
-    xdremux_core::isobmff_write::write_lhdr_iso_output(
-        &base_still,
-        &mask,
-        32,
-        32,
-        &meta_floats,
-        4.0,
-        xdremux_core::exif::OppoCompat::Off,
-        xdremux_core::container::OppoCameraTail::Off,
-        apple_iso_path.to_str().unwrap(),
-    )
-    .expect("build Apple-mode ISO HDR Live Photo still");
+    let apple_iso_path = iso_live_still(dir);
     let video = synthetic_movie(&SyntheticMovieSpec::default());
     let movie_path = dir.join("IMG_ISO.MOV");
     fs::write(&movie_path, &video).unwrap();
@@ -2734,28 +2703,178 @@ fn android_container_is_independent_and_failure_preserves_inputs_and_outputs() {
 }
 
 #[test]
-#[ignore = "set XDREMUX_ANDROID_MOTION_FIXTURES to the 1.5 real motion-photo folders"]
-fn android_sdr_jpeg_reports_the_rendered_portrait_size_in_exif() {
-    let fixtures = PathBuf::from(std::env::var_os("XDREMUX_ANDROID_MOTION_FIXTURES").unwrap());
-    let src = fixtures.join("samsung/heif-ultrahdr-01.heic");
-    let dir = tempdir("embedded-portrait");
-    let out = dir.join("heif-ultrahdr-01_MP.jpg");
-    let cfg = r#"{"androidMotionTarget":"android-standard","motionFormat":"jpeg","allowLossy":true,"jpegQuality":90}"#;
-    let result =
-        xdremux_core::pipeline::run_pipeline(src.to_str().unwrap(), out.to_str().unwrap(), cfg, 0);
-    assert_eq!(result["success"], true, "{result}");
-    let bytes = fs::read(out).unwrap();
-    let jpeg = xdremux_core::jpeg_export::scan_jpeg_image_at(&bytes, 0).unwrap();
-    assert_eq!((jpeg.frame.width, jpeg.frame.height), (3000, 4000));
-    // Stop at the Exif APP1 after XMP. SOF would otherwise mask stale dimensions.
-    let exif = jpeg
-        .segments
+fn android_jpeg_uses_the_heic_gain_graph_even_without_a_gainmap_directory_entry() {
+    use xdremux_core::jpeg_export::index_dual_layer_jpeg;
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("android-jpeg-still");
+    let hdr = fs::read(iso_live_still(&dir)).unwrap();
+    let video = synthetic_movie(&SyntheticMovieSpec::default());
+    for (name, still, has_gain) in [("hdr", hdr, true), ("sdr", fixture_still(), false)] {
+        let source = export_google_heic(verify_apple_pair(&still, &video).unwrap()).unwrap();
+        let original = parse_motion_photo(&source.bytes).unwrap().unwrap();
+        assert_eq!(original.items.len(), 2);
+        let src = dir.join(format!("{name}.heic"));
+        fs::write(&src, &source.bytes).unwrap();
+        let input = src.to_str().unwrap();
+        let mut gain = None;
+        for quality in [73, 95] {
+            let cfg = serde_json::json!({"androidMotionTarget":"oppo","motionFormat":"jpeg",
+                "allowLossy":true,"jpegQuality":quality})
+            .to_string();
+            let plan = plan_output(input, &cfg);
+            assert_eq!(plan["motion"]["jpegGainMap"], has_gain, "{plan}");
+            assert_eq!(plan["output"]["lossy"], true);
+            let dst = dir.join(format!("{name}-{quality}_MP.jpg"));
+            let result = run_pipeline(input, dst.to_str().unwrap(), &cfg, 0);
+            assert_eq!(result["success"], true, "{result}");
+            assert_eq!(result["motion"], plan["motion"]);
+            assert_eq!(result["jpegQuality"], quality);
+            let bytes = fs::read(dst).unwrap();
+            let decoded = parse_motion_photo(&bytes).unwrap().unwrap();
+            assert_eq!(
+                decoded.presentation_timestamp_us,
+                original.presentation_timestamp_us
+            );
+            assert_eq!(&bytes[decoded.video_range.start as usize..], video);
+            let prefix = &bytes[..decoded.video_range.start as usize];
+            if has_gain {
+                let index = index_dual_layer_jpeg(prefix).unwrap();
+                assert!(index.base_has_iso_declaration && index.gain_map_has_iso_parameters);
+                assert_eq!(decoded.items[1].semantic, "GainMap");
+                assert_eq!(decoded.items[1].length as usize, index.gain_map.range.len());
+                let map = prefix[index.gain_map.range].to_vec();
+                if let Some(previous) = gain.replace(map.clone()) {
+                    assert_eq!(previous, map, "the gain map keeps at least quality 95");
+                }
+            } else {
+                assert_eq!(decoded.items.len(), 2);
+                let primary = xdremux_core::jpeg_export::scan_jpeg_image_at(prefix, 0).unwrap();
+                assert_eq!(primary.range.end, prefix.len());
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_incompatible_tone_maps_are_rejected_before_jpeg_export() {
+    use xdremux_core::isobmff::{find_idat_box, parse_source_meta};
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let dir = tempdir("android-invalid-tmap");
+    let still = fs::read(iso_live_still(&dir)).unwrap();
+    let video = synthetic_movie(&SyntheticMovieSpec::default());
+    let mut bytes = export_google_heic(verify_apple_pair(&still, &video).unwrap())
+        .unwrap()
+        .bytes;
+    let meta = parse_source_meta(&bytes).unwrap();
+    let tmap = meta.items.iter().find(|item| item.itype == "tmap").unwrap();
+    let entry = meta
+        .iloc_entries
         .iter()
-        .find(|s| s.marker == 0xe1 && bytes[s.payload.clone()].starts_with(b"Exif\0\0"))
+        .find(|e| e.item_id == tmap.item_id)
         .unwrap();
-    let details =
-        xdremux_core::photo_details::inspect_photo_details_from_bytes(&bytes[..exif.payload.end]);
-    assert_eq!((details.width, details.height), (Some(3000), Some(4000)));
+    let base = if entry.construction_method == 1 {
+        find_idat_box(&bytes).unwrap().data_start
+    } else {
+        0
+    };
+    let start = base + entry.extents[0].0 as usize;
+    let src = dir.join("input.heic");
+    let dst = dir.join("input_MP.jpg");
+    let cfg = r#"{"androidMotionTarget":"samsung","motionFormat":"jpeg","allowLossy":true}"#;
+    let assert_refused = |bytes: &[u8], reason: &str| {
+        fs::write(&src, bytes).unwrap();
+        let plan = plan_output(src.to_str().unwrap(), cfg);
+        assert_eq!(plan["convertible"], false, "{plan}");
+        assert!(
+            plan["convertError"].as_str().unwrap().contains(reason),
+            "{plan}"
+        );
+        let result = run_pipeline(src.to_str().unwrap(), dst.to_str().unwrap(), cfg, 0);
+        assert_eq!(result["success"], false, "{result}");
+        assert_eq!(result["errorMessage"], plan["convertError"]);
+        assert!(!dst.exists());
+    };
+    // One HEIF version byte precedes the ISO version pair and flags.
+    bytes[start + 5] &= !0x40;
+    assert_refused(&bytes, "alternate gain application color space");
+    bytes[start] = 127;
+    assert_refused(&bytes, "tmap");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "set XDREMUX_ANDROID_MOTION_FIXTURES to the 1.5 real motion-photo folders"]
+fn android_samsung_heic_keeps_iso_gain_video_and_portrait_geometry_in_motion_jpeg() {
+    use xdremux_core::jpeg_export::{index_dual_layer_jpeg, ISO_GAIN_MAP_APP2_IDENTIFIER};
+    use xdremux_core::pipeline::{plan_output, run_pipeline};
+    let fixtures = PathBuf::from(std::env::var_os("XDREMUX_ANDROID_MOTION_FIXTURES").unwrap());
+    let dir = tempdir("samsung-hdr-jpeg");
+    for (id, target) in [("01", "android-standard"), ("02", "vivo")] {
+        let src = fixtures.join(format!("samsung/heif-ultrahdr-{id}.heic"));
+        let source = fs::read(&src).unwrap();
+        let original = parse_motion_photo(&source).unwrap().unwrap();
+        let video = primary_video_range(&source, &original);
+        let out = dir.join(format!("{id}_MP.jpg"));
+        let cfg = serde_json::json!({"androidMotionTarget":target,"motionFormat":"jpeg","allowLossy":true,"jpegQuality":90}).to_string();
+        let plan = plan_output(src.to_str().unwrap(), &cfg);
+        assert_eq!(plan["motion"]["jpegGainMap"], true, "{plan}");
+        assert_eq!(
+            plan["motion"]["omittedResources"],
+            serde_json::json!(["samsungSEF", "samsungAutoPlayVideo"])
+        );
+        let result = run_pipeline(src.to_str().unwrap(), out.to_str().unwrap(), &cfg, 0);
+        assert_eq!(result["success"], true, "{result}");
+        assert_eq!(result["motion"], plan["motion"]);
+        let bytes = fs::read(out).unwrap();
+        let asset = parse_motion_photo(&bytes).unwrap().unwrap();
+        assert_eq!(
+            asset.presentation_timestamp_us,
+            original.presentation_timestamp_us
+        );
+        assert_eq!(
+            &bytes[asset.video_range.start as usize..],
+            &source[video.start as usize..video.end as usize]
+        );
+        let base = xdremux_core::jpeg_export::scan_jpeg_image_at(&bytes, 0).unwrap();
+        let end = base.range.end + asset.items[1].length as usize;
+        let index = index_dual_layer_jpeg(&bytes[..end]).unwrap();
+        assert_eq!(
+            (index.base.frame.width, index.base.frame.height),
+            (3000, 4000)
+        );
+        assert_eq!(
+            (index.gain_map.frame.width, index.gain_map.frame.height),
+            (750, 1000)
+        );
+        assert!(index.base_has_icc && index.base_has_iso_declaration);
+        let parameters = index
+            .gain_map
+            .segments
+            .iter()
+            .find_map(|s| bytes[s.payload.clone()].strip_prefix(ISO_GAIN_MAP_APP2_IDENTIFIER))
+            .unwrap();
+        assert!(source.windows(parameters.len()).any(|b| b == parameters));
+        if target == "vivo" {
+            assert!(bytes[end..asset.video_range.start as usize].starts_with(b"vivo"));
+            assert!(index.base.segments.iter().any(|s| s.marker == 0xe1
+                && String::from_utf8_lossy(&bytes[s.payload.clone()])
+                    .contains("VCamera:VMotionPhotoVersion")));
+        } else {
+            assert_eq!(end, asset.video_range.start as usize);
+        }
+        // Stop at Exif APP1 so SOF cannot mask stale orientation or dimensions.
+        let exif = index
+            .base
+            .segments
+            .iter()
+            .find(|s| s.marker == 0xe1 && bytes[s.payload.clone()].starts_with(b"Exif\0\0"))
+            .unwrap();
+        let details = xdremux_core::photo_details::inspect_photo_details_from_bytes(
+            &bytes[..exif.payload.end],
+        );
+        assert_eq!((details.width, details.height), (Some(3000), Some(4000)));
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

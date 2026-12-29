@@ -66,7 +66,7 @@ final class GallerySettingsTests: XCTestCase {
 
     func testCheckpointAndJournalKeepTheLastOutputAndNextSelectionSeparate() throws {
         let output = AndroidMotionOutput(request: AndroidMotionOptions(target: .huawei, format: .jpeg),
-            effectiveTarget: .standard, layout: "android-standard", container: .jpeg, lossy: true, jpegQuality: 90,
+            effectiveTarget: .standard, layout: "android-standard", container: .jpeg, lossy: true, jpegGainMap: true, jpegQuality: 90,
             omittedResources: ["samsungSEF"], requiresFallbackConfirmation: true)
         var record = QueueJournal.Record(sourceName: "A.heic", inputPath: "/in/\(UUID().uuidString)-A.heic", status: .succeeded,
             outputPath: "/out/A_MP.jpg", outcome: ConversionOutcome(success: true, androidMotion: output),
@@ -80,6 +80,7 @@ final class GallerySettingsTests: XCTestCase {
         XCTAssertEqual(flutter.journalRecords().first?.sourceName, URL(fileURLWithPath: record.inputPath).lastPathComponent)
         XCTAssertTrue(lines.contains(#""completedMotionPhotoMode":"android""#))
         XCTAssertTrue(lines.contains(#""androidMotionTarget":"huawei""#))
+        XCTAssertTrue(lines.contains(#""jpegGainMap":true"#))
         XCTAssertFalse(lines.contains("allowLossy"))
         XCTAssertFalse(lines.contains("allowMotionFallback"))
         let restored = try XCTUnwrap(FlutterCheckpoint.parse(jsonl: lines)?.journalRecords().first)

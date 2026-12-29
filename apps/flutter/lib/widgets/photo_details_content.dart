@@ -1162,10 +1162,16 @@ class _PhotoDetailsSessionState extends State<PhotoDetailsSession>
                   PhotoQualitySlider(
                     value: resolution.editConfig.jpegQuality,
                     enabled: !editingLocked,
-                    description: t(
-                      '静帧将转为 8 位 SDR JPEG，不保留 HDR 增益图。',
-                      'The still becomes an 8-bit SDR JPEG without the HDR gain map.',
-                    ),
+                    description:
+                        resolution.androidMotionPlan?.jpegGainMap == true
+                        ? t(
+                            '双层 HDR JPEG。此处调整主图质量，增益图质量不低于 95。',
+                            'Dual-layer HDR JPEG. This adjusts the main image. Gain map quality stays at 95 or higher.',
+                          )
+                        : t(
+                            '静帧将转为 8 位 SDR JPEG，不含 HDR 增益图。',
+                            'The still becomes an 8-bit SDR JPEG without an HDR gain map.',
+                          ),
                     onChanged: (quality) =>
                         widget.host.updatePhotoOptionsForItem(
                           item.id,

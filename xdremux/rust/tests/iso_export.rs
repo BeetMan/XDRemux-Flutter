@@ -2811,6 +2811,13 @@ fn iso_oppo_preserves_alternate_p3_gamut_and_reconstructs_colour() {
     assert_ne!(painted.gain_map_max[0], painted.gain_map_max[1]);
     let p3_path = scratch.write("p3.heic", &p3);
 
+    let jpeg = plan_for(&p3_path, JPEG_REQUEST);
+    assert_eq!(jpeg["convertible"], false, "{jpeg}");
+    assert!(jpeg["convertError"]
+        .as_str()
+        .unwrap()
+        .contains("alternate gain application color space"));
+
     let plan = plan_for(&p3_path, OPPO_ON);
     assert_eq!(plan["convertible"], true, "{plan}");
     let report = run_pipeline(&p3_path, &target, OPPO_ON);

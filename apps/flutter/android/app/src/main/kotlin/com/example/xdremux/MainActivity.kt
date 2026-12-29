@@ -83,8 +83,24 @@ class MainActivity : FlutterActivity() {
     override fun shouldDestroyEngineWithHost(): Boolean = !isChangingConfigurations
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The sharing plugin reads EXTRA_STREAM synchronously when it attaches.
+        // Let the photo importer open each grant on its worker instead.
+        val share = intent.takeIf { it.isPhotoShare() }
+        if (share != null) setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
         super.onCreate(savedInstanceState)
         retainedUi?.let { setFrameworkHandlesBack(it.handlesBack) }
+        if (share != null && savedInstanceState == null) ui.photoPicker.receiveShare(share)
+    }
+
+    private fun Intent.isPhotoShare() =
+        action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE
+
+    override fun onNewIntent(intent: Intent) {
+        if (intent.isPhotoShare()) {
+            ui.photoPicker.receiveShare(intent)
+        } else {
+            super.onNewIntent(intent)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -457,17 +473,26 @@ class MainActivity : FlutterActivity() {
             val uri = Uri.parse(uriString)
             val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: return null
             descriptor.use { pfd ->
-                File(destPath).parentFile?.mkdirs()
+                val parent = File(destPath).parentFile ?: return null
+                parent.mkdirs()
+                // Keep the same free-space reserve as inbox copies. A provider
+                // can supply a pipe with no length, so count bytes as we read.
+                val budget = parent.usableSpace - 64L * 1024 * 1024
+                if (budget <= 0 || pfd.statSize > budget) return null
+                var copied = 0L
                 FileOutputStream(destPath).use { outs ->
                     java.io.FileInputStream(pfd.fileDescriptor).use { ins ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             val n = ins.read(buf)
                             if (n < 0) break
+                            copied += n
+                            if (copied > budget) return null
                             outs.write(buf, 0, n)
                         }
                     }
                 }
+                if (copied == 0L) return null
             }
             destPath
         } catch (e: Exception) {

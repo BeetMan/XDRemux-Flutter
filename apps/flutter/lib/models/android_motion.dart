@@ -59,6 +59,23 @@ enum MotionFormat {
   };
 }
 
+String motionJpegConfirmation({required int hdr, required int sdr}) => [
+  t(
+    '确认后将有损转换 ${hdr + sdr} 张动态照片。原片和主视频保留。',
+    'Re-encode ${hdr + sdr} Motion Photo still(s) with lossy compression. Originals and main videos are kept.',
+  ),
+  if (hdr > 0)
+    t(
+      '$hdr 张转为双层 HDR JPEG，保留增益图。',
+      '$hdr will use dual-layer HDR JPEG with a gain map.',
+    ),
+  if (sdr > 0)
+    t(
+      '$sdr 张转为 8 位 SDR JPEG，不含 HDR 增益图。',
+      '$sdr will use 8-bit SDR JPEG without a gain map.',
+    ),
+].join(t('', ' '));
+
 /// Only the album and still container persist. Fallback and re-encoding
 /// permissions belong to the confirmed round.
 class AndroidMotionOptions {
@@ -98,6 +115,7 @@ class AndroidMotionReceipt {
   final bool requiresFallbackConfirmation;
   final MotionFormat container;
   final bool lossy;
+  final bool? jpegGainMap;
   final List<String> omittedResources;
   final int? jpegQuality;
 
@@ -109,6 +127,7 @@ class AndroidMotionReceipt {
     this.requiresFallbackConfirmation = false,
     required this.container,
     required this.lossy,
+    this.jpegGainMap,
     required this.omittedResources,
     this.jpegQuality,
   });
@@ -147,6 +166,7 @@ class AndroidMotionReceipt {
           motion['requiresFallbackConfirmation'] == true,
       container: container,
       lossy: output['lossy'] as bool,
+      jpegGainMap: motion['jpegGainMap'] as bool?,
       omittedResources: List<String>.unmodifiable(
         motion['omittedResources'] ?? const [],
       ),
@@ -162,6 +182,7 @@ class AndroidMotionReceipt {
     if (requiresFallbackConfirmation) 'requiresFallbackConfirmation': true,
     'container': container.name,
     'lossy': lossy,
+    if (jpegGainMap != null) 'jpegGainMap': jpegGainMap,
     'omittedResources': omittedResources,
     if (jpegQuality != null) 'jpegQuality': jpegQuality,
   };
@@ -178,6 +199,7 @@ class AndroidMotionReceipt {
         requiresFallbackConfirmation:
             json['requiresFallbackConfirmation'] == true,
         lossy: json['lossy'],
+        jpegGainMap: json['jpegGainMap'] as bool?,
         omittedResources: List<String>.unmodifiable(json['omittedResources']),
         jpegQuality: json['jpegQuality'] as int?,
       );
@@ -188,8 +210,9 @@ class AndroidMotionReceipt {
         ? '${request.target.label} → ${effectiveTarget.label} ${container.label}'
         : '${effectiveTarget.label} ${t("动态照片", "Motion Photo")} ${container.label}';
     if (!lossy) return name;
-    if (quality == null) return '$name · SDR';
-    return '$name · SDR · ${t("质量 $quality", "Quality $quality")}';
+    final range = jpegGainMap == true ? 'HDR' : 'SDR';
+    if (quality == null) return '$name · $range';
+    return '$name · $range · ${t("质量 $quality", "Quality $quality")}';
   }
 
   String get fallbackReason => request.target == AndroidMotionTarget.huawei
@@ -237,10 +260,15 @@ class AndroidMotionReceipt {
         ),
       if (effectiveTarget == AndroidMotionTarget.samsung)
         t('三星使用 Android 通用格式。', 'Samsung uses the standard Android layout.'),
-      if (lossy)
+      if (lossy && jpegGainMap == true)
         t(
-          '静帧转为 8 位 SDR，移除 HDR 增益图。',
-          'The still is re-encoded as 8-bit SDR without the HDR gain map.',
+          '静帧重编码为双层 HDR JPEG，保留增益图。',
+          'The still is re-encoded as a dual-layer HDR JPEG with its gain map.',
+        )
+      else if (lossy)
+        t(
+          '静帧转为 8 位 SDR JPEG，不含 HDR 增益图。',
+          'The still is re-encoded as an 8-bit SDR JPEG without an HDR gain map.',
         ),
       if (omissions.isNotEmpty) t('不含$omissions。', 'Excludes $omissions.'),
     ].join(t('', ' '));

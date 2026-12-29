@@ -1414,7 +1414,8 @@ void main() {
         expect(find.textContaining('1 张动态照片将改用 Android 通用格式'), findsOneWidget);
         expect(find.textContaining('华为原生格式需要保留'), findsWidgets);
         expect(find.textContaining('有损转换 1 张动态照片'), findsOneWidget);
-        expect(find.textContaining('8 位 SDR JPEG'), findsOneWidget);
+        expect(find.textContaining('1 张转为双层 HDR JPEG，保留增益图'), findsOneWidget);
+        expect(find.textContaining('8 位 SDR JPEG'), findsNothing);
         await cancelDialog(tester);
         expect(state.lastCompletedRound, isNull);
         expect(output.listSync(), hasLength(12));
@@ -1447,6 +1448,7 @@ void main() {
           AndroidMotionTarget.standard,
         );
         expect(motion.completedAndroidMotion?.lossy, isTrue);
+        expect(motion.completedAndroidMotion?.jpegGainMap, isTrue);
         expect(output.listSync(), hasLength(13));
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -1559,7 +1561,7 @@ void main() {
   );
 
   testWidgets(
-    'Android motion queue remuxes a dual stream and gates HEIC to SDR JPEG',
+    'Android motion queue remuxes a dual stream and confirms HEIC to HDR JPEG',
     (tester) async {
       final temp = Directory.systemTemp.createTempSync('android-motion-');
       final output = Directory('${temp.path}/out')..createSync();
@@ -1628,12 +1630,14 @@ void main() {
         expect(dual.redoPending, isFalse);
         expect(dual.hasRedoResult, isFalse);
         expect(heic.androidMotionPlan?.lossy, isTrue);
+        expect(heic.androidMotionPlan?.jpegGainMap, isTrue);
         expect(heic.outputPath, '${output.path}/samsung_MP.jpg');
-        expect(find.text('小米 动态照片 JPEG · SDR · 质量 89'), findsOneWidget);
+        expect(find.text('小米 动态照片 JPEG · HDR · 质量 89'), findsOneWidget);
         unawaited(state.startBatchConversion());
         expect(await waitForDialog(tester), isTrue);
         expect(find.textContaining('有损转换 1 张动态照片'), findsOneWidget);
-        expect(find.textContaining('8 位 SDR JPEG'), findsOneWidget);
+        expect(find.textContaining('1 张转为双层 HDR JPEG，保留增益图'), findsOneWidget);
+        expect(find.textContaining('8 位 SDR JPEG'), findsNothing);
         expect(find.textContaining('确认后将覆盖'), findsNothing);
         await cancelDialog(tester);
         expect(output.listSync(), hasLength(1));
@@ -1669,6 +1673,7 @@ void main() {
         expect(heic.completedTarget, isNull);
         expect(heic.completedPhotoOptions, isNull);
         expect(heic.completedAndroidMotion?.lossy, isTrue);
+        expect(heic.completedAndroidMotion?.jpegGainMap, isTrue);
         await tester.pumpAndSettle();
         expect(find.text('原片 · ISO HDR HEIC'), findsOneWidget);
         expect(find.textContaining('小米 动态照片 JPEG'), findsOneWidget);

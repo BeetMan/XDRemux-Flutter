@@ -581,8 +581,8 @@ class AndroidMotionFields extends StatelessWidget {
         Text(
           switch (options.format) {
             MotionFormat.jpeg when plan?.lossy == true => t(
-              '保留主视频。转换前需确认将 HEIC 静帧转为 SDR JPEG。',
-              'The main video stays intact. Confirm before converting the HEIC still to SDR JPEG.',
+              '保留主视频，重编码 HEIC 静帧前需确认。',
+              'Keeps the main video. Confirm before re-encoding the HEIC still.',
             ),
             _ when plan?.container == MotionFormat.jpeg => t(
               '保留原 JPEG 和主视频，无需重编码。重名时自动编号。',
@@ -593,8 +593,8 @@ class AndroidMotionFields extends StatelessWidget {
               'Keep the still and main video in one file without re-encoding. Duplicate names get a number.',
             ),
             MotionFormat.jpeg => t(
-              '保留主视频和原有 JPEG。HEIC 转为 SDR JPEG 会丢失 HDR，转换前需确认。',
-              'Keeps the main video and existing JPEGs. Converting HEIC to SDR JPEG removes HDR and requires confirmation.',
+              '保留主视频和原有 JPEG。HEIC 有可用增益图时转为双层 HDR JPEG，否则转为 SDR。重编码前需确认。',
+              'Keeps the main video and existing JPEGs. HEIC stills with a supported gain map become dual-layer HDR JPEGs. Other stills use SDR. Re-encoding requires confirmation.',
             ),
             MotionFormat.heic => t(
               '仅支持 HEIC 原片。JPEG 原片请选择「沿用原格式」。',

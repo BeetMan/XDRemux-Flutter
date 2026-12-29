@@ -132,6 +132,7 @@ iPhone Duo（`iPhone19,4`，iOS 27.1）在屏幕侧边保留 84pt 宽的系统�
 
 XDRemux 可识别受支持的 OPPO / Android Motion Photo（Android V1 / legacy MicroVideo、HEIF `mpvd`、OPPO LPEX）与已验证的华为 OpenHarmony 追加视频动态照片，读取视频规格、时长与音轨信息，并按需选择输出模式：
 
+- **Android 动态照片**　将静帧和主视频保存为一个文件。选「沿用原格式」保留静帧码流。选「JPEG」时，带可用增益图的 HEIC 会转成双层 HDR JPEG，普通 HEIC 会转成 SDR JPEG。转换前可查看每张的格式和质量。[目标相册与示例](docs/validation/v1.5.0-b11-android-motion.md)
 - **仅静帧**：仅提取并处理静态照片画面。
 - **静帧 + 视频**：拆分静态图与视频文件（含 ColorOS 17.24 MP4 厂商尾字节裁剪），不附加 Apple 配对标识。
 - **Live Photo 配对**：采用事务式发布与回滚，生成带配对标识与封面时刻的同名 HEIC + MOV 文件对（或 `.pvt` 目录包），供 Apple「照片」导入。

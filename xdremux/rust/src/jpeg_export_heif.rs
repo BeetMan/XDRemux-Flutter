@@ -63,6 +63,16 @@ pub(crate) fn iso_gain_metadata(
     tmap_id: u32,
     gain_id: u32,
 ) -> Result<(IsoMeta, Vec<u8>), String> {
+    read_iso_gain_metadata(data, meta, tmap_id, gain_id)?
+        .ok_or_else(|| "The 1×1 identity gain map contains no HDR detail".into())
+}
+
+fn read_iso_gain_metadata(
+    data: &[u8],
+    meta: &crate::isobmff::ParsedMeta,
+    tmap_id: u32,
+    gain_id: u32,
+) -> Result<Option<(IsoMeta, Vec<u8>)>, String> {
     let payload = crate::iso_validate::read_item_payload(data, meta, tmap_id)
         .map_err(|error| invalid("tmap payload", error))?;
     let iso_meta = crate::iso21496::parse_heif_tmap_payload(&payload)
@@ -90,9 +100,43 @@ pub(crate) fn iso_gain_metadata(
             .all(|v| *v == 0.0)
         && iso_meta.offset_sdr == iso_meta.offset_hdr
     {
-        return Err("The 1×1 identity gain map contains no HDR detail".into());
+        return Ok(None);
     }
-    Ok((iso_meta, exact_iso_parameters))
+    Ok(Some((iso_meta, exact_iso_parameters)))
+}
+
+pub(crate) struct MotionJpegPlan {
+    pub gain_map: bool,
+    pub omits_auxiliary_images: bool,
+}
+
+/// The Motion Photo directory need not list a gain map stored inside HEIC.
+/// Follow the same primary-image references as the encoder, without decoding pixels.
+pub(crate) fn plan_motion_jpeg(data: &[u8]) -> Result<MotionJpegPlan, String> {
+    let meta = crate::isobmff::parse_source_meta(data)?;
+    let pair = crate::isobmff::primary_tone_map(&meta);
+    let gain_map = if let Some((tmap, gain)) = pair {
+        match read_iso_gain_metadata(data, &meta, tmap, gain)? {
+            Some((metadata, _)) => {
+                jpeg_export::validate_gain_color_space(&metadata)?;
+                true
+            }
+            None => false,
+        }
+    } else if meta.items.iter().any(|i| i.itype == "tmap") {
+        return Err("HEIC tone map does not reference the primary image and gain map".into());
+    } else {
+        crate::container::extract_lhdr_from_bytes(data).is_ok()
+    };
+    let omits_auxiliary_images = meta.refs.iter().any(|r| {
+        r.rtype == "auxl"
+            && r.to.contains(&meta.primary_id)
+            && !(gain_map && pair.is_some_and(|(_, gain)| gain == r.from))
+    });
+    Ok(MotionJpegPlan {
+        gain_map,
+        omits_auxiliary_images,
+    })
 }
 
 fn locate_standard_iso_gain(

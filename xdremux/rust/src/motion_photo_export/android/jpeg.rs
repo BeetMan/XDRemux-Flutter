@@ -113,6 +113,29 @@ fn segment(marker: u8, payload: &[u8]) -> Result<Vec<u8>, String> {
     jpeg_export::app_segment_bytes(&AppSegment { marker, payload })
 }
 
+pub(super) fn motion_xmp(
+    photo: &Embedded<'_>,
+    original: Option<&[u8]>,
+    gain_bytes: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    let mut vivo = BTreeMap::new();
+    let packet = original
+        .map(|xmp| vendor_fields(xmp, photo, &mut vivo))
+        .transpose()?;
+    let merged = merge_google_jpeg_motion_xmp(
+        packet.as_deref(),
+        gain_bytes,
+        photo.video_mime,
+        photo.video.len() as u64,
+        photo.timestamp,
+    )?;
+    if photo.album == Album::Vivo {
+        add_vivo_reference(&merged, vivo)
+    } else {
+        Ok(merged)
+    }
+}
+
 pub(super) struct Layout {
     primary_end: usize,
     gain_end: usize,
@@ -175,29 +198,18 @@ impl Layout {
         self.gain_end
     }
 
+    pub(super) fn has_gain_map(&self) -> bool {
+        self.gain_end != self.primary_end
+    }
+
     pub(super) fn write(&self, still: &[u8], photo: &Embedded<'_>) -> Result<Vec<u8>, String> {
         let gain = &still[self.primary_end..self.gain_end];
         let xmp = self.xmp.as_ref();
-        let mut vivo = BTreeMap::new();
-        let packet = xmp
-            .map(|s| {
-                vendor_fields(
-                    &still[s.payload.start + XMP.len()..s.payload.end],
-                    photo,
-                    &mut vivo,
-                )
-            })
-            .transpose()?;
-        let mut merged = merge_google_jpeg_motion_xmp(
-            packet.as_deref(),
+        let merged = motion_xmp(
+            photo,
+            xmp.map(|s| &still[s.payload.start + XMP.len()..s.payload.end]),
             (!gain.is_empty()).then_some(gain.len() as u64),
-            photo.video_mime,
-            photo.video.len() as u64,
-            photo.timestamp,
         )?;
-        if photo.album == Album::Vivo {
-            merged = add_vivo_reference(&merged, vivo)?;
-        }
         let app1 = segment(0xe1, &[XMP, &merged].concat())?;
         let xmp_range = xmp.map_or(2..2, |s| s.range.clone());
         let mut primary = Vec::with_capacity(self.primary_end + app1.len());

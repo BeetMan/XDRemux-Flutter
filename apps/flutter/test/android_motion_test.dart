@@ -233,6 +233,39 @@ void main() {
     },
   );
 
+  test('motion JPEG review separates HDR and SDR in a mixed batch', () {
+    final text = motionJpegConfirmation(hdr: 13, sdr: 2);
+    expect(text, contains('有损转换 15 张'));
+    expect(text, contains('13 张转为双层 HDR JPEG'));
+    expect(text, contains('2 张转为 8 位 SDR JPEG'));
+    expect(motionJpegConfirmation(hdr: 0, sdr: 1), isNot(contains('双层')));
+  });
+
+  test('restored HDR and legacy SDR receipts describe the saved JPEG', () {
+    const request = AndroidMotionOptions(format: MotionFormat.jpeg);
+    final report = {
+      'success': true,
+      'lossy': true,
+      'jpegQuality': 89,
+      'container': 'jpeg',
+      'motion': {
+        'target': request.target.wire,
+        'effectiveTarget': request.target.wire,
+        'jpegGainMap': true,
+        'omittedResources': ['samsungSEF'],
+      },
+    };
+    final receipt = AndroidMotionReceipt.read(report, request)!;
+    final json = receipt.toJson();
+    final restored = AndroidMotionReceipt.fromJson(json);
+    expect(restored.summary(), contains('HDR · 质量 89'));
+    expect(restored.detail, contains('保留增益图'));
+    expect(restored.detail, contains('Samsung SEF'));
+    final legacy = AndroidMotionReceipt.fromJson(json..remove('jpegGainMap'));
+    expect(legacy.summary(), contains('SDR · 质量 89'));
+    expect(legacy.detail, contains('不含 HDR 增益图'));
+  });
+
   final fixtures = Platform.environment['XDREMUX_ANDROID_MOTION_FIXTURES'];
   test('FFI respects album and container for all vendor Motion Photos', () {
     final files = Directory(fixtures!)

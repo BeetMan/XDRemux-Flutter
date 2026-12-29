@@ -1286,6 +1286,9 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
                                 crate::jpeg_export_heif::iso_gain_metadata(
                                     &data, meta, tmap_id, gain_id,
                                 )
+                                .and_then(|(iso, _)| {
+                                    crate::jpeg_export::validate_gain_color_space(&iso)
+                                })
                                 .err()
                             },
                         );

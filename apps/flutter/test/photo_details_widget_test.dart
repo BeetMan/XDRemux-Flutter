@@ -704,7 +704,7 @@ void main() {
         find.byType(ColorOsDropdown<MotionFormat>),
         'JPEG',
       );
-      expect(find.textContaining('HEIC 转为 SDR JPEG'), findsOneWidget);
+      expect(find.textContaining('有可用增益图时转为双层 HDR JPEG'), findsOneWidget);
       expect(find.textContaining('仅支持 HEIC 原片'), findsNothing);
       expect(item.androidMotionOverride?.target, AndroidMotionTarget.xiaomi);
       expect(item.androidMotionOverride?.format, MotionFormat.jpeg);

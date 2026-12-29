@@ -10,6 +10,7 @@ import android.webkit.MimeTypeMap
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.core.content.IntentCompat
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executor
 
@@ -18,10 +19,35 @@ class PhotoPicker(private val resolver: ContentResolver, private val executor: E
     private val requestCode = 0x5850
     private val contract = PickMultipleVisualMedia()
     private var pending: MethodChannel.Result? = null
+    private val shared = mutableListOf<Uri>()
+    private var shareChannel: MethodChannel? = null
+
+    fun receiveShare(intent: Intent) {
+        val streams = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        } else {
+            listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+        }
+        if (streams.isNotEmpty()) {
+            shared.addAll(streams)
+        } else {
+            intent.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { shared.add(it) }
+            }
+        }
+        shareChannel?.invokeMethod("sharedPhotosAvailable", null)
+    }
 
     fun configure(activity: Activity, channel: MethodChannel) {
         channel.setMethodCallHandler { call, result ->
             when {
+                call.method == "takeSharedPhotos" -> {
+                    // Dart starts draining shares after the resume dialog closes.
+                    shareChannel = channel
+                    val images = shared.toList()
+                    shared.clear()
+                    describe(activity, images, result)
+                }
                 call.method != "pickPhotos" -> result.notImplemented()
                 pending != null -> result.error("busy", "Photo picker already open", null)
                 else -> {
@@ -48,7 +74,11 @@ class PhotoPicker(private val resolver: ContentResolver, private val executor: E
         if (code != requestCode) return false
         val result = pending ?: return true
         pending = null
-        val images = contract.parseResult(resultCode, data)
+        describe(activity, contract.parseResult(resultCode, data), result)
+        return true
+    }
+
+    private fun describe(activity: Activity, images: List<Uri>, result: MethodChannel.Result) {
         if (images.isEmpty()) {
             result.success(emptyList<String>())
         } else {
@@ -59,11 +89,10 @@ class PhotoPicker(private val resolver: ContentResolver, private val executor: E
                 activity.runOnUiThread { result.success(items) }
             }
         }
-        return true
     }
 
     private fun displayName(uri: Uri, index: Int): String {
-        val name = runCatching {
+        val name = if (uri.scheme == ContentResolver.SCHEME_FILE) uri.lastPathSegment else runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
             }

@@ -52,6 +52,6 @@
 
 ## 适用范围
 
-- 现有 Android 动态照片导出中的 HEIC 转 JPEG 仍为 SDR。实验输出需要重编码主图与增益图，接入产品时应保留有损确认，区分 HDR 保留与 SDR 降级。
+- 本文的 SDR JPEG 对照来自 52 版。[53 版导出](../validation/v1.5.0-b11-android-motion.md#双层-hdr-jpeg)按原片是否有可用增益图区分双层 HDR 和单层 SDR，重编码前均需确认。
 - 结论限于这版 ColorOS 相册和两组样片。系统亮度比只反映 HDR 余量。原片视频仍为 SDR，三星 One UI 相册需三星设备验证。
 - ExifTool 13.68 对两份实验输出及两份厂商 JPEG 对照的 `Google:GainMapImage` 返回了 MP4。核对增益图应使用 MPF 的 `MPImage2`，其字节与核心解析结果一致。
