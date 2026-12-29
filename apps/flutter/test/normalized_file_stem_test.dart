@@ -130,6 +130,55 @@ void main() {
   final still = File('../../../test-media/p0-2-verify/IMG_3715.HEIC');
   final movie = File('../../../test-media/p0-2-verify/IMG_3715.mov');
   testWidgets(
+    'unreadable Android shares offer a retry without publishing a queue entry',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('xdremux-share-');
+      final previous = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _PickerPaths(temp);
+      SharedPreferences.setMockInitialValues({});
+      CheckpointService.resetForTesting();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const copies = MethodChannel('xdremux/file-import');
+      final attempts = <String>[];
+      messenger.setMockMethodCallHandler(copies, (call) async {
+        expect(call.method, 'copyPhoto');
+        attempts.add(call.arguments['uri'] as String);
+        await File(call.arguments['destPath'] as String).writeAsBytes([1]);
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(copies, null);
+        PathProviderPlatform.instance = previous;
+        CheckpointService.resetForTesting();
+        temp.deleteSync(recursive: true);
+      });
+      await tester.pumpWidget(const XdRemuxApp());
+      await tester.pumpAndSettle();
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      await tester.runAsync(() async {
+        await state.ingestPickedFiles([
+          for (final name in ['denied.heic', 'photo_2'])
+            (
+              name: name,
+              uri: Uri.parse('content://media/$name'),
+              path: null,
+              readBytes: null,
+            ),
+        ], source: 'android_share');
+        await TransferQueue.withInputAccess(() async {});
+        expect(attempts, ['content://media/denied.heic']);
+        expect(state.queueItems, isEmpty);
+        expect(await CheckpointService.load(), isNull);
+        expect(temp.listSync(recursive: true).whereType<File>(), isEmpty);
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2 个分享文件无法读取'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'gallery grants keep same-name photos distinct and checkpoint only usable picks',
     (tester) async {
       final temp = Directory.systemTemp.createTempSync('xdremux-gallery-');
@@ -198,6 +247,26 @@ void main() {
         await TransferQueue.withInputAccess(() async {});
         expect(state.queueItems.map((item) => item.inputPath), paths);
         expect(paths.every((path) => File(path).existsSync()), isTrue);
+
+        // The denied item has the same display name as its readable siblings.
+        await state.ingestPickedFiles([
+          pick(3),
+          pick(5),
+        ], source: 'android_share');
+        await CheckpointService.pendingWritesForTesting;
+        final afterShare = state.queueItems
+            .map((item) => item.inputPath)
+            .toList();
+        expect(afterShare, hasLength(3));
+        expect(afterShare.take(2), paths);
+        expect(
+          (await CheckpointService.load())!.items.map((i) => i.inputPath),
+          afterShare,
+        );
+        await state.ingestPickedFiles([pick(3)], source: 'android_share');
+        await TransferQueue.withInputAccess(() async {});
+        expect(state.queueItems.map((item) => item.inputPath), afterShare);
+        expect(afterShare.every((path) => File(path).existsSync()), isTrue);
       });
       await tester.pumpWidget(const SizedBox.shrink());
     },

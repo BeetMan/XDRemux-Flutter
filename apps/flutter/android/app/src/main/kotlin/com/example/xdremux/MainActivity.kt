@@ -83,8 +83,24 @@ class MainActivity : FlutterActivity() {
     override fun shouldDestroyEngineWithHost(): Boolean = !isChangingConfigurations
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The sharing plugin reads EXTRA_STREAM synchronously when it attaches.
+        // Let the photo importer open each grant on its worker instead.
+        val share = intent.takeIf { it.isPhotoShare() }
+        if (share != null) setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
         super.onCreate(savedInstanceState)
         retainedUi?.let { setFrameworkHandlesBack(it.handlesBack) }
+        if (share != null && savedInstanceState == null) ui.photoPicker.receiveShare(share)
+    }
+
+    private fun Intent.isPhotoShare() =
+        action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE
+
+    override fun onNewIntent(intent: Intent) {
+        if (intent.isPhotoShare()) {
+            ui.photoPicker.receiveShare(intent)
+        } else {
+            super.onNewIntent(intent)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

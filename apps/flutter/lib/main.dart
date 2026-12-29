@@ -730,7 +730,7 @@ class HomePageState extends State<HomePage>
   static const _batteryChannel = MethodChannel('xdremux/battery');
   bool _batteryPromptShown = false;
 
-  /// Android: stream of media shared into the app while it is running.
+  /// iOS and OHOS share extensions.
   StreamSubscription<List<SharedMediaFile>>? _shareSubscription;
 
   @override
@@ -837,6 +837,13 @@ class HomePageState extends State<HomePage>
 
     // M6: Check for resumable checkpoint
     await _checkForResumeCheckpoint();
+    if (Platform.isAndroid && mounted) {
+      // A cold-start share must not replace a queue still awaiting restoration.
+      _photoPickerChannel.setMethodCallHandler((call) async {
+        if (call.method == 'sharedPhotosAvailable') await _takeSharedPhotos();
+      });
+      await _takeSharedPhotos();
+    }
   }
 
   /// Check if a previous incomplete checkpoint exists and prompt to resume.
@@ -1072,13 +1079,10 @@ class HomePageState extends State<HomePage>
     }
   }
 
-  /// Android / iOS: accept HEIC files shared from the gallery or a file
-  /// manager. On Android the plugin copies content-URI bytes into the app
-  /// cache; on iOS the Share Extension copies them into the app group
-  /// container. Either way incoming paths are plain local files the Rust
-  /// FFI layer can read.
+  /// The iOS Share Extension copies files into the app group container.
+  /// OHOS provides URIs resolved by the EntryAbility bridge.
   void _initShareIntake() {
-    if (!Platform.isAndroid && !Platform.isIOS && !PlatformX.isOhos) return;
+    if (!Platform.isIOS && !PlatformX.isOhos) return;
     _shareSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
       (files) => _handleSharedMedia(files),
       onError: (Object e) =>
@@ -1193,6 +1197,7 @@ class HomePageState extends State<HomePage>
     _configSaveTimer?.cancel();
     _progressTimer?.cancel();
     _shareSubscription?.cancel();
+    if (Platform.isAndroid) _photoPickerChannel.setMethodCallHandler(null);
     _gridScroll.dispose();
     _captureFocusNode.dispose();
     _queueRevision.dispose();
@@ -1810,6 +1815,30 @@ class HomePageState extends State<HomePage>
 
   static const _photoPickerChannel = MethodChannel('xdremux/photo-picker');
 
+  Future<void> _takeSharedPhotos() async {
+    final selected = await _photoPickerChannel.invokeListMethod<Object?>(
+      'takeSharedPhotos',
+    );
+    if (!mounted || selected == null || selected.isEmpty) return;
+    if (TransferQueue.importing) await TransferQueue.whenIdle();
+    if (mounted) await _ingestPhotoSelection(selected, source: 'android_share');
+  }
+
+  Future<void> _ingestPhotoSelection(
+    List<Object?> selected, {
+    required String source,
+  }) {
+    final files = <PickedItem>[
+      for (final item in selected)
+        // Android grants one URI per photo. iOS and OHOS supply local paths.
+        if (item case {'name': String name, 'uri': String uri})
+          (name: name, path: null, uri: Uri.parse(uri), readBytes: null)
+        else if (item case String path)
+          (name: path.split('/').last, path: path, uri: null, readBytes: null),
+    ];
+    return ingestPickedFiles(files, source: source);
+  }
+
   Future<void> _addFiles() async {
     if (!_canEditQueue) return;
     if (_mobilePhotoLibrary) {
@@ -1830,20 +1859,7 @@ class HomePageState extends State<HomePage>
           ? await _ohosGalleryChannel.invokeListMethod<Object?>('pickImages')
           : await _photoPickerChannel.invokeListMethod<Object?>('pickPhotos');
       if (!mounted || selected == null || selected.isEmpty) return;
-      final files = <PickedItem>[
-        for (final item in selected)
-          // Android grants one URI per photo. iOS and OHOS supply local paths.
-          if (item case {'name': String name, 'uri': String uri})
-            (name: name, path: null, uri: Uri.parse(uri), readBytes: null)
-          else if (item case String path)
-            (
-              name: path.split('/').last,
-              path: path,
-              uri: null,
-              readBytes: null,
-            ),
-      ];
-      await ingestPickedFiles(files, source: 'photo_picker');
+      await _ingestPhotoSelection(selected, source: 'photo_picker');
     } on PlatformException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2101,7 +2117,9 @@ class HomePageState extends State<HomePage>
     // Read once per intake, so every file of a batch is judged by the same
     // settings even when the user changes them while files are picked.
     final layers = RequestedLayers.of(_config);
-    final androidGallery = source == 'photo_picker' && files.first.uri != null;
+    final androidShare = source == 'android_share';
+    final androidGallery =
+        androidShare || (source == 'photo_picker' && files.first.uri != null);
     int added = 0;
     int skipped = 0;
     int unsupported = 0;
@@ -2118,7 +2136,12 @@ class HomePageState extends State<HomePage>
     final pickedVideos = <PickedItem>[];
     for (final f in files) {
       final candidate = f.path ?? f.name;
-      if (androidGallery && !isSupportedInputPath(candidate)) {
+      if (androidShare && !candidate.contains('.')) {
+        // A missing grant can also hide the display name and MIME type.
+        skipped++;
+      } else if (androidGallery &&
+          !isSupportedInputPath(candidate) &&
+          !(androidShare && isCompanionVideoPath(candidate))) {
         unsupported++;
       } else if (isCompanionVideoPath(candidate)) {
         pickedVideos.add(f);
@@ -2128,7 +2151,9 @@ class HomePageState extends State<HomePage>
     }
     final explicitMoviesByStem = <String, List<String>>{};
     for (var vi = 0; vi < pickedVideos.length; vi++) {
-      final resolved = await _resolvePickedFile(pickedVideos[vi], vi);
+      final resolved = androidShare
+          ? await _copyGalleryPhoto(pickedVideos[vi])
+          : await _resolvePickedFile(pickedVideos[vi], vi);
       if (resolved == null) {
         skipped++;
         continue;
@@ -2295,10 +2320,12 @@ class HomePageState extends State<HomePage>
       '${BackgroundFfi.rootIsolateOnly ? ' (root isolate)' : ''}',
     );
 
-    _preflightIssues.clear();
-    _validateOutputPlans();
-    if (androidGallery && added > 0) _persistQueueEditCheckpoint();
-    _updateStatusText();
+    if (added > 0) {
+      _preflightIssues.clear();
+      _validateOutputPlans();
+      if (androidGallery) _persistQueueEditCheckpoint();
+      _updateStatusText();
+    }
     if (!mounted) return;
     setState(() {
       final parts = <String>[];
@@ -2310,7 +2337,16 @@ class HomePageState extends State<HomePage>
             'Skipped $skippedExisting needing no conversion',
           ),
         );
-      if (skipped > 0) parts.add(t('$skipped 个无法读取', '$skipped unreadable'));
+      if (skipped > 0) {
+        parts.add(
+          androidShare
+              ? t(
+                  '$skipped 个分享文件无法读取，请从相册或文件中重新选择',
+                  'Could not read $skipped shared ${skipped == 1 ? "file" : "files"}. Select again from Photos or Files.',
+                )
+              : t('$skipped 个无法读取', '$skipped unreadable'),
+        );
+      }
       if (unsupported > 0) {
         parts.add(
           t(
