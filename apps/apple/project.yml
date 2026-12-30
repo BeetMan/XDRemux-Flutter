@@ -30,6 +30,10 @@ targets:
     supportedDestinations: [iOS, macOS]
     sources:
       - path: App
+      - path: Frameworks/HEIFLicenses
+        type: folder
+        buildPhase: resources
+        optional: true
     dependencies:
       - package: XDRemuxKit
         product: XDRemuxKit
@@ -121,13 +125,6 @@ targets:
         Release:
           CODE_SIGN_IDENTITY: "-"
     postBuildScripts:
-      - name: Include HEIF licenses
-        basedOnDependencyAnalysis: false
-        script: |
-          licenses="${SRCROOT}/Frameworks/HEIFLicenses"
-          dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/HEIFLicenses"
-          rm -rf "$dest"
-          if [ -d "$licenses" ]; then cp -R "$licenses" "$dest"; fi
       - name: Embed Texture Adapter
         basedOnDependencyAnalysis: false
         script: |
