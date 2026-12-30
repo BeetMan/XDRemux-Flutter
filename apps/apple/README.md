@@ -193,8 +193,9 @@ XCFramework's `BUILD_RECORD.txt`):
 | `vt+x265` | VideoToolbox and x265, chosen at run time, VideoToolbox by default | GitHub release packages (`tools/apple/package_release.sh`), TestFlight for now (`tools/apple/upload_testflight.sh`) |
 | `x265` | x265 only | comparisons |
 
-The two x265 variants need the vendored x265 checkout in `xdremux/rust/vendor/x265` (same layout as the
-other platforms, see `docs/operations/building.md`).
+The two x265 variants need the vendored x265 checkout in `xdremux/rust/vendor/x265` (see
+`docs/operations/building.md`). The Apple build stages `x265.h` and the slice's generated
+`x265_config.h` before compiling the Rust helpers.
 
 The app asks the core which encoders it has (`hevcEncoders` in `xdremux_codec_capabilities`). With one
 encoder there is nothing to choose and Settings shows no encoder option; with two, Settings → 编码 →
@@ -307,6 +308,12 @@ so testers get the 编码器 choice in Settings; this needs the vendored x265 ch
 `XDREMUX_APPLE_HEVC=vt` for the VideoToolbox-only variant. Either way the script refuses a core whose
 `BUILD_RECORD.txt` names a different `hevc_backend`, and checks the archived binary for x265 (present
 for `vt+x265`, absent for `vt`).
+
+Keep the signed archive with its `dSYMs` directory. Each transfer framework slice carries its
+own `XDRemuxTransferCore.framework.dSYM` alongside the framework in the XCFramework. Xcode copies
+the device symbols into the iOS archive. Both packaging scripts check that the UUIDs match and
+that the transfer entry point has source lines before exporting. When reusing an older XCFramework
+without symbols, rebuild it with `tools/apple/build_transfer_xcframework.sh`.
 
 ## Language
 

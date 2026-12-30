@@ -93,6 +93,9 @@ jobs:
       - name: Build XDRemuxTransferCore.xcframework (macOS + simulator)
         run: XDREMUX_TRANSFER_SLICES="macos ios-sim" tools/apple/build_transfer_xcframework.sh
 
+      - name: Check XCFramework build failures and transfer symbols
+        run: python3 tools/apple/test_xcframework_builds.py
+
       - name: Check slice architectures
         run: |
           set -euo pipefail

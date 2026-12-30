@@ -1,7 +1,8 @@
-"""Exercise the Apple build scripts with failing tools and cached libraries."""
+"""Check build failures and the symbols packaged in the transfer XCFramework."""
 
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = "xdremux/rust/build_apple.sh"
 TRANSFER = "tools/apple/build_transfer_xcframework.sh"
+FRAMEWORK = ROOT / "apps/apple/Frameworks/XDRemuxTransferCore.xcframework"
 
 
 @unittest.skipUnless(os.name == "posix", "requires Bash")
@@ -84,6 +86,47 @@ fi""")
                 cached.parent.mkdir(parents=True)
                 cached.touch()
                 self.assert_stopped(TRANSFER, 42, XDREMUX_TRANSFER_SLICES=platform)
+
+
+@unittest.skipUnless(FRAMEWORK.is_dir(), "requires the Apple transfer XCFramework")
+class TransferSymbolsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        info = plistlib.loads((FRAMEWORK / "Info.plist").read_bytes())
+        cls.slices = []
+        for lib in info["AvailableLibraries"]:
+            root = FRAMEWORK / lib["LibraryIdentifier"]
+            framework = root / lib["LibraryPath"]
+            symbols = root / lib["DebugSymbolsPath"] / (framework.name + ".dSYM")
+            cls.slices.append((framework, symbols))
+
+    def check_symbols(self, framework, symbols):
+        return subprocess.run([ROOT / "tools/apple/check_transfer_dsym.sh", framework, symbols],
+                              capture_output=True, text=True)
+
+    def test_packaged_symbols_match_each_slice(self):
+        for framework, symbols in self.slices:
+            with self.subTest(slice=framework.parent.name):
+                result = self.check_symbols(framework, symbols)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_empty_and_wrong_symbols_are_rejected(self):
+        framework, _ = self.slices[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / (framework.name + ".dSYM")
+            result = self.check_symbols(framework, empty)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing", result.stderr)
+            # The stripped binary still has its UUID, but has lost its debug map.
+            subprocess.run(["xcrun", "dsymutil", framework / framework.stem, "-o", empty],
+                           check=True, capture_output=True)
+            result = self.check_symbols(framework, empty)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("lacks source lines", result.stderr)
+        if len(self.slices) > 1:
+            result = self.check_symbols(framework, self.slices[1][1])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("UUID mismatch", result.stderr)
 
 
 if __name__ == "__main__":

@@ -144,7 +144,8 @@ done
 [ "$(plist "$IOS_APP" CFBundleIdentifier)" = "$BUNDLE_ID" ] || { echo "wrong bundle id" >&2; exit 1; }
 [ "$(plist "$APPEX" CFBundleIdentifier)" = "$BUNDLE_ID.share" ] || { echo "wrong Share Extension bundle id" >&2; exit 1; }
 [ "$(plist "$IOS_APP" ITSAppUsesNonExemptEncryption)" = false ] || { echo "ITSAppUsesNonExemptEncryption is not false" >&2; exit 1; }
-test -f "$IOS_APP/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore" || { echo "iOS bundle lacks the transfer framework" >&2; exit 1; }
+"$ROOT/tools/apple/check_transfer_dsym.sh" "$IOS_APP/Frameworks/XDRemuxTransferCore.framework" \
+  "$ARCHIVE/dSYMs/XDRemuxTransferCore.framework.dSYM"
 strs="$(strings -a "$IOS_APP/XDRemux")"
 /usr/bin/grep -q "Failed to locate LHDR metadata block" <<<"$strs" || { echo "binary does not contain the Rust core" >&2; exit 1; }
 # The archived binary must match the requested variant, whatever the build
