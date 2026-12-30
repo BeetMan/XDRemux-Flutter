@@ -101,6 +101,7 @@ private struct OutputMenu<Choices: View>: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
+        .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
         #else
         LabeledContent(title) {
             Menu(value, content: choices)
