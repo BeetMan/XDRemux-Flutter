@@ -1,5 +1,5 @@
 #!/bin/bash
-# Inspect the native contents of a VideoToolbox-only Mach-O static library.
+# Inspect a VideoToolbox-only static library or archived Mach-O binary.
 # Rust embeds compressed LLVM bitcode whose bytes are not string literals.
 set -euo pipefail
 lib=$1

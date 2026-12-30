@@ -152,7 +152,7 @@ strs="$(strings -a "$IOS_APP/XDRemux")"
 # record says: x265 present for vt+x265, absent (any case) for vt.
 if [ "$HEVC" = vt ]; then
   for b in "$IOS_APP/XDRemux" "$APPEX/XDRemuxShare" "$IOS_APP/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore"; do
-    ! strings -a "$b" | /usr/bin/grep -qi x265 || { echo "$b contains x265 but this is a VideoToolbox-only build" >&2; exit 1; }
+    "$ROOT/tools/apple/check_vt_core.sh" "$b"
   done
 else
   /usr/bin/grep -q x265 <<<"$strs" || { echo "binary does not contain x265 but this is a vt+x265 build" >&2; exit 1; }
@@ -161,7 +161,7 @@ codesign -v --deep --strict "$IOS_APP"
 echo "archive OK: $VERSION ($BUILD_NO), team $TEAM, encoders $HEVC, app group signed, privacy manifests present"
 
 # ---------------------------------------------------------------- 4. export / upload
-DEST=export
+DEST="export"
 [ "${XDREMUX_UPLOAD:-0}" = 1 ] && DEST=upload
 cat > "$OUT/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
