@@ -602,7 +602,15 @@ class XdRemuxFFI {
       ffi.Void Function(ffi.Uint32, ffi.Uint32, ffi.Uint32),
       void Function(int, int, int)>('xdremux_progress_report');
 
-  /// Returns the Rust core version string (e.g. "0.1.1").
+  static final bool hasLibheif = () {
+    try {
+      final names = codecCapabilities()['heifDecoders'];
+      return names is List && names.contains('libheif');
+    } catch (_) {
+      return false;
+    }
+  }();
+
   static Map<String, dynamic> codecCapabilities() {
     final read = _lib.lookupFunction<ffi.Pointer<Utf8> Function(),
         ffi.Pointer<Utf8> Function()>('xdremux_codec_capabilities');
@@ -1149,7 +1157,7 @@ class XdRemuxFFI {
     AndroidMotionOptions? androidMotion,
     bool allowLossy = false,
     bool allowMotionFallback = false,
-    String heifDecoder = 'rust',
+    String heifDecoder = 'libheif',
     required String outputMode,
     String outputContainer = 'heic',
     int jpegQuality = 95,
@@ -1166,7 +1174,7 @@ class XdRemuxFFI {
     final inPtr = inputPath.toNativeUtf8();
     final outPtr = outputPath.toNativeUtf8();
     final cfgJson = jsonEncode(<String, dynamic>{
-      'heifDecoder': heifDecoder,
+      'heifDecoder': hasLibheif ? heifDecoder : 'rust',
       'outputMode': outputMode,
       'outputContainer': outputContainer,
       'jpegQuality': jpegQuality.clamp(1, 100),
@@ -1225,7 +1233,7 @@ class XdRemuxFFI {
     AndroidMotionOptions? androidMotion,
     bool allowLossy = false,
     bool allowMotionFallback = false,
-    String heifDecoder = 'rust',
+    String heifDecoder = 'libheif',
     required String outputMode,
     String outputContainer = 'heic',
     required String oppoCompatibility,
@@ -1237,7 +1245,7 @@ class XdRemuxFFI {
   }) {
     final inPtr = inputPath.toNativeUtf8();
     final cfgJson = jsonEncode(<String, dynamic>{
-      'heifDecoder': heifDecoder,
+      'heifDecoder': hasLibheif ? heifDecoder : 'rust',
       'outputMode': outputMode,
       'outputContainer': outputContainer,
       'oppoCompatibility': oppoCompatibility,

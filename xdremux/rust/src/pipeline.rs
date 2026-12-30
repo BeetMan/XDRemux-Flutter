@@ -228,7 +228,9 @@ fn config_from_value(v: &Value) -> Result<PipelineConfig, String> {
         cfg.file_name_suffix = suffix.to_string();
     }
     cfg.categorize_output_by_mode = b("categorizeOutputByMode", false);
-    cfg.heif_decoder = crate::heif_decode::Decoder::parse(s("heifDecoder").unwrap_or("rust"))?;
+    if let Some(name) = s("heifDecoder") {
+        cfg.heif_decoder = crate::heif_decode::Decoder::parse(name)?;
+    }
     cfg.hevc_encoder = s("hevcEncoder").map(str::to_string);
     Ok(cfg)
 }
@@ -1601,7 +1603,26 @@ mod tests {
     #[test]
     fn decoder_choice_is_per_request() {
         use crate::heif_decode::Decoder;
-        assert_eq!(parse_config("{}").unwrap().heif_decoder, Decoder::Rust);
+        let report = crate::codec_capabilities::report();
+        let default = report["defaultHeifDecoder"].as_str().unwrap();
+        assert_eq!(
+            default,
+            if report["libheif"]["hevcDecoderAvailable"] == true {
+                "libheif"
+            } else {
+                "rust"
+            }
+        );
+        assert_eq!(
+            parse_config("{}").unwrap().heif_decoder,
+            Decoder::parse(default).unwrap()
+        );
+        assert_eq!(
+            parse_config(r#"{"heifDecoder":"rust"}"#)
+                .unwrap()
+                .heif_decoder,
+            Decoder::Rust
+        );
         assert!(parse_config(r#"{"heifDecoder":"unknown"}"#).is_err());
         let native = parse_config(r#"{"heifDecoder":"libheif"}"#);
         #[cfg(not(feature = "libheif-decoder"))]

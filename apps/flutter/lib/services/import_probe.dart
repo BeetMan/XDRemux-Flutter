@@ -63,7 +63,7 @@ class RequestedLayers {
     this.styles3 = false,
     this.styles3Options = const Styles3Options(),
     this.portrait = false,
-    this.heifDecoder = 'rust',
+    this.heifDecoder = 'libheif',
     this.outputMode = 'apple',
     this.outputContainer = OutputContainer.heic,
     this.oppoCompat = 0,

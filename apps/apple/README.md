@@ -41,6 +41,11 @@ C=$(xcrun simctl get_app_container booted io.github.beetman.xdremux.swiftui data
 xcrun simctl launch booted io.github.beetman.xdremux.swiftui --import "$C/Documents/samples/a.heic" --convert-all
 ```
 
+HEIF photo conversion defaults to libheif. Settings also offers Rust.
+Install CMake and Ninja for the native decoder build. Set
+`XDREMUX_APPLE_LIBHEIF=0` to build only the Rust decoder.
+See [HEIF decoder selection](../../tools/native/README.md).
+
 `build_apple.sh` builds arm64 only (Intel Macs are not supported; `XDREMUX_APPLE_ARCHS="arm64 x86_64"`
 still produces fat macOS and simulator slices, untested). The simulator has no EDR headroom, so previews are shown SDR there; a device with an HDR panel gets the
 HDR decode. Live Photo saving was verified on the simulator (Photos shows the LIVE badge). Settings → 照片 →

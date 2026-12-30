@@ -19,6 +19,7 @@ on:
       - 'apps/apple/**'
       - 'tools/apple/**'
       - 'xdremux/rust/build_apple.sh'
+      - 'tools/native/build-libheif-apple.sh'
       - 'xdremux/rust/include/**'
       - '.github/workflows/apple-ci.yml'
   workflow_dispatch:
@@ -69,6 +70,8 @@ jobs:
           fi
           test "$(cbindgen --version)" = "cbindgen $CBINDGEN_VERSION"
           brew install xcodegen
+          command -v ninja || brew install ninja
+          command -v cmake || brew install cmake
 
       - name: Verify cbindgen version and the committed C header
         run: tools/apple/check_header.sh

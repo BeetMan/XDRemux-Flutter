@@ -1,14 +1,24 @@
 //! HEIF decoder selection is scoped to one synchronous conversion.
 use std::cell::Cell;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoder {
-    #[default]
     Rust,
     #[cfg(feature = "libheif-decoder")]
     Libheif,
 }
 
+impl Default for Decoder {
+    fn default() -> Self {
+        #[cfg(feature = "libheif-decoder")]
+        if crate::codec_capabilities::native_decoder_name().is_some() {
+            return Self::Libheif;
+        }
+        Self::Rust
+    }
+}
+
+// Preview and legacy APIs without a conversion request keep their existing path.
 thread_local! {
     static CURRENT: Cell<Decoder> = const { Cell::new(Decoder::Rust) };
 }

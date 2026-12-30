@@ -888,7 +888,7 @@ class ConversionConfig {
     this.oppoCameraTail = OppoCameraTailMode.automatic,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
-    this.heifDecoder = 'rust',
+    this.heifDecoder = 'libheif',
     this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
     this.styles3Options = const Styles3Options(),
@@ -972,7 +972,7 @@ class ConversionConfig {
       applePhotographicStyles:
           json['applePhotographicStyles'] as bool? ?? false,
       applePortrait: json['applePortrait'] as bool? ?? false,
-      heifDecoder: json['heifDecoder'] as String? ?? 'rust',
+      heifDecoder: json['heifDecoder'] as String? ?? 'libheif',
       gainMap444: json['gainMap444'] as bool? ?? false,
       applePhotographicStyles3:
           json['applePhotographicStyles3'] as bool? ?? false,

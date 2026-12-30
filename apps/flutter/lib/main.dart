@@ -470,26 +470,12 @@ Future<void> main() async {
   runApp(const XdRemuxApp());
 }
 
-final bool _hasLibheif = () {
-  try {
-    final names = XdRemuxFFI.codecCapabilities()['heifDecoders'];
-    return names is List && names.contains('libheif');
-  } catch (_) {
-    return false;
-  }
-}();
-
 /// Product conversions run on Rust. A previously saved Swift engine selection
 /// is discarded; Apple Photographic Styles and Portrait stay on the Rust path.
 bool _sanitizeConfigForCapabilities(ConversionConfig config) {
-  final decoder = config.heifDecoder == 'libheif' && _hasLibheif
-      ? 'libheif'
-      : 'rust';
-  final changed = config.backend != ConversionBackend.rust ||
-      config.heifDecoder != decoder;
+  if (config.backend == ConversionBackend.rust) return false;
   config.backend = ConversionBackend.rust;
-  config.heifDecoder = decoder;
-  return changed;
+  return true;
 }
 
 class XdRemuxApp extends StatelessWidget {
@@ -4317,7 +4303,7 @@ class HomePageState extends State<HomePage>
           !runConfig.applePhotographicStyles &&
           !runConfig.applePhotographicStyles3 &&
           Platform.isAndroid &&
-          runConfig.heifDecoder == 'rust' &&
+          (!XdRemuxFFI.hasLibheif || runConfig.heifDecoder == 'rust') &&
           !(runConfig.outputMode == OutputMode.apple && runConfig.gainMap444) &&
           runConfig.hardwareEncode &&
           await HardwareEncodeService.isAvailable()) {
@@ -8700,7 +8686,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
       const SizedBox(height: 8),
     ],
 
-    if (_hasLibheif)
+    if (XdRemuxFFI.hasLibheif)
       ColorOsSwitchRow(
         title: Text(_t('使用 libheif 解码 HEIF', 'Decode HEIF with libheif')),
         subtitle: Text(_t('关闭时使用 Rust 解码照片。', 'Off uses Rust for photo conversion.')),

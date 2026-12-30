@@ -22,7 +22,8 @@
 # build_ios.sh / build_ios_sim.sh, which stage archives for the Flutter app.
 #
 # Env:
-#   XDREMUX_APPLE_LIBHEIF_ROOT   optional build-libheif-apple.sh output root
+#   XDREMUX_APPLE_LIBHEIF        1 (default) includes libheif, 0 builds Rust only
+#   XDREMUX_APPLE_LIBHEIF_ROOT   dependency cache for build-libheif-apple.sh
 #   XDREMUX_APPLE_SLICES   space-separated subset of: macos ios ios-sim (default: all)
 #   XDREMUX_APPLE_ARCHS    architectures for macos: "arm64" (default; Intel
 #                          Macs are not supported) or "arm64 x86_64"
@@ -69,6 +70,11 @@ export XDREMUX_MAIN10="${XDREMUX_MAIN10:-1}"
 
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
   | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
+if [[ "${XDREMUX_APPLE_LIBHEIF:-1}" == 0 ]]; then
+  unset XDREMUX_APPLE_LIBHEIF_ROOT
+else
+  XDREMUX_APPLE_LIBHEIF_ROOT="${XDREMUX_APPLE_LIBHEIF_ROOT:-$TARGET_DIR/apple-libheif}"
+fi
 STAGE="$TARGET_DIR/apple-xcframework"
 rm -rf "$STAGE"; mkdir -p "$STAGE"
 
@@ -120,6 +126,8 @@ arch_lib() {
       *-ios) sdk=iphoneos ;;
     esac
     export XDREMUX_LIBHEIF_PREFIX="$XDREMUX_APPLE_LIBHEIF_ROOT/$sdk-$arch"
+    ../../tools/native/build-libheif-apple.sh "$XDREMUX_APPLE_LIBHEIF_ROOT" "$sdk" "$arch" >&2 || return 1
+    if [[ ! -d "$STAGE/decoder-licenses" ]]; then cp -R "$XDREMUX_LIBHEIF_PREFIX/licenses" "$STAGE/decoder-licenses"; fi
     decoder_features=libheif-decoder
   fi
   if [ "$HEVC" = "vt" ]; then
@@ -214,6 +222,10 @@ done
 
 echo "==> XCFramework"
 mkdir -p "$OUT"; rm -rf "$OUT/XDRemuxCore.xcframework"
+rm -rf "$OUT/HEIFLicenses"
+if [[ -d "$STAGE/decoder-licenses" ]]; then
+  mv "$STAGE/decoder-licenses" "$OUT/HEIFLicenses"
+fi
 args=()
 for d in "$STAGE"/*/; do
   args+=(-library "$d/libXDRemuxCore.a" -headers "$d/Headers")
@@ -228,7 +240,7 @@ echo "==> Build record"
   echo "core_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
   echo "hevc_backend=$HEVC"
   echo "slices=$SLICES"
-  if [[ -n "${XDREMUX_APPLE_LIBHEIF_ROOT:-}" ]]; then echo "decoders=rust libheif"; fi
+  if [[ -n "${XDREMUX_APPLE_LIBHEIF_ROOT:-}" ]]; then echo "decoders=libheif rust"; fi
   echo "archs=$ARCHS"
   for d in "$STAGE"/*/; do
     echo "$(basename "$d")=$(shasum -a 256 "$d/libXDRemuxCore.a" | cut -d' ' -f1)"

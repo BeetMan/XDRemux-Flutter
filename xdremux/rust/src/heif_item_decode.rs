@@ -1112,7 +1112,7 @@ fn native_components(
     check_item_properties(meta, id)?;
     let (nclx, icc_profile) = colr_facts(meta, id);
     let color = ColorFacts {
-        nclx: nclx.unwrap_or_default(),
+        nclx: resolve_nclx(nclx, None),
         icc_profile,
     };
     if id == meta.primary_id {

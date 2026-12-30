@@ -41,7 +41,20 @@ pub fn decode_to_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32, bool), String> {
     let decodable = relax_descriptive_essential(data);
     #[cfg(feature = "libheif-decoder")]
     if crate::heif_decode::native() {
-        return crate::heif_decode::native_rgb(&decodable).map(|(rgb, w, h)| (rgb, w, h, true));
+        match crate::heif_decode::native_rgb(&decodable) {
+            Ok((rgb, w, h)) => return Ok((rgb, w, h, true)),
+            // A zero-length grid extent runs through the end of idat.
+            // libheif treats it as an empty grid, while heif-oxide reads it.
+            Err(_)
+                if crate::isobmff::parse_source_meta(&decodable).is_ok_and(|meta| {
+                    meta.iloc_entries.iter().any(|e| {
+                        e.item_id == meta.primary_id
+                            && e.construction_method == 1
+                            && e.extents.iter().any(|&(_, len)| len == 0)
+                    })
+                }) => {}
+            Err(error) => return Err(error),
+        }
     }
     let image = match heif_oxide::decode_bytes(&decodable) {
         Ok(image) => image,

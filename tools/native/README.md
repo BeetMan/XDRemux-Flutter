@@ -1,36 +1,33 @@
 # HEIF decoder selection
 
-The default build uses Rust. With the optional `libheif-decoder` feature,
-the Apple and Flutter photo conversion settings offer libheif when its HEVC
-decoder is available. The pipeline accepts `"heifDecoder":"rust"` (default)
-or `"heifDecoder":"libheif"` for both planning and conversion. The choice
-is per request. Preview and Live Photo APIs without a pipeline config keep
+Apple builds include both decoders. Photo conversion defaults to libheif when
+its HEVC decoder is available and Rust otherwise. Apple and Flutter remember
+an explicit Rust selection. For both planning and conversion, omit
+`heifDecoder` to use the core default or set it to `libheif` or `rust`.
+`xdremux_codec_capabilities` reports `heifDecoders` and `defaultHeifDecoder`.
+Standalone Cargo builds need the `libheif-decoder` feature for native decoding.
+Preview and Live Photo APIs without a pipeline config keep
 their existing decoder.
 
 The Rust path retains its narrow SDR retry for unsupported 4:2:2 in dual builds.
-Explicit libheif selection uses display-oriented RGB for SDR and reads coded
+For a grid extent running to the end of idat, Rust handles SDR images that
+libheif cannot read. libheif uses display-oriented RGB for SDR and reads coded
 items without display transforms for HDR JPEG and ISO gain maps. The latter
 keep native precision for Styles. HEIC passthrough preserves coded payloads.
 
-## Local Apple comparison build
+## Apple builds
 
-Use an absolute build root outside the checkout. The script needs CMake,
-Ninja and the Xcode SDKs. Run from the repository root:
+The build script uses CMake, Ninja and the Xcode SDKs to build libheif and
+libde265 per architecture. Sources and builds are cached in
+`target/apple-libheif` or `XDREMUX_APPLE_LIBHEIF_ROOT`. The app bundles
+both licenses in `HEIFLicenses`. Set `XDREMUX_APPLE_LIBHEIF=0` for a
+Rust-only core.
 
 ```sh
-export XDREMUX_APPLE_LIBHEIF_ROOT="$(mktemp -d)"
-for sdk in macosx iphoneos; do
-    tools/native/build-libheif-apple.sh "$XDREMUX_APPLE_LIBHEIF_ROOT" "$sdk" arm64
-done
 XDREMUX_APPLE_SLICES="macos ios" bash xdremux/rust/build_apple.sh
-export XDREMUX_LIBHEIF_PREFIX="$XDREMUX_APPLE_LIBHEIF_ROOT/macosx-arm64"
+export XDREMUX_LIBHEIF_PREFIX="$PWD/target/apple-libheif/macosx-arm64"
 cargo test --locked -p xdremux-core --features libheif-decoder --lib --test iso_export
 ```
-
-For the simulator also build `iphonesimulator` and include `ios-sim` in
-the slice list. The local build statically links libheif and libde265.
-Their licenses are under each SDK prefix in `licenses/`. Release build
-defaults are unchanged.
 
 ## Windows x64 developer build
 
@@ -125,8 +122,7 @@ or a clean-Windows-VM acceptance test.
 
 See the [macOS decoder comparison](../../docs/validation/v1.5.0-heic-444.md)
 for the iPhone screenshot and older gain maps. Device performance, packaging,
-signing and dependency distribution still need review before enabling libheif
-in release builds.
+signing and dependency distribution still need review before distribution.
 
 OHOS packaging must include all target-ABI native dependencies in the app's
 `entry/libs/<ABI>` (including the C++ shared runtime where required); an arbitrary

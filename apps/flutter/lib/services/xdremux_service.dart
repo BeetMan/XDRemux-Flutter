@@ -634,7 +634,7 @@ class XdRemuxService {
         _keyModelProfile: prefs.getString(_keyModelProfile),
       }),
       applePortrait: prefs.getBool(_keyApplePortrait) ?? false,
-      heifDecoder: prefs.getString(_keyHeifDecoder) ?? 'rust',
+      heifDecoder: prefs.getString(_keyHeifDecoder) ?? 'libheif',
       gainMap444: prefs.getBool(_keyGainMap444) ?? false,
       skipExisting: prefs.getBool(_keySkipExisting) ?? true,
       maxConcurrentJobs: prefs.getInt(_keyMaxConcurrentJobs) ?? 4,

@@ -7,16 +7,18 @@ import XDRemuxModel
 final class HEVCEncodersTests: XCTestCase {
     func testDecoderSelectionAcrossBuilds() throws {
         let old = HEVCEncoders(capabilitiesJSON: "{}")
-        let dual = HEVCEncoders(capabilitiesJSON: #"{"heifDecoders":["rust","libheif"]}"#)
+        let dual = HEVCEncoders(capabilitiesJSON: #"{"heifDecoders":["libheif","rust"]}"#)
         var config = try JSONDecoder().decode(ConversionConfig.self, from: Data("{}".utf8))
-        XCTAssertEqual(config.heifDecoder, "rust")
-        config.heifDecoder = "libheif"
+        XCTAssertEqual(config.heifDecoder, "libheif")
+        XCTAssertEqual(ConversionConfig().heifDecoder, "libheif")
         func requested(_ encoders: HEVCEncoders) throws -> String {
             let json = try XDRemuxEngine.configJSON(config, encoders: encoders)
             return try JSONDecoder().decode(ConversionConfig.self, from: Data(json.utf8)).heifDecoder
         }
         XCTAssertEqual(try requested(dual), "libheif")
         XCTAssertEqual(try requested(old), "rust")
+        config.heifDecoder = "rust"
+        XCTAssertEqual(try requested(dual), "rust")
     }
 
     func testParsesTheCapabilityReport() {
