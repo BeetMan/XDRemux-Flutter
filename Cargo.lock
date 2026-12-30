@@ -183,9 +183,9 @@ dependencies = [
 
 [[package]]
 name = "heif-oxide"
-version = "0.1.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e12acb6edcb3bb9227dc6a06dd375a221eafe397ae2de72a876d79313831e365"
+checksum = "b4bd5f2f96e07f6e57be8775d10dd335c5edbd0691ab4f460c3d06c5294ef90e"
 dependencies = [
  "rust_h265",
  "thiserror",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "rust_h265"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "sha2",
 ]

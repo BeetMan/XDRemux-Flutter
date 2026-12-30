@@ -404,25 +404,13 @@ fn locate_iso_gain_map(
         .filter(|raw| raw.len() > 29)
         .ok_or_else(|| format!("gain decode tile {first_tile}: no hvcC property"))?;
     let chroma = hvcc[24] & 3;
-    let bit_depth_minus8 = hvcc[25] & 7;
+    if chroma == 2 {
+        return Err(format!(
+            "gain decode tile {first_tile}: unsupported 4:2:2 chroma format"
+        ));
+    }
     let rgb = crate::heif_item_decode::declares_rgb_gain(meta, gain_id);
     let coding = if chroma == 3 {
-        let length_size = (hvcc[29] & 3) + 1;
-        if length_size != 4 {
-            return Err(format!(
-                "gain decode tile {first_tile}: 4:4:4 gain tile uses {length_size}-byte NAL lengths, expected 4"
-            ));
-        }
-        if bit_depth_minus8 != 0 {
-            return Err(format!(
-                "gain decode tile {first_tile}: 4:4:4 gain tile is not 8-bit; the VideoToolbox 444 path is 8-bit only"
-            ));
-        }
-        if !cfg!(xdremux_hevc_vt_decode) {
-            return Err(format!(
-                "gain decode tile {first_tile}: 4:4:4-coded gain samples are not supported by the HEVC decoder on this platform"
-            ));
-        }
         if rgb || iso_meta.channel_count == 3 {
             GainCoding::Rgb444
         } else {
@@ -488,7 +476,14 @@ pub fn decode_iso_gain_map(
     let mut tile_w = 0u32;
     let mut tile_h = 0u32;
     for (index, tile_id) in tile_ids.iter().enumerate() {
-        let decoded = decode_gain_tile(source, meta, *tile_id)?;
+        let decoded = crate::heif_item_decode::decode_gain_tile(
+            source,
+            meta,
+            located.gain_id,
+            *tile_id,
+            channels == 3,
+        )
+        .map_err(|e| format!("gain decode tile {tile_id}: {e}"))?;
         match plane_bit_depth {
             None => {
                 plane_bit_depth = Some(decoded.bit_depth);
@@ -509,308 +504,22 @@ pub fn decode_iso_gain_map(
                 decoded.width, decoded.height
             ));
         }
-        let rgb = if channels == 3 {
-            let (u, v, vui) = decoded.chroma_planes.as_ref().ok_or_else(|| format!("gain decode tile {tile_id}: expected 4:4:4 gain samples, found chroma format {}", decoded.chroma))?;
-            let color =
-                crate::heif_item_decode::gain_444_color(meta, located.gain_id, *tile_id, *vui);
-            let convert = crate::heif_item_decode::gain_444_converter(color)
-                .map_err(|e| format!("gain decode tile {tile_id}: {e}"))?;
-            Some((u, v, convert))
-        } else {
-            None
-        };
         let origin_x = (index as u32 % columns) * tile_w;
         let origin_y = (index as u32 / columns) * tile_h;
-        for y in 0..decoded.height {
+        let count = decoded.width.min(out_w.saturating_sub(origin_x)) as usize * channels as usize;
+        if count == 0 {
+            continue;
+        }
+        for y in 0..decoded.height.min(out_h.saturating_sub(origin_y)) {
             let dst_y = origin_y + y;
-            if dst_y >= out_h {
-                break;
-            }
-            for x in 0..decoded.width {
-                let dst_x = origin_x + x;
-                if dst_x >= out_w {
-                    break;
-                }
-                let src_at = (y * decoded.width + x) as usize;
-                let dst_at = ((dst_y * out_w + dst_x) * channels as u32) as usize;
-                if let Some((u, v, convert)) = &rgb {
-                    samples[dst_at..dst_at + 3].copy_from_slice(&convert(
-                        decoded.samples[src_at] as u8,
-                        u[src_at],
-                        v[src_at],
-                    ));
-                } else {
-                    samples[dst_at] = decoded.samples[src_at];
-                }
-            }
+            let src = (y * decoded.width) as usize * channels as usize;
+            let dst = (dst_y * out_w + origin_x) as usize * channels as usize;
+            samples[dst..dst + count].copy_from_slice(&decoded.samples[src..src + count]);
         }
     }
     let bit_depth = plane_bit_depth.ok_or("gain decode stitch: no gain tiles")?;
     OwnedGainMap::from_iso_meta(samples, out_w, out_h, channels, bit_depth, iso_meta)
         .map_err(|e| format!("gain decode metadata: {e}"))
-}
-
-struct DecodedGainTile {
-    /// Luma codes (the whole sample set for monochrome/4:2:0 coding).
-    samples: Vec<u16>,
-    /// Cb/Cr planes for 4:4:4 coding (8-bit, from VideoToolbox).
-    chroma_planes: Option<(Vec<u8>, Vec<u8>, crate::heif_item_decode::Nclx)>,
-    width: u32,
-    height: u32,
-    bit_depth: u8,
-    chroma: u8,
-}
-
-/// Decode one HEVC gain tile (length-prefixed slices + its `hvcC` parameter
-/// sets) to luma codes at the tile's native bit depth.
-fn decode_gain_tile(
-    source: &[u8],
-    meta: &crate::isobmff::ParsedMeta,
-    tile_id: u32,
-) -> Result<DecodedGainTile, String> {
-    let stage = |detail: String| format!("gain decode tile {tile_id}: {detail}");
-    let hvcc_raw = meta
-        .ipma_entries
-        .iter()
-        .find(|entry| entry.item_id == tile_id)
-        .and_then(|entry| {
-            entry.associations.iter().find_map(|(index, _)| {
-                meta.props
-                    .iter()
-                    .find(|p| p.index == *index && p.ptype == "hvcC")
-                    .map(|property| property.raw.as_slice())
-            })
-        })
-        .ok_or_else(|| stage("no hvcC property".into()))?;
-    // PropertyInfo::raw carries the 8-byte box header ahead of the hvcC body.
-    let hvcc = if hvcc_raw.len() > 8 && &hvcc_raw[4..8] == b"hvcC" {
-        &hvcc_raw[8..]
-    } else {
-        hvcc_raw
-    };
-    if hvcc.len() <= 21 {
-        return Err(stage("hvcC too short".into()));
-    }
-    let chroma = hvcc[16] & 0x03;
-    let length_size = (hvcc[21] & 0x03) as usize + 1;
-
-    let payload = crate::iso_validate::read_item_payload(source, meta, tile_id).map_err(stage)?;
-    // First VPS/SPS/PPS of each kind, for the VideoToolbox 4:4:4 path.
-    let (mut vps, mut sps, mut pps) = (Vec::new(), Vec::new(), Vec::new());
-    let mut annex_b = Vec::new();
-    {
-        let array_count = hvcc[22] as usize;
-        let mut position = 23usize;
-        for _ in 0..array_count {
-            if position + 3 > hvcc.len() {
-                return Err(stage("hvcC array truncated".into()));
-            }
-            let nal_type = hvcc[position] & 0x3f;
-            position += 1;
-            let count = u16::from_be_bytes([hvcc[position], hvcc[position + 1]]) as usize;
-            position += 2;
-            for _ in 0..count {
-                if position + 2 > hvcc.len() {
-                    return Err(stage("hvcC array truncated".into()));
-                }
-                let length = u16::from_be_bytes([hvcc[position], hvcc[position + 1]]) as usize;
-                position += 2;
-                if position + length > hvcc.len() {
-                    return Err(stage("hvcC NAL extends past the property".into()));
-                }
-                let nal = &hvcc[position..position + length];
-                match nal_type {
-                    32 if vps.is_empty() => vps = nal.to_vec(),
-                    33 if sps.is_empty() => sps = nal.to_vec(),
-                    34 if pps.is_empty() => pps = nal.to_vec(),
-                    _ => {}
-                }
-                annex_b.extend_from_slice(&[0, 0, 0, 1]);
-                annex_b.extend_from_slice(nal);
-                position += length;
-            }
-        }
-    }
-    if chroma == 3 {
-        return decode_gain_tile_444(
-            &stage,
-            meta,
-            tile_id,
-            hvcc,
-            length_size,
-            &vps,
-            &sps,
-            &pps,
-            &payload,
-        );
-    }
-    let mut position = 0usize;
-    while position + length_size <= payload.len() {
-        let mut nal_length = 0usize;
-        for b in &payload[position..position + length_size] {
-            nal_length = (nal_length << 8) | *b as usize;
-        }
-        position += length_size;
-        if position + nal_length > payload.len() {
-            return Err(stage(
-                "length-prefixed NAL extends past the tile payload".into(),
-            ));
-        }
-        annex_b.extend_from_slice(&[0, 0, 0, 1]);
-        annex_b.extend_from_slice(&payload[position..position + nal_length]);
-        position += nal_length;
-    }
-
-    let mut decoder = rust_h265::Decoder::new();
-    let mut frame = None;
-    for nal in rust_h265::parse_annex_b(&annex_b) {
-        match decoder.decode_nal(&nal) {
-            Ok(Some(decoded)) => {
-                frame = Some(decoded);
-                break;
-            }
-            Ok(None) => {}
-            Err(error) => return Err(stage(format!("HEVC decode failed: {error:?}"))),
-        }
-    }
-    let frame = frame
-        .or_else(|| decoder.flush())
-        .ok_or_else(|| stage("HEVC decode produced no frame".into()))?;
-    let samples: Vec<u16> = match &frame.y {
-        rust_h265::PixelData::U8(values) => values.iter().map(|&v| u16::from(v)).collect(),
-        rust_h265::PixelData::U16(values) => values.clone(),
-    };
-    if samples.len() != (frame.width * frame.height) as usize {
-        return Err(stage(format!(
-            "decoded luma has {} samples for {}x{}",
-            samples.len(),
-            frame.width,
-            frame.height
-        )));
-    }
-    Ok(DecodedGainTile {
-        samples,
-        chroma_planes: None,
-        width: frame.width,
-        height: frame.height,
-        bit_depth: frame.bit_depth,
-        chroma,
-    })
-}
-
-/// Decode one 4:4:4 gain tile via VideoToolbox (Apple platforms).
-/// The vendored software decoder covers monochrome/4:2:0 only; without the
-/// VT backend this is a stage-named refusal, never an identity-gain
-/// substitute (acceptance 0.5.0-C/D返修）.
-#[allow(clippy::too_many_arguments)]
-fn decode_gain_tile_444(
-    stage: &dyn Fn(String) -> String,
-    meta: &crate::isobmff::ParsedMeta,
-    tile_id: u32,
-    hvcc: &[u8],
-    length_size: usize,
-    vps: &[u8],
-    sps: &[u8],
-    pps: &[u8],
-    payload: &[u8],
-) -> Result<DecodedGainTile, String> {
-    if length_size != 4 {
-        return Err(stage(format!(
-            "4:4:4 gain tile uses {length_size}-byte NAL lengths, expected 4"
-        )));
-    }
-    if (hvcc[17] & 0x07) != 0 {
-        return Err(stage(
-            "4:4:4 gain tile is not 8-bit; the VideoToolbox 444 path is 8-bit only".into(),
-        ));
-    }
-    #[cfg(not(xdremux_hevc_vt_decode))]
-    {
-        let _ = (meta, tile_id, vps, sps, pps, payload);
-        Err(stage(
-            "4:4:4-coded gain samples are not supported by the HEVC decoder on this platform"
-                .into(),
-        ))
-    }
-    #[cfg(xdremux_hevc_vt_decode)]
-    {
-        if vps.is_empty() || sps.is_empty() || pps.is_empty() {
-            return Err(stage("4:4:4 gain tile hvcC lacks VPS/SPS/PPS".into()));
-        }
-        // Buffer sizing from the tile's ispe (coded tile size).
-        let (expected_w, expected_h) = meta
-            .ipma_entries
-            .iter()
-            .find(|e| e.item_id == tile_id)
-            .and_then(|entry| {
-                entry.associations.iter().find_map(|(index, _)| {
-                    let property = meta.props.iter().find(|p| p.index == *index)?;
-                    if property.ptype == "ispe" && property.raw.len() >= 20 {
-                        Some((
-                            u32::from_be_bytes(property.raw[12..16].try_into().ok()?),
-                            u32::from_be_bytes(property.raw[16..20].try_into().ok()?),
-                        ))
-                    } else {
-                        None
-                    }
-                })
-            })
-            .ok_or_else(|| stage("4:4:4 gain tile has no ispe".into()))?;
-        // SPS VUI full-range signalling decides whether the VT output
-        // surface's limited-range representation needs inverting.
-        let vui = {
-            // hvcC stores the full NAL unit; parse_sps wants the RBSP
-            // (2-byte header skipped, emulation-prevention bytes removed).
-            let body = if sps.len() > 2 { &sps[2..] } else { sps };
-            let mut rbsp = Vec::with_capacity(body.len());
-            let mut i = 0;
-            while i < body.len() {
-                if i + 2 < body.len() && body[i] == 0 && body[i + 1] == 0 && body[i + 2] == 3 {
-                    rbsp.extend_from_slice(&body[i..i + 2]);
-                    i += 3;
-                } else {
-                    rbsp.push(body[i]);
-                    i += 1;
-                }
-            }
-            // Distinguish "SPS says limited/unspecified" (no inversion)
-            // from "SPS could not be parsed" (refuse rather than silently
-            // treating full-range samples as limited — acceptance
-            // 0.5.0-C/D round 2).
-            match rust_h265::parse_sps(&rbsp) {
-                Ok(parsed) => crate::heif_item_decode::Nclx {
-                    matrix: parsed
-                        .colour_description
-                        .map(|(_, _, matrix)| u16::from(matrix))
-                        .unwrap_or(2),
-                    full_range: parsed.video_full_range_flag.unwrap_or(false),
-                    ..Default::default()
-                },
-                Err(e) => return Err(stage(format!("4:4:4 gain tile SPS parse failed: {e:?}"))),
-            }
-        };
-        let (y, u, v, width, height) = crate::hevc::vt_decode::decode_hevc_444_tile(
-            vps,
-            sps,
-            pps,
-            payload,
-            expected_w,
-            expected_h,
-            vui.full_range,
-        )
-        .map_err(stage)?;
-        if width == 0 || height == 0 {
-            return Err(stage("VideoToolbox returned empty geometry".into()));
-        }
-        Ok(DecodedGainTile {
-            samples: y.into_iter().map(u16::from).collect(),
-            chroma_planes: Some((u, v, vui)),
-            width,
-            height,
-            bit_depth: 8,
-            chroma: 3,
-        })
-    }
 }
 
 /// Generate linear thumbnail and dynamic 32×32 photographic style light maps.
@@ -838,7 +547,7 @@ pub fn generate_linear_thumbnail_and_light_maps(
 pub enum ItemTransform {
     /// `irot`: counter-clockwise quarter turns at display time.
     RotateCcw(u32),
-    /// `imir`: axis 0 mirrors left↔right, axis 1 top↔bottom.
+    /// `imir`: axis 0 exchanges top and bottom, axis 1 left and right.
     Mirror(u8),
 }
 
@@ -1114,14 +823,13 @@ fn rotate_ccw_rgb_f32(rgb: &[f32], w: u32, h: u32, turns: u32) -> (u32, u32, Vec
     (w as u32, h as u32, data)
 }
 
-/// Mirror an interleaved RGB8 raster: axis 0 flips left↔right (mirror about
-/// the vertical axis), axis 1 flips top↔bottom. Self-inverse.
+/// Apply the HEIF mirror in storage coordinates. Both operations are self-inverse.
 fn mirror_rgb8(rgb: Vec<u8>, w: u32, h: u32, axis: u8) -> Vec<u8> {
     let (w, h) = (w as usize, h as usize);
     let mut out = vec![0u8; rgb.len()];
     for y in 0..h {
         for x in 0..w {
-            let (dx, dy) = if axis == 0 {
+            let (dx, dy) = if axis == 1 {
                 (w - 1 - x, y)
             } else {
                 (x, h - 1 - y)
@@ -1140,7 +848,7 @@ fn mirror_rgb_f32(rgb: &[f32], w: u32, h: u32, axis: u8) -> Vec<f32> {
     let mut out = vec![0.0f32; rgb.len()];
     for y in 0..h {
         for x in 0..w {
-            let (dx, dy) = if axis == 0 {
+            let (dx, dy) = if axis == 1 {
                 (w - 1 - x, y)
             } else {
                 (x, h - 1 - y)
@@ -2229,7 +1937,7 @@ mod tests {
             assert_eq!((bw, bh), (3, 2), "chain {chain:?}");
             assert_eq!(back, src, "round trip for {chain:?}");
         }
-        // Mirror(0) alone flips left↔right: row0 becomes [2,1,0], row1 [5,4,3].
+        // Axis 0 swaps rows. Axis 1 swaps columns.
         let (_, _, flipped) = apply_transform_chain_rgb_f32(
             &src.iter().map(|&v| f32::from(v)).collect::<Vec<_>>(),
             3,
@@ -2237,40 +1945,11 @@ mod tests {
             &[ItemTransform::Mirror(0)],
         );
         let r: Vec<f32> = flipped.chunks_exact(3).map(|p| p[0]).collect();
-        assert_eq!(r, vec![2.0, 1.0, 0.0, 5.0, 4.0, 3.0]);
-    }
-
-    #[test]
-    fn yuv444_bt709_inverse_round_trips_encoder_values() {
-        // Forward is the encoder's own conversion (hevc::rgb_to_yuv444);
-        // the inverse must recover each channel within quantization error
-        // (±1 from the two roundings), especially off-gray colours where
-        // channel order mistakes would show up immediately.
-        let cases: [[u8; 3]; 6] = [
-            [255, 0, 0],
-            [0, 255, 0],
-            [0, 0, 255],
-            [10, 200, 90],
-            [240, 30, 130],
-            [128, 128, 128],
-        ];
-        for [r, g, b] in cases {
-            let rgb = [r, g, b];
-            let (y_plane, u_plane, v_plane) = crate::hevc::rgb_to_yuv444(&rgb, 1, 1);
-            let convert =
-                crate::heif_item_decode::gain_444_converter(crate::heif_item_decode::Nclx {
-                    full_range: true,
-                    ..Default::default()
-                })
-                .unwrap();
-            let back = convert(y_plane[0], u_plane[0], v_plane[0]);
-            for (want, got) in rgb.iter().zip(back.iter()) {
-                assert!(
-                    (*want as i32 - *got as i32).abs() <= 1,
-                    "{rgb:?} -> {back:?}"
-                );
-            }
-        }
+        assert_eq!(r, vec![3.0, 4.0, 5.0, 0.0, 1.0, 2.0]);
+        assert_eq!(
+            mirror_rgb8((0..18).collect(), 3, 2, 1),
+            vec![6, 7, 8, 3, 4, 5, 0, 1, 2, 15, 16, 17, 12, 13, 14, 9, 10, 11]
+        );
     }
 
     #[test]

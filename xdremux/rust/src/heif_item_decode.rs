@@ -1,4 +1,4 @@
-//! Item-level HEIF/HEVC decoding used by static JPEG export.
+//! Item-level HEIF/HEVC decoding for gain maps, Styles and JPEG export.
 //!
 //! Unlike the display-oriented high-level decoder, this path exposes the
 //! coded item planes before container orientation is applied. That is required
@@ -342,16 +342,16 @@ fn build_annex_b(config: &HvcConfig, payload: &[u8]) -> Result<Vec<u8>, String> 
     Ok(stream)
 }
 
-fn u16_plane(data: &rust_h265::PixelData) -> Vec<u16> {
+fn u16_plane(data: rust_h265::PixelData) -> Vec<u16> {
     match data {
-        rust_h265::PixelData::U8(values) => values.iter().map(|&v| u16::from(v)).collect(),
-        rust_h265::PixelData::U16(values) => values.clone(),
+        rust_h265::PixelData::U8(values) => values.into_iter().map(u16::from).collect(),
+        rust_h265::PixelData::U16(values) => values,
     }
 }
 
 struct CodedItem {
     image: PlanarImage,
-    bitstream_color: Option<Nclx>,
+    bitstream_color: Nclx,
     container_nclx: Option<Nclx>,
 }
 
@@ -367,6 +367,10 @@ fn hvcc_property<'a>(meta: &'a ParsedMeta, item_id: u32) -> Result<&'a [u8], Str
 
 fn decode_hvc1_item(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<CodedItem, String> {
     check_item_properties(meta, item_id).map_err(|e| err("properties", e))?;
+    decode_tile(data, meta, item_id)
+}
+
+fn decode_tile(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<CodedItem, String> {
     let hvcc_record = hvcc_property(meta, item_id).map_err(|e| err("hvcC", e))?;
     let config = parse_hvcc(hvcc_record).map_err(|e| err("hvcC", e))?;
     let payload = crate::iso_validate::read_item_payload(data, meta, item_id)
@@ -383,30 +387,22 @@ fn decode_hvc1_item(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<Code
         .transpose()
         .map_err(|error| err("SPS", format!("{error:?}")))?
         .ok_or_else(|| err("SPS", "missing sequence parameter set"))?;
-    if !matches!(sps.chroma_format_idc, 0 | 1) {
+    if !matches!(sps.chroma_format_idc, 0 | 1 | 3) {
         return Err(err(
             "SPS",
             format!(
-                "unsupported chroma_format_idc {} (only monochrome and 4:2:0)",
+                "unsupported chroma_format_idc {} (expected monochrome, 4:2:0 or 4:4:4)",
                 sps.chroma_format_idc
             ),
         ));
     }
-    let bitstream_color = Some(Nclx {
-        primaries: sps
-            .colour_description
-            .map(|(primaries, _, _)| u16::from(primaries))
-            .unwrap_or(2),
-        transfer: sps
-            .colour_description
-            .map(|(_, transfer, _)| u16::from(transfer))
-            .unwrap_or(2),
-        matrix: sps
-            .colour_description
-            .map(|(_, _, matrix)| u16::from(matrix))
-            .unwrap_or(2),
-        full_range: sps.video_full_range_flag.unwrap_or(false),
-    });
+    let (primaries, transfer, matrix) = sps.vui.colour_description.unwrap_or((2, 2, 2));
+    let bitstream_color = Nclx {
+        primaries: primaries.into(),
+        transfer: transfer.into(),
+        matrix: matrix.into(),
+        full_range: sps.vui.video_full_range_flag.unwrap_or(false),
+    };
 
     let mut decoder = rust_h265::Decoder::new();
     let mut frame = None;
@@ -429,7 +425,7 @@ fn decode_hvc1_item(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<Code
         .ok()
         .and_then(|w| usize::try_from(height).ok().map(|h| w * h))
         .ok_or_else(|| err("geometry", "frame dimensions overflow usize"))?;
-    let y = u16_plane(&frame.y);
+    let y = u16_plane(frame.y);
     if y.len() != pixels {
         return Err(err(
             "geometry",
@@ -440,11 +436,12 @@ fn decode_hvc1_item(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<Code
     let (u, v) = if monochrome {
         (Vec::new(), Vec::new())
     } else {
-        let cw = (width as usize).div_ceil(2);
-        let ch = (height as usize).div_ceil(2);
+        let step = if sps.chroma_format_idc == 3 { 1 } else { 2 };
+        let cw = (width as usize).div_ceil(step);
+        let ch = (height as usize).div_ceil(step);
         let expected = cw * ch;
-        let u = u16_plane(&frame.u);
-        let v = u16_plane(&frame.v);
+        let u = u16_plane(frame.u);
+        let v = u16_plane(frame.v);
         if u.len() != expected || v.len() != expected {
             return Err(err(
                 "geometry",
@@ -458,7 +455,7 @@ fn decode_hvc1_item(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<Code
         (u, v)
     };
     let (container_nclx, icc) = colr_facts(meta, item_id);
-    let resolved_nclx = resolve_nclx(container_nclx, bitstream_color);
+    let resolved_nclx = resolve_nclx(container_nclx, Some(bitstream_color));
     Ok(CodedItem {
         image: PlanarImage {
             width,
@@ -466,7 +463,7 @@ fn decode_hvc1_item(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<Code
             chroma_format: sps.chroma_format_idc as u8,
             bit_depth_luma: sps.bit_depth_luma,
             bit_depth_chroma: sps.bit_depth_chroma,
-            chroma_sample_loc_type: sps.chroma_sample_loc_type,
+            chroma_sample_loc_type: sps.vui.chroma_sample_loc_type,
             y,
             u,
             v,
@@ -518,7 +515,16 @@ pub(crate) fn decode_item_planar(
         .find(|item| item.item_id == item_id)
         .ok_or_else(|| err("locate", format!("item {item_id} is missing from iinf")))?;
     match item.itype.as_str() {
-        "hvc1" | "hev1" => Ok(decode_hvc1_item(data, meta, item_id)?.image),
+        "hvc1" | "hev1" => {
+            let mut tile = decode_hvc1_item(data, meta, item_id)?;
+            if tile.image.chroma_format == 3
+                && isobmff::primary_tone_map(meta).is_some_and(|(_, gain)| gain == item_id)
+            {
+                tile.image.color.nclx =
+                    resolve_gain_444_color(None, tile.container_nclx, tile.bitstream_color);
+            }
+            Ok(tile.image)
+        }
         "grid" => {
             let payload = crate::iso_validate::read_item_payload(data, meta, item_id)
                 .map_err(|e| err("grid payload", e))?;
@@ -576,12 +582,13 @@ pub(crate) fn decode_item_planar(
             let pixel_count = out_width
                 .checked_mul(out_height)
                 .ok_or_else(|| err("grid stitch", "output dimensions overflow usize"))?;
+            let step = if first.chroma_format == 3 { 1 } else { 2 };
             let monochrome = first.chroma_format == 0;
             let mut y = vec![0u16; pixel_count];
             let chroma_count = if monochrome {
                 0
             } else {
-                out_width.div_ceil(2) * out_height.div_ceil(2)
+                out_width.div_ceil(step) * out_height.div_ceil(step)
             };
             let mut u = if monochrome {
                 Vec::new()
@@ -617,13 +624,13 @@ pub(crate) fn decode_item_planar(
                     copy_height,
                 );
                 if !monochrome {
-                    let tile_cw = tile_w.div_ceil(2);
-                    let tile_ch = tile_h.div_ceil(2);
-                    let out_cw = out_width.div_ceil(2);
-                    let c_origin_x = origin_x / 2;
-                    let c_origin_y = origin_y / 2;
-                    let c_copy_width = copy_width.div_ceil(2).min(tile_cw);
-                    let c_copy_height = copy_height.div_ceil(2).min(tile_ch);
+                    let tile_cw = tile_w.div_ceil(step);
+                    let tile_ch = tile_h.div_ceil(step);
+                    let out_cw = out_width.div_ceil(step);
+                    let c_origin_x = origin_x / step;
+                    let c_origin_y = origin_y / step;
+                    let c_copy_width = copy_width.div_ceil(step).min(tile_cw);
+                    let c_copy_height = copy_height.div_ceil(step).min(tile_ch);
                     copy_plane(
                         &mut u,
                         out_cw,
@@ -649,19 +656,13 @@ pub(crate) fn decode_item_planar(
 
             let (grid_nclx, grid_icc) = colr_facts(meta, item_id);
             let tile_color = &first.color;
-            let mut nclx = tile_color.nclx;
-            if let Some(grid_nclx) = grid_nclx {
-                if grid_nclx.matrix != 2 {
-                    nclx.matrix = grid_nclx.matrix;
-                }
-                if grid_nclx.primaries != 2 {
-                    nclx.primaries = grid_nclx.primaries;
-                }
-                if grid_nclx.transfer != 2 {
-                    nclx.transfer = grid_nclx.transfer;
-                }
-                nclx.full_range = grid_nclx.full_range;
-            }
+            let nclx = if first.chroma_format == 3
+                && isobmff::primary_tone_map(meta).is_some_and(|(_, gain)| gain == item_id)
+            {
+                resolve_gain_444_color(grid_nclx, tiles[0].container_nclx, tiles[0].bitstream_color)
+            } else {
+                resolve_nclx(grid_nclx, Some(tile_color.nclx))
+            };
             Ok(PlanarImage {
                 width: out_w,
                 height: out_h,
@@ -831,29 +832,43 @@ fn ycbcr_to_rgb((kr, kb): (f32, f32), y: f32, cb: f32, cr: f32) -> [f32; 3] {
     [red, green, blue]
 }
 
-pub(crate) fn gain_444_converter(color: Nclx) -> Result<impl Fn(u8, u8, u8) -> [u16; 3], String> {
-    let weights = (color.matrix != 0)
-        .then(|| matrix_weights(color.matrix))
-        .transpose()?;
-    Ok(move |y, u, v| {
-        let code =
-            |value: u8, chroma| component_value(f32::from(value), 8, color.full_range, chroma);
-        let rgb = match weights {
-            Some(w) => ycbcr_to_rgb(w, code(y, false), code(u, true), code(v, true)),
-            None => [code(v, false), code(y, false), code(u, false)],
-        };
-        rgb.map(|value| u16::from(clip_u8(value)))
-    })
+pub(crate) struct GainTile {
+    pub samples: Vec<u16>,
+    pub width: u32,
+    pub height: u32,
+    pub bit_depth: u8,
 }
 
-pub(crate) fn gain_444_color(meta: &ParsedMeta, gain_id: u32, tile_id: u32, vui: Nclx) -> Nclx {
-    let tile = colr_facts(meta, tile_id).0;
-    let grid = if gain_id == tile_id {
-        None
+/// Luma and 4:4:4 need no interpolation across tile boundaries.
+pub(crate) fn decode_gain_tile(
+    data: &[u8],
+    meta: &ParsedMeta,
+    gain_id: u32,
+    tile_id: u32,
+    rgb: bool,
+) -> Result<GainTile, String> {
+    let tile = decode_tile(data, meta, tile_id)?;
+    let mut image = tile.image;
+    let bit_depth = image.bit_depth_luma;
+    let samples = if rgb {
+        if image.chroma_format != 3 {
+            return Err("expected 4:4:4 gain samples".into());
+        }
+        let grid = (gain_id != tile_id)
+            .then(|| colr_facts(meta, gain_id).0)
+            .flatten();
+        image.color.nclx = resolve_gain_444_color(grid, tile.container_nclx, tile.bitstream_color);
+        let max = ((1u32 << bit_depth) - 1) as f32;
+        planar_rgb(&image, |value| (value * max).round().clamp(0.0, max) as u16)?
     } else {
-        colr_facts(meta, gain_id).0
+        image.y
     };
-    resolve_gain_444_color(grid, tile, vui)
+    Ok(GainTile {
+        samples,
+        width: image.width,
+        height: image.height,
+        bit_depth,
+    })
 }
 
 fn resolve_gain_444_color(grid: Option<Nclx>, tile: Option<Nclx>, vui: Nclx) -> Nclx {
@@ -899,6 +914,14 @@ fn planar_rgb<T>(image: &PlanarImage, encode: impl Fn(f32) -> T) -> Result<Vec<T
                     false,
                 )));
             }
+        }
+    } else if image.chroma_format == 3 {
+        let weights = matrix_weights(matrix)?;
+        for ((&y, &u), &v) in image.y.iter().zip(&image.u).zip(&image.v) {
+            let yy = component_value(f32::from(y), image.bit_depth_luma, full_range, false);
+            let cb = component_value(f32::from(u), image.bit_depth_chroma, full_range, true);
+            let cr = component_value(f32::from(v), image.bit_depth_chroma, full_range, true);
+            pixels.extend(ycbcr_to_rgb(weights, yy, cb, cr).map(&encode));
         }
     } else {
         let weights = matrix_weights(matrix)?;
@@ -959,7 +982,7 @@ pub(crate) fn decode_linear_thumbnail_rgb(
     if image.bit_depth_luma == 10
         && !image.color.nclx.full_range
         && item.container_nclx.is_none_or(|n| n.matrix == 2)
-        && item.bitstream_color.is_none_or(|n| n.matrix == 2)
+        && item.bitstream_color.matrix == 2
     {
         image.color.nclx.matrix = 6;
     }
@@ -1318,6 +1341,131 @@ mod tests {
     }
 
     #[test]
+    fn shared_iso_parameters_preserve_10bit_444_across_grid_edges() {
+        use crate::isobmff::{make_box, make_ispe_box, parse_source_meta, PIXI_RGB10_BOX};
+        use crate::isobmff_write::graph_fixture::{make_graph_heic_with_properties, GraphItem};
+        use crate::{hevc, iso21496, linear_thumbnail};
+
+        let stream = include_bytes!("../vendor/rust_h265/testdata/intra444_10bit_96x96.h265");
+        let config = hevc::extract_hvcc_config_with_chroma_and_depth(stream, 3, 10).unwrap();
+        let tile = || GraphItem {
+            itype: "hvc1",
+            name: "",
+            payload: hevc::hevc_byte_stream_to_length_prefixed(&hevc::drop_parameter_nals(stream)),
+            assocs: vec![(4, true), (5, false), (6, true)],
+            refs: vec![],
+        };
+        let grid = |ids| GraphItem {
+            itype: "grid",
+            name: "",
+            payload: vec![0, 0, 0, 1, 0, 111, 0, 91],
+            assocs: vec![(5, false), (7, true)],
+            refs: vec![("dimg", ids)],
+        };
+        let tmap = GraphItem {
+            itype: "tmap",
+            name: "",
+            payload: iso21496::make_clean_tmap_payload(&iso21496::build_iso_metadata(4.0)),
+            assocs: vec![(5, false), (7, true)],
+            refs: vec![("dimg", vec![1, 2])],
+        };
+        let props = [
+            make_box(b"hvcC", &config),
+            PIXI_RGB10_BOX.to_vec(),
+            make_ispe_box(96, 96),
+            make_ispe_box(111, 91),
+        ]
+        .concat();
+        let data = make_graph_heic_with_properties(
+            &[
+                grid(vec![4, 5]),
+                grid(vec![6, 7]),
+                tmap,
+                tile(),
+                tile(),
+                tile(),
+                tile(),
+            ],
+            &props,
+        );
+        let meta = parse_source_meta(&data).unwrap();
+        let gain = linear_thumbnail::decode_iso_gain_map(&data, &meta).unwrap();
+        assert_eq!(
+            (gain.width, gain.height, gain.channels, gain.bit_depth),
+            (111, 91, 3, 10)
+        );
+        // FFmpeg gives YCbCr (318,865,663) at the start of each tile (limited BT.709).
+        for x in [0, 96] {
+            assert_eq!(&gain.samples[3 * x..3 * x + 3], &[568, 140, 1023]);
+        }
+        let preview = super::decode_gain_components8(&data, &meta, 2, 1).unwrap();
+        assert_eq!(
+            (preview.width, preview.height, preview.channels),
+            (111, 91, 3)
+        );
+        for (code, byte) in gain.samples.iter().zip(preview.pixels) {
+            assert!((f32::from(*code) * 255.0 / 1023.0 - f32::from(byte)).abs() < 0.63);
+        }
+    }
+
+    #[test]
+    fn yuv444_bt709_inverse_round_trips_encoder_values() {
+        // Forward is the encoder's own conversion (hevc::rgb_to_yuv444);
+        // the inverse must recover each channel within quantization error
+        // (±1 from the two roundings), especially off-gray colours where
+        // channel order mistakes would show up immediately.
+        let cases: [[u8; 3]; 6] = [
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [10, 200, 90],
+            [240, 30, 130],
+            [128, 128, 128],
+        ];
+        for [r, g, b] in cases {
+            let rgb = [r, g, b];
+            let (y_plane, u_plane, v_plane) = crate::hevc::rgb_to_yuv444(&rgb, 1, 1);
+            let back = pixel444(
+                super::Nclx {
+                    full_range: true,
+                    ..Default::default()
+                },
+                y_plane[0].into(),
+                u_plane[0].into(),
+                v_plane[0].into(),
+            );
+            for (want, got) in rgb.iter().zip(back.iter()) {
+                assert!(
+                    (*want as i32 - *got as i32).abs() <= 1,
+                    "{rgb:?} -> {back:?}"
+                );
+            }
+        }
+    }
+
+    fn pixel444(color: super::Nclx, y: u16, u: u16, v: u16) -> Vec<u8> {
+        super::planar_rgb(
+            &super::PlanarImage {
+                width: 1,
+                height: 1,
+                chroma_format: 3,
+                bit_depth_luma: 8,
+                bit_depth_chroma: 8,
+                chroma_sample_loc_type: None,
+                y: vec![y],
+                u: vec![u],
+                v: vec![v],
+                color: super::ColorFacts {
+                    nclx: color,
+                    icc_profile: None,
+                },
+            },
+            super::clip_u8,
+        )
+        .unwrap()
+    }
+
+    #[test]
     fn legacy_full_range_444_gain_follows_explicit_bt709_stream() {
         use super::*;
         let legacy = Nclx {
@@ -1331,7 +1479,7 @@ mod tests {
             ..legacy
         };
         let color = resolve_gain_444_color(Some(legacy), Some(legacy), stream);
-        let convert = gain_444_converter(color).unwrap();
+        let convert = |y, u, v| pixel444(color, y, u, v);
         assert_eq!(convert(182, 30, 12), [0, 255, 0]);
         for other in [
             Nclx {
@@ -1362,11 +1510,17 @@ mod tests {
     fn rgb_gain_444_uses_signalled_range_and_matrix() {
         use super::*;
         for (matrix, expected) in [(1, [221, 106, 69]), (6, [211, 97, 72]), (9, [215, 100, 68])] {
-            let convert = gain_444_converter(Nclx {
-                matrix,
-                ..Default::default()
-            })
-            .unwrap();
+            let convert = |y, u, v| {
+                pixel444(
+                    Nclx {
+                        matrix,
+                        ..Default::default()
+                    },
+                    y,
+                    u,
+                    v,
+                )
+            };
             assert_eq!(convert(16, 128, 128), [0; 3]);
             assert_eq!(convert(235, 128, 128), [255; 3]);
             assert_eq!(convert(126, 100, 180), expected);

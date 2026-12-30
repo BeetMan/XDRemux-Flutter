@@ -189,7 +189,7 @@ All apps share the `xdremux/rust/` conversion core and the `crates/xdremux-trans
 
 - **Keep original files**: Always import originals that have not been compressed or re-encoded by messaging apps or gallery exports, as private tails, depth maps, and motion videos are easily stripped.
 - **Structure-dependent support**: Accepting HEIC / HEIF / JPEG in the picker does not mean every file with those extensions supports every conversion path.
-- **HEVC decode coverage**: The pure-Rust decode path does not yet support 4:2:2 or 4:4:4 HEVC; some iPhone HEIC screenshots may fail. See the [SDR decode coverage plan (Chinese)](docs/plans/sdr-decode-platform-coverage.md).
+- **HEVC decode coverage**: The Rust decoder supports monochrome, 4:2:0 and 4:4:4, including iPhone HDR screenshots with a 10-bit 4:4:4 primary and gain map. SDR 4:2:2 primaries require the optional libheif decoder.
 - **Sample-based verification**: Passing verified samples is not a blanket guarantee for every device, firmware version, or gallery update from that vendor.
 
 When reporting an issue, please include your platform, device model, OS and app version, selected options, error message, and a reproducible original sample (review location/privacy metadata before sharing).

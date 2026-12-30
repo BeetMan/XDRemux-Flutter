@@ -641,25 +641,6 @@ void xdremux_free_thumbnail(struct ThumbnailResult result);
  */
 void xdremux_free_result(struct ConversionResult result);
 
-extern int32_t xdremux_vt_decode_hevc_tile(const uint8_t *vps,
-                                           size_t vps_len,
-                                           const uint8_t *sps,
-                                           size_t sps_len,
-                                           const uint8_t *pps,
-                                           size_t pps_len,
-                                           const uint8_t *frame,
-                                           size_t frame_len,
-                                           uint8_t *out_y,
-                                           size_t y_cap,
-                                           uint8_t *out_u,
-                                           size_t u_cap,
-                                           uint8_t *out_v,
-                                           size_t v_cap,
-                                           int32_t *out_w,
-                                           int32_t *out_h,
-                                           int32_t *out_format,
-                                           int32_t *status);
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

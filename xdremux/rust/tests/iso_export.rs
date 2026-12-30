@@ -1713,10 +1713,10 @@ fn styles_admission_keeps_plain_heic_usable_without_enabling_hdr_jpeg() {
         let options = &plan_for(&input, r#"{"includeAdmissionOptions":true}"#)["admissionOptions"];
         assert_eq!(
             plan["convertible"],
-            cfg!(feature = "libheif-decoder"),
+            chroma == 3 || cfg!(feature = "libheif-decoder"),
             "{plan}"
         );
-        if !cfg!(feature = "libheif-decoder") {
+        if chroma == 2 && !cfg!(feature = "libheif-decoder") {
             assert!(plan["convertError"].as_str().unwrap().contains(name));
             assert_eq!(options["styles2"], plan["convertError"]);
             assert_eq!(options["styles3"], plan["convertError"]);
@@ -2095,7 +2095,7 @@ fn img0015_tag49_note_plans_and_converts_to_styles2() {
 ///   cargo test -p xdremux-core --test iso_export uhdr_444 -- --ignored --nocapture
 /// ```
 #[test]
-#[ignore = "needs XDREMUX_P0_SAMPLES (uhdrapple.heic) and VideoToolbox"]
+#[ignore = "needs XDREMUX_P0_SAMPLES (uhdrapple.heic)"]
 fn uhdr_444_gain_codes_keep_zero_at_zero() {
     let root = std::env::var("XDREMUX_P0_SAMPLES")
         .expect("set XDREMUX_P0_SAMPLES to the p0-20261212 sample directory");
@@ -2946,4 +2946,67 @@ fn coloros_proxdr_keeps_compatibility_path() {
     assert_eq!(report["success"], true, "{report}");
     assert!(verify(&target), "ColorOS conversion must still verify");
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
+}
+
+/// Private iPhone HDR screenshot. Both 3x4 grids carry full-range 10-bit
+/// 4:4:4 samples, with one set of ISO parameters shared across RGB.
+#[test]
+#[ignore = "needs XDREMUX_HDR_SCREENSHOT (IMG_6108.heic) and the Apple texture adapter"]
+fn iphone_hdr_screenshot_444() {
+    use xdremux_core::{isobmff, jpeg_export, linear_thumbnail};
+    let source = PathBuf::from(std::env::var_os("XDREMUX_HDR_SCREENSHOT").unwrap());
+    let data = std::fs::read(&source).unwrap();
+    let meta = isobmff::parse_source_meta(&data).unwrap();
+    let gain = linear_thumbnail::decode_iso_gain_map(&data, &meta).unwrap();
+    assert_eq!(
+        (gain.width, gain.height, gain.channels, gain.bit_depth),
+        (1260, 1843, 3, 10)
+    );
+    // FFmpeg YCbCr samples converted with the signalled full-range BT.601 matrix.
+    for (x, y, rgb) in [
+        (200, 100, [44, 0, 2]),
+        (768, 300, [102, 200, 1]),
+        (1259, 1842, [0, 1, 0]),
+    ] {
+        let i = (y * 1260 + x) * 3;
+        assert_eq!(&gain.samples[i..i + 3], &rgb);
+    }
+    let path = CString::new(source.to_str().unwrap()).unwrap();
+    let preview = xdremux_core::xdremux_preview_gain_map(path.as_ptr(), 1260, 1843);
+    assert!(preview.rgba.success);
+    unsafe { xdremux_core::xdremux_free_thumbnail(preview.rgba) };
+    let scratch = Scratch::new("iphone444");
+    let expected = hdr_payloads(&data);
+    for (name, request) in [
+        (
+            "styles2.heic",
+            r#"{"outputMode":"apple","applePhotographicStyles":true}"#,
+        ),
+        (
+            "styles3.heic",
+            r#"{"outputMode":"apple","applePhotographicStyles3":true}"#,
+        ),
+        ("hdr.jpg", JPEG_REQUEST),
+    ] {
+        let output = scratch.0.join(name);
+        let plan = plan_for(&source, request);
+        assert_eq!(plan["convertible"], true, "{name}: {plan}");
+        let report = run_pipeline(&source, &output, request);
+        assert_eq!(report["success"], true, "{name}: {report}");
+        let result = std::fs::read(&output).unwrap();
+        if name == "hdr.jpg" {
+            let index = jpeg_export::index_dual_layer_jpeg(&result).unwrap();
+            assert_eq!(index.gain_map.frame.component_count(), 3);
+        } else {
+            assert!(
+                hdr_payloads(&result) == expected,
+                "{name}: changed HDR layers"
+            );
+            assert!(if name == "styles3.heic" {
+                verify_styles3(&output)
+            } else {
+                verify_styles(&output)
+            });
+        }
+    }
 }

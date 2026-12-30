@@ -10,11 +10,10 @@
 //! `rust_h264`: a single `u8` per context where the low bit is `valMps`
 //! (0 = MPS is 0, 1 = MPS is 1) and the upper bits encode `pStateIdx`.
 //! Concretely the combined value is `2 * pStateIdx + valMps`, ranging
-//! 0..=125 for legal states. State transitions go through `MLPS_STATE`,
-//! which has 256 entries: indices 0..127 are MPS transitions, 128..255 are
-//! LPS transitions.
+//! 0..=125 for legal states. Each decision bin does one lookup in
+//! `CABAC_FUSED`, which packs rangeTabLps and both state transitions.
 
-use crate::cabac_tables::{HEVC_CONTEXTS, INIT_VALUES, LPS_RANGE, MLPS_STATE, NORM_SHIFT};
+use crate::cabac_tables::{CABAC_FUSED, HEVC_CONTEXTS, INIT_VALUES};
 use crate::slice::SliceType;
 
 /// Bits buffered in the low register beyond the active range.
@@ -22,16 +21,12 @@ const CABAC_BITS: u32 = 16;
 /// Mask for the buffered region of `low`.
 const CABAC_MASK: u32 = (1 << CABAC_BITS) - 1;
 
+/// Renormalisation shift: how far `range` (9 bits, non-zero) must move
+/// left to reach 256. One count-leading-zeros instead of a table lookup on
+/// the per-bin dependency chain.
 #[inline]
 fn norm_shift(range: u32) -> u32 {
-    NORM_SHIFT[range as usize] as u32
-}
-
-#[inline]
-fn lps_range_lookup(range: u32, state: u8) -> u32 {
-    // Bits 6..7 of `range` select one of four LPS sub-ranges (spec table 9-41 /
-    // FFmpeg-style 4-way grouping); the state value picks the row.
-    LPS_RANGE[2 * (range & 0xC0) as usize + state as usize] as u32
+    range.leading_zeros() - 23
 }
 
 /// HEVC CABAC binary arithmetic decoder.
@@ -54,20 +49,23 @@ impl<'a> CabacReader<'a> {
     /// two bytes into `low`, plant a fixed bias of `1 << 9` in place of the
     /// "third" byte, and let the first renormalization refill consume the
     /// next two bytes naturally.
-    pub fn new(data: &'a [u8], byte_offset: usize) -> Self {
-        assert!(
-            byte_offset + 2 <= data.len(),
-            "CABAC init needs at least 2 bytes"
-        );
+    /// Returns `Err` if `byte_offset` is too close to the end of the data
+    /// to read the 2 seed bytes (malformed bitstream).
+    pub fn new(data: &'a [u8], byte_offset: usize) -> Result<Self, crate::error::DecodeError> {
+        if byte_offset + 2 > data.len() {
+            return Err(crate::error::DecodeError::InvalidSyntax(
+                "CABAC init byte offset past end of RBSP",
+            ));
+        }
         let mut low: u32 = (data[byte_offset] as u32) << 18;
         low = low.wrapping_add((data[byte_offset + 1] as u32) << 10);
         low = low.wrapping_add(1 << 9);
-        CabacReader {
+        Ok(CabacReader {
             low,
             range: 0x1FE,
             data,
             pos: byte_offset + 2,
-        }
+        })
     }
 
     /// Refill the buffered region of `low` after a renormalization that
@@ -116,7 +114,10 @@ impl<'a> CabacReader<'a> {
     #[inline]
     pub fn decode_bin(&mut self, state: &mut u8) -> u32 {
         let s = *state;
-        let range_lps = lps_range_lookup(self.range, s);
+        // Bits 6..7 of the (normalised, 9-bit) range pick one of the four
+        // rangeTabLps columns (spec table 9-46).
+        let fused = CABAC_FUSED[((s as usize) << 2) | ((self.range >> 6) & 3) as usize];
+        let range_lps = fused & 0xff;
 
         self.range -= range_lps;
         // FFmpeg-style branchless MPS/LPS resolution: build a sign-extended
@@ -131,9 +132,10 @@ impl<'a> CabacReader<'a> {
             .range
             .wrapping_add(range_lps.wrapping_sub(self.range) & lps_mask);
 
-        let s_signed = (s as i32) ^ (lps_mask as i32);
-        *state = MLPS_STATE[(128 + s_signed) as usize];
-        let bit = (s_signed & 1) as u32;
+        // Next state: bits 8..16 after an MPS, 16..24 after an LPS.
+        *state = (fused >> (8 + (lps_mask & 8))) as u8;
+        // The decoded bin is valMps, inverted for an LPS.
+        let bit = ((s as u32) ^ lps_mask) & 1;
 
         // Renormalization (spec 9.3.4.3.5).
         let shift = norm_shift(self.range);
@@ -159,6 +161,13 @@ impl<'a> CabacReader<'a> {
             self.low = self.low.wrapping_sub(range);
             1
         }
+    }
+
+    /// Alignment prior to aligned bypass decoding (spec 9.3.4.3.6, used with
+    /// cabac_bypass_alignment_enabled_flag): ivlCurrRange = 256, so the
+    /// following bypass bins read the bitstream one bit at a time.
+    pub fn align_bypass(&mut self) {
+        self.range = 256;
     }
 
     /// Decode `n` bypass bins as an unsigned integer (MSB first).
@@ -227,17 +236,22 @@ impl<'a> CabacReader<'a> {
     /// Re-initialize the CABAC engine at a new byte offset. Used after the
     /// PCM block's raw bytes have been consumed, to resume CABAC decoding at
     /// the next byte boundary (HEVC spec 7.3.8.5 / FFmpeg `ff_init_cabac_decoder`).
-    pub fn reinit_at(&mut self, byte_offset: usize) {
-        assert!(
-            byte_offset + 2 <= self.data.len(),
-            "CABAC reinit needs at least 2 bytes"
-        );
+    ///
+    /// Returns `Err` if `byte_offset` is too close to the end of the RBSP
+    /// to read the 2 seed bytes (malformed bitstream).
+    pub fn reinit_at(&mut self, byte_offset: usize) -> Result<(), crate::error::DecodeError> {
+        if byte_offset + 2 > self.data.len() {
+            return Err(crate::error::DecodeError::InvalidSyntax(
+                "CABAC reinit byte offset past end of RBSP",
+            ));
+        }
         let mut low: u32 = (self.data[byte_offset] as u32) << 18;
         low = low.wrapping_add((self.data[byte_offset + 1] as u32) << 10);
         low = low.wrapping_add(1 << 9);
         self.low = low;
         self.range = 0x1FE;
         self.pos = byte_offset + 2;
+        Ok(())
     }
 }
 
@@ -303,8 +317,13 @@ pub fn init_type_for_slice(slice_type: SliceType, cabac_init_flag: bool) -> usiz
 /// Full set of HEVC CABAC contexts for one slice. Layout matches FFmpeg's
 /// `cabac_state[HEVC_CONTEXTS]` exactly so the offsets in
 /// [`crate::cabac_tables::ctx`] index directly into [`Self::state`].
+#[derive(Clone, Copy)]
 pub struct CabacContexts {
     pub state: [u8; HEVC_CONTEXTS],
+    /// StatCoeff[sbType] for persistent Rice adaptation (spec 9.3.3.11).
+    /// Reset with the contexts and synchronised with them (WPP, dependent
+    /// slice segments).
+    pub stat_coeff: [u8; 4],
 }
 
 impl CabacContexts {
@@ -317,13 +336,49 @@ impl CabacContexts {
         for i in 0..HEVC_CONTEXTS {
             state[i] = init_state(row[i], slice_qp);
         }
-        Self { state }
+        Self {
+            state,
+            stat_coeff: [0; 4],
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `norm_shift` (leading zeros) equals the shift that brings each
+    /// possible range back to at least 256.
+    #[test]
+    fn norm_shift_matches_reference_loop() {
+        for range in 1u32..512 {
+            let mut r = range;
+            let mut shift = 0;
+            while r < 256 {
+                r <<= 1;
+                shift += 1;
+            }
+            assert_eq!(norm_shift(range), shift, "range {range}");
+        }
+    }
+
+    /// Every fused entry equals the separate rangeTabLps / transition tables.
+    #[test]
+    fn fused_table_matches_source_tables() {
+        use crate::cabac_tables::{LPS_RANGE, MLPS_STATE};
+        for s in 0usize..128 {
+            for q in 0usize..4 {
+                let e = CABAC_FUSED[(s << 2) | q];
+                assert_eq!(e & 0xff, LPS_RANGE[q * 128 + s] as u32, "lps s{s} q{q}");
+                assert_eq!((e >> 8) & 0xff, MLPS_STATE[128 + s] as u32, "mps s{s}");
+                assert_eq!(
+                    (e >> 16) & 0xff,
+                    MLPS_STATE[127 - s] as u32,
+                    "lps-next s{s}"
+                );
+            }
+        }
+    }
 
     /// Hand-decoded reference: a CABAC bypass-only stream of 8 bits with the
     /// MSB-first value `0b10110100 = 0xB4`. Encoded as the trivial range-coded
@@ -341,7 +396,7 @@ mod tests {
         // 16 bytes is well above CABAC's 2-byte init footprint and avoids any
         // padding edge cases.
         let data = [0xB4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
-        let mut cabac = CabacReader::new(&data, 0);
+        let mut cabac = CabacReader::new(&data, 0).unwrap();
         // After reading 0xB4 = 0b1011_0100 we should observe these bits in order.
         let expected = [1, 0, 1, 1, 0, 1, 0, 0];
         for &b in &expected {
@@ -353,8 +408,8 @@ mod tests {
     #[test]
     fn test_decode_bypass_bits_matches_loop() {
         let data = [0xCA, 0xFE, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC];
-        let mut a = CabacReader::new(&data, 0);
-        let mut b = CabacReader::new(&data, 0);
+        let mut a = CabacReader::new(&data, 0).unwrap();
+        let mut b = CabacReader::new(&data, 0).unwrap();
         let n = 12;
         let v1 = a.decode_bypass_bits(n);
         let mut v2 = 0u32;
@@ -456,11 +511,11 @@ mod tests {
     #[test]
     fn test_reinit_at_matches_fresh_new() {
         let data = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23, 0x45, 0x67];
-        let mut a = CabacReader::new(&data, 0);
+        let mut a = CabacReader::new(&data, 0).unwrap();
         // Consume a few bypass bins to advance state.
         let _ = a.decode_bypass_bits(4);
-        a.reinit_at(4);
-        let b = CabacReader::new(&data, 4);
+        a.reinit_at(4).unwrap();
+        let b = CabacReader::new(&data, 4).unwrap();
         assert_eq!(a.low, b.low);
         assert_eq!(a.range, b.range);
         assert_eq!(a.pos, b.pos);

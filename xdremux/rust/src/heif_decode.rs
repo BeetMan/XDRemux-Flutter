@@ -3,7 +3,7 @@
 use heif_oxide::HeifError;
 
 pub(crate) fn is_chroma_gap(error: &HeifError) -> bool {
-    matches!(error, HeifError::Codec(message) if message.contains("only 4:2:0 (chroma_format_idc=1)"))
+    matches!(error, HeifError::Codec(message) if message == "unsupported: 4:2:2 chroma format")
 }
 
 #[cfg(feature = "libheif-decoder")]
@@ -109,12 +109,22 @@ mod tests {
     use super::*;
     #[test]
     fn only_the_chroma_gap_can_trigger_native_retry() {
-        assert!(is_chroma_gap(&HeifError::Codec(
-            "Unsupported(\"only 4:2:0 (chroma_format_idc=1) supported\")".into()
-        )));
-        assert!(is_chroma_gap(&HeifError::Codec(
-            "Unsupported(\"only 4:2:0 (chroma_format_idc=1), monochrome (0) or 4:4:4 (3) supported\")".into()
-        )));
+        use crate::isobmff_write::graph_fixture::{image, make_graph_heic_with_properties};
+        use crate::{hevc, isobmff};
+        let stream = include_bytes!("../vendor/rust_h265/testdata/unsupported_422_x265_64x64.h265");
+        let hvcc = hevc::extract_hvcc_config_with_chroma(stream, 2).unwrap();
+        let mut primary = image("hvc1", 0, false, vec![]);
+        primary.payload =
+            hevc::hevc_byte_stream_to_length_prefixed(&hevc::drop_parameter_nals(stream));
+        primary.assocs = vec![(4, true), (5, true)];
+        let props = [
+            isobmff::make_ispe_box(64, 64),
+            isobmff::make_box(b"hvcC", &hvcc),
+        ]
+        .concat();
+        let data = make_graph_heic_with_properties(&[primary], &props);
+        let error = heif_oxide::decode_bytes(&data).err().expect("4:2:2");
+        assert!(is_chroma_gap(&error), "{error:?}");
         assert!(!is_chroma_gap(&HeifError::Codec(
             "invalid HEVC bitstream".into()
         )));

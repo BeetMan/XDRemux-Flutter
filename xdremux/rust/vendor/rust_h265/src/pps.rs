@@ -83,6 +83,19 @@ pub struct Pps {
     pub cb_qp_offset_list: [i32; 6],
     /// Per-index Cr QP offset list (up to 6 entries).
     pub cr_qp_offset_list: [i32; 6],
+    /// `diff_cu_chroma_qp_offset_depth` (PPS range extension).
+    pub diff_cu_chroma_qp_offset_depth: u32,
+    /// Log2MaxTransformSkipSize: 2 unless the range extension raises it.
+    pub log2_max_transform_skip_block_size: u8,
+    /// `cross_component_prediction_enabled_flag` (PPS range extension).
+    pub cross_component_prediction_enabled_flag: bool,
+    /// `log2_sao_offset_scale_luma` / `_chroma` (PPS range extension).
+    pub log2_sao_offset_scale_luma: u8,
+    pub log2_sao_offset_scale_chroma: u8,
+    /// Why `pps_range_extension()` failed to parse, if it did. Reported at
+    /// activation with a range-extensions profile, ignored (with the range
+    /// fields) otherwise, as FFmpeg parses it only for those profiles.
+    pub range_extension_error: Option<DecodeError>,
 }
 
 impl Pps {
@@ -94,7 +107,42 @@ impl Pps {
     /// For `tiles_enabled_flag = 0` this produces a single-tile layout:
     /// `column_widths_in_ctbs = [pic_width_in_ctbs]`,
     /// `row_heights_in_ctbs = [pic_height_in_ctbs]`.
+    ///
+    /// Also checks the PPS values whose range depends on the SPS (7.4.3.3),
+    /// as this runs once per activation.
     pub fn resolve_tile_geometry(&mut self, sps: &Sps) -> Result<(), DecodeError> {
+        // pps_range_extension() applies only with a range-extensions profile
+        // (FFmpeg: profile_idc >= RExt); a Main / Main 10 / Main Still
+        // Picture stream that sets it decodes as if it were absent.
+        if sps.profile_tier_level.general_profile_idc < 4 {
+            self.log2_max_transform_skip_block_size = 2;
+            self.cross_component_prediction_enabled_flag = false;
+            self.chroma_qp_offset_list_enabled_flag = false;
+            self.diff_cu_chroma_qp_offset_depth = 0;
+            self.chroma_qp_offset_list_len_minus1 = 0;
+            self.cb_qp_offset_list = [0; 6];
+            self.cr_qp_offset_list = [0; 6];
+            self.log2_sao_offset_scale_luma = 0;
+            self.log2_sao_offset_scale_chroma = 0;
+            self.range_extension_error = None;
+        }
+        if let Some(e) = &self.range_extension_error {
+            return Err(e.clone());
+        }
+        let qp_bd_offset_y = 6 * (sps.bit_depth_luma as i32 - 8);
+        let log2_diff_max_min_cb = (sps.ctb_log2_size_y - sps.min_cb_log2_size_y) as u32;
+        if self.init_qp < -qp_bd_offset_y
+            || self.diff_cu_qp_delta_depth > log2_diff_max_min_cb
+            || self.diff_cu_chroma_qp_offset_depth > log2_diff_max_min_cb
+            || self.log2_parallel_merge_level_minus2 + 2 > sps.ctb_log2_size_y as u32
+            || self.log2_max_transform_skip_block_size > sps.max_tb_log2_size_y
+            || self.log2_sao_offset_scale_luma as i32 > (sps.bit_depth_luma as i32 - 10).max(0)
+            || self.log2_sao_offset_scale_chroma as i32 > (sps.bit_depth_chroma as i32 - 10).max(0)
+        {
+            return Err(DecodeError::InvalidSyntax(
+                "PPS value out of range for its SPS",
+            ));
+        }
         let pic_w_ctbs = sps.pic_width_in_ctbs_y() as usize;
         let pic_h_ctbs = sps.pic_height_in_ctbs_y() as usize;
 
@@ -140,6 +188,13 @@ impl Pps {
                 .iter_mut()
                 .zip(self.column_width_minus1.iter())
             {
+                // Each width is below the picture's (7.4.3.3), so the sum
+                // cannot overflow.
+                if *raw as usize >= pic_w_ctbs {
+                    return Err(DecodeError::InvalidSyntax(
+                        "tile column widths sum too large",
+                    ));
+                }
                 *w_i = *raw + 1;
                 sum += *w_i;
             }
@@ -156,6 +211,9 @@ impl Pps {
                 .iter_mut()
                 .zip(self.row_height_minus1.iter())
             {
+                if *raw as usize >= pic_h_ctbs {
+                    return Err(DecodeError::InvalidSyntax("tile row heights sum too large"));
+                }
                 *h_i = *raw + 1;
                 sum += *h_i;
             }
@@ -171,6 +229,12 @@ impl Pps {
     }
 }
 
+/// `pps_pic_parameter_set_id` of a PPS, for remembering a rejected PPS
+/// under its ID.
+pub fn peek_pps_id(rbsp: &[u8]) -> Option<u32> {
+    BitstreamReader::new(rbsp).read_ue().ok()
+}
+
 pub fn parse_pps(rbsp: &[u8]) -> Result<Pps, DecodeError> {
     let mut r = BitstreamReader::new(rbsp);
 
@@ -183,7 +247,17 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<Pps, DecodeError> {
     let cabac_init_present_flag = r.read_bit()? == 1;
     let num_ref_idx_l0_default_active_minus1 = r.read_ue()?;
     let num_ref_idx_l1_default_active_minus1 = r.read_ue()?;
+    // 7.4.3.3.1: 0..=14 (at most 15 active references).
+    if num_ref_idx_l0_default_active_minus1 > 14 || num_ref_idx_l1_default_active_minus1 > 14 {
+        return Err(DecodeError::InvalidSyntax(
+            "num_ref_idx_default_active_minus1 out of range",
+        ));
+    }
     let init_qp_minus26 = r.read_se()?;
+    // -(26 + QpBdOffsetY)..=25; the bit depth is checked at activation.
+    if !(-(26 + 48)..=25).contains(&init_qp_minus26) {
+        return Err(DecodeError::InvalidSyntax("init_qp_minus26 out of range"));
+    }
     let init_qp = init_qp_minus26 + 26;
     let constrained_intra_pred_flag = r.read_bit()? == 1;
     let transform_skip_enabled_flag = r.read_bit()? == 1;
@@ -196,6 +270,11 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<Pps, DecodeError> {
     };
     let pps_cb_qp_offset = r.read_se()?;
     let pps_cr_qp_offset = r.read_se()?;
+    if !(-12..=12).contains(&pps_cb_qp_offset) || !(-12..=12).contains(&pps_cr_qp_offset) {
+        return Err(DecodeError::InvalidSyntax(
+            "pps_cb/cr_qp_offset out of range",
+        ));
+    }
     let pps_slice_chroma_qp_offsets_present_flag = r.read_bit()? == 1;
     let weighted_pred_flag = r.read_bit()? == 1;
     let weighted_bipred_flag = r.read_bit()? == 1;
@@ -223,6 +302,13 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<Pps, DecodeError> {
     if tiles_enabled_flag {
         let num_tile_columns_minus1 = r.read_ue()?;
         let num_tile_rows_minus1 = r.read_ue()?;
+        // Max valid: one tile per CTB. At 16384/16=1024 CTBs per dimension,
+        // 1024 tiles is the absolute max. Cap to prevent OOM on crafted input.
+        if num_tile_columns_minus1 > 1024 || num_tile_rows_minus1 > 1024 {
+            return Err(DecodeError::InvalidSyntax(
+                "num_tile_columns/rows too large",
+            ));
+        }
         num_tile_columns = (num_tile_columns_minus1 + 1) as usize;
         num_tile_rows = (num_tile_rows_minus1 + 1) as usize;
         uniform_spacing_flag = r.read_bit()? == 1;
@@ -252,6 +338,12 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<Pps, DecodeError> {
         if !pps_deblocking_filter_disabled_flag {
             pps_beta_offset_div2 = r.read_se()?;
             pps_tc_offset_div2 = r.read_se()?;
+            if !(-6..=6).contains(&pps_beta_offset_div2) || !(-6..=6).contains(&pps_tc_offset_div2)
+            {
+                return Err(DecodeError::InvalidSyntax(
+                    "pps_beta/tc_offset_div2 out of range",
+                ));
+            }
         }
     }
 
@@ -266,11 +358,88 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<Pps, DecodeError> {
 
     let lists_modification_present_flag = r.read_bit()? == 1;
     let log2_parallel_merge_level_minus2 = r.read_ue()?;
+    // At most CtbLog2SizeY - 2 (checked at activation), so at most 4.
+    if log2_parallel_merge_level_minus2 > 4 {
+        return Err(DecodeError::InvalidSyntax(
+            "log2_parallel_merge_level_minus2 out of range",
+        ));
+    }
     let slice_segment_header_extension_present_flag = r.read_bit()? == 1;
 
-    // pps_extension_present_flag and any extensions follow — Phase 1 stops
-    // here. The next NAL start code bounds the PPS.
-    let _pps_extension_present_flag = r.read_bit()?;
+    // PPS extensions (spec 7.3.2.3.1).
+    let mut log2_max_transform_skip_block_size = 2u8;
+    let mut cross_component_prediction_enabled_flag = false;
+    let mut chroma_qp_offset_list_enabled_flag = false;
+    let mut diff_cu_chroma_qp_offset_depth = 0u32;
+    let mut chroma_qp_offset_list_len_minus1 = 0u32;
+    let mut cb_qp_offset_list = [0i32; 6];
+    let mut cr_qp_offset_list = [0i32; 6];
+    let (mut log2_sao_offset_scale_luma, mut log2_sao_offset_scale_chroma) = (0u8, 0u8);
+    let mut range_extension_error = None;
+    if r.read_bit()? == 1 {
+        let range = r.read_bit()? == 1;
+        let _multilayer = r.read_bit()?;
+        let _3d = r.read_bit()?;
+        let scc = r.read_bit()? == 1;
+        let _extension_4bits = r.read_bits(4)?;
+        if range {
+            // pps_range_extension() (spec 7.3.2.3.2). Only used with a
+            // range-extensions SPS profile: FFmpeg ignores it otherwise, so
+            // an error in it is kept and decided at activation
+            // (`resolve_tile_geometry`), when the profile is known.
+            let mut parse_range = || -> Result<(), DecodeError> {
+                // pps_range_extension() (spec 7.3.2.3.2).
+                if transform_skip_enabled_flag {
+                    let minus2 = r.read_ue()?;
+                    if minus2 > 3 {
+                        return Err(DecodeError::InvalidSyntax(
+                            "log2_max_transform_skip_block_size_minus2 > 3",
+                        ));
+                    }
+                    log2_max_transform_skip_block_size = minus2 as u8 + 2;
+                }
+                cross_component_prediction_enabled_flag = r.read_bit()? == 1;
+                chroma_qp_offset_list_enabled_flag = r.read_bit()? == 1;
+                if chroma_qp_offset_list_enabled_flag {
+                    diff_cu_chroma_qp_offset_depth = r.read_ue()?;
+                    if diff_cu_chroma_qp_offset_depth > 4 {
+                        return Err(DecodeError::InvalidSyntax(
+                            "diff_cu_chroma_qp_offset_depth out of range",
+                        ));
+                    }
+                    chroma_qp_offset_list_len_minus1 = r.read_ue()?;
+                    if chroma_qp_offset_list_len_minus1 > 5 {
+                        return Err(DecodeError::InvalidSyntax(
+                            "chroma_qp_offset_list_len_minus1 > 5",
+                        ));
+                    }
+                    for i in 0..=chroma_qp_offset_list_len_minus1 as usize {
+                        cb_qp_offset_list[i] = r.read_se()?;
+                        cr_qp_offset_list[i] = r.read_se()?;
+                        if !(-12..=12).contains(&cb_qp_offset_list[i])
+                            || !(-12..=12).contains(&cr_qp_offset_list[i])
+                        {
+                            return Err(DecodeError::InvalidSyntax("chroma QP offset list entry"));
+                        }
+                    }
+                }
+                // Range 0..=Max(0, BitDepth - 10), at most 2 for 12-bit.
+                let (luma, chroma) = (r.read_ue()?, r.read_ue()?);
+                if luma > 2 || chroma > 2 {
+                    return Err(DecodeError::InvalidSyntax(
+                        "log2_sao_offset_scale out of range",
+                    ));
+                }
+                log2_sao_offset_scale_luma = luma as u8;
+                log2_sao_offset_scale_chroma = chroma as u8;
+                Ok(())
+            };
+            range_extension_error = parse_range().err();
+        }
+        if scc {
+            return Err(DecodeError::Unsupported("screen content coding extension"));
+        }
+    }
 
     Ok(Pps {
         pps_pic_parameter_set_id,
@@ -314,9 +483,109 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<Pps, DecodeError> {
         lists_modification_present_flag,
         log2_parallel_merge_level_minus2,
         slice_segment_header_extension_present_flag,
-        chroma_qp_offset_list_enabled_flag: false,
-        chroma_qp_offset_list_len_minus1: 0,
-        cb_qp_offset_list: [0i32; 6],
-        cr_qp_offset_list: [0i32; 6],
+        chroma_qp_offset_list_enabled_flag,
+        chroma_qp_offset_list_len_minus1,
+        cb_qp_offset_list,
+        cr_qp_offset_list,
+        diff_cu_chroma_qp_offset_depth,
+        log2_max_transform_skip_block_size,
+        cross_component_prediction_enabled_flag,
+        log2_sao_offset_scale_luma,
+        log2_sao_offset_scale_chroma,
+        range_extension_error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The SPS and PPS of an x265 fixture (320x240, 16x16 CTBs: 20x15 CTBs).
+    fn fixture_sets() -> (Sps, Pps) {
+        let data = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/motion_320x240.h265"
+        ))
+        .unwrap();
+        let nals = crate::nal::parse_annex_b(&data);
+        let rbsp = |t| &nals.iter().find(|n| n.nal_unit_type == t).unwrap().rbsp;
+        let sps = crate::sps::parse_sps(rbsp(crate::nal::NalUnitType::Sps)).unwrap();
+        let pps = parse_pps(rbsp(crate::nal::NalUnitType::Pps)).unwrap();
+        (sps, pps)
+    }
+
+    /// PPS values whose range depends on the SPS (7.4.3.3) are checked
+    /// when the PPS is activated with it.
+    #[test]
+    fn pps_ranges_checked_against_sps() {
+        let (mut sps, pps) = fixture_sets();
+        assert_eq!(sps.ctb_log2_size_y, 4);
+        // A range-extensions profile, so the PPS range fields apply.
+        sps.profile_tier_level.general_profile_idc = 4;
+        pps.clone()
+            .resolve_tile_geometry(&sps)
+            .expect("fixture PPS");
+        let changes: [fn(&mut Pps); 5] = [
+            |p| p.init_qp = -1,                         // below -QpBdOffsetY (0)
+            |p| p.diff_cu_qp_delta_depth = 4,           // above log2_diff_max_min (2 or less)
+            |p| p.log2_parallel_merge_level_minus2 = 3, // Log2ParMrgLevel above CtbLog2SizeY
+            |p| p.log2_sao_offset_scale_luma = 1,       // above Max(0, 8 - 10)
+            |p| p.log2_max_transform_skip_block_size = 6,
+        ];
+        for change in changes {
+            let mut p = pps.clone();
+            change(&mut p);
+            assert_eq!(
+                p.resolve_tile_geometry(&sps),
+                Err(DecodeError::InvalidSyntax(
+                    "PPS value out of range for its SPS"
+                ))
+            );
+        }
+    }
+
+    /// pps_range_extension() applies only with a range-extensions profile
+    /// (as FFmpeg): with Main its fields are ignored, and so is an error in
+    /// it; with RExt the error is reported at activation.
+    #[test]
+    fn range_extension_needs_rext_profile() {
+        let (mut sps, mut pps) = fixture_sets();
+        assert!(sps.profile_tier_level.general_profile_idc < 4);
+        pps.cross_component_prediction_enabled_flag = true;
+        pps.log2_sao_offset_scale_luma = 1; // out of range for 8-bit
+        pps.range_extension_error = Some(DecodeError::InvalidSyntax("damaged"));
+        let mut main = pps.clone();
+        main.resolve_tile_geometry(&sps)
+            .expect("range extension ignored");
+        assert!(!main.cross_component_prediction_enabled_flag);
+        assert_eq!(main.log2_sao_offset_scale_luma, 0);
+
+        sps.profile_tier_level.general_profile_idc = 4;
+        assert_eq!(
+            pps.resolve_tile_geometry(&sps),
+            Err(DecodeError::InvalidSyntax("damaged"))
+        );
+    }
+
+    /// Tile column widths each below the picture width (7.4.3.3): a width
+    /// that would wrap the u32 sum is rejected, not summed.
+    #[test]
+    fn tile_width_overflow_is_rejected() {
+        let (sps, mut pps) = fixture_sets();
+        pps.tiles_enabled_flag = true;
+        pps.uniform_spacing_flag = false;
+        pps.num_tile_columns = 3;
+        pps.num_tile_rows = 1;
+        pps.column_width_minus1 = vec![u32::MAX - 1, 1];
+        pps.row_height_minus1 = Vec::new();
+        assert_eq!(
+            pps.clone().resolve_tile_geometry(&sps),
+            Err(DecodeError::InvalidSyntax(
+                "tile column widths sum too large"
+            ))
+        );
+        pps.column_width_minus1 = vec![2, 3];
+        pps.resolve_tile_geometry(&sps).expect("3 + 4 + 13 columns");
+        assert_eq!(pps.column_widths_in_ctbs, [3, 4, 13]);
+    }
 }

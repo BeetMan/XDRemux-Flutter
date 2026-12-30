@@ -27,7 +27,7 @@ pub fn report() -> serde_json::Value {
     let native = serde_json::json!({"compiled": false, "runtimeVersion": null, "hevcDecoderAvailable": false, "decoder": null});
     serde_json::json!({
         "schemaVersion": 1, "coreVersion": env!("CARGO_PKG_VERSION"),
-        "rustHeif": "heif-oxide 0.1.0 / HEVC 4:2:0",
+        "rustHeif": "heif-oxide 0.4.0 / rust_h265 0.5.0 / HEVC 4:0:0, 4:2:0, 4:4:4",
         "libheif": native, "primaryPreview": true,
         "previewMaxSide": 2048, "previewMaxInputMiB": 256, "previewMaxPixels": 67108864,
         "fallbackScope": "SDR unsupported-chroma only; not PQ/HLG tone mapping",

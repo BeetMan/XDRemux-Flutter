@@ -159,13 +159,10 @@ pub(crate) fn oppo_compat_probe(
         .first()
         .copied()
         .unwrap_or(gain_id);
-    if let Some(chroma @ (2 | 3)) = crate::isobmff::item_property(meta, tile, "hvcC")
+    if let Some(2) = crate::isobmff::item_property(meta, tile, "hvcC")
         .and_then(|p| crate::isobmff::hvcc_chroma_format_idc(&p.raw))
     {
-        let sampling = if chroma == 3 { "4:4:4" } else { "4:2:2" };
-        return Err(format!(
-            "ISO to OPPO conversion cannot decode {sampling} gain maps"
-        ));
+        return Err("ISO to OPPO conversion cannot decode 4:2:2 gain maps".into());
     }
     let tmap_entry = meta
         .iloc_entries

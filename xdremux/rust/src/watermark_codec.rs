@@ -657,14 +657,7 @@ pub(crate) fn check_gain_map_frame(donor: &[u8], returned: &[u8]) -> Result<(), 
 /// re-encoding into the same grid does not rotate or mirror the pixels twice.
 fn canvas_rgba(data: &[u8], role: &str) -> Result<(Vec<u8>, u32, u32), String> {
     let meta = isobmff::parse_source_meta(data)?;
-    let mut chain = crate::heif_item_decode::item_transform_chain(&meta, meta.primary_id)?;
-    // heif-oxide 0.1.0 flips left/right for imir=0 and top/bottom for
-    // imir=1, opposite to HEIF. Invert the actual decoder operation here.
-    for transform in &mut chain {
-        if let ItemTransform::Mirror(axis) = transform {
-            *axis ^= 1;
-        }
-    }
+    let chain = crate::heif_item_decode::item_transform_chain(&meta, meta.primary_id)?;
     let orientation = crate::heif_item_decode::transform_chain_orientation(&chain)?;
     let image = heif_oxide::decode_bytes(data).map_err(|e| format!("decode {role} HEIF: {e:?}"))?;
     let (w, h) = (image.width, image.height);

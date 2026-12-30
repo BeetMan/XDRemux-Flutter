@@ -191,11 +191,8 @@ pub(crate) fn probe_styles_input(data: &[u8]) -> Result<(), String> {
         return Ok(());
     }
     match primary_heic_chroma(data) {
-        Some(chroma @ (2 | 3)) if !cfg!(feature = "libheif-decoder") => {
-            let sampling = if chroma == 2 { "4:2:2" } else { "4:4:4" };
-            Err(format!(
-                "This build cannot decode {sampling} HEIC for Photographic Styles"
-            ))
+        Some(2) if !cfg!(feature = "libheif-decoder") => {
+            Err("This build cannot decode 4:2:2 HEIC for Photographic Styles".into())
         }
         Some(_) => Ok(()),
         // The decoder resolves open-ended extents and all ipma boxes. Use
