@@ -3,6 +3,30 @@ import XCTest
 @testable import XDRemuxModel
 
 final class ConversionConfigTests: XCTestCase {
+    func testLivePhotoAutoFollowsTheCurrentPhotoTarget() {
+        var defaults = ConversionConfig()
+        defaults.outputTarget = .appleHeic
+        XCTAssertEqual(defaults.effectiveAppleLivePhotoMode, .appleLivePhoto)
+
+        var photo = PhotoOptions()
+        photo.outputTarget = .oppoHeic
+        XCTAssertEqual(defaults.applying(photo).effectiveAppleLivePhotoMode, .googleHeic)
+        photo.outputTarget = .hdrJpeg
+        XCTAssertEqual(defaults.applying(photo).effectiveAppleLivePhotoMode, .googleJpeg)
+
+        XCTAssertEqual(defaults.outputTarget, .appleHeic)
+    }
+
+    func testLivePhotoMenuPreviewsAutoIndependentlyOfTheSelectedMode() throws {
+        var config = ConversionConfig()
+        config.outputTarget = .hdrJpeg
+        for mode in AppleLivePhotoMode.allCases {
+            config.appleLivePhotoDefaultPolicy = try XCTUnwrap(AppleLivePhotoDefaultPolicy(rawValue: mode.rawValue))
+            XCTAssertEqual(AppleLivePhotoDefaultPolicy.auto.resolved(for: config.outputTarget), .googleJpeg)
+            XCTAssertEqual(config.effectiveAppleLivePhotoMode, mode)
+        }
+    }
+
     func testOutputReservationsProtectInputsPairsAndOtherResults() {
         var config = ConversionConfig()
         config.fileNameSuffix = ""
