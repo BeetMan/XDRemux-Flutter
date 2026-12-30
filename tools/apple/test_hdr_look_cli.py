@@ -90,7 +90,9 @@ class HDRLook(unittest.TestCase):
         self.assertEqual(first["failures"], 1)
         results = [Path(r["output"]) for r in first["results"] if r["status"] == "success"]
         self.assertEqual(len(results), 2)
-        self.assertEqual(set((self.root / "out").iterdir()), set(results))
+        # Foundation and tempfile may spell the same macOS directory /var or /private/var.
+        self.assertCountEqual((p.resolve() for p in (self.root / "out").iterdir()),
+                              (p.resolve() for p in results))
         self.assertTrue(all(p.read_bytes() == data for p in results))
         results[0].write_bytes(b"KEEP")
         again = self.report(*args, code=1, adapter=False)
@@ -174,7 +176,7 @@ class HDRLook(unittest.TestCase):
             self.assertEqual(Path(item["output_video"]).name, "IMG_3675.hdr-look.mov")
         batch = self.report(self.src, "-r", "--motion-format", "pvt", *args, adapter=False)
         pair, single = batch["items"]
-        self.assertEqual(Path(single["input"]), still)
+        self.assertEqual(Path(single["input"]).resolve(), still.resolve())
         self.assertNotIn("input_video", single)
         self.assertTrue(single["output"].endswith(".hdr-look.heic"))
         self.assertTrue(pair["output"].endswith(".hdr-look.pvt"))
@@ -188,7 +190,7 @@ class HDRLook(unittest.TestCase):
         self.assertTrue(target.read_bytes() == photo.read_bytes())
         moved = movie.rename(sub / "renamed.MoV")
         renamed = self.report(photo, moved, *args, adapter=False)
-        self.assertEqual(Path(renamed["items"][0]["input_video"]), moved)
+        self.assertEqual(Path(renamed["items"][0]["input_video"]).resolve(), moved.resolve())
         self.assertFalse((self.root / "out").exists())
 
     @unittest.skipUnless(MEDIA, "requires XDREMUX_MEDIA_ROOT")
