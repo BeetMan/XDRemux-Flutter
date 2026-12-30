@@ -6503,7 +6503,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Output filename suffix"
+            "value": "Filename suffix"
           }
         },
         "zh-Hans": {

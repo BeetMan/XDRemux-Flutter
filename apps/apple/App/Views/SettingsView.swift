@@ -199,6 +199,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .id(model.config.language)
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 600)
         #endif
