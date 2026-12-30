@@ -42,13 +42,12 @@ build_slice() { # <triple> <install_name>
   RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-x,-S,-install_name,$2" \
     cargo "+$TOOLCHAIN" build --manifest-path "$MANIFEST" --target-dir "$TARGET_DIR" \
       --locked --release --target "$1" 1>&2
-  echo "$TARGET_DIR/$1/release/$LIB"
 }
 
 dyld_check() {
   local report
-  report="$(xcrun dyld_info -platform "$1" 2>&1)" || true
-  if printf '%s' "$report" | grep -qi 'mis-aligned\|malformed'; then
+  if ! report="$(xcrun dyld_info -platform "$1" 2>&1)" ||
+     grep -qi 'mis-aligned\|malformed' <<<"$report"; then
     echo "error: dyld rejects $1: $report" >&2; exit 1
   fi
 }
@@ -106,16 +105,14 @@ versioned_framework() { # <dylib> <out_dir>
 ARGS=()
 for s in $SLICES; do
   case "$s" in
-    ios)
-      dylib="$(build_slice aarch64-apple-ios "@rpath/$FW.framework/$FW")"
-      flat_framework "$dylib" "$STAGE/ios" iPhoneOS
-      dyld_check "$STAGE/ios/$FW.framework/$FW"
-      ARGS+=(-framework "$STAGE/ios/$FW.framework") ;;
-    ios-sim)
-      dylib="$(build_slice aarch64-apple-ios-sim "@rpath/$FW.framework/$FW")"
-      flat_framework "$dylib" "$STAGE/ios-sim" iPhoneSimulator
-      dyld_check "$STAGE/ios-sim/$FW.framework/$FW"
-      ARGS+=(-framework "$STAGE/ios-sim/$FW.framework") ;;
+    ios|ios-sim)
+      if [ "$s" = ios ]; then
+        triple=aarch64-apple-ios; platform=iPhoneOS
+      else
+        triple=aarch64-apple-ios-sim; platform=iPhoneSimulator
+      fi
+      build_slice "$triple" "@rpath/$FW.framework/$FW"
+      flat_framework "$TARGET_DIR/$triple/release/$LIB" "$STAGE/$s" "$platform" ;;
     macos)
       macos_libs=()
       for arch in $MACOS_ARCHS; do
@@ -124,15 +121,17 @@ for s in $SLICES; do
           x86_64) triple=x86_64-apple-darwin ;;
           *) echo "unknown macos arch: $arch" >&2; exit 2 ;;
         esac
-        macos_libs+=("$(build_slice "$triple" "@rpath/$FW.framework/Versions/A/$FW")")
+        build_slice "$triple" "@rpath/$FW.framework/Versions/A/$FW"
+        macos_libs+=("$TARGET_DIR/$triple/release/$LIB")
       done
       dylib="$STAGE/libxdremux_transfer_macos.dylib"
       lipo -create "${macos_libs[@]}" -output "$dylib"
-      versioned_framework "$dylib" "$STAGE/macos"
-      dyld_check "$STAGE/macos/$FW.framework/Versions/A/$FW"
-      ARGS+=(-framework "$STAGE/macos/$FW.framework") ;;
+      versioned_framework "$dylib" "$STAGE/macos" ;;
     *) echo "unknown slice: $s" >&2; exit 2 ;;
   esac
+  framework="$STAGE/$s/$FW.framework"
+  dyld_check "$framework/$FW"
+  ARGS+=(-framework "$framework")
 done
 
 mkdir -p "$OUT"
