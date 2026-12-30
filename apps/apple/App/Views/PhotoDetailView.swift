@@ -305,27 +305,13 @@ struct PhotoDetailView: View {
                     MotionPlanView(model: model, item: item, config: settings)
                         .id(item.id)
                 } else {
-                    LabeledContent("输出目标") {
-                        Picker("输出目标", selection: optionBinding(item, \.outputTarget)) {
-                            ForEach(OutputTarget.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                    }
+                    OutputTargetPicker(selection: optionBinding(item, \.outputTarget))
                 }
                 if item.hasAppleLivePair {
-                    LabeledContent("Apple 实况") {
-                        Picker("Apple 实况", selection: Binding(get: { settings.appleLivePhotoDefaultPolicy }, set: { model.setAppleLiveMode($0, for: item.id) })) {
-                            Text("自动（跟随输出目标）").tag(AppleLivePhotoDefaultPolicy.auto)
-                            ForEach(AppleLivePhotoMode.allCases, id: \.self) { mode in
-                                if let policy = AppleLivePhotoDefaultPolicy(rawValue: mode.rawValue) {
-                                    Text(mode.title).tag(policy)
-                                }
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                    }
+                    AppleLivePhotoPicker(selection: Binding(
+                        get: { settings.appleLivePhotoDefaultPolicy },
+                        set: { model.setAppleLiveMode($0, for: item.id) }
+                    ), outputTarget: settings.outputTarget)
                 }
                 if showsQuality {
                     JPEGQualityControl(quality: Binding(get: { settings.jpegQuality }, set: { value in

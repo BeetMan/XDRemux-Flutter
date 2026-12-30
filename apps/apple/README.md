@@ -21,6 +21,8 @@ apps/apple/
 
 ## Per-photo gallery and model settings
 
+For a paired **Apple Live Photo**, open the same menu in Settings or in the photo’s conversion options. **Auto** follows the photo’s output target. Apple Standard HEIC keeps the pair, OPPO Compatible HEIC produces Google HEIC, and ISO HDR JPEG produces Google JPEG. The menu shows the automatic result even when a different mode is selected. **Still Only** exports the photo without its video.
+
 For an embedded Motion Photo, select **Android Motion Photo** and choose Android standard, OPPO, Xiaomi, vivo, Samsung, Huawei or HONOR. Keep the original still format or choose JPEG or HEIC. The [gallery table](../../docs/validation/v1.5.0-b11-android-motion.md) lists the layouts each source can produce. When converting HEIC to JPEG, the app encodes supported gain maps in dual-layer HDR JPEGs. Other HEIC stills use SDR JPEG. Before starting a batch, review the format and quality of each re-encoded still, any fallback to the standard layout and any files to be replaced. Open the result to check the actual format and any omitted resources.
 
 On macOS, select Apple Standard HEIC and enable Styles 3 to choose Auto, Apple Native, Standard or Portable. For Portable, choose the folder containing `models.json`, select a profile and click **Verify models**. Supply your own [local model pack](../../docs/validation/v1.5.0-b10-portable.md) and a trusted ONNX Runtime library. Restart the app before switching runtime libraries. The sandbox keeps read-only bookmarks for selected folders on this Mac. Choose Still Only to apply Portable to the still of a Live Photo.

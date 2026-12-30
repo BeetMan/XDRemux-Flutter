@@ -5890,22 +5890,6 @@
         }
       }
     },
-    "Apple 实况（保留）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Apple Live Photo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Apple 实况（保留）"
-          }
-        }
-      }
-    },
     "Google HEIC（无损）": {
       "localizations": {
         "en": {
@@ -6210,22 +6194,6 @@
         }
       }
     },
-    "自动（跟随输出目标）": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto (follow output target)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动（跟随输出目标）"
-          }
-        }
-      }
-    },
     "拆分静帧 + 视频": {
       "localizations": {
         "en": {
@@ -6510,22 +6478,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "保留 OPPO 相机附加信息"
-          }
-        }
-      }
-    },
-    "Apple 实况默认处理": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Default Apple Live Photo handling"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Apple 实况默认处理"
           }
         }
       }
@@ -8595,6 +8547,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "重做已有纹理"
+          }
+        }
+      }
+    },
+    "保留实况": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Live Photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留实况"
+          }
+        }
+      }
+    },
+    "跟随输出 · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match output · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随输出 · %@"
+          }
+        }
+      }
+    },
+    "自动 · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动 · %@"
+          }
+        }
+      }
+    },
+    "无损": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossless"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无损"
+          }
+        }
+      }
+    },
+    "HDR 有损": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossy HDR"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HDR 有损"
           }
         }
       }

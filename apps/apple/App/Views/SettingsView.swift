@@ -2,35 +2,6 @@ import SwiftUI
 import XDRemuxKit
 import XDRemuxModel
 
-extension OutputTarget {
-    var explanation: String {
-        switch self {
-        case .oppoHeic: return L("HEIC 输出：兼容 OPPO/一加相册，保留兼容标记与相机附加信息以便继续编辑。")
-        case .appleHeic: return L("HEIC 输出：面向 Apple 照片的标准格式，支持继续调节摄影风格与人像模式。")
-        case .hdrJpeg: return L("双层 ISO 21496-1 HDR JPEG（8 位有损，质量可调）：跨平台通用，同时兼容 Apple 与 Android/OPPO 相册；不支持摄影风格、人像图层与 OPPO 私有尾部。")
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .oppoHeic: return L("OPPO 兼容 HEIC")
-        case .appleHeic: return L("Apple 标准 HEIC")
-        case .hdrJpeg: return "ISO HDR JPEG"
-        }
-    }
-}
-
-extension AppleLivePhotoMode {
-    var title: String {
-        switch self {
-        case .appleLivePhoto: return L("Apple 实况（保留）")
-        case .googleHeic: return L("Google HEIC（无损）")
-        case .googleJpeg: return L("Google JPEG（HDR 有损）")
-        case .stillOnly: return L("仅静帧")
-        }
-    }
-}
-
 /// Global defaults. Changes apply to conversions started afterwards; a running
 /// conversion keeps the snapshot it started with (ConversionJob copies config).
 struct SettingsView: View {
@@ -56,19 +27,11 @@ struct SettingsView: View {
                     }
                 }
                 Section("输出") {
-                    Picker("输出目标", selection: $model.config.outputTarget) {
-                        ForEach(OutputTarget.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
+                    OutputTargetPicker(selection: $model.config.outputTarget)
                     Text(model.config.outputTarget.explanation)
                         .font(.caption).foregroundStyle(.secondary)
-                    Picker("Apple 实况默认处理", selection: $model.config.appleLivePhotoDefaultPolicy) {
-                        Text("自动（跟随输出目标）").tag(AppleLivePhotoDefaultPolicy.auto)
-                        ForEach(AppleLivePhotoMode.allCases, id: \.self) { mode in
-                            if let policy = AppleLivePhotoDefaultPolicy(rawValue: mode.rawValue) {
-                                Text(mode.title).tag(policy)
-                            }
-                        }
-                    }
+                    AppleLivePhotoPicker(selection: $model.config.appleLivePhotoDefaultPolicy,
+                                         outputTarget: model.config.outputTarget)
                     if hasJPEGQuality {
                         JPEGQualityControl(quality: $model.config.jpegQuality)
                     }
