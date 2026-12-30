@@ -109,6 +109,7 @@ pub struct PipelineConfig {
     /// name from `xdremux_codec_capabilities().hevcEncoders`). `None`, or a
     /// name this build does not have, means the build's default.
     pub hevc_encoder: Option<String>,
+    pub heif_decoder: crate::heif_decode::Decoder,
 }
 
 impl Default for PipelineConfig {
@@ -129,6 +130,7 @@ impl Default for PipelineConfig {
             file_name_suffix: "_iso".to_string(),
             categorize_output_by_mode: false,
             hevc_encoder: None,
+            heif_decoder: Default::default(),
         }
     }
 }
@@ -226,6 +228,7 @@ fn config_from_value(v: &Value) -> Result<PipelineConfig, String> {
         cfg.file_name_suffix = suffix.to_string();
     }
     cfg.categorize_output_by_mode = b("categorizeOutputByMode", false);
+    cfg.heif_decoder = crate::heif_decode::Decoder::parse(s("heifDecoder").unwrap_or("rust"))?;
     cfg.hevc_encoder = s("hevcEncoder").map(str::to_string);
     Ok(cfg)
 }
@@ -446,7 +449,9 @@ pub fn run_pipeline(input: &str, output: &str, config_json: &str, handle: u32) -
         .hevc_encoder
         .as_deref()
         .and_then(crate::hevc::HevcBackend::from_name);
-    crate::hevc::HevcBackend::scoped(encoder, || run_with_config(input, output, &cfg, handle))
+    cfg.heif_decoder.scoped(|| {
+        crate::hevc::HevcBackend::scoped(encoder, || run_with_config(input, output, &cfg, handle))
+    })
 }
 
 pub(crate) struct TempStageFile(pub(crate) std::path::PathBuf);
@@ -1226,6 +1231,11 @@ pub fn plan_output(input: &str, config_json: &str) -> Value {
         Ok(c) => c,
         Err(e) => return json!({ "success": false, "errorMessage": e }),
     };
+    cfg.heif_decoder
+        .scoped(|| plan_with_config(input, value, cfg))
+}
+
+fn plan_with_config(input: &str, value: Value, cfg: PipelineConfig) -> Value {
     let data = match std::fs::read(input) {
         Ok(d) => d,
         Err(e) => {
@@ -1585,6 +1595,25 @@ mod tests {
             )
             .unwrap();
             assert_eq!(config.convert_config().strict_tmap, expected);
+        }
+    }
+
+    #[test]
+    fn decoder_choice_is_per_request() {
+        use crate::heif_decode::Decoder;
+        assert_eq!(parse_config("{}").unwrap().heif_decoder, Decoder::Rust);
+        assert!(parse_config(r#"{"heifDecoder":"unknown"}"#).is_err());
+        let native = parse_config(r#"{"heifDecoder":"libheif"}"#);
+        #[cfg(not(feature = "libheif-decoder"))]
+        assert!(native.is_err());
+        #[cfg(feature = "libheif-decoder")]
+        {
+            native.unwrap().heif_decoder.scoped(|| {
+                assert!(crate::heif_decode::native());
+                Decoder::Rust.scoped(|| assert!(!crate::heif_decode::native()));
+                assert!(crate::heif_decode::native());
+            });
+            assert!(!crate::heif_decode::native());
         }
     }
 

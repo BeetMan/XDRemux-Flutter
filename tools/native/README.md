@@ -1,17 +1,36 @@
-# Optional HEIC decode fallback
+# HEIF decoder selection
 
-`libheif-decoder` is an opt-in Rust Cargo feature. It is **not enabled in the
-default app or release builds**. JPEG metadata improvements do not need it.
+The default build uses Rust. With the optional `libheif-decoder` feature,
+the Apple and Flutter photo conversion settings offer libheif when its HEVC
+decoder is available. The pipeline accepts `"heifDecoder":"rust"` (default)
+or `"heifDecoder":"libheif"` for both planning and conversion. The choice
+is per request. Preview and Live Photo APIs without a pipeline config keep
+their existing decoder.
 
-The normal decoder remains heif-oxide. Only its specific unsupported-chroma
-error triggers native retry, after the existing clli/mdcv essential-bit handling.
-Corrupt containers, missing boxes and other codec errors are not silently retried.
+The Rust path retains its narrow SDR retry for unsupported 4:2:2 in dual builds.
+Explicit libheif selection uses display-oriented RGB for SDR and reads coded
+items without display transforms for HDR JPEG and ISO gain maps. The latter
+keep native precision for Styles. HEIC passthrough preserves coded payloads.
 
-Native code calls libheif's primary-image decode, requests packed 8-bit RGB,
-applies HEIF transforms, and uses EXIF orientation only when no HEIF rotation /
-mirror is declared. It never writes the source, replaces gain maps, or handles
-Live / portrait resources. The existing SDR pipeline subsequently builds an
-identity gain map and styles container. Alpha is discarded by this SDR RGB API.
+## Local Apple comparison build
+
+Use an absolute build root outside the checkout. The script needs CMake,
+Ninja and the Xcode SDKs. Run from the repository root:
+
+```sh
+export XDREMUX_APPLE_LIBHEIF_ROOT="$(mktemp -d)"
+for sdk in macosx iphoneos; do
+    tools/native/build-libheif-apple.sh "$XDREMUX_APPLE_LIBHEIF_ROOT" "$sdk" arm64
+done
+XDREMUX_APPLE_SLICES="macos ios" bash xdremux/rust/build_apple.sh
+export XDREMUX_LIBHEIF_PREFIX="$XDREMUX_APPLE_LIBHEIF_ROOT/macosx-arm64"
+cargo test --locked -p xdremux-core --features libheif-decoder --lib --test iso_export
+```
+
+For the simulator also build `iphonesimulator` and include `ios-sim` in
+the slice list. The local build statically links libheif and libde265.
+Their licenses are under each SDK prefix in `licenses/`. Release build
+defaults are unchanged.
 
 ## Windows x64 developer build
 
@@ -92,9 +111,9 @@ or a clean-Windows-VM acceptance test.
 
 - Up to 256 MiB compressed input, 64 Mi-pixels output, 4096 tiles; libheif keeps its
   other default limits and receives a 512 MiB total native-memory budget.
-- Four codec threads and one concurrent native fallback per process. A 30-second
+- Four codec threads and one concurrent native decode per process. A 30-second
   cooperative cancellation callback is **not a hard process timeout**.
-- PQ / HLG inputs are explicitly rejected here: no HDR tone mapper is installed.
+- The display-oriented SDR decoder rejects PQ / HLG transfer profiles.
 - Output allocation, dimensions, row stride, errors, C++ exceptions and ownership
   are checked at the native/Rust boundary. Core C FFI structs retain their layouts.
 - Runtime/header API minimum is 1.23.4. Header/library paths must match the Rust
@@ -104,10 +123,10 @@ or a clean-Windows-VM acceptance test.
 
 ## Release gates still open
 
-Only Windows x64 is verified in this change. Other target builds, dynamic-library
-packaging/rpath/signing, actual 4:4:4 screenshot acceptance, performance, and full
-pixel/color conformance remain pending. Do not flip default features before these
-checks and dependency-distribution review.
+See the [macOS decoder comparison](../../docs/validation/v1.5.0-heic-444.md)
+for the iPhone screenshot and older gain maps. Device performance, packaging,
+signing and dependency distribution still need review before enabling libheif
+in release builds.
 
 OHOS packaging must include all target-ABI native dependencies in the app's
 `entry/libs/<ABI>` (including the C++ shared runtime where required); an arbitrary

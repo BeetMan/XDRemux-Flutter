@@ -2097,6 +2097,17 @@ fn img0015_tag49_note_plans_and_converts_to_styles2() {
 #[test]
 #[ignore = "needs XDREMUX_P0_SAMPLES (uhdrapple.heic)"]
 fn uhdr_444_gain_codes_keep_zero_at_zero() {
+    check_uhdr_444();
+}
+
+#[cfg(feature = "libheif-decoder")]
+#[test]
+#[ignore = "needs XDREMUX_P0_SAMPLES"]
+fn uhdr_444_libheif_preserves_rgb8_and_luma() {
+    xdremux_core::heif_decode::Decoder::Libheif.scoped(check_uhdr_444);
+}
+
+fn check_uhdr_444() {
     let root = std::env::var("XDREMUX_P0_SAMPLES")
         .expect("set XDREMUX_P0_SAMPLES to the p0-20261212 sample directory");
     let path = Path::new(&root).join("uhdrapple.heic");
@@ -2953,11 +2964,25 @@ fn coloros_proxdr_keeps_compatibility_path() {
 #[test]
 #[ignore = "needs XDREMUX_HDR_SCREENSHOT (IMG_6108.heic) and the Apple texture adapter"]
 fn iphone_hdr_screenshot_444() {
+    check_iphone_hdr_screenshot("rust");
+}
+
+#[cfg(feature = "libheif-decoder")]
+#[test]
+#[ignore = "needs XDREMUX_HDR_SCREENSHOT and the Apple texture adapter"]
+fn iphone_hdr_screenshot_444_libheif() {
+    check_iphone_hdr_screenshot("libheif");
+}
+
+fn check_iphone_hdr_screenshot(backend: &str) {
+    let decoder = xdremux_core::heif_decode::Decoder::parse(backend).unwrap();
     use xdremux_core::{isobmff, jpeg_export, linear_thumbnail};
     let source = PathBuf::from(std::env::var_os("XDREMUX_HDR_SCREENSHOT").unwrap());
     let data = std::fs::read(&source).unwrap();
     let meta = isobmff::parse_source_meta(&data).unwrap();
-    let gain = linear_thumbnail::decode_iso_gain_map(&data, &meta).unwrap();
+    let gain = decoder
+        .scoped(|| linear_thumbnail::decode_iso_gain_map(&data, &meta))
+        .unwrap();
     assert_eq!(
         (gain.width, gain.height, gain.channels, gain.bit_depth),
         (1260, 1843, 3, 10)
@@ -2989,9 +3014,12 @@ fn iphone_hdr_screenshot_444() {
         ("hdr.jpg", JPEG_REQUEST),
     ] {
         let output = scratch.0.join(name);
-        let plan = plan_for(&source, request);
+        let mut config: serde_json::Value = serde_json::from_str(request).unwrap();
+        config["heifDecoder"] = backend.into();
+        let request = config.to_string();
+        let plan = plan_for(&source, &request);
         assert_eq!(plan["convertible"], true, "{name}: {plan}");
-        let report = run_pipeline(&source, &output, request);
+        let report = run_pipeline(&source, &output, &request);
         assert_eq!(report["success"], true, "{name}: {report}");
         let result = std::fs::read(&output).unwrap();
         if name == "hdr.jpg" {

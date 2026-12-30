@@ -1149,6 +1149,7 @@ class XdRemuxFFI {
     AndroidMotionOptions? androidMotion,
     bool allowLossy = false,
     bool allowMotionFallback = false,
+    String heifDecoder = 'rust',
     required String outputMode,
     String outputContainer = 'heic',
     int jpegQuality = 95,
@@ -1165,6 +1166,7 @@ class XdRemuxFFI {
     final inPtr = inputPath.toNativeUtf8();
     final outPtr = outputPath.toNativeUtf8();
     final cfgJson = jsonEncode(<String, dynamic>{
+      'heifDecoder': heifDecoder,
       'outputMode': outputMode,
       'outputContainer': outputContainer,
       'jpegQuality': jpegQuality.clamp(1, 100),
@@ -1223,6 +1225,7 @@ class XdRemuxFFI {
     AndroidMotionOptions? androidMotion,
     bool allowLossy = false,
     bool allowMotionFallback = false,
+    String heifDecoder = 'rust',
     required String outputMode,
     String outputContainer = 'heic',
     required String oppoCompatibility,
@@ -1234,6 +1237,7 @@ class XdRemuxFFI {
   }) {
     final inPtr = inputPath.toNativeUtf8();
     final cfgJson = jsonEncode(<String, dynamic>{
+      'heifDecoder': heifDecoder,
       'outputMode': outputMode,
       'outputContainer': outputContainer,
       'oppoCompatibility': oppoCompatibility,

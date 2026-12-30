@@ -12,6 +12,7 @@ String requestedLayersFingerprint(RequestedLayers layers) => [
   layers.styles3,
   if (layers.styles3) ...layers.styles3Options.request.values,
   layers.portrait,
+  layers.heifDecoder,
   layers.outputMode,
   layers.outputContainer.name,
   layers.oppoCompat,
@@ -47,6 +48,7 @@ RequestedLayers degradeRequestedLayersForSource(
     styles3: layers.styles3 && !stylesCovered,
     styles3Options: layers.styles3Options,
     portrait: layers.portrait && !sourcePortrait,
+    heifDecoder: layers.heifDecoder,
     outputMode: layers.outputMode,
     outputContainer: layers.outputContainer,
     oppoCompat: layers.oppoCompat,
@@ -61,6 +63,7 @@ class RequestedLayers {
     this.styles3 = false,
     this.styles3Options = const Styles3Options(),
     this.portrait = false,
+    this.heifDecoder = 'rust',
     this.outputMode = 'apple',
     this.outputContainer = OutputContainer.heic,
     this.oppoCompat = 0,
@@ -78,6 +81,7 @@ class RequestedLayers {
         styles3Options: config.styles3Options,
         portrait: config.outputContainer == OutputContainer.heic &&
             config.applePortrait,
+        heifDecoder: config.heifDecoder,
         outputMode: config.outputMode == OutputMode.apple ? 'apple' : 'oppo',
         outputContainer: config.outputContainer,
         oppoCompat: config.oppoCompatibility.rustValue,
@@ -99,6 +103,7 @@ class RequestedLayers {
 
   /// Output mode, container, and the OPPO routing and camera-tail options, as
   /// a run would use them. Apple output ignores the two OPPO options.
+  final String heifDecoder;
   final String outputMode;
   final OutputContainer outputContainer;
   final int oppoCompat;
@@ -111,6 +116,7 @@ class RequestedLayers {
     try {
       return XdRemuxFFI.planOutput(
         path,
+        heifDecoder: heifDecoder,
         outputMode: outputMode,
         outputContainer: outputContainer.wire,
         oppoCompatibility: RustConversionBackend.oppoCompatName(oppo ? oppoCompat : 0),

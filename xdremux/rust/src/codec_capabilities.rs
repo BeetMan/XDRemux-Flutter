@@ -25,7 +25,13 @@ pub fn report() -> serde_json::Value {
     };
     #[cfg(not(feature = "libheif-decoder"))]
     let native = serde_json::json!({"compiled": false, "runtimeVersion": null, "hevcDecoderAvailable": false, "decoder": null});
+    let decoders: &[&str] = if native["hevcDecoderAvailable"] == true {
+        &["rust", "libheif"]
+    } else {
+        &["rust"]
+    };
     serde_json::json!({
+        "heifDecoders": decoders,
         "schemaVersion": 1, "coreVersion": env!("CARGO_PKG_VERSION"),
         "rustHeif": "heif-oxide 0.4.0 / rust_h265 0.5.0 / HEVC 4:0:0, 4:2:0, 4:4:4",
         "libheif": native, "primaryPreview": true,

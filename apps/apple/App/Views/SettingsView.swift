@@ -133,6 +133,15 @@ struct SettingsView: View {
                     }
                 }
 
+                if encoders.heifDecoders.contains("libheif") {
+                    Section {
+                        Picker("HEIF 转换解码器", selection: $model.config.heifDecoder) {
+                            Text(verbatim: "Rust").tag("rust")
+                            Text(verbatim: "libheif").tag("libheif")
+                        }
+                    }
+                }
+
                 if encoders.offersChoice, let alternative = encoders.alternativeName {
                     Section {
                         Picker("编码器", selection: $model.config.hardwareEncode) {

@@ -804,6 +804,7 @@ class ConversionConfig {
   OppoCameraTailMode oppoCameraTail;
   bool applePhotographicStyles;
   bool applePortrait;
+  String heifDecoder;
   bool gainMap444;
 
   /// Photographic Styles 3 (texture + grain): when enabled, Apple output
@@ -887,6 +888,7 @@ class ConversionConfig {
     this.oppoCameraTail = OppoCameraTailMode.automatic,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
+    this.heifDecoder = 'rust',
     this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
     this.styles3Options = const Styles3Options(),
@@ -915,6 +917,7 @@ class ConversionConfig {
     'oppoCameraTail': oppoCameraTail.name,
     'applePhotographicStyles': applePhotographicStyles,
     'applePortrait': applePortrait,
+    'heifDecoder': heifDecoder,
     'gainMap444': gainMap444,
     'applePhotographicStyles3': applePhotographicStyles3,
     ...styles3Options.toJson(),
@@ -969,6 +972,7 @@ class ConversionConfig {
       applePhotographicStyles:
           json['applePhotographicStyles'] as bool? ?? false,
       applePortrait: json['applePortrait'] as bool? ?? false,
+      heifDecoder: json['heifDecoder'] as String? ?? 'rust',
       gainMap444: json['gainMap444'] as bool? ?? false,
       applePhotographicStyles3:
           json['applePhotographicStyles3'] as bool? ?? false,
@@ -1005,6 +1009,7 @@ class ConversionConfig {
     oppoCameraTail: oppoCameraTail,
     applePhotographicStyles: applePhotographicStyles,
     applePortrait: applePortrait,
+    heifDecoder: heifDecoder,
     gainMap444: gainMap444,
     applePhotographicStyles3: applePhotographicStyles3,
     styles3Options: styles3Options,

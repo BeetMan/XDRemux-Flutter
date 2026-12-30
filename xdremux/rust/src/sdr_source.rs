@@ -8,8 +8,8 @@
 //! This module decodes any supported input (HEIC/HEIF via heif-oxide, JPEG via
 //! jpeg-decoder, PNG via the png crate) in Rust and synthesizes that container
 //! with an identity gain map. The opt-in `libheif-decoder` feature adds a native
-//! SDR fallback for heif-oxide's unsupported-chroma error only; default builds
-//! have no native HEIF dependency.
+//! decoder for explicit selection and for automatic SDR retry when heif-oxide
+//! reports unsupported chroma. Default builds have no native HEIF dependency.
 //!
 //! Orientation: heif-oxide returns display-oriented pixels (it applies both
 //! `irot` and the Exif orientation), matching what a platform codec hands back.
@@ -39,6 +39,10 @@ pub fn decode_to_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32, bool), String> {
     // Huawei marks them essential; the decoder only knows transforms, so it
     // refuses the file. Drop that essential bit before decoding.
     let decodable = relax_descriptive_essential(data);
+    #[cfg(feature = "libheif-decoder")]
+    if crate::heif_decode::native() {
+        return crate::heif_decode::native_rgb(&decodable).map(|(rgb, w, h)| (rgb, w, h, true));
+    }
     let image = match heif_oxide::decode_bytes(&decodable) {
         Ok(image) => image,
         Err(error) => {

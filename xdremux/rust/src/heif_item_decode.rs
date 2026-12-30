@@ -1086,12 +1086,69 @@ impl PlanarImage {
     }
 }
 
+#[cfg(feature = "libheif-decoder")]
+pub(crate) fn native_gain_channels(meta: &ParsedMeta, id: u32, parameters: usize) -> u8 {
+    let first = isobmff::gain_map_tiles(&meta.refs, id)
+        .first()
+        .copied()
+        .unwrap_or(id);
+    let mono = isobmff::item_property(meta, first, "hvcC")
+        .and_then(|p| isobmff::hvcc_chroma_format_idc(&p.raw))
+        == Some(0);
+    if parameters == 3 || (declares_rgb_gain(meta, id) && !mono) {
+        3
+    } else {
+        1
+    }
+}
+
+#[cfg(feature = "libheif-decoder")]
+fn native_components(
+    data: &[u8],
+    meta: &ParsedMeta,
+    id: u32,
+    channels: u8,
+) -> Result<ComponentImage, String> {
+    check_item_properties(meta, id)?;
+    let (nclx, icc_profile) = colr_facts(meta, id);
+    let color = ColorFacts {
+        nclx: nclx.unwrap_or_default(),
+        icc_profile,
+    };
+    if id == meta.primary_id {
+        validate_color_for_static_jpeg(&color, false)?;
+    }
+    let (codes, width, height, depth) = crate::heif_decode::native_item(data, id, channels)?;
+    let max = (1u32 << depth) - 1;
+    let pixels = codes
+        .into_iter()
+        .map(|c| ((u32::from(c) * 255 + max / 2) / max) as u8)
+        .collect();
+    Ok(ComponentImage {
+        width,
+        height,
+        channels,
+        pixels,
+        icc_profile: color.icc_profile,
+        nclx: color.nclx,
+    })
+}
+
 pub(crate) fn decode_gain_components8(
     data: &[u8],
     meta: &ParsedMeta,
     item_id: u32,
     channel_count: usize,
 ) -> Result<ComponentImage, String> {
+    #[cfg(feature = "libheif-decoder")]
+    if crate::heif_decode::native() {
+        return native_components(
+            data,
+            meta,
+            item_id,
+            native_gain_channels(meta, item_id, channel_count),
+        );
+    }
     let planar = decode_item_planar(data, meta, item_id)?;
     match channel_count {
         // Legacy LHDR uses a monochrome stream with an RGB pixi. New LHDR
@@ -1128,6 +1185,10 @@ pub(crate) fn decode_item_components8(
     meta: &ParsedMeta,
     item_id: u32,
 ) -> Result<ComponentImage, String> {
+    #[cfg(feature = "libheif-decoder")]
+    if crate::heif_decode::native() {
+        return native_components(data, meta, item_id, 3);
+    }
     let planar = decode_item_planar(data, meta, item_id)?;
     validate_color_for_static_jpeg(&planar.color, planar.chroma_format == 0)?;
     planar_to_components(&planar)

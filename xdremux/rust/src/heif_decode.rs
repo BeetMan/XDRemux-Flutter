@@ -1,18 +1,62 @@
-//! Optional native fallback for the pure Rust decoder's specific chroma gap.
-//! Not a catch-all retry for corrupt containers or a replacement HDR engine.
+//! HEIF decoder selection is scoped to one synchronous conversion.
+use std::cell::Cell;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Decoder {
+    #[default]
+    Rust,
+    #[cfg(feature = "libheif-decoder")]
+    Libheif,
+}
+
+thread_local! {
+    static CURRENT: Cell<Decoder> = const { Cell::new(Decoder::Rust) };
+}
+
+impl Decoder {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "rust" => Ok(Self::Rust),
+            #[cfg(feature = "libheif-decoder")]
+            "libheif" => Ok(Self::Libheif),
+            _ => Err(format!("HEIF decoder unavailable in this build: {name}")),
+        }
+    }
+
+    pub fn scoped<T>(self, work: impl FnOnce() -> T) -> T {
+        struct Restore(Decoder);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.set(self.0);
+            }
+        }
+        let _restore = Restore(CURRENT.replace(self));
+        work()
+    }
+}
+
+pub(crate) fn native() -> bool {
+    CURRENT.get() != Decoder::Rust
+}
+
+#[cfg(any(feature = "libheif-decoder", test))]
 use heif_oxide::HeifError;
 
+#[cfg(any(feature = "libheif-decoder", test))]
 pub(crate) fn is_chroma_gap(error: &HeifError) -> bool {
     matches!(error, HeifError::Codec(message) if message == "unsupported: 4:2:2 chroma format")
 }
 
 #[cfg(feature = "libheif-decoder")]
-pub(crate) fn native_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+fn decode(data: &[u8], item_id: u32, channels: u8) -> Result<(Vec<u8>, u32, u32, u8), String> {
     use std::ffi::{c_char, CStr};
     extern "C" {
-        fn xdremux_heif_decode_rgb(
+        fn xdremux_heif_decode(
             input: *const u8,
             input_len: usize,
+            item_id: u32,
+            channels: u8,
+            bit_depth: *mut u8,
             output: *mut *mut u8,
             output_len: *mut usize,
             width: *mut u32,
@@ -30,15 +74,19 @@ pub(crate) fn native_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
             }
         }
     }
+    let mut depth = 0;
     let mut raw = std::ptr::null_mut();
     let (mut len, mut w, mut h) = (0usize, 0u32, 0u32);
     let mut error = [0 as c_char; 512];
     // SAFETY: input lives through the synchronous decode, output pointers are
     // initialized by the helper; Buffer always frees using the same allocator.
     let ok = unsafe {
-        xdremux_heif_decode_rgb(
+        xdremux_heif_decode(
             data.as_ptr(),
             data.len(),
+            item_id,
+            channels,
+            &mut depth,
             &mut raw,
             &mut len,
             &mut w,
@@ -55,7 +103,15 @@ pub(crate) fn native_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     }
     let expected = (w as usize)
         .checked_mul(h as usize)
-        .and_then(|n| n.checked_mul(3))
+        .and_then(|n| {
+            n.checked_mul(match channels {
+                0 => 3,
+                3 if depth == 8 => 3,
+                1 if depth <= 8 => 1,
+                1 => 2,
+                _ => 6,
+            })
+        })
         .ok_or("native HEIF output size overflow")?;
     if raw.is_null()
         || w == 0
@@ -72,6 +128,36 @@ pub(crate) fn native_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     // SAFETY: success returns an allocated, initialized buffer of exactly len.
     pixels.extend_from_slice(unsafe { std::slice::from_raw_parts(buffer.0, len) });
     drop(buffer);
+    Ok((pixels, w, h, depth))
+}
+
+#[cfg(feature = "libheif-decoder")]
+pub(crate) fn native_item(
+    data: &[u8],
+    id: u32,
+    channels: u8,
+) -> Result<(Vec<u16>, u32, u32, u8), String> {
+    let (bytes, w, h, depth) = decode(data, id, channels)?;
+    let codes = if depth == 8 {
+        bytes.into_iter().map(u16::from).collect()
+    } else {
+        bytes
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    };
+    Ok((codes, w, h, depth))
+}
+
+#[cfg(feature = "libheif-decoder")]
+pub(crate) fn native_display(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let (pixels, w, h, _) = decode(data, 0, 0)?;
+    Ok((pixels, w, h))
+}
+
+#[cfg(feature = "libheif-decoder")]
+pub(crate) fn native_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let (pixels, w, h) = native_display(data)?;
     // libheif applies HEIF irot/imir/clap. EXIF is only a fallback when the
     // container declares no rotation/mirror; never rotate twice.
     let parsed = crate::isobmff::parse_source_meta(data)?;

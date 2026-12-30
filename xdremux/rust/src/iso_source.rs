@@ -162,7 +162,9 @@ pub(crate) fn oppo_compat_probe(
     if let Some(2) = crate::isobmff::item_property(meta, tile, "hvcC")
         .and_then(|p| crate::isobmff::hvcc_chroma_format_idc(&p.raw))
     {
-        return Err("ISO to OPPO conversion cannot decode 4:2:2 gain maps".into());
+        if !crate::heif_decode::native() {
+            return Err("ISO to OPPO conversion cannot decode 4:2:2 gain maps".into());
+        }
     }
     let tmap_entry = meta
         .iloc_entries

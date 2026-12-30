@@ -323,6 +323,7 @@ enum GainCoding {
     Luma,
     Rgb420,
     Rgb444,
+    Native422,
 }
 
 struct LocatedGainMap {
@@ -404,7 +405,7 @@ fn locate_iso_gain_map(
         .filter(|raw| raw.len() > 29)
         .ok_or_else(|| format!("gain decode tile {first_tile}: no hvcC property"))?;
     let chroma = hvcc[24] & 3;
-    if chroma == 2 {
+    if chroma == 2 && !crate::heif_decode::native() {
         return Err(format!(
             "gain decode tile {first_tile}: unsupported 4:2:2 chroma format"
         ));
@@ -416,6 +417,8 @@ fn locate_iso_gain_map(
         } else {
             GainCoding::Luma
         }
+    } else if chroma == 2 {
+        GainCoding::Native422
     } else if rgb && chroma == 1 {
         GainCoding::Rgb420
     } else if iso_meta.channel_count == 3 {
@@ -461,6 +464,22 @@ pub fn decode_iso_gain_map(
         located.columns,
     );
 
+    #[cfg(feature = "libheif-decoder")]
+    if crate::heif_decode::native() {
+        let channels = crate::heif_item_decode::native_gain_channels(
+            meta,
+            located.gain_id,
+            iso_meta.channel_count,
+        );
+        let (samples, w, h, depth) =
+            crate::heif_decode::native_item(source, located.gain_id, channels)?;
+        if (w, h) != (out_w, out_h) {
+            return Err(format!(
+                "libheif gain geometry {w}x{h} differs from {out_w}x{out_h}"
+            ));
+        }
+        return OwnedGainMap::from_iso_meta(samples, w, h, channels, depth, iso_meta);
+    }
     if matches!(located.coding, GainCoding::Rgb420) {
         return crate::heif_item_decode::decode_item_planar(source, meta, located.gain_id)
             .and_then(|image| image.rgb_gain_map(iso_meta))
@@ -749,6 +768,10 @@ pub(crate) fn decode_primary_rgb8(source_heic: &[u8]) -> Result<(Vec<u8>, u32, u
         &source_heic[..good_end]
     };
 
+    #[cfg(feature = "libheif-decoder")]
+    if crate::heif_decode::native() {
+        return crate::heif_decode::native_display(decodable);
+    }
     let mut image = heif_oxide::decode_bytes(decodable)
         .map_err(|e| format!("linear thumb: decode primary: {e:?}"))?;
     let (width, height) = (image.width, image.height);
@@ -1198,6 +1221,9 @@ pub(crate) fn decode_primary_rgb8_downsampled(
         Ok((out, tw, th))
     };
 
+    if crate::heif_decode::native() {
+        return fallback();
+    }
     let Some(primary) = meta.items.iter().find(|i| i.item_id == meta.primary_id) else {
         return fallback();
     };

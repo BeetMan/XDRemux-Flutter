@@ -20,6 +20,7 @@ class ConversionRequest {
   final int oppoCameraTail;
   final bool applePhotographicStyles;
   final bool applePortrait;
+  final String heifDecoder;
   final bool gainMap444;
   final bool applePhotographicStyles3;
   final Styles3Options styles3Options;
@@ -39,6 +40,7 @@ class ConversionRequest {
     required this.oppoCameraTail,
     this.applePhotographicStyles = false,
     this.applePortrait = false,
+    this.heifDecoder = 'rust',
     this.gainMap444 = false,
     this.applePhotographicStyles3 = false,
     this.styles3Options = const Styles3Options(),
@@ -229,7 +231,8 @@ class RustConversionBackend implements ConversionBackendAdapter {
     // Photographic Styles 3 and dual-layer HDR JPEG both use the unified Rust
     // pipeline so conversion, readback verification, and atomic publication
     // happen in one transactional pass.
-    if (request.applePhotographicStyles3 ||
+    if (request.heifDecoder == 'libheif' ||
+        request.applePhotographicStyles3 ||
         request.outputContainer == OutputContainer.jpeg) {
       if (request.progressHandle != 0) {
         _activeHandles[request.id] = request.progressHandle;
@@ -249,6 +252,7 @@ class RustConversionBackend implements ConversionBackendAdapter {
                 isJpeg ? 255 : effectiveOppoCameraTail,
               ),
               applePhotographicStyles: isJpeg ? false : effectiveStyles,
+              heifDecoder: request.heifDecoder,
               gainMap444: gainMap444,
               applePhotographicStyles3:
                   isJpeg ? false : request.applePhotographicStyles3,

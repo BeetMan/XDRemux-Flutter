@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "HEIF 转换解码器": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HEIF conversion decoder"
+          }
+        }
+      }
+    },
     "ISO HDR JPEG export requires a HEIC source with an HDR gain map": {
       "extractionState": "manual",
       "localizations": {

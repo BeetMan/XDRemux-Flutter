@@ -360,8 +360,9 @@ fn build_libheif_decoder(target_os: &str) {
     } else {
         "libheif.so"
     };
+    let static_apple = matches!(target_os, "macos" | "ios") && lib.join("libheif.a").is_file();
     assert!(
-        lib.join(library).is_file(),
+        static_apple || lib.join(library).is_file(),
         "libheif shared/import library missing in {}",
         lib.display()
     );
@@ -372,7 +373,16 @@ fn build_libheif_decoder(target_os: &str) {
         .include(include)
         .compile("xdremux_heif_decode");
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib=dylib=heif");
+    if static_apple {
+        for name in ["heif", "de265"] {
+            println!("cargo:rustc-link-lib=static={name}");
+            println!("cargo:rerun-if-changed={}/lib{name}.a", lib.display());
+        }
+        println!("cargo:rustc-link-lib=z");
+    } else {
+        println!("cargo:rustc-link-lib=dylib=heif");
+        println!("cargo:rerun-if-changed={}", lib.join(library).display());
+    }
     if target_os == "android" || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
         println!("cargo:rustc-link-lib=c++_shared");
     } else if target_os == "linux" {
@@ -380,5 +390,4 @@ fn build_libheif_decoder(target_os: &str) {
     } else if target_os == "macos" || target_os == "ios" {
         println!("cargo:rustc-link-lib=c++");
     }
-    println!("cargo:rerun-if-changed={}", lib.join(library).display());
 }

@@ -43,8 +43,7 @@ libc = "0.2"
 
 [features]
 default = []
-# Native SDR decode fallback only; not an alternate HDR/container engine.
-# Requires target-built shared libheif >= 1.23.4 at XDREMUX_LIBHEIF_PREFIX.
+# Selectable HEIF decoder. Requires target-built libheif >= 1.23.4 at XDREMUX_LIBHEIF_PREFIX.
 libheif-decoder = []
 
 [build-dependencies]
