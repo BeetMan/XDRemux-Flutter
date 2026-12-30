@@ -94,6 +94,7 @@ else
   step "XDRemuxTransferCore.xcframework (macOS + simulator)" \
     env XDREMUX_TRANSFER_SLICES="macos ios-sim" tools/apple/build_transfer_xcframework.sh
 fi
+step "XCFramework build failures and transfer symbols" python3 tools/apple/test_xcframework_builds.py
 step "xcframework slice architectures" check_slices
 step "swift test (XDRemuxKit)" sh -c 'cd apps/apple/Packages/XDRemuxKit && swift test'
 step "xdremux CLI release build and smoke" cli_smoke

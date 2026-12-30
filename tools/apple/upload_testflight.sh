@@ -144,14 +144,15 @@ done
 [ "$(plist "$IOS_APP" CFBundleIdentifier)" = "$BUNDLE_ID" ] || { echo "wrong bundle id" >&2; exit 1; }
 [ "$(plist "$APPEX" CFBundleIdentifier)" = "$BUNDLE_ID.share" ] || { echo "wrong Share Extension bundle id" >&2; exit 1; }
 [ "$(plist "$IOS_APP" ITSAppUsesNonExemptEncryption)" = false ] || { echo "ITSAppUsesNonExemptEncryption is not false" >&2; exit 1; }
-test -f "$IOS_APP/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore" || { echo "iOS bundle lacks the transfer framework" >&2; exit 1; }
+"$ROOT/tools/apple/check_transfer_dsym.sh" "$IOS_APP/Frameworks/XDRemuxTransferCore.framework" \
+  "$ARCHIVE/dSYMs/XDRemuxTransferCore.framework.dSYM"
 strs="$(strings -a "$IOS_APP/XDRemux")"
 /usr/bin/grep -q "Failed to locate LHDR metadata block" <<<"$strs" || { echo "binary does not contain the Rust core" >&2; exit 1; }
 # The archived binary must match the requested variant, whatever the build
 # record says: x265 present for vt+x265, absent (any case) for vt.
 if [ "$HEVC" = vt ]; then
   for b in "$IOS_APP/XDRemux" "$APPEX/XDRemuxShare" "$IOS_APP/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore"; do
-    ! strings -a "$b" | /usr/bin/grep -qi x265 || { echo "$b contains x265 but this is a VideoToolbox-only build" >&2; exit 1; }
+    "$ROOT/tools/apple/check_vt_core.sh" "$b"
   done
 else
   /usr/bin/grep -q x265 <<<"$strs" || { echo "binary does not contain x265 but this is a vt+x265 build" >&2; exit 1; }
@@ -160,7 +161,7 @@ codesign -v --deep --strict "$IOS_APP"
 echo "archive OK: $VERSION ($BUILD_NO), team $TEAM, encoders $HEVC, app group signed, privacy manifests present"
 
 # ---------------------------------------------------------------- 4. export / upload
-DEST=export
+DEST="export"
 [ "${XDREMUX_UPLOAD:-0}" = 1 ] && DEST=upload
 cat > "$OUT/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

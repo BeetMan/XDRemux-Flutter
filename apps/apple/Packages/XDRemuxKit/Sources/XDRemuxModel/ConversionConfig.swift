@@ -85,6 +85,21 @@ public enum AppleLivePhotoMode: String, Codable, CaseIterable, Sendable {
 }
 public enum AppleLivePhotoDefaultPolicy: String, Codable, CaseIterable, Sendable {
     case auto, appleLivePhoto, googleHeic, googleJpeg, stillOnly
+
+    public func resolved(for target: OutputTarget) -> AppleLivePhotoMode {
+        switch self {
+        case .auto:
+            switch target {
+            case .oppoHeic: return .googleHeic
+            case .appleHeic: return .appleLivePhoto
+            case .hdrJpeg: return .googleJpeg
+            }
+        case .appleLivePhoto: return .appleLivePhoto
+        case .googleHeic: return .googleHeic
+        case .googleJpeg: return .googleJpeg
+        case .stillOnly: return .stillOnly
+        }
+    }
 }
 
 /// Per-photo override of the conversion options shown on the detail page.
@@ -196,12 +211,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public var appleLivePhotoDefaultPolicy: AppleLivePhotoDefaultPolicy = .auto
 
     public var effectiveAppleLivePhotoMode: AppleLivePhotoMode {
-        if let mode = AppleLivePhotoMode(rawValue: appleLivePhotoDefaultPolicy.rawValue) { return mode }
-        switch outputTarget {
-        case .oppoHeic: return .googleHeic
-        case .appleHeic: return .appleLivePhoto
-        case .hdrJpeg: return .googleJpeg
-        }
+        appleLivePhotoDefaultPolicy.resolved(for: outputTarget)
     }
 
     /// Check after removing the layers already present on the source.

@@ -93,6 +93,9 @@ jobs:
       - name: Build XDRemuxTransferCore.xcframework (macOS + simulator)
         run: XDREMUX_TRANSFER_SLICES="macos ios-sim" tools/apple/build_transfer_xcframework.sh
 
+      - name: Check XCFramework build failures and transfer symbols
+        run: python3 tools/apple/test_xcframework_builds.py
+
       - name: Check slice architectures
         run: |
           set -euo pipefail
@@ -123,6 +126,7 @@ jobs:
       - name: Build macOS app
         working-directory: apps/apple
         run: |
+          set -o pipefail
           xcodegen generate
           xcodebuild -project XDRemux.xcodeproj -scheme XDRemux \
             -destination 'platform=macOS,arch=arm64' -configuration Debug \
@@ -134,6 +138,7 @@ jobs:
       - name: Build iOS app and Share Extension (simulator)
         working-directory: apps/apple
         run: |
+          set -o pipefail
           xcodebuild -project XDRemux.xcodeproj -scheme XDRemux \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
             CODE_SIGNING_ALLOWED=NO build | tail -5

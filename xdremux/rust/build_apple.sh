@@ -9,10 +9,9 @@
 #
 # By default the core encodes HEVC with VideoToolbox only: libXDRemuxCore.a is
 # the Rust staticlib as built, nothing from x265 is compiled or merged and
-# vendor/x265 is not needed. That is the build the App Store / TestFlight
-# packages use.
+# vendor/x265 is not needed. This is the App Store variant.
 #
-# With XDREMUX_APPLE_HEVC=vt+x265 (GitHub release packages) or =x265 each
+# With XDREMUX_APPLE_HEVC=vt+x265 (GitHub releases and TestFlight) or =x265 each
 # libXDRemuxCore.a = libxdremux_core.a (which then also bundles x265_helper
 # and the optional Main10 archive) + libx265.a (8-bit encoder), merged with
 # libtool so the SPM binaryTarget links a single archive. x265 is C++, so
@@ -106,18 +105,16 @@ build_x265() {
   cmake --build "$dir" --target x265-static -j"$JOBS"
 }
 
-# arch_lib <arch> <rust_target> <x265_dir> <x265_10bit_dir> <cmake system args...>
-# Builds x265 + the Rust staticlib for one architecture and prints the merged
-# archive path. The x265 dirs are the arm64 names; x86_64 gets a "_x86_64"
+# arch_lib <arch> <rust_target> <out> <x265_dir> <x265_10bit_dir> <cmake system args...>
+# Build directly in the caller's shell: Bash clears errexit in command
+# substitutions. The x265 dirs are the arm64 names; x86_64 gets a "_x86_64"
 # suffix so both can live in vendor/x265 side by side.
 arch_lib() {
-  local arch="$1" rust_target="$2" x265_dir="$3" x265_10bit_dir="$4"; shift 4
-  local out="$STAGE/arch-$rust_target.a"
+  local arch="$1" rust_target="$2" out="$3" x265_dir="$4" x265_10bit_dir="$5"; shift 5
   if [ "$HEVC" = "vt" ]; then
     echo "==> Rust staticlib ($rust_target, VideoToolbox only)" >&2
     cargo build --target "$rust_target" --release --lib >&2
     cp "$TARGET_DIR/$rust_target/release/libxdremux_core.a" "$out"
-    echo "$out"
     return
   fi
   if [ "$arch" = "x86_64" ]; then
@@ -125,6 +122,9 @@ arch_lib() {
   fi
   echo "==> x265 ($rust_target)" >&2
   build_x265 "$x265_dir" "$@" -DCMAKE_OSX_ARCHITECTURES="$arch" >&2
+  # A fresh x265 checkout has no staged headers for the Rust C++ helpers.
+  mkdir -p vendor/x265/include
+  cp vendor/x265/source/x265.h "$x265_dir/x265_config.h" vendor/x265/include/
   local main10_dir=""
   if [ "${XDREMUX_MAIN10:-1}" != "0" ]; then
     echo "==> x265 Main10 ($rust_target)" >&2
@@ -133,25 +133,27 @@ arch_lib() {
     main10_dir="$(cd "$x265_10bit_dir" && pwd)"
   fi
   echo "==> Rust staticlib ($rust_target)" >&2
-  XDREMUX_X265_DIR="$(cd "$x265_dir" && pwd)" XDREMUX_X265_MAIN10_DIR="$main10_dir" \
+  XDREMUX_X265_DIR="$PWD/$x265_dir" XDREMUX_X265_MAIN10_DIR="$main10_dir" \
     cargo build --target "$rust_target" --release --lib >&2
   libtool -static -o "$out" \
     "$TARGET_DIR/$rust_target/release/libxdremux_core.a" \
     "$x265_dir/libx265.a" >&2
-  echo "$out"
 }
 
 # slice <name-with-ARCH> <archs> <x265_dir> <x265_10bit_dir> <rust_arm64> <rust_x86_64> <cmake args...>
 slice() {
   local name="$1" archs="$2" x265_dir="$3" x265_10bit_dir="$4" rt_arm="$5" rt_x86="$6"; shift 6
-  local libs=() built=()
+  local libs=() built=() a target out
   for a in $archs; do
     case "$a" in
-      arm64) libs+=("$(arch_lib arm64 "$rt_arm" "$x265_dir" "$x265_10bit_dir" "$@")"); built+=(arm64) ;;
-      x86_64) [ -n "$rt_x86" ] || continue
-              libs+=("$(arch_lib x86_64 "$rt_x86" "$x265_dir" "$x265_10bit_dir" "$@")"); built+=(x86_64) ;;
+      arm64) target="$rt_arm" ;;
+      x86_64) [ -n "$rt_x86" ] || continue; target="$rt_x86" ;;
       *) echo "unknown arch: $a" >&2; exit 2 ;;
     esac
+    out="$STAGE/arch-$target.a"
+    arch_lib "$a" "$target" "$out" "$x265_dir" "$x265_10bit_dir" "$@"
+    libs+=("$out")
+    built+=("$a")
   done
   # Slice directory name follows xcodebuild's own convention (arm64_x86_64).
   local archtag; archtag="$(IFS=_; echo "${built[*]}")"
@@ -170,24 +172,27 @@ slice() {
 for s in $SLICES; do
   case "$s" in
     macos)
+      sdk="$(xcrun --sdk macosx --show-sdk-path)"
       slice macos-ARCH "$ARCHS" \
         vendor/x265/build_desktop vendor/x265/build_desktop_10bit \
         aarch64-apple-darwin x86_64-apple-darwin \
-        -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+        -DCMAKE_OSX_SYSROOT="$sdk" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" ;;
     ios)
+      sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
       slice ios-ARCH arm64 \
         vendor/x265/build_ios vendor/x265/build_ios_10bit \
         aarch64-apple-ios "" \
         -DCMAKE_SYSTEM_NAME=iOS \
-        -DCMAKE_OSX_SYSROOT="$(xcrun --sdk iphoneos --show-sdk-path)" \
+        -DCMAKE_OSX_SYSROOT="$sdk" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" ;;
     ios-sim)
+      sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
       slice ios-ARCH-simulator "$SIM_ARCHS" \
         vendor/x265/build_ios_sim vendor/x265/build_ios_sim_10bit \
         aarch64-apple-ios-sim x86_64-apple-ios \
         -DCMAKE_SYSTEM_NAME=iOS \
-        -DCMAKE_OSX_SYSROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+        -DCMAKE_OSX_SYSROOT="$sdk" \
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" ;;
     *) echo "unknown slice: $s" >&2; exit 2 ;;
   esac

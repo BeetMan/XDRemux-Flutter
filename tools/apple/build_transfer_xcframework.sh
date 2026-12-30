@@ -13,8 +13,8 @@
 # the app, and two Rust staticlibs in one binary collide on the allocator /
 # unwinding shims. Separate images do not.
 #
-# Like tools/native/build-transfer.sh, strip and set the install name at link
-# time; rustc's post-link strip produces a LINKEDIT that iOS dyld rejects.
+# Keep object files and the linker debug map for dsymutil. Use Apple's strip
+# on the staged copy; rustc's strip can leave a LINKEDIT that iOS dyld rejects.
 #
 # Env: XDREMUX_TRANSFER_TOOLCHAIN (default 1.97.1), XDREMUX_APPLE_TRANSFER_OUT
 #      (default apps/apple/Frameworks), XDREMUX_TRANSFER_SLICES
@@ -38,17 +38,17 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 rm -rf "$STAGE"; mkdir -p "$STAGE"
 
 build_slice() { # <triple> <install_name>
+  CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=unpacked \
   CARGO_PROFILE_RELEASE_STRIP=false \
-  RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-x,-S,-install_name,$2" \
+  RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-x,-install_name,$2" \
     cargo "+$TOOLCHAIN" build --manifest-path "$MANIFEST" --target-dir "$TARGET_DIR" \
       --locked --release --target "$1" 1>&2
-  echo "$TARGET_DIR/$1/release/$LIB"
 }
 
 dyld_check() {
   local report
-  report="$(xcrun dyld_info -platform "$1" 2>&1)" || true
-  if printf '%s' "$report" | grep -qi 'mis-aligned\|malformed'; then
+  if ! report="$(xcrun dyld_info -platform "$1" 2>&1)" ||
+     grep -qi 'mis-aligned\|malformed' <<<"$report"; then
     echo "error: dyld rejects $1: $report" >&2; exit 1
   fi
 }
@@ -105,17 +105,17 @@ versioned_framework() { # <dylib> <out_dir>
 
 ARGS=()
 for s in $SLICES; do
+  framework="$STAGE/$s/$FW.framework"
   case "$s" in
-    ios)
-      dylib="$(build_slice aarch64-apple-ios "@rpath/$FW.framework/$FW")"
-      flat_framework "$dylib" "$STAGE/ios" iPhoneOS
-      dyld_check "$STAGE/ios/$FW.framework/$FW"
-      ARGS+=(-framework "$STAGE/ios/$FW.framework") ;;
-    ios-sim)
-      dylib="$(build_slice aarch64-apple-ios-sim "@rpath/$FW.framework/$FW")"
-      flat_framework "$dylib" "$STAGE/ios-sim" iPhoneSimulator
-      dyld_check "$STAGE/ios-sim/$FW.framework/$FW"
-      ARGS+=(-framework "$STAGE/ios-sim/$FW.framework") ;;
+    ios|ios-sim)
+      if [ "$s" = ios ]; then
+        triple=aarch64-apple-ios; platform=iPhoneOS
+      else
+        triple=aarch64-apple-ios-sim; platform=iPhoneSimulator
+      fi
+      build_slice "$triple" "@rpath/$FW.framework/$FW"
+      flat_framework "$TARGET_DIR/$triple/release/$LIB" "$STAGE/$s" "$platform"
+      binary="$framework/$FW" ;;
     macos)
       macos_libs=()
       for arch in $MACOS_ARCHS; do
@@ -124,15 +124,20 @@ for s in $SLICES; do
           x86_64) triple=x86_64-apple-darwin ;;
           *) echo "unknown macos arch: $arch" >&2; exit 2 ;;
         esac
-        macos_libs+=("$(build_slice "$triple" "@rpath/$FW.framework/Versions/A/$FW")")
+        build_slice "$triple" "@rpath/$FW.framework/Versions/A/$FW"
+        macos_libs+=("$TARGET_DIR/$triple/release/$LIB")
       done
       dylib="$STAGE/libxdremux_transfer_macos.dylib"
       lipo -create "${macos_libs[@]}" -output "$dylib"
       versioned_framework "$dylib" "$STAGE/macos"
-      dyld_check "$STAGE/macos/$FW.framework/Versions/A/$FW"
-      ARGS+=(-framework "$STAGE/macos/$FW.framework") ;;
+      binary="$framework/Versions/A/$FW" ;;
     *) echo "unknown slice: $s" >&2; exit 2 ;;
   esac
+  xcrun dsymutil "$binary" -o "$framework.dSYM"
+  xcrun strip -S "$binary"
+  dyld_check "$binary"
+  "$ROOT/tools/apple/check_transfer_dsym.sh" "$framework" "$framework.dSYM"
+  ARGS+=(-framework "$framework" -debug-symbols "$framework.dSYM")
 done
 
 mkdir -p "$OUT"

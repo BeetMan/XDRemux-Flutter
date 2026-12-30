@@ -183,7 +183,8 @@ if [ "$MACOS_ARCH" = arm64 ]; then
 else
   test ! -e "$MAC_APP/Contents/Helpers/xdremux-texture-adapter" || { echo "non-arm64 macOS bundle must not embed arm64 xdremux-texture-adapter helper" >&2; exit 1; }
 fi
-test -f "$IOS_APP/Frameworks/XDRemuxTransferCore.framework/XDRemuxTransferCore" || { echo "iOS bundle lacks the transfer framework" >&2; exit 1; }
+"$ROOT/tools/apple/check_transfer_dsym.sh" "$IOS_APP/Frameworks/XDRemuxTransferCore.framework" \
+  "$ARCHIVE/dSYMs/XDRemuxTransferCore.framework.dSYM"
 test -d "$IOS_APP/PlugIns/XDRemuxShare.appex" || { echo "iOS bundle lacks the Share Extension" >&2; exit 1; }
 test -z "$(find "$MAC_APP" -name '*.appex')" || { echo "macOS bundle must not embed the iOS Share Extension" >&2; exit 1; }
 lipo -info "$MAC_APP/Contents/MacOS/XDRemux" | /usr/bin/grep -q "$MACOS_ARCH"
