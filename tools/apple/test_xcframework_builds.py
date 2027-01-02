@@ -36,6 +36,13 @@ else
 fi""")
         for tool in ("libtool", "lipo", "xcodebuild"):
             self.tool(tool, 'touch "$TEST_ROOT/packaged"; exit 96')
+        self.libheif_script('mkdir -p "$1/$2-$3/licenses/libheif"')
+
+    def libheif_script(self, body):
+        path = self.root / "tools/native/build-libheif-apple.sh"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nset -e\n" + body + "\n")
+        path.chmod(0o755)
 
     def tool(self, name, body):
         path = self.bin / name
@@ -76,6 +83,10 @@ fi""")
                 self.tool("cmake", f'if [ "$1" = "{stage}" ]; then exit 43; fi')
                 self.assert_stopped(IMAGE, 43, XDREMUX_APPLE_SLICES="ios",
                                     XDREMUX_APPLE_HEVC="vt+x265")
+
+    def test_libheif_build_failure_stops_before_cargo(self):
+        self.libheif_script("exit 44")
+        self.assert_stopped(IMAGE, 44, XDREMUX_APPLE_SLICES="ios", XDREMUX_APPLE_HEVC="vt")
 
     def test_transfer_rejects_cached_dylib_after_cargo_failure(self):
         for platform, triple in (("ios", "aarch64-apple-ios"),

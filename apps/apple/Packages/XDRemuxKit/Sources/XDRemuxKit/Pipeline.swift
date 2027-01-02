@@ -128,6 +128,9 @@ extension XDRemuxEngine {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         var request = config
+        if !encoders.heifDecoders.contains(request.heifDecoder) {
+            request.heifDecoder = "rust"
+        }
         if request.outputTarget != .appleHeic {
             request.applePhotographicStyles = false
             request.applePhotographicStyles3 = false

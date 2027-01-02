@@ -55,7 +55,9 @@ class CodecDiagnostics {
     if (s.contains('pq/hlg') || s.contains('hdr-aware')) {
       return CodecErrorKind.hdr;
     }
-    if (s.contains('only 4:2:0') || s.contains('unsupported chroma')) {
+    if (s.contains('only 4:2:0') ||
+        s.contains('4:2:2 chroma format') ||
+        s.contains('unsupported chroma')) {
       return CodecErrorKind.chroma;
     }
     if (s.contains('permission denied') ||

@@ -19,6 +19,7 @@ on:
       - 'apps/apple/**'
       - 'tools/apple/**'
       - 'xdremux/rust/build_apple.sh'
+      - 'tools/native/build-libheif-apple.sh'
       - 'xdremux/rust/include/**'
       - '.github/workflows/apple-ci.yml'
   workflow_dispatch:
@@ -59,7 +60,7 @@ jobs:
             ~/.cargo/git
             ~/.cargo/bin/cbindgen
             target
-          key: cargo-apple-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-cbindgen-${{ env.CBINDGEN_VERSION }}
+          key: cargo-apple-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/native/build-libheif-apple.sh') }}-cbindgen-${{ env.CBINDGEN_VERSION }}
 
       - name: Install pinned cbindgen and xcodegen
         run: |
@@ -69,6 +70,8 @@ jobs:
           fi
           test "$(cbindgen --version)" = "cbindgen $CBINDGEN_VERSION"
           brew install xcodegen
+          command -v ninja || brew install ninja
+          command -v cmake || brew install cmake
 
       - name: Verify cbindgen version and the committed C header
         run: tools/apple/check_header.sh

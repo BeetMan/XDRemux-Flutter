@@ -1,4 +1,5 @@
-// Bounded SDR RGB decode only. Never re-encode or rewrite source metadata.
+// channels == 0 requests an oriented SDR primary. Otherwise decode a
+// specific coded item with its native precision and no display transforms.
 #include <libheif/heif.h>
 #include <chrono>
 #include <cstdio>
@@ -43,7 +44,8 @@ extern "C" int xdremux_heif_decoder_name(char* out, size_t len) noexcept {
     } catch (...) { return 0; }
 }
 
-extern "C" int xdremux_heif_decode_rgb(const uint8_t* input, size_t input_len,
+extern "C" int xdremux_heif_decode(const uint8_t* input, size_t input_len,
+    uint32_t item_id, uint8_t channels, uint8_t* bit_depth,
     uint8_t** output, size_t* output_len, uint32_t* width, uint32_t* height,
     char* error, size_t error_len) noexcept {
     if (!output || !output_len || !width || !height) return 0;
@@ -52,8 +54,9 @@ extern "C" int xdremux_heif_decode_rgb(const uint8_t* input, size_t input_len,
         if (!input || !input_len || input_len > max_input) {
             error_text(error, error_len, "HEIF input exceeds native decode limit"); return 0;
         }
-        // Serialize rare fallbacks: balances init/deinit and bounds concurrent
-        // native memory. The normal Rust decode path remains parallel.
+        const bool display = channels == 0;
+        const bool mono = channels == 1;
+        // Balance libheif initialization and cap concurrent native allocations.
         std::lock_guard<std::mutex> lock(decoder_mutex);
         Init init;
         if (init.status.code != heif_error_Ok) { error_text(error, error_len, init.status.message); return 0; }
@@ -70,38 +73,49 @@ extern "C" int xdremux_heif_decode_rgb(const uint8_t* input, size_t input_len,
         auto status = heif_context_read_from_memory_without_copy(ctx.get(), input, input_len, nullptr);
         if (status.code != heif_error_Ok) { error_text(error, error_len, status.message); return 0; }
         heif_image_handle* raw_handle = nullptr;
-        status = heif_context_get_primary_image_handle(ctx.get(), &raw_handle);
+        status = display ? heif_context_get_primary_image_handle(ctx.get(), &raw_handle)
+                         : heif_context_get_image_handle(ctx.get(), item_id, &raw_handle);
         std::unique_ptr<heif_image_handle, decltype(&heif_image_handle_release)> handle(raw_handle, heif_image_handle_release);
         if (status.code != heif_error_Ok || !handle) { error_text(error, error_len, status.message); return 0; }
-        // This entry is an SDR fallback, not an HDR tone mapper.
+
         heif_color_profile_nclx* raw_profile = nullptr;
         heif_image_handle_get_nclx_color_profile(handle.get(), &raw_profile);
         std::unique_ptr<heif_color_profile_nclx, decltype(&heif_nclx_color_profile_free)> profile(raw_profile, heif_nclx_color_profile_free);
-        if (profile && (profile->transfer_characteristics == 16 || profile->transfer_characteristics == 18)) {
+        if (display && profile && (profile->transfer_characteristics == 16 || profile->transfer_characteristics == 18)) {
             error_text(error, error_len, "PQ/HLG HEIF needs HDR-aware decoding, not SDR fallback"); return 0;
         }
         std::unique_ptr<heif_decoding_options, decltype(&heif_decoding_options_free)> options(heif_decoding_options_alloc(), heif_decoding_options_free);
         if (!options) { error_text(error, error_len, "cannot allocate decoding options"); return 0; }
         auto deadline = Clock::now() + std::chrono::seconds(30);
         options->strict_decoding = 1;
-        options->convert_hdr_to_8bit = 1;
-        options->ignore_transformations = 0;
+        options->convert_hdr_to_8bit = display;
+        options->ignore_transformations = !display;
         options->num_codec_threads = 4;
         options->cancel_decoding = cancelled;
         options->progress_user_data = &deadline;
-        // Default requested output NCLX is sRGB in the pinned libheif API.
+        const auto channel = mono ? heif_channel_Y : heif_channel_interleaved;
+        // A luma-only ISO layer can be stored in a 4:4:4 stream. Read Y
+        // directly so no monochrome conversion or range expansion occurs.
+        const bool rgb8 = display || heif_image_handle_get_luma_bits_per_pixel(handle.get()) == 8;
+        const auto chroma = mono ? heif_chroma_undefined :
+            (rgb8 ? heif_chroma_interleaved_RGB : heif_chroma_interleaved_RRGGBB_LE);
         heif_image* raw_image = nullptr;
-        status = heif_decode_image(handle.get(), &raw_image, heif_colorspace_RGB, heif_chroma_interleaved_RGB, options.get());
+        status = heif_decode_image(handle.get(), &raw_image, mono ? heif_colorspace_undefined : heif_colorspace_RGB, chroma, options.get());
         std::unique_ptr<heif_image, decltype(&heif_image_release)> image(raw_image, heif_image_release);
         if (status.code != heif_error_Ok || !image) { error_text(error, error_len, status.message); return 0; }
-        int w = heif_image_get_width(image.get(), heif_channel_interleaved);
-        int h = heif_image_get_height(image.get(), heif_channel_interleaved);
+        int w = heif_image_get_width(image.get(), channel);
+        int h = heif_image_get_height(image.get(), channel);
         if (w <= 0 || h <= 0 || uint64_t(w) * uint64_t(h) > max_pixels) {
             error_text(error, error_len, "invalid or oversized native HEIF raster"); return 0;
         }
         int stride = 0;
-        const auto plane = heif_image_get_plane_readonly(image.get(), heif_channel_interleaved, &stride);
-        const size_t row = size_t(w) * 3;
+        const auto plane = heif_image_get_plane_readonly(image.get(), channel, &stride);
+        const int bits = heif_image_get_bits_per_pixel_range(image.get(), channel);
+        if (bits < 8 || bits > 16) {
+            error_text(error, error_len, "invalid HEIF component precision"); return 0;
+        }
+        *bit_depth = uint8_t(bits);
+        const size_t row = size_t(w) * (mono ? (bits > 8 ? 2 : 1) : rgb8 ? 3 : 6);
         if (!plane || stride <= 0 || size_t(stride) < row) {
             error_text(error, error_len, "invalid native HEIF pixel stride"); return 0;
         }

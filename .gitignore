@@ -60,7 +60,7 @@ apps/flutter/android/app/src/main/jniLibs/
 
 # x265 vendor source (re-clonable)
 xdremux/rust/vendor/*
-# rust_h265 is tracked: it carries the local monochrome gain-map decode patch.
+# rust_h265 is tracked: it carries the HEIF colour metadata patch.
 !xdremux/rust/vendor/rust_h265/
 !xdremux/rust/vendor/rust_h265/**
 

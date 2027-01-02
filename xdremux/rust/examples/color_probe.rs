@@ -40,7 +40,7 @@ fn main() {
                             zeros = if b == 0 { zeros + 1 } else { 0 };
                         }
                         match rust_h265::parse_sps(&rbsp) {
-                            Ok(sps) => println!("sps chroma={} bitdepth={}/{} color={:?} fullrange={:?} chromaloc={:?}",sps.chroma_format_idc,sps.bit_depth_luma,sps.bit_depth_chroma,sps.colour_description,sps.video_full_range_flag,sps.chroma_sample_loc_type),
+                            Ok(sps) => println!("sps chroma={} bitdepth={}/{} color={:?} fullrange={:?} chromaloc={:?}",sps.chroma_format_idc,sps.bit_depth_luma,sps.bit_depth_chroma,sps.vui.colour_description,sps.vui.video_full_range_flag,sps.vui.chroma_sample_loc_type),
                             Err(e) => println!("sps err {e:?}"),
                         }
                     }

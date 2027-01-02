@@ -10,10 +10,12 @@ import XDRemuxModel
 /// setting is shown. Builds that carry a second one let the user pick; the
 /// names come from the core at run time and are never spelled out here.
 public struct HEVCEncoders: Equatable, Sendable {
+    public let heifDecoders: [String]
     public let available: [String]
     public let defaultName: String?
 
-    public init(available: [String], defaultName: String?) {
+    public init(available: [String], defaultName: String?, heifDecoders: [String] = ["rust"]) {
+        self.heifDecoders = heifDecoders
         self.available = available
         self.defaultName = defaultName ?? available.first
     }
@@ -21,11 +23,13 @@ public struct HEVCEncoders: Equatable, Sendable {
     /// Parses the capability report; an unreadable report means "no choice".
     public init(capabilitiesJSON: String) {
         struct Report: Decodable {
+            var heifDecoders: [String]?
             var hevcEncoders: [String]?
             var defaultHevcEncoder: String?
         }
         let report = try? JSONDecoder().decode(Report.self, from: Data(capabilitiesJSON.utf8))
-        self.init(available: report?.hevcEncoders ?? [], defaultName: report?.defaultHevcEncoder)
+        self.init(available: report?.hevcEncoders ?? [], defaultName: report?.defaultHevcEncoder,
+                  heifDecoders: report?.heifDecoders ?? ["rust"])
     }
 
     /// True when the core has more than one encoder, i.e. when the encoder

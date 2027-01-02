@@ -64,6 +64,10 @@ pub trait Pixel: Copy + Clone + Default + Send + Sync + Sized + 'static {
     /// Create a zero value.
     fn zero() -> Self;
 
+    /// Storage width of the sample type in bits (8 for `u8`, 16 for `u16`).
+    /// Lets hot loops pick a narrower accumulator at compile time.
+    const BITS: u32;
+
     /// Extract a typed slice from a `PixelData` enum.
     ///
     /// Returns the inner `&[Self]` if the variant matches `Self`, panics otherwise.
@@ -76,9 +80,17 @@ pub trait Pixel: Copy + Clone + Default + Send + Sync + Sized + 'static {
 
     /// Wrap a `Vec<Self>` into the matching `PixelData` variant.
     fn wrap_vec(v: Vec<Self>) -> PixelData;
+
+    /// A decoded picture's planes in this sample type.
+    fn picture_planes(p: &crate::dpb::PicturePlanes) -> &[crate::shared::SharedTable<Self>; 3];
+
+    /// Wrap planes of this sample type.
+    fn wrap_planes(p: [crate::shared::SharedTable<Self>; 3]) -> crate::dpb::PicturePlanes;
 }
 
 impl Pixel for u8 {
+    const BITS: u32 = 8;
+
     #[inline(always)]
     fn from_i32_clamped(val: i32, _bit_depth: u8) -> Self {
         val.clamp(0, 255) as u8
@@ -114,9 +126,24 @@ impl Pixel for u8 {
     fn wrap_vec(v: Vec<Self>) -> PixelData {
         PixelData::U8(v)
     }
+
+    #[inline(always)]
+    fn picture_planes(p: &crate::dpb::PicturePlanes) -> &[crate::shared::SharedTable<Self>; 3] {
+        match p {
+            crate::dpb::PicturePlanes::U8(planes) => planes,
+            crate::dpb::PicturePlanes::U16(_) => panic!("picture planes accessed as u8"),
+        }
+    }
+
+    #[inline(always)]
+    fn wrap_planes(p: [crate::shared::SharedTable<Self>; 3]) -> crate::dpb::PicturePlanes {
+        crate::dpb::PicturePlanes::U8(p)
+    }
 }
 
 impl Pixel for u16 {
+    const BITS: u32 = 16;
+
     #[inline(always)]
     fn from_i32_clamped(val: i32, bit_depth: u8) -> Self {
         let max = (1i32 << bit_depth) - 1;
@@ -152,6 +179,19 @@ impl Pixel for u16 {
     #[inline(always)]
     fn wrap_vec(v: Vec<Self>) -> PixelData {
         PixelData::U16(v)
+    }
+
+    #[inline(always)]
+    fn picture_planes(p: &crate::dpb::PicturePlanes) -> &[crate::shared::SharedTable<Self>; 3] {
+        match p {
+            crate::dpb::PicturePlanes::U16(planes) => planes,
+            crate::dpb::PicturePlanes::U8(_) => panic!("picture planes accessed as u16"),
+        }
+    }
+
+    #[inline(always)]
+    fn wrap_planes(p: [crate::shared::SharedTable<Self>; 3]) -> crate::dpb::PicturePlanes {
+        crate::dpb::PicturePlanes::U16(p)
     }
 }
 

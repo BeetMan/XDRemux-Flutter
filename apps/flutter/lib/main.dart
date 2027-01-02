@@ -321,6 +321,7 @@ Future<Map<String, dynamic>> _planOutputOnBackground(
 ) => BackgroundFfi.run(
   () => XdRemuxFFI.planOutput(
     inputPath,
+    heifDecoder: layers.heifDecoder,
     outputMode: layers.outputMode,
     outputContainer: layers.outputContainer.wire,
     oppoCompatibility: RustConversionBackend.oppoCompatName(
@@ -4302,6 +4303,7 @@ class HomePageState extends State<HomePage>
           !runConfig.applePhotographicStyles &&
           !runConfig.applePhotographicStyles3 &&
           Platform.isAndroid &&
+          (!XdRemuxFFI.hasLibheif || runConfig.heifDecoder == 'rust') &&
           !(runConfig.outputMode == OutputMode.apple && runConfig.gainMap444) &&
           runConfig.hardwareEncode &&
           await HardwareEncodeService.isAvailable()) {
@@ -4319,6 +4321,7 @@ class HomePageState extends State<HomePage>
           jpegQuality: runConfig.jpegQuality,
           inputPath: inputPath,
           outputPath: outputPath,
+          heifDecoder: runConfig.heifDecoder,
           gainMap444: runConfig.gainMap444,
           oppoCompat: effectiveOppoCompatibility.rustValue,
           oppoCameraTail: isJpegContainer
@@ -7700,6 +7703,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     widget.config.applePhotographicStyles3 = _cfg.applePhotographicStyles3;
     widget.config.styles3Options = _cfg.styles3Options;
     widget.config.applePortrait = _cfg.applePortrait;
+    widget.config.heifDecoder = _cfg.heifDecoder;
     widget.config.gainMap444 = _cfg.gainMap444;
     widget.config.skipExisting = _cfg.skipExisting;
     widget.config.maxConcurrentJobs = _cfg.maxConcurrentJobs;
@@ -8682,6 +8686,16 @@ class _SettingsSheetState extends State<_SettingsSheet> {
       const SizedBox(height: 8),
     ],
 
+    if (XdRemuxFFI.hasLibheif)
+      ColorOsSwitchRow(
+        title: Text(_t('使用 libheif 解码 HEIF', 'Decode HEIF with libheif')),
+        subtitle: Text(_t('关闭时使用 Rust 解码照片。', 'Off uses Rust for photo conversion.')),
+        value: _cfg.heifDecoder == 'libheif',
+        onChanged: (value) {
+          setState(() => _cfg.heifDecoder = value ? 'libheif' : 'rust');
+          _emit();
+        },
+      ),
     // Hardware encoding toggle (Android MediaCodec tile path /
     // the core's VideoToolbox encoder on macOS+iOS,
     // experimental)

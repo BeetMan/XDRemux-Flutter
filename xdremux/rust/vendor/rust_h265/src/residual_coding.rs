@@ -333,7 +333,42 @@ fn decode_coeff_abs_level_greater2_flag(
 }
 
 /// Decode `coeff_abs_level_remaining` (Rice + Exp-Golomb), HEVC spec 9.3.4.2.8.
-fn decode_coeff_abs_level_remaining(cabac: &mut CabacReader, c_rice_param: u32) -> u32 {
+///
+/// `limited_range`: with extended_precision_processing_flag, the prefix is
+/// limited to `32 - log2TransformRange` ones beyond the first three, and a
+/// maximal prefix is followed by `log2TransformRange - cRiceParam` suffix
+/// bits (spec 9.3.3.11; HM `xReadCoefRemainExGolomb`).
+fn decode_coeff_abs_level_remaining(
+    cabac: &mut CabacReader,
+    c_rice_param: u32,
+    limited_range: Option<u32>,
+) -> u32 {
+    if let Some(log2_range) = limited_range {
+        let max_prefix_ext = 32 - (3 + log2_range);
+        let mut prefix = 0u32;
+        while prefix < max_prefix_ext + 3 && cabac.decode_bypass() != 0 {
+            prefix += 1;
+        }
+        if prefix < 3 {
+            let mut suffix = 0u32;
+            for _ in 0..c_rice_param {
+                suffix = (suffix << 1) | cabac.decode_bypass();
+            }
+            return (prefix << c_rice_param) + suffix;
+        }
+        let prefix_len = prefix - 3;
+        let suffix_len = if prefix_len == max_prefix_ext {
+            log2_range.saturating_sub(c_rice_param)
+        } else {
+            prefix_len
+        };
+        let mut code = 0u64;
+        for _ in 0..(suffix_len + c_rice_param).min(32) {
+            code = (code << 1) | cabac.decode_bypass() as u64;
+        }
+        let val = code + ((((1u64 << prefix_len) - 1) + 3) << c_rice_param);
+        return val.min(u32::MAX as u64) as u32;
+    }
     let mut prefix = 0u32;
     while prefix < CABAC_MAX_BIN && cabac.decode_bypass() != 0 {
         prefix += 1;
@@ -346,11 +381,14 @@ fn decode_coeff_abs_level_remaining(cabac: &mut CabacReader, c_rice_param: u32) 
         (prefix << c_rice_param) + suffix
     } else {
         let prefix_minus3 = prefix - 3;
-        let mut suffix = 0u32;
-        for _ in 0..(prefix_minus3 + c_rice_param) {
-            suffix = (suffix << 1) | cabac.decode_bypass();
+        let mut suffix = 0u64;
+        let num_suffix_bits = (prefix_minus3 + c_rice_param).min(32);
+        for _ in 0..num_suffix_bits {
+            suffix = (suffix << 1) | cabac.decode_bypass() as u64;
         }
-        (((1u32 << prefix_minus3) + 3 - 1) << c_rice_param) + suffix
+        // Use u64 to avoid overflow when prefix_minus3 + c_rice_param is large.
+        let val = (((1u64 << prefix_minus3) + 2) << c_rice_param) + suffix;
+        val.min(u32::MAX as u64) as u32
     }
 }
 
@@ -387,11 +425,18 @@ const SIG_CTX_IDX_MAP: [u8; 5 * 16] = [
 /// coefficients (in raster order), the size of the block, and the position
 /// of the last significant coefficient (used by Phase 2c-4 to limit IDCT
 /// scan).
+#[derive(Clone)]
 pub struct ResidualBlock {
     pub coeffs: Vec<i16>,
     pub log2_size: u8,
     pub last_sig_x: u32,
     pub last_sig_y: u32,
+    /// Coefficients lie in the top-left `nz_cols` x `nz_rows` (multiples of
+    /// 4, from the coded coefficient groups); everything outside is zero.
+    /// `last_sig_x` / `last_sig_y` alone do not bound this: with horizontal
+    /// or vertical scans earlier coefficients can lie further out.
+    pub nz_cols: u8,
+    pub nz_rows: u8,
     /// When true, the inverse transform is bypassed — the dequantized
     /// coefficients ARE the spatial-domain residual (HEVC spec 8.6.4).
     pub transform_skip: bool,
@@ -399,6 +444,13 @@ pub struct ResidualBlock {
     /// the raw decoded coefficient levels are the spatial-domain residual.
     /// Also disables deblocking on this CU's boundaries (HEVC spec 8.7.2).
     pub cu_transquant_bypass: bool,
+    /// With extended precision and a coefficient range above 16 bits, the
+    /// dequantized coefficients are here (and `coeffs` is unused); the
+    /// inverse transform then takes the `i32` path.
+    pub coeffs_wide: Option<Vec<i32>>,
+    /// log2TransformRange: 15, or Max(15, BitDepth + 6) with extended
+    /// precision.
+    pub log2_range: u32,
 }
 
 /// Compute the dequantization scale parameters for a TU.
@@ -408,10 +460,10 @@ pub struct ResidualBlock {
 /// 16 (no scaling lists) or looked up from the active scaling matrix (when
 /// `scaling_list_enabled_flag = 1`).
 fn compute_dequant_scale(qp: i32, log2_trafo_size: u8, bit_depth: u8) -> (u32, u32, u32) {
-    let shift = (bit_depth as u32 + log2_trafo_size as u32) - 5;
-    let add = 1u32 << (shift - 1);
-    let qp = qp as usize;
-    let scale = LEVEL_SCALE[qp % 6] << (qp / 6);
+    let shift = (bit_depth as u32 + log2_trafo_size as u32).saturating_sub(5);
+    let add = if shift > 0 { 1u32 << (shift - 1) } else { 0 };
+    let qp = qp.max(0) as usize;
+    let scale = LEVEL_SCALE[qp % 6] << (qp / 6).min(31);
     (shift, add, scale)
 }
 
@@ -445,24 +497,65 @@ pub fn decode_residual_coding(
     qp: i32,
     scan_idx: ScanOrder,
     is_intra: bool,
+    intra_mode: u8,
     cu_transquant_bypass: bool,
+    buffer: Vec<i16>,
 ) -> Result<ResidualBlock, DecodeError> {
-    // Decode transform_skip_flag (HEVC spec 7.3.8.11 / 9.3.4.2.5).
-    // In Main Profile, transform_skip is only allowed for 4×4 TUs
-    // (log2_max_transform_skip_block_size defaults to 2 without range extensions).
-    // When cu_transquant_bypass is set, transform_skip_flag is not decoded (spec 7.3.8.11).
-    let transform_skip =
-        !cu_transquant_bypass && pps.transform_skip_enabled_flag && log2_trafo_size <= 2 && {
+    let rext = &sps.range;
+    // Decode transform_skip_flag (HEVC spec 7.3.8.11 / 9.3.4.2.5), allowed
+    // up to Log2MaxTransformSkipSize (4x4 unless the PPS range extension
+    // raises it). Not coded for transquant-bypass CUs.
+    let transform_skip = !cu_transquant_bypass
+        && pps.transform_skip_enabled_flag
+        && log2_trafo_size <= pps.log2_max_transform_skip_block_size
+        && {
             let inc = if plane == ResidualPlane::Luma { 0 } else { 1 };
             cabac.decode_bin(&mut contexts.state[ctx::TRANSFORM_SKIP_FLAG + inc]) != 0
         };
+    let ts_or_bypass = transform_skip || cu_transquant_bypass;
+
+    // Range extensions: residual DPCM for blocks without a transform.
+    // Explicit (inter): signalled flag and direction (spec 7.3.8.11).
+    // Implicit (intra): horizontal for intra mode 10, vertical for 26.
+    let chroma_inc = usize::from(plane != ResidualPlane::Luma);
+    let mut rdpcm_vertical = false;
+    let explicit_rdpcm = !is_intra
+        && rext.explicit_rdpcm_enabled_flag
+        && ts_or_bypass
+        && cabac.decode_bin(&mut contexts.state[ctx::EXPLICIT_RDPCM_FLAG + chroma_inc]) != 0;
+    if explicit_rdpcm {
+        rdpcm_vertical =
+            cabac.decode_bin(&mut contexts.state[ctx::EXPLICIT_RDPCM_DIR_FLAG + chroma_inc]) != 0;
+    }
+    let implicit_rdpcm = is_intra
+        && rext.implicit_rdpcm_enabled_flag
+        && ts_or_bypass
+        && (intra_mode == 10 || intra_mode == 26);
+    if implicit_rdpcm {
+        rdpcm_vertical = intra_mode == 26;
+    }
+    let rdpcm = explicit_rdpcm || implicit_rdpcm;
+    // transform_skip_context_enabled_flag: one sig_coeff_flag context per
+    // component for blocks without a transform (spec 9.3.4.2.5).
+    let single_sig_ctx = rext.transform_skip_context_enabled_flag && ts_or_bypass;
+    // persistent_rice_adaptation_enabled_flag: sbType selects a StatCoeff.
+    let persistent_rice = rext.persistent_rice_adaptation_enabled_flag;
+    let sb_type = 2 * usize::from(plane == ResidualPlane::Luma) + usize::from(ts_or_bypass);
+    // extended_precision_processing_flag: coefficient range
+    // log2TransformRange = Max(15, BitDepth + 6) (spec 7.4.3.2.2) and a
+    // limited coeff_abs_level_remaining prefix.
+    let extended = rext.extended_precision_processing_flag;
 
     // Horizontal and vertical scan orders are used for angular intra modes
     // 6..14 (vert) and 22..30 (horiz) at log2_trafo_size <= 3.
 
     let trafo_size = 1usize << log2_trafo_size;
     let c_idx = plane.c_idx();
-    let mut coeffs = vec![0i16; trafo_size * trafo_size];
+    // `buffer` is a recycled allocation (any contents): reuse it instead of
+    // allocating a coefficient block per transform block.
+    let mut coeffs = buffer;
+    coeffs.clear();
+    coeffs.resize(trafo_size * trafo_size, 0);
 
     // ---- Last significant coefficient position ----
     let (last_x_prefix, last_y_prefix) =
@@ -553,15 +646,46 @@ pub fn decode_residual_coding(
         sps.bit_depth_chroma
     };
     let qp_bd_offset = 6 * (bd as i32 - 8);
-    let (shift, add, scale) = compute_dequant_scale(qp + qp_bd_offset, log2_trafo_size, bd);
+    let (_, _, scale) = compute_dequant_scale(qp + qp_bd_offset, log2_trafo_size, bd);
+    let log2_range: u32 = if extended {
+        (bd as u32 + 6).max(15)
+    } else {
+        15
+    };
+    let limited_range = extended.then_some(log2_range);
+    // Forward transform shift log2TransformRange - BitDepth - log2(nTbS);
+    // clipped at 0 for transform skip with extended precision (HM).
+    let mut transform_shift = log2_range as i32 - bd as i32 - log2_trafo_size as i32;
+    if transform_skip && extended {
+        transform_shift = transform_shift.max(0);
+    }
+    // Dequantization bdShift (spec 8.6.3): BitDepth + log2(nTbS) + 10 -
+    // log2TransformRange, i.e. 10 - transform_shift (scale carries the
+    // QP / 6 shift).
+    let shift = (10 - transform_shift) as u32;
+    let add = 1u32 << (shift - 1);
+    let (coeff_min, coeff_max) = (-(1i64 << log2_range), (1i64 << log2_range) - 1);
+    let wide = log2_range > 15 && !cu_transquant_bypass;
+    let mut coeffs_wide: Vec<i32> = if wide {
+        vec![0; trafo_size * trafo_size]
+    } else {
+        Vec::new()
+    };
 
-    // Resolve the active scaling matrix and DC scale value.
-    let (scale_matrix, dc_scale) =
-        resolve_scaling_matrix(sps, pps, log2_trafo_size, c_idx, is_intra);
+    // Resolve the active scaling matrix and DC scale value. Transform-skip
+    // blocks larger than 4x4 use the flat factor 16 (spec 8.6.4.2).
+    let (scale_matrix, dc_scale) = if transform_skip && log2_trafo_size > 2 {
+        (None, 16)
+    } else {
+        resolve_scaling_matrix(sps, pps, log2_trafo_size, c_idx, is_intra)
+    };
 
     // 8×8 grid of CG flags. The largest TU is 32×32 → 8×8 sub-blocks.
     let mut significant_coeff_group_flag = [[false; 8]; 8];
     let mut greater1_ctx: u32 = 1;
+    // Bounding box of the coefficient groups that hold coefficients, in
+    // groups: lets the inverse transform skip all-zero rows and columns.
+    let (mut nz_cg_cols, mut nz_cg_rows) = (0u8, 0u8);
 
     // ---- Reverse scan from last sub-block to (0, 0) ----
     for i in (0..=num_last_subset).rev() {
@@ -627,7 +751,11 @@ pub fn decode_residual_coding(
             if c_idx != 0 {
                 scf_offset = 27;
             }
-            if log2_trafo_size == 2 {
+            if single_sig_ctx {
+                // Every position maps to 2: contexts 42 (luma) / 43 (chroma).
+                ctx_idx_map_p = (&SIG_CTX_IDX_MAP[64..80]).try_into().unwrap();
+                scf_offset = if c_idx == 0 { 40 } else { 41 };
+            } else if log2_trafo_size == 2 {
                 ctx_idx_map_p = (&SIG_CTX_IDX_MAP[0..16]).try_into().unwrap();
             } else {
                 let map_idx = ((prev_sig + 1) << 4) as usize;
@@ -667,7 +795,9 @@ pub fn decode_residual_coding(
             // Position 0 (DC of the sub-block).
             if !implicit_non_zero_coeff {
                 // Re-derive scf_offset for position 0.
-                let scf_offset_0 = if i == 0 {
+                let scf_offset_0 = if single_sig_ctx {
+                    if c_idx == 0 { 42 } else { 43 }
+                } else if i == 0 {
                     if c_idx == 0 { 0 } else { 27 }
                 } else {
                     2 + scf_offset
@@ -686,6 +816,8 @@ pub fn decode_residual_coding(
         if n_end == 0 {
             continue;
         }
+        nz_cg_cols = nz_cg_cols.max(x_cg as u8 + 1);
+        nz_cg_rows = nz_cg_rows.max(y_cg as u8 + 1);
 
         // ---- Coefficient levels ----
         let mut ctx_set = if i > 0 && c_idx == 0 { 2u32 } else { 0 };
@@ -696,6 +828,9 @@ pub fn decode_residual_coding(
 
         let mut coeff_abs_level_greater1_flag = [0u8; 8];
         let mut first_greater1_idx: i32 = -1;
+        // escapeDataPresent (spec 7.3.8.11): some level in the sub-block
+        // needs coeff_abs_level_remaining.
+        let mut escape_data_present = n_end > 8;
         let g1_count = (n_end as usize).min(8);
         for (m, slot) in coeff_abs_level_greater1_flag
             .iter_mut()
@@ -709,6 +844,8 @@ pub fn decode_residual_coding(
                 greater1_ctx = 0;
                 if first_greater1_idx == -1 {
                     first_greater1_idx = m as i32;
+                } else {
+                    escape_data_present = true;
                 }
             } else if greater1_ctx > 0 && greater1_ctx < 3 {
                 greater1_ctx += 1;
@@ -728,6 +865,7 @@ pub fn decode_residual_coding(
             let greater2 =
                 decode_coeff_abs_level_greater2_flag(cabac, contexts, c_idx, ctx_set) as u8;
             coeff_abs_level_greater1_flag[first_greater1_idx as usize] += greater2;
+            escape_data_present |= greater2 != 0;
         }
 
         // Sign data hiding gating (HEVC spec 7.4.9.11 / FFmpeg cabac.c:1348-1355).
@@ -738,6 +876,7 @@ pub fn decode_residual_coding(
         // See FFmpeg cabac.c:1348-1355 for the full gate.
         let sign_hidden = pps.sign_data_hiding_enabled_flag
             && !cu_transquant_bypass
+            && !rdpcm
             && (last_nz_pos_in_cg - first_nz_pos_in_cg >= 4);
 
         // Sign flags (bypass). When SDH is active on this sub-block, the
@@ -755,12 +894,45 @@ pub fn decode_residual_coding(
         // then spuriously flip later coefficients. Earlier fixtures hid
         // this pre-existing bug because they had few non-zero coefficients
         // per sub-block; the new signhide fixture forces the issue.
+        if rext.cabac_bypass_alignment_enabled_flag && escape_data_present {
+            cabac.align_bypass();
+        }
         let sign_nb = if sign_hidden { n_end - 1 } else { n_end };
         let coeff_sign_flag = decode_coeff_sign_flag(cabac, sign_nb);
         let mut sign_bits: u32 = (coeff_sign_flag << (16 - sign_nb)) & 0xffff;
 
-        // Levels in reverse scan order, dequantize, and store.
-        let mut c_rice_param = 0u32;
+        // Levels in reverse scan order, dequantize, and store. With
+        // persistent Rice adaptation the Rice parameter starts from
+        // StatCoeff, which the first coeff_abs_level_remaining of the
+        // sub-block updates, and is not capped at 4 (spec 9.3.3.11).
+        // Valid streams keep the Rice parameter far below 31 (it would need
+        // levels near 3 << 30); the cap only stops malformed input from
+        // shifting past the integer width.
+        let mut c_rice_param = if persistent_rice {
+            (u32::from(contexts.stat_coeff[sb_type]) / 4).min(31)
+        } else {
+            0
+        };
+        let mut rice_updated = false;
+        let mut update_rice = |c_rice_param: &mut u32, level: i64, remaining: i64| {
+            if level > (3i64 << *c_rice_param) {
+                *c_rice_param = if persistent_rice {
+                    (*c_rice_param + 1).min(31)
+                } else {
+                    (*c_rice_param + 1).min(4)
+                };
+            }
+            if persistent_rice && !rice_updated {
+                let stat = &mut contexts.stat_coeff[sb_type];
+                let init = u32::from(*stat) / 4;
+                if remaining >= (3i64 << init) {
+                    *stat = stat.saturating_add(1);
+                } else if 2 * remaining < (1i64 << init) && *stat > 0 {
+                    *stat -= 1;
+                }
+                rice_updated = true;
+            }
+        };
         let mut sum_abs: i64 = 0;
         for m in 0..n_end as usize {
             let n = significant_coeff_flag_idx[m] as usize;
@@ -772,18 +944,16 @@ pub fn decode_residual_coding(
                 trans_coeff_level = 1 + coeff_abs_level_greater1_flag[m] as i64;
                 let needed_for_remaining = if m as i32 == first_greater1_idx { 3 } else { 2 };
                 if trans_coeff_level == needed_for_remaining {
-                    let last = decode_coeff_abs_level_remaining(cabac, c_rice_param) as i64;
+                    let last =
+                        decode_coeff_abs_level_remaining(cabac, c_rice_param, limited_range) as i64;
                     trans_coeff_level += last;
-                    if trans_coeff_level > (3 << c_rice_param) as i64 {
-                        c_rice_param = (c_rice_param + 1).min(4);
-                    }
+                    update_rice(&mut c_rice_param, trans_coeff_level, last);
                 }
             } else {
-                let last = decode_coeff_abs_level_remaining(cabac, c_rice_param) as i64;
+                let last =
+                    decode_coeff_abs_level_remaining(cabac, c_rice_param, limited_range) as i64;
                 trans_coeff_level = 1 + last;
-                if trans_coeff_level > (3 << c_rice_param) as i64 {
-                    c_rice_param = (c_rice_param + 1).min(4);
-                }
+                update_rice(&mut c_rice_param, trans_coeff_level, last);
             }
 
             // Sign data hiding: accumulate the absolute level, and at the
@@ -825,8 +995,12 @@ pub fn decode_residual_coding(
                     None => 16,
                 };
                 let dq = (trans_coeff_level * scale as i64 * scale_m as i64 + add as i64) >> shift;
-                let dq = dq.clamp(-32768, 32767) as i16;
-                coeffs[y_c * trafo_size + x_c] = dq;
+                let dq = dq.clamp(coeff_min, coeff_max);
+                if wide {
+                    coeffs_wide[y_c * trafo_size + x_c] = dq as i32;
+                } else {
+                    coeffs[y_c * trafo_size + x_c] = dq as i16;
+                }
             }
         }
     }
@@ -838,17 +1012,49 @@ pub fn decode_residual_coding(
     // This is separate from the standard per-coefficient dequant already applied
     // above. Without this, the coefficients are ~32× too large for 8-bit 4×4
     // (shift=5), causing massive clipping artifacts.
-    if transform_skip && !cu_transquant_bypass {
-        let bd = if plane == ResidualPlane::Luma {
-            sps.bit_depth_luma
+    // transform_skip_rotation_enabled_flag: 4x4 intra blocks without a
+    // transform are rotated by 180 degrees (spec 8.6.2; HM applies it to
+    // transquant-bypass blocks as well as transform-skip ones).
+    let rotate = rext.transform_skip_rotation_enabled_flag
+        && log2_trafo_size == 2
+        && is_intra
+        && ts_or_bypass;
+    if transform_skip {
+        // tsShift = 5 + Log2(nTbS) then bdShift = 20 - BitDepth (spec
+        // 8.6.4.2), folded into one shift (the forward transform shift);
+        // it is negative for large blocks at high bit depths.
+        let mut wide_or_narrow: Vec<i32> = if wide {
+            std::mem::take(&mut coeffs_wide)
         } else {
-            sps.bit_depth_chroma
-        } as i32;
-        let ts_shift = 15 - bd - log2_trafo_size as i32;
-        if ts_shift > 0 {
-            let ts_offset = 1i32 << (ts_shift - 1);
-            for c in coeffs.iter_mut() {
-                *c = ((*c as i32 + ts_offset) >> ts_shift) as i16;
+            coeffs.iter().map(|&c| c as i32).collect()
+        };
+        if rotate {
+            wide_or_narrow.reverse();
+        }
+        let ts_shift = transform_shift;
+        for (dst, &c) in coeffs.iter_mut().zip(&wide_or_narrow) {
+            let v = if ts_shift > 0 {
+                (c + (1 << (ts_shift - 1))) >> ts_shift
+            } else {
+                c << -ts_shift
+            };
+            *dst = v as i16;
+        }
+    } else if rotate {
+        coeffs.reverse();
+    }
+    if rdpcm {
+        // Directional residual modification (spec 8.6.8): accumulate along
+        // the RDPCM direction.
+        if rdpcm_vertical {
+            for i in trafo_size..coeffs.len() {
+                coeffs[i] = coeffs[i].wrapping_add(coeffs[i - trafo_size]);
+            }
+        } else {
+            for row in coeffs.chunks_exact_mut(trafo_size) {
+                for x in 1..trafo_size {
+                    row[x] = row[x].wrapping_add(row[x - 1]);
+                }
             }
         }
     }
@@ -858,8 +1064,12 @@ pub fn decode_residual_coding(
         log2_size: log2_trafo_size,
         last_sig_x,
         last_sig_y,
+        nz_cols: nz_cg_cols * 4,
+        nz_rows: nz_cg_rows * 4,
         transform_skip,
         cu_transquant_bypass,
+        coeffs_wide: (wide && !transform_skip).then_some(coeffs_wide),
+        log2_range,
     })
 }
 
@@ -891,7 +1101,13 @@ fn resolve_scaling_matrix(
 
     let intra_base = if is_intra { 0 } else { 3 };
     let matrix_id = intra_base + c_idx;
-    let size_id = (log2_trafo_size - 2) as usize;
+    // 32x32 chroma blocks exist only in 4:4:4; they use the 16x16 chroma
+    // lists and DC values (spec 7.4.5, ChromaArrayType == 3).
+    let size_id = if log2_trafo_size == 5 && c_idx != 0 {
+        2
+    } else {
+        (log2_trafo_size - 2) as usize
+    };
 
     let matrix = sl.sl[size_id][matrix_id];
     let dc_scale = if log2_trafo_size >= 4 {

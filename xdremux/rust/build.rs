@@ -82,12 +82,6 @@ fn main() {
     if want_vt {
         build_videotoolbox_backend();
     }
-    // VideoToolbox *decode* (4:4:4 gain tiles) is compiled on every Apple
-    // target, independent of the encode backend choice; when the VT encode
-    // backend is already compiled in, its copy of vt_hevc.c provides the
-    // decode symbols too.
-    build_videotoolbox_decode(&target_os, want_vt);
-    println!("cargo:rustc-check-cfg=cfg(xdremux_hevc_vt_decode)");
     // Declared unconditionally so cfg-off builds do not warn (the cfg is only
     // set below when a 10-bit archive is present).
     println!("cargo:rustc-check-cfg=cfg(xdremux_main10)");
@@ -343,30 +337,6 @@ fn build_videotoolbox_backend() {
     }
 }
 
-/// Compile `vt_hevc.c` for the decode entry points on Apple targets.
-/// `cfg(xdremux_hevc_vt_decode)` is set on macOS/iOS regardless of the
-/// encode backend; the archive is only built when the VT encode backend
-/// did not already compile the same file.
-fn build_videotoolbox_decode(target_os: &str, want_vt_backend: bool) {
-    if !matches!(target_os, "macos" | "ios") {
-        return;
-    }
-    println!("cargo:rustc-cfg=xdremux_hevc_vt_decode");
-    if want_vt_backend {
-        return;
-    }
-    println!("cargo:rerun-if-changed=src/vt_hevc.c");
-    cc::Build::new()
-        .file("src/vt_hevc.c")
-        .opt_level(2)
-        .flag("-fvisibility=default")
-        .warnings(true)
-        .compile("xdremux_vt_hevc_decode");
-    for framework in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation"] {
-        println!("cargo:rustc-link-lib=framework={framework}");
-    }
-}
-
 fn build_libheif_decoder(target_os: &str) {
     println!("cargo:rerun-if-env-changed=XDREMUX_LIBHEIF_PREFIX");
     println!("cargo:rerun-if-changed=src/libheif_helper.cpp");
@@ -390,8 +360,9 @@ fn build_libheif_decoder(target_os: &str) {
     } else {
         "libheif.so"
     };
+    let static_apple = matches!(target_os, "macos" | "ios") && lib.join("libheif.a").is_file();
     assert!(
-        lib.join(library).is_file(),
+        static_apple || lib.join(library).is_file(),
         "libheif shared/import library missing in {}",
         lib.display()
     );
@@ -402,7 +373,16 @@ fn build_libheif_decoder(target_os: &str) {
         .include(include)
         .compile("xdremux_heif_decode");
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib=dylib=heif");
+    if static_apple {
+        for name in ["heif", "de265"] {
+            println!("cargo:rustc-link-lib=static={name}");
+            println!("cargo:rerun-if-changed={}/lib{name}.a", lib.display());
+        }
+        println!("cargo:rustc-link-lib=z");
+    } else {
+        println!("cargo:rustc-link-lib=dylib=heif");
+        println!("cargo:rerun-if-changed={}", lib.join(library).display());
+    }
     if target_os == "android" || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
         println!("cargo:rustc-link-lib=c++_shared");
     } else if target_os == "linux" {
@@ -410,5 +390,4 @@ fn build_libheif_decoder(target_os: &str) {
     } else if target_os == "macos" || target_os == "ios" {
         println!("cargo:rustc-link-lib=c++");
     }
-    println!("cargo:rerun-if-changed={}", lib.join(library).display());
 }

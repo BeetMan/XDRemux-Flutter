@@ -255,6 +255,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
     public var applePhotographicStyles: Bool = false
     public var applePortrait: Bool = false
     public var gainMap444: Bool = false
+    public var heifDecoder = "libheif"
     public var applePhotographicStyles3: Bool = false
     public var inferenceBackend: String?
     public var modelsDir: String?
@@ -303,7 +304,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         case inferenceBackend, modelsDir, modelProfile
         case androidMotionTarget, motionFormat
         case skipExisting, maxConcurrentJobs, fileNameSuffix, categorizeOutputByMode
-        case autoSaveToGallery, hardwareEncode, encoderChoiceVersion, motionPhotoDefaultMode
+        case heifDecoder, autoSaveToGallery, hardwareEncode, encoderChoiceVersion, motionPhotoDefaultMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -320,6 +321,7 @@ public struct ConversionConfig: Codable, Equatable, Sendable {
         oppoCompatibility = try c.decodeIfPresent(OppoCompatMode.self, forKey: .oppoCompatibility) ?? d.oppoCompatibility
         oppoCameraTail = try c.decodeIfPresent(OppoCameraTailMode.self, forKey: .oppoCameraTail) ?? d.oppoCameraTail
         applePhotographicStyles = try c.decodeIfPresent(Bool.self, forKey: .applePhotographicStyles) ?? d.applePhotographicStyles
+        heifDecoder = try c.decodeIfPresent(String.self, forKey: .heifDecoder) ?? d.heifDecoder
         gainMap444 = try c.decodeIfPresent(Bool.self, forKey: .gainMap444) ?? false
         applePortrait = try c.decodeIfPresent(Bool.self, forKey: .applePortrait) ?? d.applePortrait
         inferenceBackend = try c.decodeIfPresent(String.self, forKey: .inferenceBackend)

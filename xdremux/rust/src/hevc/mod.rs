@@ -33,8 +33,6 @@
 mod ffmpeg;
 #[cfg(xdremux_hevc_vt)]
 mod vt;
-#[cfg(xdremux_hevc_vt_decode)]
-pub(crate) mod vt_decode;
 #[cfg(xdremux_hevc_x265)]
 mod x265;
 

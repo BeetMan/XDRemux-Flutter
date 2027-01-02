@@ -1,7 +1,13 @@
+//! The [`DecodeError`] type returned by parsing and decoding.
+
 use std::fmt;
 
 /// Errors produced by the H.265 decoder.
-#[derive(Debug)]
+///
+/// Non-exhaustive: new variants may be added in minor releases, so match
+/// with a wildcard arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// Bitstream ended unexpectedly during parsing.
     UnexpectedEof,
@@ -9,6 +15,8 @@ pub enum DecodeError {
     InvalidSyntax(&'static str),
     /// The stream uses a feature this decoder doesn't support yet.
     Unsupported(&'static str),
+    /// Decoding the stream would exceed a configured resource limit.
+    ResourceLimit(&'static str),
 }
 
 impl fmt::Display for DecodeError {
@@ -17,6 +25,7 @@ impl fmt::Display for DecodeError {
             DecodeError::UnexpectedEof => write!(f, "unexpected end of bitstream"),
             DecodeError::InvalidSyntax(msg) => write!(f, "invalid syntax: {}", msg),
             DecodeError::Unsupported(msg) => write!(f, "unsupported: {}", msg),
+            DecodeError::ResourceLimit(msg) => write!(f, "resource limit exceeded: {}", msg),
         }
     }
 }

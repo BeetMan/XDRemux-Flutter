@@ -581,6 +581,7 @@ class XdRemuxService {
   static const _keyModelsDir = 'modelsDir';
   static const _keyModelProfile = 'modelProfile';
   static const _keyApplePortrait = 'applePortrait';
+  static const _keyHeifDecoder = 'heifDecoder';
   static const _keyGainMap444 = 'gainMap444';
   static const _keySkipExisting = 'skipExisting';
   static const _keyMaxConcurrentJobs = 'maxConcurrentJobs';
@@ -633,6 +634,7 @@ class XdRemuxService {
         _keyModelProfile: prefs.getString(_keyModelProfile),
       }),
       applePortrait: prefs.getBool(_keyApplePortrait) ?? false,
+      heifDecoder: prefs.getString(_keyHeifDecoder) ?? 'libheif',
       gainMap444: prefs.getBool(_keyGainMap444) ?? false,
       skipExisting: prefs.getBool(_keySkipExisting) ?? true,
       maxConcurrentJobs: prefs.getInt(_keyMaxConcurrentJobs) ?? 4,
@@ -686,6 +688,7 @@ class XdRemuxService {
     );
     await prefs.setString(_keyModelsDir, config.styles3Options.modelsDir);
     await prefs.setString(_keyModelProfile, config.styles3Options.modelProfile);
+    await prefs.setString(_keyHeifDecoder, config.heifDecoder);
     await prefs.setBool(_keyGainMap444, config.gainMap444);
     await prefs.setBool(_keySkipExisting, config.skipExisting);
     await prefs.setInt(_keyMaxConcurrentJobs, config.maxConcurrentJobs);

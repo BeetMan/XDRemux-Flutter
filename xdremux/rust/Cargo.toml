@@ -15,11 +15,10 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # `xdremux_hevc_vt` for VideoToolbox (Apple targets; may be combined with
 # `xdremux_hevc_x265`).
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(xdremux_hevc_x265)", "cfg(xdremux_hevc_vt)", "cfg(xdremux_hevc_vt_decode)", "cfg(xdremux_ffmpeg_fallback)", "cfg(xdremux_gm_420)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(xdremux_hevc_x265)", "cfg(xdremux_hevc_vt)", "cfg(xdremux_ffmpeg_fallback)", "cfg(xdremux_gm_420)"] }
 
 [dependencies]
-heif-oxide = "0.1.0"
-# Vendored rust_h265 0.1.0 + monochrome/VUI parsing and signed 10-bit QP fixes.
+heif-oxide = "0.4.0"
 # The workspace patches crates-io so heif-oxide uses the same copy.
 rust_h265 = { path = "vendor/rust_h265" }
 jpeg-decoder = "0.3"
@@ -44,8 +43,7 @@ libc = "0.2"
 
 [features]
 default = []
-# Native SDR decode fallback only; not an alternate HDR/container engine.
-# Requires target-built shared libheif >= 1.23.4 at XDREMUX_LIBHEIF_PREFIX.
+# Selectable HEIF decoder. Requires target-built libheif >= 1.23.4 at XDREMUX_LIBHEIF_PREFIX.
 libheif-decoder = []
 
 [build-dependencies]

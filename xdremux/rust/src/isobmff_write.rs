@@ -4415,15 +4415,10 @@ mod tests {
             tmp.to_str().unwrap(),
             r#"{"outputMode":"oppo","oppoCompatibility":"on"}"#,
         );
-        assert_eq!(plan["convertible"], false, "{plan}");
-        assert!(
-            plan["convertError"].as_str().unwrap().contains("4:4:4"),
-            "{plan}"
-        );
-        let error = write_iso_oppo_compat_bytes(&full, OppoCompat::On)
-            .err()
-            .unwrap();
-        assert_eq!(error, plan["convertError"].as_str().unwrap());
+        assert_eq!(plan["convertible"], true, "{plan}");
+        let (oppo, _) = write_iso_oppo_compat_bytes(&full, OppoCompat::On).unwrap();
+        let graph = crate::iso_validate::validate_gain_map_structure(&oppo).unwrap();
+        assert_eq!(graph.chroma_format_idc, 1);
         std::fs::remove_file(tmp).unwrap();
         let meta = isobmff::parse_source_meta(&full).unwrap();
         let (_, gain) = isobmff::primary_tone_map(&meta).unwrap();

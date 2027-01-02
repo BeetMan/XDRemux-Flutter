@@ -12,6 +12,7 @@ void main() {
       'only 4:2:0; libheif fallback failed: invalid bitstream':
           CodecErrorKind.malformed,
       'only 4:2:0 (chroma_format_idc=1) supported': CodecErrorKind.chroma,
+      'unsupported: 4:2:2 chroma format': CodecErrorKind.chroma,
       'cannot expand Apple MakerNote': CodecErrorKind.styles,
       'Truncated HEIF': CodecErrorKind.malformed,
       'Permission denied (os error 5)': CodecErrorKind.io,

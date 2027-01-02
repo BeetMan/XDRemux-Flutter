@@ -43,6 +43,10 @@ pub struct LongTermRefPicSet {
     /// Optional POC MSB delta, per spec 7.4.7.1 "long-term refs".
     pub delta_poc_msb_present_flag: Vec<bool>,
     pub delta_poc_msb_cycle_lt: Vec<u32>,
+    /// `num_long_term_sps`: the first this many entries come from the
+    /// SPS candidates, the rest are coded in the slice header (the MSB
+    /// cycle accumulation restarts at the first of those, eq. 7-52).
+    pub num_long_term_sps: usize,
 }
 
 /// Parsed `ref_pic_list_modification()` syntax (spec 7.3.6.2).
@@ -83,6 +87,9 @@ pub struct PredWeightTable {
     pub luma_offset_l1: [i16; MAX_REFS],
     pub chroma_weight_l1: [[i16; 2]; MAX_REFS],
     pub chroma_offset_l1: [[i16; 2]; MAX_REFS],
+    /// high_precision_offsets_enabled_flag: offsets are at the sample bit
+    /// depth and are not scaled by `1 << (BitDepth - 8)` (spec 7.4.7.3).
+    pub high_precision_offsets: bool,
 }
 
 impl Default for PredWeightTable {
@@ -98,6 +105,7 @@ impl Default for PredWeightTable {
             luma_offset_l1: [0; MAX_REFS],
             chroma_weight_l1: [[0; 2]; MAX_REFS],
             chroma_offset_l1: [[0; 2]; MAX_REFS],
+            high_precision_offsets: false,
         }
     }
 }
@@ -105,7 +113,11 @@ impl Default for PredWeightTable {
 #[derive(Debug, Clone)]
 pub struct SliceHeader {
     pub first_slice_segment_in_pic_flag: bool,
+    // Parsed for spec completeness; not consumed by the decoder yet.
+    #[allow(dead_code)]
     pub no_output_of_prior_pics_flag: bool,
+    // Parsed for spec completeness; not consumed by the decoder yet.
+    #[allow(dead_code)]
     pub slice_pic_parameter_set_id: u32,
     pub dependent_slice_segment_flag: bool,
     pub slice_segment_address: u32,
@@ -292,8 +304,9 @@ pub fn parse_slice_segment_header(
     let mut slice_cr_qp_offset = 0i32;
     let mut cu_chroma_qp_offset_enabled_flag = false;
     let mut slice_deblocking_filter_disabled_flag = pps.pps_deblocking_filter_disabled_flag;
-    let mut slice_beta_offset_div2 = 0i32;
-    let mut slice_tc_offset_div2 = 0i32;
+    // Inferred from the PPS unless the slice overrides them (spec 7.4.7.1).
+    let mut slice_beta_offset_div2 = pps.pps_beta_offset_div2;
+    let mut slice_tc_offset_div2 = pps.pps_tc_offset_div2;
     let mut slice_loop_filter_across_slices_enabled_flag =
         pps.pps_loop_filter_across_slices_enabled_flag;
 
@@ -324,6 +337,10 @@ pub fn parse_slice_segment_header(
                 return Err(DecodeError::InvalidSyntax("invalid slice_type"));
             }
         };
+        // 7.4.7.1: the slices of an IRAP picture are I slices.
+        if nal_unit_type.is_irap() && slice_type != SliceType::I {
+            return Err(DecodeError::InvalidSyntax("inter slice in an IRAP picture"));
+        }
 
         if pps.output_flag_present_flag {
             pic_output_flag = r.read_bit()? == 1;
@@ -373,6 +390,22 @@ pub fn parse_slice_segment_header(
             if sps.long_term_ref_pics_present_flag {
                 long_term_rps = parse_lt_ref_pic_set(&mut r, sps)?;
             }
+            // 7.4.7.1: the short-term and long-term pictures together fit
+            // in the DPB (every one may be generated if missing, 8.3.3).
+            let st_pics = match &short_term_rps {
+                Some(rps) => rps.num_delta_pocs(),
+                None => sps
+                    .st_ref_pic_sets
+                    .get(short_term_ref_pic_set_idx as usize)
+                    .map_or(0, ShortTermRps::num_delta_pocs),
+            };
+            if st_pics + long_term_rps.poc_lsb_lt.len()
+                > sps.sps_max_dec_pic_buffering_minus1 as usize
+            {
+                return Err(DecodeError::InvalidSyntax(
+                    "reference picture set larger than the DPB",
+                ));
+            }
 
             if sps.sps_temporal_mvp_enabled_flag {
                 slice_temporal_mvp_enabled_flag = r.read_bit()? == 1;
@@ -381,8 +414,7 @@ pub fn parse_slice_segment_header(
 
         if sps.sample_adaptive_offset_enabled_flag {
             slice_sao_luma_flag = r.read_bit()? == 1;
-            // Chroma SAO flag present only when chroma exists (spec 7.3.6.1).
-            if sps.chroma_format_idc != 0 {
+            if sps.chroma_array_type() != 0 {
                 slice_sao_chroma_flag = r.read_bit()? == 1;
             }
         }
@@ -509,6 +541,11 @@ pub fn parse_slice_segment_header(
                 };
                 if active_list_max > 0 {
                     collocated_ref_idx = r.read_ue()?;
+                    if collocated_ref_idx > active_list_max {
+                        return Err(DecodeError::InvalidSyntax(
+                            "collocated_ref_idx out of range",
+                        ));
+                    }
                 }
             }
 
@@ -521,6 +558,7 @@ pub fn parse_slice_segment_header(
                     num_ref_idx_l0_active_minus1 + 1,
                     num_ref_idx_l1_active_minus1 + 1,
                     sps.chroma_format_idc,
+                    sps,
                 )?;
             }
 
@@ -534,14 +572,27 @@ pub fn parse_slice_segment_header(
         }
 
         slice_qp_delta = r.read_se()?;
-        slice_qp_y = pps.init_qp + slice_qp_delta;
-        if !(-(6 * sps.bit_depth_luma as i32 - 6)..=51).contains(&slice_qp_y) {
-            return Err(DecodeError::InvalidSyntax("SliceQpY out of range"));
-        }
+        // 7.4.7.1: SliceQpY is in -QpBdOffsetY..=51.
+        let qp_bd_offset_y = 6 * (sps.bit_depth_luma as i32 - 8);
+        slice_qp_y = pps
+            .init_qp
+            .checked_add(slice_qp_delta)
+            .filter(|qp| (-qp_bd_offset_y..=51).contains(qp))
+            .ok_or(DecodeError::InvalidSyntax("SliceQpY out of range"))?;
 
         if pps.pps_slice_chroma_qp_offsets_present_flag {
             slice_cb_qp_offset = r.read_se()?;
             slice_cr_qp_offset = r.read_se()?;
+            // Each, and each added to the PPS offset, in -12..=12.
+            let in_range =
+                |o: i32, p: i32| (-12..=12).contains(&o) && (-12..=12).contains(&(o + p));
+            if !in_range(slice_cb_qp_offset, pps.pps_cb_qp_offset)
+                || !in_range(slice_cr_qp_offset, pps.pps_cr_qp_offset)
+            {
+                return Err(DecodeError::InvalidSyntax(
+                    "slice_cb/cr_qp_offset out of range",
+                ));
+            }
         }
 
         if pps.chroma_qp_offset_list_enabled_flag {
@@ -555,6 +606,13 @@ pub fn parse_slice_segment_header(
                 if !slice_deblocking_filter_disabled_flag {
                     slice_beta_offset_div2 = r.read_se()?;
                     slice_tc_offset_div2 = r.read_se()?;
+                    if !(-6..=6).contains(&slice_beta_offset_div2)
+                        || !(-6..=6).contains(&slice_tc_offset_div2)
+                    {
+                        return Err(DecodeError::InvalidSyntax(
+                            "slice_beta/tc_offset_div2 out of range",
+                        ));
+                    }
                 }
             }
         }
@@ -574,6 +632,20 @@ pub fn parse_slice_segment_header(
     let mut entry_point_offsets: Vec<u32> = Vec::new();
     if pps.tiles_enabled_flag || pps.entropy_coding_sync_enabled_flag {
         let num_entry_point_offsets = r.read_ue()?;
+        // 7.4.7.1: one substream per CTB row (WPP), per tile, or per CTB
+        // row of each tile column (both).
+        let h_ctbs = sps.pic_height_in_ctbs_y() as usize;
+        let (cols, rows) = (pps.num_tile_columns, pps.num_tile_rows);
+        let max_substreams = match (pps.tiles_enabled_flag, pps.entropy_coding_sync_enabled_flag) {
+            (true, true) => cols * h_ctbs,
+            (true, false) => cols * rows,
+            _ => h_ctbs,
+        };
+        if num_entry_point_offsets as usize >= max_substreams.max(1) {
+            return Err(DecodeError::InvalidSyntax(
+                "num_entry_point_offsets too large",
+            ));
+        }
         if num_entry_point_offsets > 0 {
             let offset_len_minus1 = r.read_ue()?;
             if offset_len_minus1 >= 32 {
@@ -593,8 +665,9 @@ pub fn parse_slice_segment_header(
                 // (entry_point_offset_minus1[0] + 1), substream 2 starts at
                 // (entry_point_offset_minus1[0] + 1) +
                 // (entry_point_offset_minus1[1] + 1), etc.
-                cumulative = cumulative
-                    .checked_add(v + 1)
+                cumulative = v
+                    .checked_add(1)
+                    .and_then(|d| cumulative.checked_add(d))
                     .ok_or(DecodeError::InvalidSyntax("entry_point_offset overflow"))?;
                 entry_point_offsets.push(cumulative);
             }
@@ -602,9 +675,17 @@ pub fn parse_slice_segment_header(
     }
 
     if pps.slice_segment_header_extension_present_flag {
-        return Err(DecodeError::Unsupported(
-            "slice_segment_header_extension not supported",
-        ));
+        // Reserved for future extensions (spec 7.3.6.1 / 7.4.7.1): a length in
+        // 0..=256 followed by that many bytes, which decoders shall ignore.
+        let slice_segment_header_extension_length = r.read_ue()?;
+        if slice_segment_header_extension_length > 256 {
+            return Err(DecodeError::InvalidSyntax(
+                "slice_segment_header_extension_length out of range",
+            ));
+        }
+        for _ in 0..slice_segment_header_extension_length {
+            r.read_bits(8)?;
+        }
     }
 
     // byte_alignment(): one '1' bit followed by zero bits up to a byte boundary.
@@ -688,7 +769,7 @@ fn parse_lt_ref_pic_set(
             "num_long_term_sps exceeds SPS count",
         ));
     }
-    let total = num_long_term_sps + num_long_term_pics;
+    let total = num_long_term_sps.saturating_add(num_long_term_pics);
     if total as usize > crate::sps::MAX_LONG_TERM_REF_PICS_SPS * 2 {
         return Err(DecodeError::InvalidSyntax(
             "long-term reference count out of range",
@@ -700,6 +781,7 @@ fn parse_lt_ref_pic_set(
         used_by_curr_pic_lt_flag: Vec::with_capacity(total as usize),
         delta_poc_msb_present_flag: Vec::with_capacity(total as usize),
         delta_poc_msb_cycle_lt: Vec::with_capacity(total as usize),
+        num_long_term_sps: num_long_term_sps as usize,
     };
 
     for i in 0..total {
@@ -739,8 +821,19 @@ fn parse_pred_weight_table(
     nb_ref_l0: u32,
     nb_ref_l1: u32,
     chroma_format_idc: u32,
+    sps: &Sps,
 ) -> Result<PredWeightTable, DecodeError> {
-    let mut wt = PredWeightTable::default();
+    let mut wt = PredWeightTable {
+        high_precision_offsets: sps.range.high_precision_offsets_enabled_flag,
+        ..Default::default()
+    };
+    // WpOffsetHalfRangeC (spec 7.4.7.3): 1 << 7, or 1 << (BitDepthC - 1)
+    // with high-precision offsets.
+    let half_c: i64 = if wt.high_precision_offsets {
+        1 << (sps.bit_depth_chroma - 1)
+    } else {
+        128
+    };
 
     let luma_log2_weight_denom = r.read_ue()?;
     if luma_log2_weight_denom > 7 {
@@ -750,14 +843,35 @@ fn parse_pred_weight_table(
 
     let mut chroma_log2_weight_denom = luma_log2_weight_denom as i32;
     if chroma_format_idc != 0 {
-        chroma_log2_weight_denom += r.read_se()?;
-        if !(0..=7).contains(&chroma_log2_weight_denom) {
+        // delta_chroma_log2_weight_denom can be near i32::MAX in a damaged
+        // header: add in i64 before the range check, as FFmpeg does.
+        let denom = i64::from(chroma_log2_weight_denom) + i64::from(r.read_se()?);
+        if !(0..=7).contains(&denom) {
             return Err(DecodeError::InvalidSyntax(
                 "chroma_log2_weight_denom out of range",
             ));
         }
+        chroma_log2_weight_denom = denom as i32;
     }
     wt.chroma_log2_weight_denom = chroma_log2_weight_denom as u8;
+
+    // 7.4.7.3: delta weights in -128..=127, luma offsets in
+    // -WpOffsetHalfRangeY..WpOffsetHalfRangeY, delta chroma offsets in
+    // -4 * WpOffsetHalfRangeC..4 * WpOffsetHalfRangeC.
+    let half_y: i64 = if wt.high_precision_offsets {
+        1 << (sps.bit_depth_luma - 1)
+    } else {
+        128
+    };
+    let check = |v: i32, half: i64| {
+        if (-half..half).contains(&(v as i64)) {
+            Ok(v)
+        } else {
+            Err(DecodeError::InvalidSyntax(
+                "pred_weight_table value out of range",
+            ))
+        }
+    };
 
     let luma_denom = 1i16 << wt.luma_log2_weight_denom;
     let chroma_denom = 1i16 << wt.chroma_log2_weight_denom;
@@ -775,23 +889,25 @@ fn parse_pred_weight_table(
     }
     for i in 0..nb_ref_l0 as usize {
         if luma_weight_l0_flag[i] {
-            let delta = r.read_se()? as i16;
-            wt.luma_weight_l0[i] = luma_denom + delta;
-            wt.luma_offset_l0[i] = r.read_se()? as i16;
+            let delta = check(r.read_se()?, 128)? as i16;
+            wt.luma_weight_l0[i] = luma_denom.saturating_add(delta);
+            wt.luma_offset_l0[i] = check(r.read_se()?, half_y)? as i16;
         } else {
             wt.luma_weight_l0[i] = luma_denom;
             wt.luma_offset_l0[i] = 0;
         }
         if chroma_format_idc != 0 && i < chroma_weight_l0_flag.len() && chroma_weight_l0_flag[i] {
             for j in 0..2 {
-                let delta_w = r.read_se()? as i16;
-                let delta_o = r.read_se()?;
-                wt.chroma_weight_l0[i][j] = chroma_denom + delta_w;
-                // Spec equation 7-59: effective offset includes the shift-back
-                wt.chroma_offset_l0[i][j] = (delta_o
-                    - ((128i32 * wt.chroma_weight_l0[i][j] as i32) >> wt.chroma_log2_weight_denom)
-                    + 128)
-                    .clamp(-128, 127) as i16;
+                let delta_w = check(r.read_se()?, 128)? as i16;
+                let delta_o = check(r.read_se()?, 4 * half_c)?;
+                wt.chroma_weight_l0[i][j] = chroma_denom.saturating_add(delta_w);
+                // Spec equation 7-59: effective offset includes the shift-back.
+                // Use i64 to avoid overflow from malformed read_se() values.
+                let w64 = wt.chroma_weight_l0[i][j] as i64;
+                let off = (delta_o as i64 - ((half_c * w64) >> wt.chroma_log2_weight_denom)
+                    + half_c)
+                    .clamp(-half_c, half_c - 1);
+                wt.chroma_offset_l0[i][j] = off as i16;
             }
         } else {
             wt.chroma_weight_l0[i] = [chroma_denom, chroma_denom];
@@ -812,9 +928,9 @@ fn parse_pred_weight_table(
         }
         for i in 0..nb_ref_l1 as usize {
             if luma_weight_l1_flag[i] {
-                let delta = r.read_se()? as i16;
-                wt.luma_weight_l1[i] = luma_denom + delta;
-                wt.luma_offset_l1[i] = r.read_se()? as i16;
+                let delta = check(r.read_se()?, 128)? as i16;
+                wt.luma_weight_l1[i] = luma_denom.saturating_add(delta);
+                wt.luma_offset_l1[i] = check(r.read_se()?, half_y)? as i16;
             } else {
                 wt.luma_weight_l1[i] = luma_denom;
                 wt.luma_offset_l1[i] = 0;
@@ -822,14 +938,15 @@ fn parse_pred_weight_table(
             if chroma_format_idc != 0 && i < chroma_weight_l1_flag.len() && chroma_weight_l1_flag[i]
             {
                 for j in 0..2 {
-                    let delta_w = r.read_se()? as i16;
-                    let delta_o = r.read_se()?;
-                    wt.chroma_weight_l1[i][j] = chroma_denom + delta_w;
-                    wt.chroma_offset_l1[i][j] = (delta_o
-                        - ((128i32 * wt.chroma_weight_l1[i][j] as i32)
-                            >> wt.chroma_log2_weight_denom)
-                        + 128)
-                        .clamp(-128, 127) as i16;
+                    let delta_w = check(r.read_se()?, 128)? as i16;
+                    let delta_o = check(r.read_se()?, 4 * half_c)?;
+                    wt.chroma_weight_l1[i][j] = chroma_denom.saturating_add(delta_w);
+                    // Use i64 to avoid overflow from malformed read_se() values.
+                    let w64 = wt.chroma_weight_l1[i][j] as i64;
+                    let off = (delta_o as i64 - ((half_c * w64) >> wt.chroma_log2_weight_denom)
+                        + half_c)
+                        .clamp(-half_c, half_c - 1);
+                    wt.chroma_offset_l1[i][j] = off as i16;
                 }
             } else {
                 wt.chroma_weight_l1[i] = [chroma_denom, chroma_denom];
@@ -910,7 +1027,41 @@ mod tests {
             chroma_qp_offset_list_len_minus1: 0,
             cb_qp_offset_list: [0i32; 6],
             cr_qp_offset_list: [0i32; 6],
+            diff_cu_chroma_qp_offset_depth: 0,
+            log2_max_transform_skip_block_size: 2,
+            cross_component_prediction_enabled_flag: false,
+            log2_sao_offset_scale_luma: 0,
+            log2_sao_offset_scale_chroma: 0,
+            range_extension_error: None,
         }
+    }
+
+    /// A damaged `delta_chroma_log2_weight_denom` of i32::MAX must be
+    /// rejected, not overflow when added to the luma denominator.
+    #[test]
+    fn chroma_weight_denom_delta_does_not_overflow() {
+        // luma_log2_weight_denom = ue(1), then se() code 2^32 - 3 (+i32::MAX):
+        // 31 leading zeros, the marker bit, suffix 2^31 - 2.
+        let mut bits = String::from("010");
+        bits.push_str(&"0".repeat(31));
+        bits.push('1');
+        bits.push_str(&"1".repeat(30));
+        bits.push('0');
+        bits.push_str("10000000");
+        let bytes: Vec<u8> = bits
+            .as_bytes()
+            .chunks(8)
+            .map(|c| {
+                let mut b = 0u8;
+                for (i, &bit) in c.iter().enumerate() {
+                    b |= ((bit == b'1') as u8) << (7 - i);
+                }
+                b
+            })
+            .collect();
+        let mut r = BitstreamReader::new(&bytes);
+        let res = parse_pred_weight_table(&mut r, SliceType::P, 1, 0, 1, &minimal_sps());
+        assert!(matches!(res, Err(DecodeError::InvalidSyntax(_))), "{res:?}");
     }
 
     fn minimal_sps() -> Sps {
@@ -927,9 +1078,7 @@ mod tests {
             },
             sps_seq_parameter_set_id: 0,
             chroma_format_idc: 1,
-            video_full_range_flag: None,
-            colour_description: None,
-            chroma_sample_loc_type: None,
+            separate_colour_plane_flag: false,
             pic_width_in_luma_samples: 16,
             pic_height_in_luma_samples: 16,
             conf_win_left_offset: 0,
@@ -967,6 +1116,8 @@ mod tests {
             sps_max_dec_pic_buffering_minus1: 0,
             sps_max_num_reorder_pics: 0,
             sps_max_latency_increase_plus1: 0,
+            range: Default::default(),
+            vui: Default::default(),
         }
     }
 

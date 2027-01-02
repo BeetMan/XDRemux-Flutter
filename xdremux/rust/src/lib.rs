@@ -15,8 +15,7 @@ pub mod exif;
 mod ffi_guard;
 pub mod gainmap;
 mod hdr_look;
-#[cfg(any(feature = "libheif-decoder", test))]
-mod heif_decode;
+pub mod heif_decode;
 mod heif_item_decode;
 pub mod hevc;
 pub mod huawei_heic;

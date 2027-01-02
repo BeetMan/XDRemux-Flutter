@@ -8,8 +8,8 @@
 //! This module decodes any supported input (HEIC/HEIF via heif-oxide, JPEG via
 //! jpeg-decoder, PNG via the png crate) in Rust and synthesizes that container
 //! with an identity gain map. The opt-in `libheif-decoder` feature adds a native
-//! SDR fallback for heif-oxide's unsupported-chroma error only; default builds
-//! have no native HEIF dependency.
+//! decoder for explicit selection and for automatic SDR retry when heif-oxide
+//! reports unsupported chroma. Default builds have no native HEIF dependency.
 //!
 //! Orientation: heif-oxide returns display-oriented pixels (it applies both
 //! `irot` and the Exif orientation), matching what a platform codec hands back.
@@ -39,6 +39,23 @@ pub fn decode_to_rgb(data: &[u8]) -> Result<(Vec<u8>, u32, u32, bool), String> {
     // Huawei marks them essential; the decoder only knows transforms, so it
     // refuses the file. Drop that essential bit before decoding.
     let decodable = relax_descriptive_essential(data);
+    #[cfg(feature = "libheif-decoder")]
+    if crate::heif_decode::native() {
+        match crate::heif_decode::native_rgb(&decodable) {
+            Ok((rgb, w, h)) => return Ok((rgb, w, h, true)),
+            // A zero-length grid extent runs through the end of idat.
+            // libheif treats it as an empty grid, while heif-oxide reads it.
+            Err(_)
+                if crate::isobmff::parse_source_meta(&decodable).is_ok_and(|meta| {
+                    meta.iloc_entries.iter().any(|e| {
+                        e.item_id == meta.primary_id
+                            && e.construction_method == 1
+                            && e.extents.iter().any(|&(_, len)| len == 0)
+                    })
+                }) => {}
+            Err(error) => return Err(error),
+        }
+    }
     let image = match heif_oxide::decode_bytes(&decodable) {
         Ok(image) => image,
         Err(error) => {
@@ -191,11 +208,8 @@ pub(crate) fn probe_styles_input(data: &[u8]) -> Result<(), String> {
         return Ok(());
     }
     match primary_heic_chroma(data) {
-        Some(chroma @ (2 | 3)) if !cfg!(feature = "libheif-decoder") => {
-            let sampling = if chroma == 2 { "4:2:2" } else { "4:4:4" };
-            Err(format!(
-                "This build cannot decode {sampling} HEIC for Photographic Styles"
-            ))
+        Some(2) if !cfg!(feature = "libheif-decoder") => {
+            Err("This build cannot decode 4:2:2 HEIC for Photographic Styles".into())
         }
         Some(_) => Ok(()),
         // The decoder resolves open-ended extents and all ipma boxes. Use
