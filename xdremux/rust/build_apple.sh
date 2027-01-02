@@ -126,7 +126,7 @@ arch_lib() {
       *-ios) sdk=iphoneos ;;
     esac
     export XDREMUX_LIBHEIF_PREFIX="$XDREMUX_APPLE_LIBHEIF_ROOT/$sdk-$arch"
-    ../../tools/native/build-libheif-apple.sh "$XDREMUX_APPLE_LIBHEIF_ROOT" "$sdk" "$arch" >&2 || return 1
+    ../../tools/native/build-libheif-apple.sh "$XDREMUX_APPLE_LIBHEIF_ROOT" "$sdk" "$arch" >&2
     if [[ ! -d "$STAGE/decoder-licenses" ]]; then cp -R "$XDREMUX_LIBHEIF_PREFIX/licenses" "$STAGE/decoder-licenses"; fi
     decoder_features=libheif-decoder
   fi

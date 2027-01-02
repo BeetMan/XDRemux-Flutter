@@ -60,7 +60,7 @@ jobs:
             ~/.cargo/git
             ~/.cargo/bin/cbindgen
             target
-          key: cargo-apple-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-cbindgen-${{ env.CBINDGEN_VERSION }}
+          key: cargo-apple-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/native/build-libheif-apple.sh') }}-cbindgen-${{ env.CBINDGEN_VERSION }}
 
       - name: Install pinned cbindgen and xcodegen
         run: |
